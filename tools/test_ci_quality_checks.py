@@ -94,6 +94,8 @@ class QualityPlanTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 expected = ["mutation", "geometry", "coverage", "host-coverage", "shear"]
+                if path.startswith("crates/window-geometry/"):
+                    expected.insert(2, "kani")
                 if not path.startswith("crates/window-geometry/"):
                     expected.append("miri")
                 self.assertEqual(required_jobs("all", "pull_request", [path]),
@@ -113,7 +115,7 @@ class QualityPlanTest(unittest.TestCase):
     def test_unknown_diff_runs_all_applicable_checks(self):
         self.assertEqual(
             required_jobs("all", "pull_request", None),
-            ["mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions",
+            ["mutation", "geometry", "kani", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions",
              "documentation", "complexity", "changed-coverage", "extended-mutations"],
         )
 

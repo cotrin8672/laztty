@@ -327,6 +327,8 @@ pub(super) fn append_sized(
     let scene = &runtime.state;
     let cols = usize::from(scene.cols);
     let [cw, ch] = [scene.cell.0 as f32, scene.cell.1 as f32];
+    let grid_cols = scene.cols;
+    let rows = u16::try_from(cells.len().checked_div(cols).unwrap_or(0)).unwrap_or(u16::MAX);
     runtime.text.set_emit(Emit::Atlas);
     for block in cursors.sized_text {
         let [ox, oy] = block.origin;
@@ -344,15 +346,20 @@ pub(super) fn append_sized(
             _ => 0.0,
         };
         for clip in &block.clips {
-            let x = ox + i32::from(clip.offset[0]);
-            let y = oy + i32::from(clip.offset[1]);
-            let [w, h] = clip.size;
-            for row in y..y + i32::from(h) {
-                let Ok(row_index) = usize::try_from(row) else {
-                    continue;
-                };
-                let mut col = x;
-                let end = x + i32::from(w);
+            let span = |axis: usize, origin, limit| {
+                laztty_geometry::clip_cell_span(
+                    origin,
+                    clip.offset[axis].into(),
+                    clip.size[axis].into(),
+                    limit,
+                )
+                .unwrap_or_default()
+            };
+            let columns = span(0, ox, grid_cols);
+            for row in span(1, oy, rows) {
+                let row_index = usize::from(row);
+                let mut col = columns.start;
+                let end = columns.end;
                 while col < end {
                     let index = row_index * cols + col as usize;
                     let Some(cell) = cells.get(index) else { break };
@@ -388,7 +395,7 @@ pub(super) fn append_sized(
                         col as f32 * cw,
                         (row + 1) as f32 * ch,
                     ];
-                    let active = rows::active(cursors, start as u16, row as u16, index);
+                    let active = rows::active(cursors, start, row, index);
                     let original = rows::color(cell.fg, true).premul_srgb(1.0);
                     let fill = if active {
                         original

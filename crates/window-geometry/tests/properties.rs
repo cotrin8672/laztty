@@ -1,0 +1,65 @@
+use laztty_geometry::{
+    WheelCurve, clip_cell_span, corner_safe_radius, facing_padding, separated_padding,
+};
+use proptest::prelude::*;
+use std::time::{Duration, Instant};
+
+#[test]
+fn empty_or_extreme_edges() {
+    assert_eq!(clip_cell_span(i32::MAX, 1, 8, 80), None);
+    assert_eq!(clip_cell_span(-3, 1, 8, 4), Some(0..4));
+    assert_eq!(separated_padding(0, &[], &[]), [0; 4]);
+    assert_eq!(facing_padding([0; 4], &[], 9, 0, [u32::MAX; 2]), [9; 4]);
+    let far = [u32::MAX, 0, u32::MAX, 1];
+    assert_eq!(
+        facing_padding(far, &[[0, 0, 0, 1]], 0, 0, [u32::MAX; 2])[0],
+        1 << 31
+    );
+}
+
+proptest! {
+    #[test]
+    fn radius_is_finite(outer in any::<[u32;4]>(), content in any::<[u32;4]>()) {
+        let outer = outer.map(f32::from_bits);
+        let content = content.map(f32::from_bits);
+        let r = corner_safe_radius(outer,content);
+        prop_assert!(r.is_finite() && r >= 0.);
+        if outer.into_iter().chain(content).any(|v| !v.is_finite()) {
+            prop_assert_eq!(r,0.);
+        }
+    }
+
+    #[test]
+    fn radius_contains_corner_and_grows_with_padding(x in 0..65536u32,y in 0..65536u32) {
+        let radius = |x: f32,y: f32| corner_safe_radius([-x,-y,x,y],[0.;4]);
+        let (x,y)=(x as f32,y as f32);
+        let r=radius(x,y);
+        prop_assert!(radius(x+1.,y+1.)>=r);
+        prop_assert!((r-x).hypot(r-y) <= r + r*f32::EPSILON*2.);
+    }
+
+    #[test]
+    fn curve_settles_after_retarget(bits in any::<u64>(), next in -10000i32..=10000) {
+        let distance=f64::from_bits(bits);
+        let interval=Duration::from_millis(16);
+        let now=Instant::now();
+        let mut first=WheelCurve::new(distance,None);
+        let step=first.step(now,interval);
+        if !distance.is_finite() || distance==0. {
+            prop_assert_eq!(step,0.);
+            prop_assert!(!first.presented(now,interval));
+        } else {
+            prop_assert!(step.is_finite() && (step==0. || step.is_sign_positive()==distance.is_sign_positive()));
+            first.presented(now,interval);
+        }
+        let mut curve=WheelCurve::new(f64::from(next),Some(&first));
+        for frame in 0..8 {
+            let time=now+interval*frame;
+            let step=curve.step(time,interval);
+            prop_assert!(step.is_finite() && step*f64::from(next)>=0.);
+            if !curve.presented(time,interval) {break}
+        }
+        prop_assert_eq!(curve.remaining(),0.);
+        prop_assert!(curve.deadline.is_none());
+    }
+}

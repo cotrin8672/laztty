@@ -1,0 +1,165 @@
+use crate::*;
+
+fn grid() -> GridPlacement {
+    GridPlacement {
+        viewport: kani::any(),
+        origin: kani::any(),
+    }
+}
+
+#[kani::proof]
+fn cell_pixel_and_local_pixel_total_and_consistent() {
+    let g = grid();
+    let size = kani::any();
+    let cell: (i32, i32) = kani::any();
+    assert_eq!(
+        g.cell_pixel((0, 0), size),
+        (g.origin.0.into(), g.origin.1.into())
+    );
+    let (x, y) = g.cell_pixel(cell, size);
+    if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+        assert_eq!(
+            g.local_pixel((x, y)),
+            (
+                i64::from(cell.0) * i64::from(size.0),
+                i64::from(cell.1) * i64::from(size.1)
+            )
+        );
+    }
+}
+
+#[kani::proof]
+fn at_cell_saturates_monotonically() {
+    let g = grid();
+    let cell: (u16, u16) = kani::any();
+    let size = kani::any();
+    let child = g.at_cell(cell, size);
+    assert_eq!(child.viewport, g.viewport);
+    let (x, y) = g.cell_pixel((cell.0.into(), cell.1.into()), size);
+    assert_eq!(
+        (i64::from(child.origin.0), i64::from(child.origin.1)),
+        (x.min(i32::MAX.into()), y.min(i32::MAX.into()))
+    );
+    assert!(child.origin.0 >= g.origin.0 && child.origin.1 >= g.origin.1);
+}
+
+#[kani::proof]
+fn clip_grid_exact_intersection() {
+    let g = grid();
+    let cells: (u16, u16) = kani::any();
+    let size = kani::any();
+    let p: (u32, u32) = kani::any();
+    let (right, bottom) = g.cell_pixel((cells.0.into(), cells.1.into()), size);
+    let expected = p.0 < g.viewport.0
+        && p.1 < g.viewport.1
+        && (i64::from(g.origin.0)..right).contains(&p.0.into())
+        && (i64::from(g.origin.1)..bottom).contains(&p.1.into());
+    let inside = g.clip_grid(cells, size).is_some_and(|[x, y, w, h]| {
+        assert!(w > 0 && h > 0 && x + w <= g.viewport.0 && y + h <= g.viewport.1);
+        (x..x + w).contains(&p.0) && (y..y + h).contains(&p.1)
+    });
+    assert_eq!(inside, expected);
+}
+
+#[kani::proof]
+fn clip_cell_span_exact_and_in_bounds() {
+    let (origin, offset, len, limit) = kani::any();
+    let p: i64 = kani::any();
+    let start = i64::from(origin) + i64::from(offset);
+    let inside = clip_cell_span(origin, offset, len, limit).is_some_and(|r| {
+        assert!(r.start < r.end && r.end <= limit);
+        (i64::from(r.start)..i64::from(r.end)).contains(&p)
+    });
+    assert_eq!(
+        inside,
+        (0..i64::from(limit)).contains(&p) && (start..start + i64::from(len)).contains(&p)
+    );
+}
+
+#[kani::proof]
+fn place_surface_and_pointer_in_viewport_consistent() {
+    let pane: [u32; 4] = kani::any();
+    let overlay = kani::any();
+    let offset = SurfaceOffset {
+        own: kani::any(),
+        inherited: kani::any(),
+    };
+    if let Some(view) = place_surface(
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        grid(),
+        pane,
+        kani::any(),
+        overlay,
+        offset,
+    ) {
+        let b = view.bounds;
+        let c = view.clip;
+        let left = i64::from(b.left) + i64::from(c.left);
+        let right = i64::from(b.left) + i64::from(c.right);
+        let top = i64::from(b.top) + i64::from(c.top);
+        let bottom = i64::from(b.top) + i64::from(c.bottom);
+        assert_eq!(left, i64::from(b.left).max(pane[0].into()));
+        assert_eq!(
+            right,
+            i64::from(b.right).min(i64::from(pane[0]) + i64::from(pane[2]))
+        );
+        assert_eq!(top, i64::from(b.top).max(pane[1].max(overlay).into()));
+        assert_eq!(
+            bottom,
+            i64::from(b.bottom).min(i64::from(pane[1]) + i64::from(pane[3]))
+        );
+        assert!(left < right && top < bottom);
+        let point = PixelPoint {
+            x: kani::any(),
+            y: kani::any(),
+        };
+        let (local, inside) = pointer_in_viewport(view, point);
+        assert_eq!(
+            inside,
+            (left..right).contains(&point.x.into()) && (top..bottom).contains(&point.y.into())
+        );
+        if inside {
+            assert_eq!(i64::from(local.x), i64::from(point.x) - i64::from(b.left));
+            assert_eq!(i64::from(local.y), i64::from(point.y) - i64::from(b.top));
+        }
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn facing_padding_no_overflow_and_preserves_gutter() {
+    let neighbors: [[u32; 4]; 3] = kani::any();
+    facing_padding(
+        kani::any(),
+        &neighbors,
+        kani::any(),
+        kani::any(),
+        kani::any(),
+    );
+    let gap = kani::any();
+    let gutter = kani::any();
+    let panes = [[0, 0, 0, 1], [gap, 0, gap, 1]];
+    let left = facing_padding(panes[0], &panes[1..], 0, gutter, [gap, 0]);
+    let right = facing_padding(panes[1], &panes[..1], 0, gutter, [gap, 0]);
+    assert_eq!(left[2] + right[0], gap.saturating_sub(gutter));
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn separated_padding_keeps_diagonal_cards_apart() {
+    let x: u32 = kani::any();
+    let y: u32 = kani::any();
+    kani::assume(x > 0 && y > 0);
+    let panes = [[0, 0, 0, 0], [x, y, x, y]];
+    let pads: [[u32; 4]; 2] = kani::any();
+    let a = separated_padding(0, &panes, &pads);
+    let b = separated_padding(1, &panes, &pads);
+    // If one axis just touches, the other must retain a gap.
+    assert!(
+        a[2] < x.saturating_sub(b[0])
+            || a[3] < y.saturating_sub(b[1])
+            || (a[2] == x.saturating_sub(b[0]) && a[3] == y.saturating_sub(b[1]))
+    );
+}

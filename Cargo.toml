@@ -52,6 +52,7 @@ windows-registry = "0.6"
 windows-sys = "0.101"
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]

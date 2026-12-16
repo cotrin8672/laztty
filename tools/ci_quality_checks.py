@@ -7,7 +7,7 @@ import re
 import sys
 
 
-CHECKS = {"mutation", "geometry", "extended-mutations", "coverage", "host-coverage", "dependencies",
+CHECKS = {"mutation", "geometry", "kani", "extended-mutations", "coverage", "host-coverage", "dependencies",
           "shear", "miri", "actions", "timings"}
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
@@ -81,6 +81,8 @@ def required_jobs(check, event, paths):
         raise ValueError(f"unknown quality check {check!r}")
 
     jobs = ["mutation", "geometry"]
+    if matches(r"^crates/window-geometry/|^\.github/workflows/quality\.yml$", paths):
+        jobs.append("kani")
     coverage_paths = None if paths is None else [
         path for path in paths if not path.endswith((".md", ".rst", ".adoc"))
     ]
