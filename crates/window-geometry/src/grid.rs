@@ -1,16 +1,3 @@
-/// Intersect a translated half-open cell span with the visible grid.
-pub fn clip_cell_span(
-    origin: i32,
-    offset: u16,
-    len: u16,
-    limit: u16,
-) -> Option<std::ops::Range<u16>> {
-    let start = i64::from(origin) + i64::from(offset);
-    let end = (start + i64::from(len)).min(i64::from(limit));
-    let start = start.max(0);
-    (start < end).then_some(u16::try_from(start).ok()?..u16::try_from(end).ok()?)
-}
-
 /// Pixel origin of a terminal grid and the right/bottom limits of its viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridPlacement {
