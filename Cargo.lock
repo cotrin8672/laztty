@@ -1629,7 +1629,6 @@ dependencies = [
  "anyhow",
  "base64",
  "cap-std",
- "ciborium",
  "clap",
  "clipboard-win",
  "constant_time_eq",
@@ -1645,8 +1644,8 @@ dependencies = [
  "laztty-session",
  "laztty-surface",
  "laztty-win-ipc",
+ "laztty-wire",
  "loom",
- "lru",
  "mime_guess",
  "mlua",
  "notify",
@@ -1798,6 +1797,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "laztty-wire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "ciborium",
+ "laztty-display",
+ "lru",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

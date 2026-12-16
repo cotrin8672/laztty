@@ -35,7 +35,7 @@ class CoverageGates(unittest.TestCase):
                     self.assertEqual(error.exception.code, 1)
 
     def test_missing_or_empty_crate_cannot_be_masked_by_other_crates(self):
-        core = ["terminal-core", "terminal-display", "ghostty", "session", "window-geometry"]
+        core = ["terminal-core", "terminal-display", "ghostty", "session", "session-wire", "window-geometry"]
         workspace = core + ["laztty", "win-ipc", "terminal-render", "surface-ipc"]
         for scope, names in (("core", core), ("workspace", workspace), ("host", ["laztty"])):
             for missing in names:
@@ -88,7 +88,8 @@ class ChangedCoverage(unittest.TestCase):
             (Path(directory) / name).write_text('{"crates/demo/src/lib.rs::run": {"line": 1, "end_line": 3}}')
 
     def test_gate_groups_files_but_does_not_offset_one_crate_against_another(self):
-        for crate, minimum in [("laztty", 61), ("terminal-render", 71), ("session", 80), ("win-ipc", 80)]:
+        for crate, minimum in [("laztty", 61), ("terminal-render", 71), ("session", 80),
+                               ("session-wire", 80), ("win-ipc", 80)]:
             with self.subTest(crate=crate):
                 path = f"crates/{crate}/src/one.rs"
                 extra = f"crates/{crate}/src/two.rs"

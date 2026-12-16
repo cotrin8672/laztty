@@ -73,3 +73,22 @@ fn window_packets_include_header_in_the_64_kib_limit() {
         }
     }
 }
+
+#[test]
+fn ordinary_messages_reject_invalid_lengths_truncation_and_multiple_values() {
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        for len in [0u32, (64 << 20) + 1, u32::MAX] {
+            assert!(read_with::<u8>(&mut len.to_le_bytes().as_slice(), codec).is_err());
+        }
+        let extra = if codec == WireCodec::Json {
+            b"1 2".as_slice()
+        } else {
+            &[1, 2]
+        };
+        let mut bytes = (extra.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(extra);
+        assert!(read_with::<u8>(&mut bytes.as_slice(), codec).is_err());
+        bytes.pop();
+        assert!(read_with::<u8>(&mut bytes.as_slice(), codec).is_err());
+    }
+}

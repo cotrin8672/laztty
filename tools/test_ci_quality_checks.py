@@ -15,7 +15,7 @@ class QualityPlanTest(unittest.TestCase):
         for path in (
             "crates/laztty/src/host/keyboard.rs", "crates/session/src/mux.rs",
             "crates/terminal-core/src/lib.rs", "crates/terminal-display/src/lib.rs",
-            "crates/terminal-render/src/lib.rs",
+            "crates/terminal-render/src/lib.rs", "crates/session-wire/src/codec.rs",
             "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
             "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
             "tools/package_windows.py",
@@ -122,6 +122,11 @@ class QualityPlanTest(unittest.TestCase):
                     expected.append("miri")
                 self.assertEqual(required_jobs("all", "pull_request", [path]),
                                  [*expected, "complexity", "changed-coverage", "extended-mutations"])
+
+    def test_wire_changes_run_portable_and_host_coverage_and_mutation_sampling(self):
+        jobs = required_jobs("all", "pull_request", ["crates/session-wire/src/frame/cells.rs"])
+        for job in ("coverage", "host-coverage", "changed-coverage", "extended-mutations"):
+            self.assertIn(job, jobs)
 
     def test_native_ghostty_build_changes_run_linux_and_windows_coverage(self):
         self.assertEqual(
