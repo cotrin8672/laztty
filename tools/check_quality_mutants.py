@@ -11,9 +11,20 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PERSISTENCE_TEST = "session_server::persistence::tests::retention::"
+WINDOWS_DIFF_AREAS = {
+    "session_server/persistence": "session_server::persistence::",
+    "session_wire": "session_wire::",
+    "session_frame": "session_frame::",
+}
+WINDOWS_TRIAL_LIMIT = 2
 CORE_FILTERS = {
     "program-resume": ("session_server::persistence::tests::recovery::programs::",
                        "session_server::persistence::tests::candidates::"),
+    "retention": (
+        PERSISTENCE_TEST + "keeps_latest_ten_across_builds_and_reclaims_old_files_only_after_grace",
+        PERSISTENCE_TEST + "removal_rejects_a_new_observation_of_the_same_generation",
+    ),
     "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
                  "session_server::persistence::tests::recovery::"),
     "workspace": ("session_server::persistence::",),
@@ -35,6 +46,11 @@ SCOPES = {
         ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
          ("candidates", "use_shell", "finish_choice"),
          r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),
+    ),
+    "retention": (
+        ("laztty", "crates/laztty/src/session_server/persistence/retention.rs",
+         ("prune_at", "matches_marker"),
+         r"replace < with <= in Store::prune_at$|replace && with \|\| in Candidate::matches_marker$"),
     ),
     "recovery": (
         ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
@@ -208,10 +224,9 @@ def run_mutants(command, output, label, planned, in_place, filters=(), *, target
     return outcomes
 
 
-def run_program_sample(in_place, filters):
-    # All four sentinels exercise the same binary and tests. Give cargo-mutants
-    # both files so it builds and tests the unmodified binary only once.
-    scope = SCOPES["program-resume"]
+def run_windows_sample(name, in_place, filters):
+    # The sentinels share one binary and one unmodified baseline.
+    scope = SCOPES[name]
     command = ["cargo", "mutants", "--package", "laztty", "--cargo-arg=--locked"]
     for _, source, _, pattern in scope:
         command.extend(["--file", source, "--re", pattern])
@@ -220,16 +235,79 @@ def run_program_sample(in_place, filters):
     actual = sorted((m["file"], m["function"]["function_name"].split("::")[-1])
                     for m in selected if m["function"] is not None)
     if actual != expected or len(selected) != len(expected):
-        raise SystemExit(f"Unexpected program-resume candidates: expected {expected}, found {actual}")
+        raise SystemExit(f"Unexpected {name} candidates: expected {expected}, found {actual}")
 
-    label = "laztty-program-resume"
-    output = ROOT / "target" / "quality" / "program-resume-mutation" / label
+    label = f"laztty-{name}"
+    output = ROOT / "target" / "quality" / f"{name}-mutation" / label
     output.mkdir(parents=True, exist_ok=True)
     (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
     outcomes = run_mutants(command, output, label, len(selected), in_place, filters,
                            target=test_target("laztty"))
     if outcomes["caught"] != len(selected):
         raise SystemExit(f"{label}: {outcomes['caught']} of {len(selected)} required mutations caught")
+
+
+def report_exploration(message):
+    print(message, flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(message + "\n\n")
+
+
+def windows_diff(base, trial, in_place):
+    output = ROOT / "target" / "quality" / "windows-mutation-exploration"
+    output.mkdir(parents=True, exist_ok=True)
+    candidates = None
+    selected = []
+    if trial and not base:
+        raise SystemExit("A Windows mutation trial requires a comparison base.")
+    command = ["cargo", "mutants", "--package", "laztty", "--cargo-arg=--locked"]
+    if base:
+        diff = output / "changed.diff"
+        paths = [f"crates/laztty/src/{area}{suffix}" for area in WINDOWS_DIFF_AREAS for suffix in (".rs", "/")]
+        with diff.open("wb") as stream:
+            subprocess.run(
+                ["git", "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                 "--unified=0", base, "HEAD", "--", *paths],
+                cwd=ROOT, check=True, stdout=stream,
+            )
+        command.extend(["--in-diff", str(diff)])
+        candidates = list_mutants(command) if diff.stat().st_size else []
+        if any(not any(in_windows_area(mutant["file"], area) for area in WINDOWS_DIFF_AREAS)
+               for mutant in candidates):
+            raise SystemExit("Windows mutation discovery left its declared scope")
+        if trial and candidates:
+            selected = select_windows_trial(command, candidates)
+    (output / "discovery.json").write_text(json.dumps({
+        "base": base or None, "trial": trial, "candidates": candidates, "selected": selected,
+    }, indent=2) + "\n", encoding="utf-8")
+    if candidates is None:
+        report_exploration("Windows changed-line mutations: no comparison base, not enumerated or tested.")
+    elif not selected:
+        report_exploration(f"Windows changed-line mutations: {len(candidates)} discovered; none run.")
+    else:
+        report_exploration(f"Windows changed-line mutation trial: selected {len(selected)} of {len(candidates)} to test.")
+        filters = tuple(test for area, test in WINDOWS_DIFF_AREAS.items()
+                        if any(in_windows_area(mutant["file"], area) for mutant in selected))
+        require_tests(["cargo", "test", "--locked", "-p", "laztty", "--bin=laztty"], filters)
+        # Exploration reports survivors instead of requiring that they be killed.
+        run_mutants(command, output, "windows-diff", len(selected), in_place, filters, target="--bin=laztty")
+
+
+def in_windows_area(file, area):
+    prefix = f"crates/laztty/src/{area}"
+    return file == prefix + ".rs" or file.startswith(prefix + "/")
+
+
+def select_windows_trial(command, candidates):
+    if len(candidates) <= WINDOWS_TRIAL_LIMIT:
+        return candidates
+    shards = (len(candidates) + WINDOWS_TRIAL_LIMIT - 1) // WINDOWS_TRIAL_LIMIT
+    command.extend(["--shard", f"0/{shards}", "--sharding", "round-robin"])
+    selected = list_mutants(command)
+    if not 0 < len(selected) <= WINDOWS_TRIAL_LIMIT or any(mutant not in candidates for mutant in selected):
+        raise SystemExit("Unexpected Windows mutation trial selection")
+    return selected
 
 
 def explore(args):
@@ -263,11 +341,7 @@ def explore(args):
         if not 0 < len(selected) <= args.limit:
             raise SystemExit("Unexpected mutation shard size")
     (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
-    message = f"{args.scope}: selected {len(selected)} of {len(candidates)} mutation candidates."
-    print(message, flush=True)
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with Path(summary).open("a", encoding="utf-8") as stream:
-            stream.write(message + "\n\n")
+    report_exploration(f"{args.scope}: selected {len(selected)} of {len(candidates)} mutation candidates.")
     if selected:
         # Survivors are reported for review. Build, baseline and timeout errors still fail.
         run_mutants(command, output, args.scope, len(selected), args.in_place)
@@ -277,13 +351,20 @@ def explore(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scope", choices=[*SCOPES, "diff", "explore"])
-    parser.add_argument("--base", default="HEAD^1", help="Compare this revision to HEAD in diff mode")
+    parser.add_argument("scope", choices=[*SCOPES, "diff", "explore", "windows-diff"])
+    parser.add_argument("--base", default="HEAD^1", help="Compare this revision to HEAD in diff modes")
     parser.add_argument("--limit", type=int, default=6, help="Maximum candidates for diff or explore")
     parser.add_argument("--mode", choices=("sample", "full"), default="full")
     parser.add_argument("--shard", help="Run a cargo-mutants shard as zero-based INDEX/COUNT")
     parser.add_argument("--in-place", action="store_true", help="Reuse builds in a disposable checkout")
+    parser.add_argument("--trial", action="store_true", help="Test up to two windows-diff candidates on Windows")
     args = parser.parse_args()
+    if args.trial and (args.scope != "windows-diff" or sys.platform != "win32"):
+        parser.error("--trial is only supported for windows-diff on Windows")
+    if args.scope == "windows-diff":
+        if args.shard or args.mode != "full":
+            parser.error("windows-diff manages its own sample and sharding")
+        return windows_diff(args.base, args.trial, args.in_place)
     if args.scope in ("diff", "explore"):
         if args.limit < 1 or args.shard or args.mode != "full":
             parser.error("diff and explore require a positive --limit and manage their own sharding")
@@ -297,8 +378,8 @@ def main():
     for package in packages:
         require_tests(["cargo", "test", "--locked", "-p", package, test_target(package)], filters)
 
-    if args.scope == "program-resume" and args.mode == "sample" and not args.shard:
-        return run_program_sample(args.in_place, filters)
+    if args.scope in ("program-resume", "retention") and args.mode == "sample" and not args.shard:
+        return run_windows_sample(args.scope, args.in_place, filters)
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
