@@ -23,6 +23,12 @@ struct ViewPoll {
     resync: bool,
 }
 
+impl ViewPoll {
+    fn capture_after(&self) -> Option<u64> {
+        if self.resync { None } else { self.after }
+    }
+}
+
 mod delivery;
 pub(super) use delivery::PushSink;
 use delivery::push_sink;
@@ -74,7 +80,7 @@ impl Server {
         large_views: bool,
         codec: WireCodec,
     ) -> Result<()> {
-        let (polls, pending) = mpsc::sync_channel(1);
+        let (polls, pending) = mpsc::sync_channel::<ViewPoll>(1);
         let feedback = Arc::new(Mutex::new(Feedback::default()));
         let updates = Arc::clone(&feedback);
         let session = Arc::clone(&attachment.session);
@@ -90,14 +96,9 @@ impl Server {
                 let mut confirmed_images =
                     (codec == WireCodec::Binary).then(WireImageMetaCache::default);
                 let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
-                for ViewPoll {
-                    after,
-                    cell_deltas,
-                    resync,
-                } in pending
-                {
+                for poll in pending {
                     if let Some((sent_rev, keys)) = in_flight_images.take()
-                        && after == Some(sent_rev)
+                        && poll.after == Some(sent_rev)
                         && let Some(cache) = &mut confirmed_images
                     {
                         cache.touch_or_confirm(&keys);
@@ -107,9 +108,9 @@ impl Server {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
                         let outcome = session.poll_view(
                             id,
-                            if resync { None } else { after },
+                            poll.capture_after(),
                             confirmed_images.as_ref(),
-                            cell_deltas,
+                            poll.cell_deltas,
                         );
                         let Feedback {
                             copied,
