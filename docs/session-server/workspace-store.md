@@ -70,7 +70,7 @@ Attempt      { record_id, run_epoch, outcome: Claimed | Failed | Skipped }
 
 - [端末専用 mux 操作](../../crates/session/src/mux/terminal.rs) は `TerminalSlot::terminal` を通して稼働中の端末だけをリサイズし、出力と終了を回収する。待機ペインも分割、移動、サイズ変更、閉じる操作の対象になる。待機ペインから分割した場合は新しい側だけに子プロセスを作る。新しいペインやタブの作業先を指定せず、待機ペインに保存したディレクトリが使えない場合は、復旧要求の作業ディレクトリを使う。明示したパスにはこの代替を適用しない。
 - [サーバー](../../crates/laztty/src/session_server/session.rs) は選択とフォーカスを接続ごとに記録する。キーの長押しは、最初の押下を受け取った端末にだけ送る。再接続直後などで押下記録がなければ、選択中の端末が稼働中でも繰り返し入力を破棄する。待機ペインの通常入力は破棄し、スクロールへは移動なしと返す。ローカルの未起動ペインには実行中のプログラムがないため、一覧の program は空欄にする。待機ペインだけになってもセッションは継続する。
-- [スナップショット](../../crates/laztty/src/session_wire.rs) は稼働中の `panes` と、ID・矩形・待機状態を持つ `dormant` を区別する。待機ペインがなければ `dormant` は送らない。候補の引数は含めない。[GUI](../../crates/laztty/src/session_window/scene.rs) が待機表示を描き、履歴、端末モード、カーソル、画像キャッシュを持たせない。旧クライアントの扱いは[復旧の入口](#復旧の入口)に従う。
+- [スナップショット](../../crates/session-wire/src/snapshot.rs) は稼働中の `panes` と、ID・矩形・待機状態を持つ `dormant` を区別する。待機ペインがなければ `dormant` は送らない。候補の引数は含めない。[GUI](../../crates/laztty/src/session_window/scene.rs) が待機表示を描き、履歴、端末モード、カーソル、画像キャッシュを持たせない。旧クライアントの扱いは[復旧の入口](#復旧の入口)に従う。
 
 `cargo test --locked -p laztty --bin laztty session_server::tests::dormant` で、2 接続からの選択と削除、JSON・CBOR の往復、分割後の入力先、実プロセス終了後の再接続を確認できる。同梱 ConPTY と実ウィンドウでの確認は `uv run --script tools/check_dormant_window_windows.py`。通常の起動と同じビルド環境を使う。試験は一時的にフォーカスを移し、スクリーンショットと検査結果を `target/measurements/dormant-window` に出力する。
 

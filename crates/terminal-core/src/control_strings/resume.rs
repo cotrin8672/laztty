@@ -1,5 +1,10 @@
 use super::{ControlStrings, Screen};
 
+#[cfg(any(test, feature = "resume-fuzzing"))]
+mod test_support;
+#[cfg(feature = "resume-fuzzing")]
+pub use test_support::check_resume_stream;
+
 const PREFIX: &[u8] = b"\x1b]7577;";
 const MAX_BODY: usize = 8192 - PREFIX.len() - 1; // BEL. ST costs one more byte.
 

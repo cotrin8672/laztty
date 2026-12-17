@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{HiddenWindow, bgra, fixture_frame, pixel, read_pixels};
-use laztty_core::{Cursor, CursorShape, Rgb, SmolStr};
+use laztty_display::{Cursor, CursorShape, Rgb, SmolStr};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::w;
@@ -97,7 +97,7 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
     cells[1].text = SmolStr::default();
     cells[1].wide_spacer = true;
     cells[2].text = SmolStr::default();
-    frame.cursor = Some(laztty_core::Cursor {
+    frame.cursor = Some(laztty_display::Cursor {
         col: 0,
         row: 0,
         shape: CursorShape::Block,

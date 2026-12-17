@@ -42,6 +42,7 @@ def fixture(view):
 
 def placement_fixture():
     from distribution_desktop.fixture import connect_control
+    from distribution_desktop.pointer_evidence import POINTER_TRACE
     import os
     import traceback
 
@@ -65,11 +66,14 @@ def placement_fixture():
                 html = """<!doctype html><style>body{margin:0;background:#COLOR}</style>
                 <script>
                 let n = 0;
+                const trace = CAPTURE_POINTER;
                 window.onclick = async e => {
-                  const color = await window.orzma.call('hit', {x:e.clientX,y:e.clientY,n:++n});
+                  const color = await window.orzma.call('hit', {
+                    x:e.clientX, y:e.clientY, n:++n, pointer_events:trace.splice(0)
+                  });
                   document.body.style.background = color;
                 };
-                </script>""".replace("COLOR", color)
+                </script>""".replace("COLOR", color).replace("CAPTURE_POINTER", POINTER_TRACE)
                 send("register", kind="inline", html=html)
                 instance = receive()["instance"]
                 send("laztty.mount", instance=instance, cols=cols, rows=rows,
@@ -115,6 +119,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--placement-fixture"]:
     sys.exit()
 
 
+# ConPTY launches this mode with Python -I -S. It cannot import sibling modules.
 if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
     fixture(sys.argv[2])
     sys.exit()
@@ -135,6 +140,7 @@ from check_kitty_keyboard_windows import (
     VK_CONTROL, VK_LCONTROL, attached_keyboard, focus, hold_modifier, private_desktop, tap,
 )
 from check_session_server_windows import start_managed_server, USER, cleanup_servers, fixture_server, isolated_check
+from distribution_desktop.pointer_evidence import enable_native_pointer_log, now_utc, verify_placement_hits
 from distribution_desktop.window import GuiThreadInfo, gui_info, capture_client, client_to_screen, pack_point, bounds
 from e2e_retry import retry_timeout
 from webview_bootstrap_trace import verify_bootstrap
@@ -430,14 +436,15 @@ def placement_scenario(check, desktop):
         "--cwd", check.cwd, "--", sys.executable, Path(__file__).resolve(), "--placement-fixture"],
         check.root, foreground=False, desktop=desktop)
     marker(check, a, (191, 82, 135), "viewport")
-    click(check, a, (49, 118, 220), "relative-child", expected=((59, 169, 110), "child-replied"))
-    click(check, a, (59, 169, 110), "through-child",
-          expected=((175, 97, 228), "parent-replied"))
-    click(check, a, (59, 169, 110), "child-again",
-          expected=((206, 129, 60), "child-kept-dom"))
+    for label, color, expected in [
+        ("relative-child", (49, 118, 220), ((59, 169, 110), "child-replied")),
+        ("through-child", (59, 169, 110), ((175, 97, 228), "parent-replied")),
+        ("child-again", (59, 169, 110), ((206, 129, 60), "child-kept-dom")),
+    ]:
+        check.record("placement click queued next", label=label, pid=a.process.pid, started_utc=now_utc())
+        click(check, a, color, label, expected=expected)
     first, parent, again = json.loads(wait_file(check.cwd / "hits.json"))
-    assert first["x"] == again["x"] and first["y"] == again["y"], (first, again)
-    assert first["x"] < parent["x"] and first["y"] < parent["y"], (first, parent)
+    verify_placement_hits(check.record, [first, parent, again])
     (check.cwd / "close-parent").touch()
 
     def absent():
@@ -531,6 +538,9 @@ def main():
             if args.trace_bootstrap:
                 log_filter += ",laztty::session_server::surface=warn,laztty::webview_bootstrap=debug"
             check.env.update(LAZTTY_LOG_FILE=str(log), RUST_LOG=log_filter)
+            if args.placement:
+                enable_native_pointer_log(check.env, log, log_filter)
+                check.report["native_pointer_log"] = log.name
             check.report["managed_server"] = args.managed_server
             primary = None
             try:

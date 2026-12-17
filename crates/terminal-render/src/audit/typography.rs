@@ -3,7 +3,7 @@ use crate::{
     FrameOverlays, Renderer,
     test_support::{HiddenWindow, blank_frame, read_texture},
 };
-use laztty_core::{Frame, SmolStr};
+use laztty_display::{Frame, SmolStr};
 use rune::text::{TextLayout, resolved_family_of};
 use windows::core::{Result, w};
 
