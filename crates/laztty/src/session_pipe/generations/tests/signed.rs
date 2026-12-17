@@ -99,9 +99,9 @@ fn collection_leaves_split_files_until_the_exact_generation_can_be_retired() -> 
     let dir = registry.split_dir();
     drop(registry.stage_split(&source, pins())?);
     let path = registry.instance_file(&dir);
-    let mut expected = serde_json::to_value(registration(&registry))?;
+    let mut expected = serde_json::to_value(super::registration(&registry))?;
     expected["owner"]["created"] = serde_json::json!(1);
-    let mut wrong = registration(&registry);
+    let mut wrong = super::registration(&registry);
     wrong.owner.build = "0".repeat(64);
     atomic_write(&path, &serde_json::to_vec(&wrong)?)?;
     assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
