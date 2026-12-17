@@ -7,10 +7,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["runtime"]
+runtime = ["dep:anyhow", "dep:laztty-core"]
+
 [dependencies]
-anyhow.workspace = true
+anyhow = { workspace = true, optional = true }
 kukaku = "=0.1.55"
-laztty-core.workspace = true
+laztty-core = { workspace = true, optional = true }
+laztty-display.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

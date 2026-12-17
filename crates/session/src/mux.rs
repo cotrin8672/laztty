@@ -5,41 +5,16 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 
+use crate::PaneRect;
 use crate::SshHost;
-pub use kukaku::Rect as PaneRect;
 use kukaku::{LayoutNode, LeafRemoval, Rect};
 use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use terminal::{TabInfo, TabSummary, TerminalSlot};
+pub use terminal::{TabInfo, TerminalSlot};
 
-/// Cardinal direction for splitting, focusing, and resizing panes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Direction {
-    #[serde(alias = "left")]
-    Left,
-    #[serde(alias = "right")]
-    Right,
-    #[serde(rename = "Up", alias = "up", alias = "Above", alias = "above")]
-    Above,
-    #[serde(rename = "Down", alias = "down", alias = "Below", alias = "below")]
-    Below,
-}
-
-impl From<Direction> for kukaku::Direction {
-    fn from(direction: Direction) -> Self {
-        match direction {
-            Direction::Left => Self::Left,
-            Direction::Right => Self::Right,
-            Direction::Above => Self::Above,
-            Direction::Below => Self::Below,
-        }
-    }
-}
-
-pub type PaneId = u64;
-pub const FIRST_PANE_ID: PaneId = 0;
+use crate::{Direction, FIRST_PANE_ID, PaneId, PanePlacement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PlacePaneError {
@@ -66,12 +41,6 @@ impl TabId {
     pub fn get(self) -> u64 {
         self.0
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PanePlacement {
-    pub id: PaneId,
-    pub rect: PaneRect,
 }
 
 struct Pane<S> {

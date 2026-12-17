@@ -1,16 +1,20 @@
 //! Terminal pane ownership and tab layout for a local session.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "runtime")]
 mod mux;
 mod ssh;
+mod values;
 
+#[cfg(feature = "runtime")]
 pub use mux::snapshot::{MuxSnapshot, PaneKind, PaneSnapshot, TabSnapshot, ValidatedMux};
+#[cfg(feature = "runtime")]
 pub use mux::{
-    Direction, EndOutcome, EndReason, FIRST_PANE_ID, Multiplexer, PaneId, PanePlacement,
-    PaneProgram, PaneRect, PaneReservation, PlacePaneError, TabId, TabInfo, TabSummary,
-    TerminalSlot,
+    EndOutcome, EndReason, Multiplexer, PaneProgram, PaneReservation, PlacePaneError, TabId,
+    TabInfo, TerminalSlot,
 };
 pub use ssh::{InvalidSshDestination, InvalidSshHost, SSH_EXECUTABLE, SshDestination, SshHost};
+pub use values::{Direction, FIRST_PANE_ID, PaneId, PanePlacement, PaneRect, TabSummary};
 
 /// Negative indices count from the end, saturating at the first tab.
 pub fn resolve_tab_index(index: isize, tab_count: usize) -> Option<usize> {

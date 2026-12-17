@@ -172,4 +172,4 @@ jobs:
         # The pinned native libghostty-vt archive keeps its ReleaseFast build flags.
         env:
           RUSTFLAGS: -Zsanitizer=address
-        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-core -p laztty-display -p laztty-ghostty --lib
+        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-terminal-api -p laztty-core -p laztty-display -p laztty-ghostty --lib

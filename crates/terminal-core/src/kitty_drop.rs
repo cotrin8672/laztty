@@ -8,12 +8,11 @@ mod source;
 mod target;
 #[cfg(test)]
 mod tests;
-mod types;
-
-pub use codec::DndBytes;
 pub(crate) use codec::DropRequest;
+pub use laztty_terminal_api::{
+    DndBytes, DndEvent, DndInput, DndKey, KittyDropPosition, KittyDropStatus,
+};
 pub use port::KittyDndPort;
-pub use types::{DndEvent, DndInput, DndKey, KittyDropPosition, KittyDropStatus};
 
 use codec::{Meta, message};
 use target::Target;

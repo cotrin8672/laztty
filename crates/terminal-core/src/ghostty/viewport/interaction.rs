@@ -90,25 +90,7 @@ impl Terminal {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub enum SelectionGesture {
-    Start,
-    Word,
-    Line,
-    Block,
-    Shift { block: bool },
-    Extend,
-}
-
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct SelectionHit {
-    pub col: u16,
-    pub row: i32,
-    pub right: bool,
-    pub scroll_offset: u32,
-    pub screen_revision: u64,
-    pub gesture: SelectionGesture,
-}
+pub use laztty_terminal_api::{SelectionGesture, SelectionHit};
 
 // The active output may have scrolled between presentation and a mouse
 // gesture. Keep only row anchors for recent frames, never their cell data.

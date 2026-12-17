@@ -245,7 +245,7 @@ jobs:
           workspaces: . -> target/llvm-cov-target
       - name: Generate Rust coverage reports
         run: |
-          scope=(--locked --package laztty-core --package laztty-display --package laztty-geometry --package laztty-ghostty --package laztty-session --package laztty-wire)
+          scope=(--locked --package laztty-terminal-api --package laztty-core --package laztty-display --package laztty-geometry --package laztty-ghostty --package laztty-session --package laztty-wire)
           cargo +stable llvm-cov "${scope[@]}" --lib --html --output-dir target/quality/coverage
           cargo +stable llvm-cov report "${scope[@]}" --json --summary-only \
             --output-path target/quality/coverage/summary.json
