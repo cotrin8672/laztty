@@ -8,6 +8,8 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 | 変更点 | ローカルでの確認 | 期待する結果 |
 | --- | --- | --- |
+| 表示データ | `cargo test --locked -p laztty-display --lib` | Ghostty・PTY なしでセル範囲、WebView 配置、共有変数の更新と旧形式の読み込みを確認する |
+| セッション通信 | `cargo test --locked -p laztty-wire --lib` | Windows・Ghostty なしで JSON/CBOR のバイト列、分割境界、セル差分・画像キャッシュの復元を確認する。実際の要求・応答と接続のテストは Windows の laztty 側に残す |
 | APC と PTY 読み取り | `cargo test --locked -p laztty-core --lib webview_placement::tests` | 同じ制御列を不均等に分割しても、後続文字・配置・イベントが仕様に合う |
 | Ghostty の APC とスナップショット | `cargo +nightly-2026-08-10 miri test --locked -p laztty-ghostty --lib checked_apc` と同コマンドの `bounded_writer` | 停止位置と消費バイトを検証し、スナップショット出力を上限以内に保つ |
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |

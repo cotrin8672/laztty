@@ -1,7 +1,7 @@
 use super::bounds::{BoundedText, BoundedVec};
 use super::{MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES};
 use anyhow::{Context, Result, ensure};
-use laztty_core::{Cell, Rgb, SmolStr, Underline, UnderlineStyle};
+use laztty_display::{Cell, Rgb, SmolStr, Underline, UnderlineStyle};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as DeError, Visitor},

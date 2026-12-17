@@ -3,7 +3,7 @@
 //! chrome layer, rewritten only when the shapes or their placement change.
 use crate::gpu_surface::GpuSurface;
 use bytemuck::{Pod, Zeroable};
-use laztty_core::Rgb;
+use laztty_display::Rgb;
 
 /// A primitive in pixels relative to its chrome layer's origin.
 #[derive(Clone, Copy, Debug, PartialEq)]

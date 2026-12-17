@@ -1,11 +1,13 @@
-use super::{LIMIT, LimitedBody, Reply, WireCodec, read_body_with, read_length, write, write_body};
-use anyhow::{Result, ensure};
+use super::{
+    LIMIT, LimitedBody, PaneFrame, WireCodec, read_body_with, read_length, write, write_body,
+};
+use anyhow::Result;
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 
-const CHUNK_BYTES: usize = 64 << 10;
-const VIEW_LIMIT: usize = LIMIT + (laztty_core::MAX_FRAME_IMAGE_BYTES * 4).div_ceil(3);
-const BINARY_VIEW_LIMIT: usize = LIMIT + laztty_core::MAX_FRAME_IMAGE_BYTES;
+const CHUNK_BYTES: usize = super::codec::SUBMISSION_BYTES;
+const VIEW_LIMIT: usize = LIMIT + (laztty_display::MAX_FRAME_IMAGE_BYTES * 4).div_ceil(3);
+const BINARY_VIEW_LIMIT: usize = LIMIT + laztty_display::MAX_FRAME_IMAGE_BYTES;
 
 pub(super) fn view_limit(codec: WireCodec) -> usize {
     match codec {
@@ -14,7 +16,7 @@ pub(super) fn view_limit(codec: WireCodec) -> usize {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_view<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
     read_view_with(reader, WireCodec::Json)
 }
@@ -30,22 +32,10 @@ pub fn read_view_with<T: DeserializeOwned>(reader: &mut impl Read, codec: WireCo
         chunk_remaining: 0,
         finished: false,
     };
-    let mut buffered = BufReader::with_capacity(CHUNK_BYTES, chunks);
-    match codec {
-        WireCodec::Json => Ok(serde_json::from_reader(buffered)?),
-        WireCodec::Binary => {
-            let value = ciborium::from_reader(&mut buffered)?;
-            let mut trailing = [0u8; 1];
-            ensure!(
-                buffered.read(&mut trailing)? == 0,
-                "trailing bytes in binary session view"
-            );
-            Ok(value)
-        }
-    }
+    codec.decode_view(BufReader::with_capacity(CHUNK_BYTES, chunks))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_view<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
     write_view_with(writer, message, WireCodec::Json)
 }
@@ -61,10 +51,7 @@ pub fn write_view_with<T: Serialize>(
         packet: None,
     };
     let mut body = BufWriter::with_capacity(CHUNK_BYTES, chunks);
-    let serialized = match codec {
-        WireCodec::Json => serde_json::to_writer(&mut body, message).map_err(anyhow::Error::from),
-        WireCodec::Binary => ciborium::into_writer(message, &mut body).map_err(anyhow::Error::from),
-    };
+    let serialized = codec.encode(&mut body, message);
     // A failed transport write may already have emitted a packet prefix.
     // Take the buffer without retrying it on drop.
     let (mut chunks, bytes) = body.into_parts();
@@ -80,29 +67,26 @@ pub fn write_view_with<T: Serialize>(
 pub fn write_legacy_view<T: Serialize>(
     writer: &mut impl Write,
     mut message: T,
-    view: fn(&mut T) -> &mut Reply,
+    panes: impl Fn(&mut T) -> &mut [PaneFrame],
 ) -> Result<()> {
     // Each group of three bytes needs four base64 bytes in the v1 envelope.
-    omit_excess_images(view(&mut message), LIMIT / 4 * 3);
+    omit_excess_images(panes(&mut message), LIMIT / 4 * 3);
     let mut body = LimitedBody::default();
-    match serde_json::to_writer(&mut body, &message) {
+    match WireCodec::Json.encode(&mut body, &message) {
         Ok(()) => write_body(writer, &body.bytes),
-        Err(_) if body.exceeded_limit && omit_excess_images(view(&mut message), 0) => {
+        Err(_) if body.exceeded_limit && omit_excess_images(panes(&mut message), 0) => {
             // Text and placement metadata also use the envelope. The body
             // was only buffered so the retry can send a complete text view.
             drop(body);
             write(writer, &message)
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 
-fn omit_excess_images(reply: &mut Reply, mut budget: usize) -> bool {
-    let Reply::Snapshot(snapshot) = reply else {
-        return false;
-    };
+fn omit_excess_images(panes: &mut [PaneFrame], mut budget: usize) -> bool {
     let mut omitted = false;
-    for pane in &mut snapshot.panes {
+    for pane in panes {
         let bytes = pane.frame.image_byte_count();
         if bytes <= budget {
             budget -= bytes;

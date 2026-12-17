@@ -1,9 +1,6 @@
 use super::super::{keys, pages::Connection};
 use super::{MountId, PagePush, Pane, WebviewCommand};
-use crate::{
-    session_wire::{PageAction, PageRequest},
-    webview::NativePageEvent,
-};
+use crate::session_wire::{NativePageEvent, PageAction, PageRequest};
 use anyhow::Result;
 use laztty_core::TerminalSession;
 use std::sync::Arc;

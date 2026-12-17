@@ -22,7 +22,9 @@ import psutil
 from check_kitty_keyboard_windows import private_desktop
 from check_session_server_windows import DesktopProcess, USER
 from check_workspace_recovery_windows import cleanup_servers, shells, stop_server, workspace
-from distribution_desktop.bundle import extract, loaded_runtime, sha256, verify_archive
+from distribution_desktop.bundle import (
+    extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
+)
 from package_windows import RUNTIME_MANIFEST, runtime_manifest
 from win32_harness import find_window, wait_until
 
@@ -30,40 +32,59 @@ from win32_harness import find_window, wait_until
 SHELL = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
 
 
-def generations(root, archive):
-    original = root / "original"
-    digest = sha256(archive)
-    binaries = extract(archive, original)
-    assert not (original / "laztty-view.exe").exists()
-    hashes = {name: entry["sha256"] for name, entry in binaries.items()}
-    if hashes != json.loads((original / RUNTIME_MANIFEST).read_bytes()):
-        raise RuntimeError("Runtime manifest does not describe the ZIP binaries")
-    verify_archive(archive, None, {"archive": {"sha256": digest}, "binaries": binaries})
-    # The pipe namespace includes the image digest, not LOCALAPPDATA.
+def archived_generation(archive, directory):
+    record = {"path": str(archive), "sha256": sha256(archive)}
+    binaries = extract(archive, directory)
+    if (directory / "laztty-view.exe").exists():
+        raise RuntimeError(f"Expected the current single-executable layout in {archive}")
+    verify_archive(archive, None, {"archive": record, "binaries": binaries})
+    return binaries, record
+
+
+def generations(root, archive, previous=None):
+    original, upgraded = root / "original", root / "upgrade"
+    if previous is not None:
+        old_binaries, old_archive = archived_generation(previous, original)
+        new_binaries, new_archive = archived_generation(archive, upgraded)
+    else:
+        old_binaries, old_archive = archived_generation(archive, original)
+        # Only the legacy synthetic mode rewrites an extracted fixture.
+        shutil.copytree(original, upgraded)
+        with (upgraded / "laztty.exe").open("ab") as stream:
+            stream.write(secrets.token_bytes(32))
+        (upgraded / RUNTIME_MANIFEST).write_text(runtime_manifest(upgraded), encoding="utf-8")
+        new_binaries = {
+            name: {"path": str(upgraded / name), "sha256": sha256(upgraded / name)}
+            for name in old_binaries
+        }
+        new_archive = None
+
+    def generation(directory, binaries, source):
+        identity = verify_runtime_manifest(directory, binaries)
+        build = identity["generation_id"]
+        runtime = root / "LOCALAPPDATA/laztty/runtimes" / build
+        report = {"sha256": build, "runtime_identity": identity, "archive": source}
+        print(directory.name, json.dumps(report), flush=True)
+        return SimpleNamespace(root=root, cli=directory / "laztty.exe", binary=runtime / "laztty.exe",
+                               binaries=binaries, report=report)
+
+    a = generation(original, old_binaries, old_archive)
+    b = generation(upgraded, new_binaries, new_archive)
+    builds = {a.report["sha256"], b.report["sha256"]}
+    if len(builds) != 2:
+        raise RuntimeError("Upgrade and rollback require different runtime generations")
+
+    # Check both generations before launching or managing any process.
     for process in psutil.process_iter(["name"]):
         try:
             if (process.info["name"] or "").lower() == "laztty.exe" and (
                 process.cmdline()[1:] == ["__session-server"]
-                and sha256(Path(process.exe())) == hashes["laztty.exe"]
+                and sha256(Path(process.exe())) in builds
             ):
                 raise RuntimeError(f"The ZIP build already has a session server: PID {process.pid}")
         except psutil.NoSuchProcess:
             pass
-    upgraded = shutil.copytree(original, root / "upgrade")
-    with (upgraded / "laztty.exe").open("ab") as stream:
-        stream.write(secrets.token_bytes(32))
-    (upgraded / RUNTIME_MANIFEST).write_text(runtime_manifest(upgraded), encoding="utf-8")
-
-    def generation(directory):
-        entries = {name: {"path": str(directory / name), "sha256": sha256(directory / name)}
-                   for name in binaries}
-        build = entries["laztty.exe"]["sha256"]
-        runtime = root / "LOCALAPPDATA/laztty/runtimes" / build
-        print(directory.name, build, flush=True)
-        return SimpleNamespace(root=root, cli=directory / "laztty.exe", binary=runtime / "laztty.exe",
-                               binaries=entries, report={"sha256": build})
-
-    return generation(original), generation(upgraded)
+    return a, b
 
 
 class Commands:
@@ -132,10 +153,12 @@ class Commands:
 
             # A forwarded launch verifies both bundles and may start a server.
             hwnd, pid = wait_until(window, 60, f"{action} window", interval=.05)
+            gui_image = Path(psutil.Process(pid).exe())
             if version is not target:
-                assert pid != proc.pid and Path(psutil.Process(pid).exe()) == target.binary
+                assert pid != proc.pid and gui_image.samefile(target.binary)
             else:
                 assert pid == proc.pid, "a different build intercepted a local window"
+                assert gui_image.samefile(target.cli)
             if volatile:
                 registration, = target.binary.parent.glob("server-*.json")
                 server = psutil.Process(json.loads(registration.read_bytes())["owner"]["pid"])
@@ -145,7 +168,11 @@ class Commands:
             shell, = shells(server, SHELL, 1)
             runtime = loaded_runtime(server.pid, target.binaries, localappdata=self.env["LOCALAPPDATA"])
             assert not target.binary.with_name("laztty-view.exe").exists()
-            print(action, name, "GUI", pid, "server", server.pid, "shell", shell.pid, runtime, flush=True)
+            print(json.dumps({"action": action, "session": name,
+                              "generation_id": target.report["runtime_identity"]["generation_id"],
+                              "client_pid": pid, "client_image": str(gui_image),
+                              "server_pid": server.pid, "shell_pid": shell.pid,
+                              "loaded_runtime": runtime}), flush=True)
             if not USER.PostMessageW(hwnd, 0x0010, 0, 0):
                 raise ctypes.WinError()
         wait_until(lambda: not USER.IsWindow(hwnd), 5, "GUI detach")
@@ -218,12 +245,14 @@ def scenario(commands, a, b):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
+    parser.add_argument("--previous-zip", type=Path,
+                        help="previous release ZIP; use both ZIPs without rewriting their binaries")
     args = parser.parse_args()
     if ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
     with TemporaryDirectory(prefix="laztty-generation-") as tmp, private_desktop() as (desktop, _):
         root = Path(tmp).resolve()
-        a, b = generations(root, args.zip)
+        a, b = generations(root, args.zip, args.previous_zip)
         commands = Commands(root, desktop)
         try:
             scenario(commands, a, b)

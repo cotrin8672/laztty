@@ -1,6 +1,6 @@
 use super::{BoundedText, BoundedVec, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES};
 use anyhow::{Result, ensure};
-use laztty_core::{SizedText, SizedTextClip};
+use laztty_display::{SizedText, SizedTextClip};
 use serde::{Deserialize, Serialize};
 
 const MAX_TEXT: usize = 4096;

@@ -38,9 +38,9 @@ use inbox::{Controller, Inbox, Live, Step};
 use page::allows_local_page;
 use protocol::{KeyboardFrames, ProtocolPage};
 
+use crate::session_wire::NativePageEvent;
 pub(crate) use inbox::ShortcutResolver;
 pub(crate) use page::{FocusEvent, Page, Placement};
-pub(crate) use protocol::{AssetSource, NativePageEvent, queue_asset_work};
 pub(crate) use ssh::{SshEnvironment, finish_ssh_shutdown};
 
 enum Source {
