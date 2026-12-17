@@ -139,12 +139,15 @@ def ranges(numbers):
     return result
 
 
-# Only accept whole files of external module declarations and imports. Unknown
-# attributes (notably proc macros), inline modules and other Rust stay fail-closed.
-MODULE_ITEM = re.compile(
-    r"(?:#\[cfg\(\w+\)\]\s*)*"
+# Only accept complete files of explicitly non-executable declarations.
+# Unknown attributes (notably proc macros), inline modules, and initializers
+# other than direct integer/string literals stay fail-closed.
+SAFETY_LINT = re.compile(r"^#!\[forbid\(unsafe_code\)\]\s*")
+DECLARATION_ITEM = re.compile(
+    r'(?:#\[cfg\((?:\w+|any\(test,\s*feature\s*=\s*"[\w-]+"\))\)\]\s*)*'
     r"(?:pub(?:\((?:crate|super|self)\))?\s+)?"
-    r"(?:mod\s+\w+|use\s+[\w:{*][\w:,*{}\s]*)"
+    r"(?:mod\s+\w+|use\s+[\w:{*][\w:,*{}\s]*|"
+    r'const\s+\w+\s*:\s*(?:u32\s*=\s*[0-9]+|&str\s*=\s*"[\w-]*"))'
 )
 
 
@@ -152,8 +155,8 @@ def declarations_only(source):
     if not source.is_file() or source.is_symlink():
         return False
     code = re.sub(r"//[^\n]*", "", source.read_text(encoding="utf-8")).strip()
-    items = code.split(";")
-    return len(items) > 1 and not items[-1] and all(MODULE_ITEM.fullmatch(item.strip()) for item in items[:-1])
+    items = SAFETY_LINT.sub("", code, count=1).split(";")
+    return len(items) > 1 and not items[-1] and all(DECLARATION_ITEM.fullmatch(item.strip()) for item in items[:-1])
 
 
 def summarize(changes, coverage, root=Path(".")):
@@ -166,8 +169,8 @@ def summarize(changes, coverage, root=Path(".")):
         executable = added.intersection(measured)
         missed = [n for n in executable if not measured[n]]
         status = "measured" if executable else "no_executable_lines" if measured else "unmeasured"
-        # LLVM omits mod/use-only files entirely. Never infer that from the
-        # absence of a function in the complexity report or from a filename.
+        # LLVM can omit files with only non-executable declarations. A missing
+        # function in the complexity report or a filename alone proves nothing.
         if (path not in coverage and path.partition("/src/")[0] in measured_crates
                 and declarations_only(root / path)):
             status = "no_executable_lines"

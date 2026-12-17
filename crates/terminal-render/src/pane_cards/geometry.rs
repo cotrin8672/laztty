@@ -3,7 +3,7 @@ use crate::{
     PaneFocus, SplitLayers,
     background::{BackgroundStyle, pane_rgb},
 };
-use laztty_core::Rgb;
+use laztty_display::Rgb;
 use laztty_geometry::{
     EdgeRect, ExtentRect, corner_safe_radius, facing_padding, separated_padding,
 };
@@ -202,7 +202,7 @@ pub(super) fn append_cards(
 mod tests {
     use super::*;
     use crate::{GridPlacement, PaneBackground};
-    use laztty_core::Rgb;
+    use laztty_display::Rgb;
 
     const CELL: (u32, u32) = (9, 19);
     const INSET: u32 = 14;

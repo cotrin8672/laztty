@@ -1,5 +1,5 @@
 //! Row boundaries around the existing font provider's contextual run shaping.
-use laztty_core::{Cell, Cursor, ExtraCursor, Rgb};
+use laztty_display::{Cell, Cursor, ExtraCursor, Rgb};
 use std::ops::{Range, RangeInclusive};
 
 const SELECTED: u8 = 1;
@@ -141,7 +141,7 @@ mod tests {
         let cursor = Cursor {
             col: 4,
             row: 1,
-            shape: laztty_core::CursorShape::Beam,
+            shape: laztty_display::CursorShape::Beam,
             blinking: false,
         };
         let selection = std::iter::once(6..=7).collect::<Vec<_>>();

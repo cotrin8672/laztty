@@ -1,6 +1,6 @@
 //! Apply pane colors after Rune has chosen the glyph coverage and atlas entries.
 use super::{GridCursors, RuneFont, Scene, rows};
-use laztty_core::{Cell, Rgb};
+use laztty_display::{Cell, Rgb};
 use rune::{
     Pixels, Runtime,
     render::{Instance, Kind},
@@ -164,7 +164,7 @@ mod tests {
         test_support::{cell_with_colors, warp_device},
     };
     use bytemuck::Zeroable;
-    use laztty_core::Rgb;
+    use laztty_display::Rgb;
     use rune::render::{Instance, Kind};
 
     #[expect(

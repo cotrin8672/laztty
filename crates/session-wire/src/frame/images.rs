@@ -1,7 +1,7 @@
 use super::bounds::{BoundedText, BoundedVec};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD_NO_PAD};
-use laztty_core::{Image, ImageLayer, ImagePlacement, MAX_FRAME_IMAGE_BYTES};
+use laztty_display::{Image, ImageLayer, ImagePlacement, MAX_FRAME_IMAGE_BYTES};
 use lru::LruCache;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -23,7 +23,7 @@ const ENCODED_CHUNK_BYTES: usize = PIXEL_CHUNK_BYTES / 3 * 4;
 const MAX_PIXEL_CHUNKS: usize = MAX_FRAME_IMAGE_BYTES.div_ceil(PIXEL_CHUNK_BYTES);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WireImageKey {
+pub struct WireImageKey {
     pub id: u32,
     pub generation: u64,
     pub width: u32,
@@ -32,7 +32,7 @@ pub(crate) struct WireImageKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WireImageSent {
+pub struct WireImageSent {
     pub key: WireImageKey,
     pub cached: bool,
 }
@@ -95,12 +95,12 @@ impl<V> BoundedImageCache<V> {
 }
 
 #[derive(Default)]
-pub(crate) struct WireImageMetaCache {
+pub struct WireImageMetaCache {
     inner: BoundedImageCache<()>,
 }
 
 impl WireImageMetaCache {
-    pub(crate) fn contains(
+    pub fn contains(
         &self,
         id: u32,
         generation: u64,
@@ -114,7 +114,7 @@ impl WireImageMetaCache {
             .is_some_and(|e| e.width == width && e.height == height && e.bytes == bytes)
     }
 
-    pub(crate) fn touch_or_confirm(&mut self, sent: &[WireImageSent]) {
+    pub fn touch_or_confirm(&mut self, sent: &[WireImageSent]) {
         // Two-phase confirmation mirrors client resolution: promote cached entries first
         // so newly inserted entries in the same snapshot never evict an active asset early.
         for item in sent.iter().filter(|item| item.cached) {
@@ -139,13 +139,13 @@ impl WireImageMetaCache {
 }
 
 #[derive(Default)]
-pub(crate) struct WireImagePixelCache {
+pub struct WireImagePixelCache {
     inner: BoundedImageCache<Arc<[u8]>>,
 }
 
 impl WireImagePixelCache {
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.inner.entries.len()
     }
 }

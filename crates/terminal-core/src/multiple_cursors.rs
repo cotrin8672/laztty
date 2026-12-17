@@ -6,17 +6,14 @@ mod parse;
 pub(crate) use capture::CsiCapture;
 
 use crate::{Cell, CursorShape, Rgb};
+pub use laztty_display::{ExtraCursor, MAX_EXTRA_CURSORS};
 use laztty_ghostty::RenderColors;
 use parse::{CoordTarget, parse_color_spec, parse_coord_group, parse_single_u32};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
     time::{Duration, Instant},
 };
-
-/// Upper bound on active extra cursors to protect memory and wire framing.
-pub const MAX_EXTRA_CURSORS: usize = 16_384;
 
 /// Bounded hold after a clear-all command (`CSI > 0 SP q` / `CSI > 0;4 SP q`) so
 /// Neovim's clear + fresh-set redraw does not flash an intermediate empty frame
@@ -25,18 +22,6 @@ const CLEAR_BATCH_DELAY: Duration = Duration::from_millis(20);
 
 /// Supported first-parameter operations advertised in response to `CSI > SP q`.
 const SUPPORTED_OPERATIONS: &[u8] = b"\x1b[>0;1;2;3;29;30;40;100;101 q";
-
-/// A resolved screen-space extra cursor ready for rendering or wire transport.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExtraCursor {
-    pub col: u16,
-    pub row: u16,
-    pub shape: CursorShape,
-    pub blinking: bool,
-    pub fg: Rgb,
-    pub bg: Rgb,
-    pub border: Rgb,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StoredShape {
