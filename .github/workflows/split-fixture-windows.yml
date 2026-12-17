@@ -1,20 +1,45 @@
-name: Split Windows ZIP fixture
+# Verification-only overlay for a disposable draft. Do not merge this workflow.
+name: Split Windows managed connect smoke (fixture only)
 on:
-  workflow_dispatch:
+  push:
+    branches: [codex/laztty-signed-managed-connect-experiment]
 
 permissions:
   contents: read
 
 jobs:
   fixture:
-    name: Build signed debug pairs and verify the isolated Scoop shim
+    name: Build signed debug pairs and verify public help and an authenticated managed pane
+    if: >-
+      github.repository == 'cotrin8672/laztty' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/laztty-signed-managed-connect-experiment' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == '5559cb6b004b4604ba92e2deba14c04a182f2ac8' &&
+      github.event.after == github.sha &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == '1'
     runs-on: windows-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      # Build the independently reviewed source, not the temporary branch driver's commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: 5559cb6b004b4604ba92e2deba14c04a182f2ac8
           persist-credentials: false
+      - name: Verify exact reviewed source
+        run: |
+          if ((git rev-parse HEAD) -ne '5559cb6b004b4604ba92e2deba14c04a182f2ac8' -or
+              (git rev-parse 'HEAD^{tree}') -ne '76e0d0f9cad1ca239de3b53c681551056d478526') {
+            throw 'Unexpected split fixture source'
+          }
+      - name: Check the isolated managed runner before building
+        run: >-
+          python -c "import ctypes, sys; sys.path.insert(0, 'tools');
+          from build_split_fixture_windows import windows_in_job;
+          from split_managed_smoke import check_runner;
+          check_runner(windows_in_job, ctypes.windll.shell32.IsUserAnAdmin)"
       - uses: ./.github/actions/windows-build
         with:
           build-cache-scope: split-fixture-debug
@@ -28,11 +53,64 @@ jobs:
         run: python -m pip install uv==0.12.19
       - name: Verify the fixture packager
         run: uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
-      - name: Build both pairs, package, install, and run the public shim
-        run: uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures --check-scoop
+      - name: Check managed evidence controls
+        run: uv run --python 3.13 python -m unittest discover -s tools -p test_split_managed_smoke.py
+      - name: Build, install and verify a signed managed connection
+        run: >-
+          uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures
+          --check-scoop --check-managed-connect --expect-source 5559cb6b004b4604ba92e2deba14c04a182f2ac8 --expect-tree 76e0d0f9cad1ca239de3b53c681551056d478526
+      - name: Record checked source, static role imports, and server help rejection
+        env:
+          DRIVER_HEAD: ${{ github.sha }}
+        run: |
+          @'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          sys.path.insert(0, "tools")
+          from check_split_windows import check_imports, dumpbin, output
+
+          target = Path("target/split-fixtures")
+          report = json.loads((target / "fixture-report.json").read_bytes())
+          if not (report["fixture_only"] and report["scoop_shim_checked"] and
+                  report["native_rollout_checked"] is False):
+              raise RuntimeError("Expected fixture-only Scoop evidence, not native acceptance")
+          installed = Path("target/scoop/apps/laztty/current").resolve()
+          client, server = (installed / name for name in ("laztty.exe", "laztty-server.exe"))
+          inspector = dumpbin()
+          imports = {role: check_imports(role, output(inspector, "/NOLOGO", "/DEPENDENTS", image))
+                     for role, image in (("client", client), ("server-bin", server))}
+          if subprocess.run([server, "--help"], check=False).returncode != 1:
+              raise RuntimeError("The server image must not expose a public help command")
+          managed = report["managed_connect"]
+          if not (managed["authenticated_control"] is True and managed["pane_count"] == 1
+                  and managed["server_path_verified"] is True and managed["absent_before_and_after"] is True
+                  and managed["tampered_signature_rejected"] is True
+                  and managed["independent_launch_checked"] is False
+                  and managed["source_sha"] == "5559cb6b004b4604ba92e2deba14c04a182f2ac8" and managed["source_tree"] == "76e0d0f9cad1ca239de3b53c681551056d478526"
+                  and managed["archive_sha256"] == report["archives"]["b"]["sha256"]):
+              raise RuntimeError("Expected affirmative signed managed evidence for the pinned checkout")
+          proof = dict(driver_sha=os.environ["DRIVER_HEAD"], source_sha=managed["source_sha"],
+                       source_tree=managed["source_tree"], direct_imports=imports,
+                       server_help_rejected=True, fixture_only=True, scoop_shim_checked=True,
+                       elevated_managed_connect=True, native_rollout_checked=False,
+                       fixtures={label: {"sha256": value["sha256"],
+                                         "generation_id": value["runtime"]["generation_id"]}
+                                 for label, value in report["archives"].items()},
+                       managed_connect={field: managed[field] for field in (
+                           "mode", "authenticated_control", "pane_count", "server_pid", "server_started_at",
+                           "server_image", "server_path_verified", "archive_sha256", "client_sha256",
+                           "server_sha256", "absent_before_and_after", "tampered_signature_rejected",
+                           "independent_launch_checked", "native_rollout_checked")})
+          (target / "branch-smoke.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
+          '@ | python -
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: split-debug-fixtures-not-releases
-          path: target/split-fixtures/
+          name: debug-fixture-managed-smoke-evidence-not-release
+          # Only the redacted evidence. Do not upload packages, paths, logs, or signing material.
+          path: target/split-fixtures/branch-smoke.json
           if-no-files-found: error
           retention-days: 3
