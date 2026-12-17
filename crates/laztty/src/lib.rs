@@ -125,7 +125,7 @@ pub mod client {
     }
 }
 
-#[cfg(feature = "server")]
+#[cfg(feature = "server-bin")]
 pub mod server {
     pub fn main() -> std::process::ExitCode {
         #[cfg(windows)]
