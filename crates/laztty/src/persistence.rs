@@ -1,12 +1,12 @@
 //! Registry publication and a generation switch are separate atomic operations:
 //! an unpublished first generation is an orphan, never a recovery candidate.
-mod disk;
-mod model;
+pub(crate) mod disk;
+pub(crate) mod model;
 mod owner;
 mod recovery;
 mod retention;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod writer;
 
 use crate::session_pipe::{self, Scope};
@@ -18,7 +18,7 @@ use laztty_win_ipc::security::{
     create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
     verify_private_directory, verify_user_directory,
 };
-pub(super) use model::{
+pub(crate) use model::{
     CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
 };
 use model::{ShutdownState, Workspace};
@@ -34,9 +34,9 @@ use std::{
 };
 #[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-pub(super) use writer::Writer;
+pub(crate) use writer::Writer;
 
-pub(super) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
+pub(crate) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
 // A test may inspect a live writer's files without holding its workspace lease.
 // Keep the entire read separate from publication and generation cleanup.
@@ -46,9 +46,9 @@ type ObservationLock = std::sync::Arc<std::sync::Mutex<()>>;
 pub(crate) struct Store {
     #[cfg(test)]
     observation: ObservationLock,
-    root: PathBuf,
-    sid: String,
-    owner: Owner,
+    pub(crate) root: PathBuf,
+    pub(crate) sid: String,
+    pub(crate) owner: Owner,
 }
 
 // A dangling junction must never be mistaken for a vacant storage slot.
@@ -150,7 +150,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(super) fn isolated(root: PathBuf) -> Result<Self> {
+    pub(crate) fn isolated(root: PathBuf) -> Result<Self> {
         Self::open(root, Owner::current("test", "test", "test-pipe")?)
     }
 
@@ -166,7 +166,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(super) fn saved(&self, name: &str) -> Workspace {
+    pub(crate) fn saved(&self, name: &str) -> Workspace {
         self.observe(name, |dir| self.checked(dir, name)).unwrap()
     }
 
@@ -176,13 +176,13 @@ impl Store {
         name: &str,
         read: impl FnOnce(&Path) -> Result<Workspace>,
     ) -> Result<Workspace> {
-        let _guard = laztty_core::lock_or_recover(&self.observation);
+        let _guard = crate::lock_or_recover(&self.observation);
         let dir = self.lookup(name)?.context("no saved workspace")?;
         read(&dir)
     }
 
     #[cfg(test)]
-    pub(super) fn index_path(&self, name: &str) -> PathBuf {
+    pub(crate) fn index_path(&self, name: &str) -> PathBuf {
         self.lookup(name).unwrap().unwrap().join("index.json")
     }
 
@@ -193,7 +193,7 @@ impl Store {
         ))
     }
 
-    fn lookup(&self, name: &str) -> Result<Option<PathBuf>> {
+    pub(crate) fn lookup(&self, name: &str) -> Result<Option<PathBuf>> {
         self.lookup_pointer(&self.pointer(name))
     }
 
@@ -231,7 +231,7 @@ impl Store {
         Ok(state)
     }
 
-    fn reserve(&self, name: &str) -> Result<Lease> {
+    pub(crate) fn reserve(&self, name: &str) -> Result<Lease> {
         let pointer = self.pointer(name);
         // Independent names can start concurrently. Keep this short-lived
         // reservation through the first commit only, including a failed launch.
@@ -274,7 +274,7 @@ impl Store {
         })
     }
 
-    pub(super) fn create(&self, name: &str) -> Result<Writer> {
+    pub(crate) fn create(&self, name: &str) -> Result<Writer> {
         Writer::start(self.reserve(name)?)
     }
 
@@ -310,7 +310,7 @@ fn read_owner(dir: &Path) -> Result<Owner> {
     )?)?)
 }
 
-fn acquire(dir: &Path) -> Result<File> {
+pub(crate) fn acquire(dir: &Path) -> Result<File> {
     lock(&dir.join("lease.lock")).with_context(|| {
         read_owner(dir)
             .map(|o| format!("workspace held by {}", o.description()))
@@ -318,18 +318,18 @@ fn acquire(dir: &Path) -> Result<File> {
     })
 }
 
-struct Lease {
+pub(crate) struct Lease {
     #[cfg(test)]
     observation: ObservationLock,
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     _guard: File,
     was_clean: bool,
     publish: Option<(PathBuf, File)>,
-    state: Workspace,
+    pub(crate) state: Workspace,
 }
 
 impl Lease {
-    fn commit(&mut self, mut next: Workspace) -> Result<()> {
+    pub(crate) fn commit(&mut self, mut next: Workspace) -> Result<()> {
         ensure!(
             self.state.shutdown_state != ShutdownState::Deleted,
             "workspace was deleted"
@@ -341,7 +341,7 @@ impl Lease {
             .checked_add(1)
             .context("generation exhausted")?;
         #[cfg(test)]
-        let _observation = laztty_core::lock_or_recover(&self.observation);
+        let _observation = crate::lock_or_recover(&self.observation);
         disk::commit(&self.dir, &next)?;
         self.state = next;
         if let Some((pointer, _)) = &self.publish {

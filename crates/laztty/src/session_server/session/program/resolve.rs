@@ -1,5 +1,5 @@
 use crate::{
-    session_server::persistence::{CwdSource, ExitState, OwnerKind, Relationship, Resume},
+    persistence::{CwdSource, ExitState, OwnerKind, Relationship, Resume},
     session_wire::{ProgramArgument, ProgramRule},
 };
 use std::{

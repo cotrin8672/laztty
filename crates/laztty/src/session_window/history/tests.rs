@@ -1,11 +1,11 @@
 use super::*;
-use laztty_core::CopyMotion;
+use laztty_terminal_api::CopyMotion;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_TAB};
 
 #[test]
 fn only_modal_history_bindings_open_an_overlay() {
     let mut palette = Palette::default();
-    let fg = Some(laztty_core::Rgb { r: 1, g: 2, b: 3 });
+    let fg = Some(laztty_terminal_api::Rgb { r: 1, g: 2, b: 3 });
     palette.selection_fg = fg;
     let binding = |action| history_binding(action, &palette);
     assert!(matches!(binding(Action::Search),

@@ -15,7 +15,9 @@ use crate::{
     },
 };
 use anyhow::Result;
-use laztty_core::{KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
+use laztty_terminal_api::{
+    KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
+};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::POINT;
 use winit::{
@@ -922,7 +924,7 @@ mod tests {
             session_wire::write(&mut wire, &pointer.copy_output_command(hit).unwrap()).unwrap();
             let (offset, revision) = if pane == 1 { (12, 41) } else { (0, 42) };
             let selected = pointer
-                .selection_hit(hit, laztty_core::SelectionGesture::Start)
+                .selection_hit(hit, laztty_terminal_api::SelectionGesture::Start)
                 .unwrap();
             assert_eq!(
                 (

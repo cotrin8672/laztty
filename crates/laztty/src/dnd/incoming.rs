@@ -1,7 +1,7 @@
 //! Data of a native drop, read only after the user released it and only for
 //! the dropped paths and the directories listed beneath them.
 use super::{DndHub, PaneLink};
-use laztty_core::{DndBytes, DndEvent, DndInput, DndKey};
+use laztty_terminal_api::{DndBytes, DndEvent, DndInput, DndKey};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},

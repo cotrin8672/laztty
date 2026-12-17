@@ -1,7 +1,7 @@
 //! Title bar backdrop shapes and Windows 11 caption button glyphs.
 use super::{WindowButton, layout::BUTTONS};
-use laztty_core::Rgb;
 use laztty_render::ChromeShape;
+use laztty_terminal_api::Rgb;
 
 /// Windows 11 caption button glyph size in DIPs.
 const BUTTON_ICON_DIP: f32 = 10.;

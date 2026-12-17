@@ -5,7 +5,7 @@ use crate::{
     keyboard::KeyPress,
     session_wire::{Command, HistoryAction},
 };
-use laztty_core::{CopyCommand, KeyModifiers, Modifiers};
+use laztty_terminal_api::{CopyCommand, KeyModifiers, Modifiers};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };

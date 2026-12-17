@@ -6,7 +6,7 @@ mod discover;
 mod tests;
 
 use super::{Endpoint, Identity, Scope, VerifiedImage, build::sha256, build_id};
-use crate::session_server::persistence::{Owner, Store, atomic_write, read_bytes};
+use crate::persistence::{Owner, Store, atomic_write, read_bytes};
 use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::security::{
     ensure_private_directory, open_private_lock, verify_private_directory, verify_private_file,

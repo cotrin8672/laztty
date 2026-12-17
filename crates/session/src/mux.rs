@@ -1,16 +1,16 @@
 //! Session ownership around kukaku's existing split/remove/focus/layout engine.
 mod layout;
-pub(crate) mod snapshot;
+mod snapshot;
 mod terminal;
 #[cfg(test)]
 mod tests;
 
 use crate::PaneRect;
 use crate::SshHost;
+use crate::TabId;
 use kukaku::{LayoutNode, LeafRemoval, Rect};
 use layout::{divider_delta, placements};
 use laztty_core::TerminalSession;
-use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 pub use terminal::{TabInfo, TerminalSlot};
 
@@ -29,16 +29,6 @@ pub struct PaneReservation(PaneId);
 
 impl PaneReservation {
     pub fn id(&self) -> PaneId {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct TabId(u64);
-
-impl TabId {
-    pub fn get(self) -> u64 {
         self.0
     }
 }

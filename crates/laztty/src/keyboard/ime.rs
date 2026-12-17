@@ -1,4 +1,4 @@
-use laztty_core::{Frame, Rgb};
+use laztty_terminal_api::{Frame, Rgb};
 use std::{cell::Cell, ops::Range, ptr::null_mut, time::Instant};
 use windows_sys::Win32::{
     Foundation::HWND,

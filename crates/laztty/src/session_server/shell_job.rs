@@ -1,27 +1,23 @@
 //! Start a job inside its ordinary interactive shell. Only a short-lived
 //! rendezvous ID enters the shell's source. The server keeps the arguments
 //! until the writer has atomically consumed the approved record.
-mod child;
 #[cfg(test)]
 mod tests;
 
 use super::{
-    Pipe, Scope,
+    Pipe,
     launch::{PreparedShell, StartedShell},
-    resume, session_pipe, wire,
+    resume, wire,
 };
+use crate::lock_or_recover;
+use crate::session_pipe::handoff::{Job, exchange};
 use anyhow::{Context, Result, ensure};
-use laztty_core::lock_or_recover;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    os::windows::io::AsRawHandle,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Mutex, mpsc},
-    thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 static PENDING: Mutex<BTreeMap<String, mpsc::Sender<Arrival>>> = Mutex::new(BTreeMap::new());
@@ -30,14 +26,6 @@ struct Arrival {
     peer: u32,
     path: Option<String>,
     pipe: Pipe,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Job {
-    argv: Vec<String>,
-    image: PathBuf,
-    cwd: PathBuf,
 }
 
 pub(super) struct WaitingJob {
@@ -194,26 +182,6 @@ pub(super) fn serve(pipe: &mut Pipe, peer: u32, id: String, path: Option<String>
         .map_err(|_| anyhow::anyhow!("expired shell hook"))
 }
 
-// Bound the handoff even if the peer is interrupted after reading the request.
-// An ambiguous result is never retried by launching the application directly.
-fn exchange<T>(mut pipe: Pipe, operation: impl FnOnce(&mut Pipe) -> Result<T>) -> Result<T> {
-    let watchdog = pipe.clone();
-    let (done, wait) = mpsc::channel::<()>();
-    thread::Builder::new()
-        .name("shell handoff timeout".into())
-        .spawn(move || {
-            if matches!(
-                wait.recv_timeout(TIMEOUT),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ) {
-                watchdog.cancel();
-            }
-        })?;
-    let result = operation(&mut pipe);
-    drop(done);
-    result
-}
-
 impl WaitingJob {
     pub(super) fn start(self, argv: Vec<String>, image: &Path) -> Result<StartedShell> {
         ensure!(!self.shell.0.exited(), "shell exited");
@@ -234,29 +202,4 @@ impl WaitingJob {
         })?;
         Ok(self.shell)
     }
-}
-
-pub(crate) fn run(id: &str) -> Result<()> {
-    let pipe = session_pipe::connect(Scope::Logon, false)?;
-    let mut server = 0;
-    // SAFETY: This is a live pipe client and server is a writable PID.
-    let ok = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server) };
-    ensure!(
-        ok != 0 && resume::job_peer(None, server).is_some(),
-        "unexpected session server"
-    );
-    let child = exchange(pipe, |pipe| {
-        wire::write(
-            pipe,
-            &wire::Request::ShellJob {
-                id: id.into(),
-                path: std::env::var("PATH").ok(),
-            },
-        )?;
-        let job: Job = wire::read(pipe)?;
-        let child = child::spawn(job);
-        wire::write(pipe, &child.is_ok())?;
-        child
-    })?;
-    child::wait(child)
 }

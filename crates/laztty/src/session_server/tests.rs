@@ -1,6 +1,7 @@
 mod dormant;
 mod history;
 mod recovery;
+mod saved_workspace;
 
 use super::*;
 use crate::session_wire::{Command, Input, Physical, Snapshot};

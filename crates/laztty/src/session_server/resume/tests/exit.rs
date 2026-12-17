@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_server::persistence::{ExitState, OwnerKind};
+use crate::persistence::{ExitState, OwnerKind};
 
 fn with_job() -> (Policy, Pending, Owners) {
     let policy = Policy::with_elevation(Scope::Logon, true, true, || Ok(false));

@@ -6,7 +6,7 @@ use super::{
     },
 };
 use crate::dnd::{DragInbox, incoming::URI_LIST, medium::format_etc, registered_format};
-use laztty_core::{DndEvent, DndInput, DndKey};
+use laztty_terminal_api::{DndEvent, DndInput, DndKey};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,

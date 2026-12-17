@@ -1,4 +1,4 @@
-use laztty_core::{Cell, Rgb, SmolStr};
+use laztty_terminal_api::{Cell, Rgb, SmolStr};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

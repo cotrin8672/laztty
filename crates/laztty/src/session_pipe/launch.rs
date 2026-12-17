@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 fn server_environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<u16> {
     let mut block = Vec::new();
     for (key, value) in vars {
-        if key.eq_ignore_ascii_case(laztty_core::RESUME_TOKEN_ENV) {
+        if key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV) {
             continue;
         }
         block.extend(key.encode_wide());

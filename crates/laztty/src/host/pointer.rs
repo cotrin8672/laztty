@@ -1,4 +1,4 @@
-use laztty_core::{MouseButton, MousePixels};
+use laztty_terminal_api::{MouseButton, MousePixels};
 use windows_sys::Win32::Foundation::POINT;
 use winit::{dpi::PhysicalPosition, event::MouseButton as WinitButton};
 

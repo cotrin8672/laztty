@@ -1,7 +1,7 @@
-use laztty_core::Frame;
 use laztty_geometry::ExtentRect;
 use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
+use laztty_terminal_api::Frame;
 use std::sync::Arc;
 
 mod closing;

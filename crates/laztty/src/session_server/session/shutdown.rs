@@ -1,7 +1,7 @@
 //! Query-end-session only sets the gate. No waiting for a worker or a
 //! currently running command on the Windows query path.
 use super::{Live, PaneSlot, Session, lock_or_recover};
-use crate::session_server::persistence::Candidates;
+use crate::persistence::Candidates;
 use anyhow::{Result, bail, ensure};
 use std::{
     sync::{TryLockError, atomic::Ordering},

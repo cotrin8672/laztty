@@ -14,8 +14,8 @@ mod win32;
 
 use crate::status_line::{StatusLineOptions, TabLabel};
 use layout::{DISMISS_DELAY, Layout, REVEAL_DIP, Reveal, SETTLE_LIMIT, buttons_width, dips};
-use laztty_core::Rgb;
 use laztty_render::{ChromeCells, ChromeLayer, ChromePlacement, Renderer};
+use laztty_terminal_api::Rgb;
 use sidebar::{SidebarKey, sidebar_cells, sidebar_shapes};
 use std::time::{Duration, Instant};
 use title_bar::{ButtonsKey, button_shapes, title_bar_shapes};
@@ -26,8 +26,8 @@ pub(crate) use win32::{cursor_in_client, press_window_button};
 #[cfg(test)]
 use {
     layout::{REVEAL_DURATION, SidebarLayout},
-    laztty_core::Cell,
     laztty_render::ChromeShape,
+    laztty_terminal_api::Cell,
     sidebar::{HOVER_PILL_ALPHA, PILL_RADIUS_DIP, SELECTED_PILL_ALPHA, STATUS_OK, sidebar_titles},
     title_bar::{BUTTON_HOVER_ALPHA, CLOSE_HOVER, CLOSE_HOVER_ICON},
 };

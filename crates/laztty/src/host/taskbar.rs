@@ -1,5 +1,5 @@
 use crate::gui::ComApartment;
-use laztty_core::{ProgressState, TerminalProgress};
+use laztty_terminal_api::{ProgressState, TerminalProgress};
 use std::cell::RefCell;
 use windows::{
     Win32::{

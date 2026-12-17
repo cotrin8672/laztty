@@ -2,13 +2,13 @@ use super::{
     Attachment, GUEST_REQUEST_DENIED, Server, guest_can_request, session::PollOutcome,
     view::ViewWake,
 };
+use crate::lock_or_recover;
 use crate::{
     session_frame::{WireImageMetaCache, WireImageSent},
     session_pipe::{Access, Pipe},
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail, ensure};
-use laztty_core::lock_or_recover;
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread,

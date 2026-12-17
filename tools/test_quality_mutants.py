@@ -159,7 +159,7 @@ class NextestProof(unittest.TestCase):
 class WindowsMutations(unittest.TestCase):
     PREFIX = "crates/laztty/src/"
     PATHS = (
-        PREFIX + "session_server/persistence/retention.rs",
+        PREFIX + "persistence/retention.rs",
         PREFIX + "session_wire/codec.rs",
         PREFIX + "session_frame.rs",
     )
@@ -240,7 +240,11 @@ class WindowsMutations(unittest.TestCase):
             self.assertIn("round-robin", command)
             self.assertEqual(planned, 2)
             self.assertTrue(in_place)
-            self.assertEqual(filters, ("session_server::persistence::", "session_frame::"))
+            self.assertEqual(filters, (
+                "persistence::disk::", "persistence::model::", "persistence::owner::",
+                "persistence::tests::", "persistence::writer::", "session_server::tests::saved_workspace::",
+                "session_frame::",
+            ))
             self.assertEqual(run.call_args.kwargs["target"], "--bin=laztty")
             require.assert_called_once()
 

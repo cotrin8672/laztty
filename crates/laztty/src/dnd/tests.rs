@@ -1,5 +1,5 @@
 use super::*;
-use laztty_core::DndKey;
+use laztty_terminal_api::DndKey;
 
 #[test]
 fn hmac_preserves_kitty_dnd_machine_identifier_digests() {

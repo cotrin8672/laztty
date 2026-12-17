@@ -33,7 +33,7 @@ pub struct Options {
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
     pub launch_menu: Vec<config::LaunchCommand>,
-    pub color_output: laztty_core::ColorOutput,
+    pub color_output: laztty_terminal_api::ColorOutput,
     pub font: Option<String>,
     pub font_size: f32,
     pub font_zoom_factor: f64,
@@ -51,7 +51,7 @@ pub struct Options {
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
-    pub kitty_graphics: laztty_core::KittyGraphicsOptions,
+    pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     pub(crate) shell_handlers: config::ShellHandlers,
     parsed: ParsedArgs,
 }
@@ -239,7 +239,9 @@ impl Options {
             cwd,
             window_args,
             launch_menu: cfg.launch_menu,
-            color_output: cfg.color_output.unwrap_or(laztty_core::ColorOutput::Auto),
+            color_output: cfg
+                .color_output
+                .unwrap_or(laztty_terminal_api::ColorOutput::Auto),
             font: font.or(cfg.font),
             font_size: font_size.or(cfg.font_size).unwrap_or(12.),
             font_zoom_factor: cfg.font_zoom_factor.unwrap_or(1.1),

@@ -1,8 +1,8 @@
 use super::{ComposedFrame, images::ComposedImages, split::SplitPaint};
 use crate::host::split_motion::SplitFrame;
-use laztty_core::{Cell, Cursor, Frame, Rgb, SmolStr};
 use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
 use laztty_session::{PaneId, PanePlacement, PaneRect};
+use laztty_terminal_api::{Cell, Cursor, Frame, Rgb, SmolStr};
 
 pub(crate) fn color_frame_selection(frame: &mut Frame, palette: &crate::config::Palette) {
     let color = |cells: &mut [Cell], selection: &[std::ops::RangeInclusive<usize>]| {
@@ -116,7 +116,11 @@ fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
     }
 }
 
-fn place_sized_text(blocks: &mut Vec<laztty_core::SizedText>, pane: PaneRect, grid: (u16, u16)) {
+fn place_sized_text(
+    blocks: &mut Vec<laztty_terminal_api::SizedText>,
+    pane: PaneRect,
+    grid: (u16, u16),
+) {
     let x = i32::from(pane.x);
     let y = i32::from(pane.y);
     let right = i32::from(pane.w.min(grid.0.saturating_sub(pane.x)));

@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use laztty_core::KeyModifiers;
+use laztty_terminal_api::KeyModifiers;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::Interface;
 

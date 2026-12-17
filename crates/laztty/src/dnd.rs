@@ -1,7 +1,7 @@
 //! Native Windows drag and drop for panes that speak the kitty protocol.
 //! Pane events arrive on terminal or session threads. Data for an active
 //! transfer bypasses the UI thread, which may be inside a modal drag loop.
-use laztty_core::lock_or_recover;
+use crate::lock_or_recover;
 pub(crate) mod incoming;
 pub(crate) mod medium;
 pub(crate) mod outgoing;
@@ -10,7 +10,7 @@ mod tests;
 
 use anyhow::Result;
 use hmac::{Hmac, KeyInit, Mac};
-use laztty_core::{DndEvent, DndInput, KittyDropStatus};
+use laztty_terminal_api::{DndEvent, DndInput, KittyDropStatus};
 use sha2::Sha256;
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
@@ -292,7 +292,7 @@ impl DndHub {
                 {
                     for (index, data) in buffers {
                         if let Some(prepared) = presented.get_mut(index as usize) {
-                            *prepared = Some(laztty_core::DndBytes(data));
+                            *prepared = Some(laztty_terminal_api::DndBytes(data));
                         }
                     }
                 }

@@ -1,12 +1,21 @@
 //! Exercise the registry, server reservation and writer together.
 mod programs;
 
-use super::*;
+use crate::persistence::{
+    ExitState, OwnerKind, Relationship, Resume, Store, VerificationSummary, acquire, disk,
+    model::{self, PaneData, ShutdownState},
+    tests::{NAME, block_index, layout, mark_departed, start},
+};
 use crate::{
     session_server::tests::{Harness, fixture, ready_pid},
     session_wire::{Command, DormantState, Launch, RecoveryEntry, RecoveryTarget, Reply, Request},
 };
+use anyhow::Result;
 use laztty_session::PaneKind;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 fn isolated() -> (tempfile::TempDir, Harness) {
     let root = tempfile::tempdir().unwrap();

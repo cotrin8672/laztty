@@ -9,10 +9,10 @@ workspace = true
 
 [features]
 default = ["runtime"]
-runtime = ["dep:anyhow", "dep:laztty-core"]
+runtime = ["dep:laztty-core"]
 
 [dependencies]
-anyhow = { workspace = true, optional = true }
+anyhow.workspace = true
 kukaku = "=0.1.55"
 laztty-core = { workspace = true, optional = true }
 laztty-display.workspace = true

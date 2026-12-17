@@ -4,8 +4,8 @@ use crate::{
     cell_row::{Row, blank},
     status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
 };
-use laztty_core::{Cell, ProgressState, Rgb};
 use laztty_render::ChromeShape;
+use laztty_terminal_api::{Cell, ProgressState, Rgb};
 use std::{collections::HashMap, ops::Range, path::Path};
 
 pub(super) const PILL_RADIUS_DIP: f32 = 8.;

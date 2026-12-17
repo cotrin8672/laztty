@@ -143,9 +143,7 @@ fn recovery_requires_owner_logon_and_explicit_capability_on_the_actual_pipe() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let mut h = Harness::new();
-        h.server.store = Some(
-            crate::session_server::persistence::Store::isolated(root.path().join("v1")).unwrap(),
-        );
+        h.server.store = Some(crate::persistence::Store::isolated(root.path().join("v1")).unwrap());
         let (mut server, mut client) = session_pipe::tests::window_test_pair();
         let task = thread::spawn(move || {
             let _ = h

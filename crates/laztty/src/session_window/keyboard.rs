@@ -11,7 +11,7 @@ use crate::{
     terminal_input::append_text,
 };
 use anyhow::{Result, ensure};
-use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers};
+use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -224,7 +224,7 @@ impl AttachedWindow {
     }
 
     fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
-        let empty_vars = laztty_core::UserVars::default();
+        let empty_vars = laztty_terminal_api::UserVars::default();
         let (handlers, active, vars) = match &self.scene {
             Some(scene) => (
                 Some(&self.options.shell_handlers),

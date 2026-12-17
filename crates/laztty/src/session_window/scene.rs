@@ -8,8 +8,8 @@ use crate::{
     status_line::TabLabel,
 };
 use anyhow::{Result, ensure};
-use laztty_core::{Frame, Rgb};
 use laztty_session::{PanePlacement, PaneRect};
+use laztty_terminal_api::{Frame, Rgb};
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
@@ -93,7 +93,7 @@ impl Scene {
                 .iter()
                 .try_fold(0usize, |total, pane| total
                     .checked_add(pane.frame.image_byte_count()))
-                .is_some_and(|bytes| bytes <= laztty_core::MAX_FRAME_IMAGE_BYTES),
+                .is_some_and(|bytes| bytes <= laztty_terminal_api::MAX_FRAME_IMAGE_BYTES),
             "session frame exceeds the image limit"
         );
         let labels = labels
@@ -172,7 +172,7 @@ impl Scene {
                 let prior = &mut previous.panes[index].frame;
                 let frame = &mut panes[index].frame;
                 frame.cells =
-                    std::mem::replace(&mut prior.cells, laztty_core::Frame::empty_cells());
+                    std::mem::replace(&mut prior.cells, laztty_terminal_api::Frame::empty_cells());
                 if let Some((row, old_row)) = frame.preceding.as_mut().zip(prior.preceding.as_mut())
                 {
                     row.cells = std::mem::take(&mut old_row.cells);
@@ -268,7 +268,7 @@ impl Scene {
         follow_selection
             || !self.is_dormant(pane)
             || matches!(input, Input::Focus(_))
-            || matches!(input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Press)
+            || matches!(input, Input::Physical { event, .. } if event.action != laztty_terminal_api::KeyAction::Press)
     }
 
     fn chrome_foreground(&self, palette: &crate::config::Palette) -> Rgb {

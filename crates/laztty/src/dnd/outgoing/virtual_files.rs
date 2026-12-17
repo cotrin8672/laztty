@@ -1,5 +1,5 @@
 //! URI parsing, Windows-safe file naming, remote virtual file trees, and shell descriptors.
-use laztty_core::DndKey;
+use laztty_terminal_api::DndKey;
 use std::{
     collections::{HashMap, HashSet},
     os::windows::ffi::OsStrExt,

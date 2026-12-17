@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_server::persistence::Store;
+use crate::persistence::Store;
 use crate::session_wire::{Control, ControlReply};
 use laztty_session::Direction;
 use std::{fs::File, os::windows::fs::OpenOptionsExt};

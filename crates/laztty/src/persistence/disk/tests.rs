@@ -303,7 +303,7 @@ fn index_replacement_is_the_commit_point() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_server::persistence::disk::tests::index_replacement_is_the_commit_point",
+                "persistence::disk::tests::index_replacement_is_the_commit_point",
             ])
             .env(CHILD_INDEX, dir.join(INDEX))
             .env(CHILD_PHASE, phase)

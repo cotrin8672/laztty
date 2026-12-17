@@ -1,6 +1,6 @@
 use super::keymap::{HYPER, META};
 use super::*;
-use laztty_core::KeyModifiers;
+use laztty_terminal_api::KeyModifiers;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F6, VK_F7, VK_F8, VK_F9};
 
 #[test]

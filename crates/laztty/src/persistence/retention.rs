@@ -88,7 +88,7 @@ fn remove_unused_file(path: PathBuf) {
 }
 
 impl Lease {
-    pub(super) fn start_automatic(self) -> Result<Writer> {
+    pub(crate) fn start_automatic(self) -> Result<Writer> {
         ensure!(self.publish.is_some(), "expected an unpublished workspace");
         let marker = Automatic {
             workspace_id: self.state.workspace_id.clone(),
@@ -114,16 +114,16 @@ impl Lease {
 }
 
 impl Store {
-    pub(in crate::session_server) fn create_auto(&self, name: &str) -> Result<Writer> {
+    pub(crate) fn create_auto(&self, name: &str) -> Result<Writer> {
         self.reserve(name)?.start_automatic()
     }
 
-    pub(in crate::session_server) fn prune_automatic(&self) -> Result<usize> {
+    pub(crate) fn prune_automatic(&self) -> Result<usize> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
         self.prune_at(now.as_millis().try_into()?)
     }
 
-    pub(super) fn prune_at(&self, now: u64) -> Result<usize> {
+    pub(crate) fn prune_at(&self, now: u64) -> Result<usize> {
         let (deleted, mut candidates): (Vec<_>, Vec<_>) = self
             .collect_saved(true, |lease| Candidate::observe(lease, now))?
             .into_iter()
@@ -147,7 +147,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(super) fn remove_after_collection(&self, now: u64, change: impl FnOnce()) -> Result<()> {
+    pub(crate) fn remove_after_collection(&self, now: u64, change: impl FnOnce()) -> Result<()> {
         let mut candidates = self.collect_saved(true, |lease| Candidate::observe(lease, now))?;
         assert_eq!(candidates.len(), 1);
         change();

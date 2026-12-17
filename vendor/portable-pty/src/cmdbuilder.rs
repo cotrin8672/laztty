@@ -685,12 +685,7 @@ impl CommandBuilder {
     /// Use this exact application without searching PATH or inheriting the
     /// parent environment. The caller supplies the complete environment.
     pub fn new_with_application(image: &Path, argv0: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            image.is_absolute()
-                && image.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                && !image.as_os_str().encode_wide().any(|c| c == 0),
-            "expected an absolute executable image"
-        );
+        laztty_win_argv::validate_image(image)?;
         Ok(Self {
             args: vec![argv0.into()],
             application: Some(image.as_os_str().to_owned()),
@@ -702,8 +697,6 @@ impl CommandBuilder {
 
     /// Application and mutable command-line buffers suitable for CreateProcessW.
     pub fn cmdline(&self) -> anyhow::Result<(Vec<u16>, Vec<u16>)> {
-        let mut cmdline = Vec::<u16>::new();
-
         let exe: OsString = if let Some(image) = &self.application {
             image.clone()
         } else if self.is_default_prog() {
@@ -714,82 +707,7 @@ impl CommandBuilder {
             self.search_path(&self.args[0])
         };
 
-        if self.application.is_some() {
-            // Windows parses argv[0] separately. Backslashes in this word
-            // are literal, and an embedded quote cannot be represented.
-            let first = self.args.first().and_then(|arg| arg.to_str());
-            let first = first.filter(|s| !s.is_empty() && !s.contains(['\0', '"']))
-                .ok_or_else(|| anyhow::anyhow!("invalid application name"))?;
-            cmdline.push(b'"' as u16);
-            cmdline.extend(first.encode_utf16());
-            cmdline.push(b'"' as u16);
-        } else {
-            Self::append_quoted(&exe, &mut cmdline);
-        }
-
-        // Ensure that we nul terminate the module name, otherwise we'll
-        // ask CreateProcessW to start something random!
-        let mut exe: Vec<u16> = exe.encode_wide().collect();
-        exe.push(0);
-
-        for arg in self.args.iter().skip(1) {
-            cmdline.push(' ' as u16);
-            anyhow::ensure!(
-                !arg.encode_wide().any(|c| c == 0),
-                "invalid encoding for command line argument"
-            );
-            Self::append_quoted(arg, &mut cmdline);
-        }
-        // Ensure that the command line is nul terminated too!
-        cmdline.push(0);
-        Ok((exe, cmdline))
-    }
-
-    // Borrowed from https://github.com/hniksic/rust-subprocess/blob/873dfed165173e52907beb87118b2c0c05d8b8a1/src/popen.rs#L1117
-    // which in turn was translated from ArgvQuote at http://tinyurl.com/zmgtnls
-    fn append_quoted(arg: &OsStr, cmdline: &mut Vec<u16>) {
-        if !arg.is_empty()
-            && !arg.encode_wide().any(|c| {
-                c == ' ' as u16
-                    || c == '\t' as u16
-                    || c == '\n' as u16
-                    || c == '\x0b' as u16
-                    || c == '\"' as u16
-            })
-        {
-            cmdline.extend(arg.encode_wide());
-            return;
-        }
-        cmdline.push('"' as u16);
-
-        let arg: Vec<_> = arg.encode_wide().collect();
-        let mut i = 0;
-        while i < arg.len() {
-            let mut num_backslashes = 0;
-            while i < arg.len() && arg[i] == '\\' as u16 {
-                i += 1;
-                num_backslashes += 1;
-            }
-
-            if i == arg.len() {
-                for _ in 0..num_backslashes * 2 {
-                    cmdline.push('\\' as u16);
-                }
-                break;
-            } else if arg[i] == b'"' as u16 {
-                for _ in 0..num_backslashes * 2 + 1 {
-                    cmdline.push('\\' as u16);
-                }
-                cmdline.push(arg[i]);
-            } else {
-                for _ in 0..num_backslashes {
-                    cmdline.push('\\' as u16);
-                }
-                cmdline.push(arg[i]);
-            }
-            i += 1;
-        }
-        cmdline.push('"' as u16);
+        laztty_win_argv::encode(&exe, &self.args, self.application.is_some())
     }
 }
 

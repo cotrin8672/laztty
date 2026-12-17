@@ -1,4 +1,4 @@
-use laztty_core::{Key, KeyModifiers, Modifiers, PhysicalKey};
+use laztty_terminal_api::{Key, KeyModifiers, Modifiers, PhysicalKey};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use winit::{
     event::KeyEvent,

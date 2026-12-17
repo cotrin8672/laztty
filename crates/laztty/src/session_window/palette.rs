@@ -27,7 +27,7 @@ impl AttachedWindow {
     pub(super) fn draw_input_overlay(
         &self,
         active: u64,
-        panes: &mut [(laztty_session::PanePlacement, laztty_core::Frame)],
+        panes: &mut [(laztty_session::PanePlacement, laztty_terminal_api::Frame)],
     ) {
         let Some((_, frame)) = panes.iter_mut().find(|(p, _)| p.id == active) else {
             return;

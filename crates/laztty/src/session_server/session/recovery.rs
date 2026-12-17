@@ -1,8 +1,8 @@
 //! One launcher per restored session, woken by changes to the visible tabs.
 //! No process creation or filesystem checks while holding the Live lock.
 use super::{Arc, BTreeMap, DormantState, Live, PaneId, PaneKind, PaneSlot, Result, Session};
+use crate::persistence::{Candidates, Writer};
 use crate::session_server::launch::{PreparedShell, StartedShell};
-use crate::session_server::persistence::{Candidates, Writer};
 use anyhow::{Context, ensure};
 use std::sync::MutexGuard;
 use std::{sync::mpsc, thread};
@@ -89,7 +89,7 @@ impl Live {
     }
 
     pub(super) fn preserve_jobs(&self, candidates: &mut Candidates) {
-        use crate::session_server::persistence::OwnerKind;
+        use crate::persistence::OwnerKind;
         for &id in &self.programs.jobs {
             if let Some(record) = candidates.get_mut(&id)
                 && record.owner_kind == OwnerKind::Root
@@ -98,8 +98,7 @@ impl Live {
                 // Its new root relationship cannot authorize auto-resume.
                 let record = Arc::make_mut(record);
                 record.owner_kind = OwnerKind::Job;
-                record.verification_summary.relationship =
-                    crate::session_server::persistence::Relationship::Other;
+                record.verification_summary.relationship = crate::persistence::Relationship::Other;
                 record.confirm = true;
             }
         }

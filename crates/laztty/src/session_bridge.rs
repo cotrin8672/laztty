@@ -1,5 +1,5 @@
 //! A framed session connection carried by OpenSSH standard I/O.
-use laztty_core::lock_or_recover;
+use crate::lock_or_recover;
 use laztty_session::{SSH_EXECUTABLE, SshDestination};
 
 use crate::{
@@ -71,7 +71,7 @@ impl Drop for Process {
 fn ssh_command(host: &SshDestination) -> Command {
     let mut command = Command::new(SSH_EXECUTABLE);
     command
-        .env_remove(laztty_core::RESUME_TOKEN_ENV)
+        .env_remove(laztty_terminal_api::RESUME_TOKEN_ENV)
         .args([
             "-T",
             "-a",

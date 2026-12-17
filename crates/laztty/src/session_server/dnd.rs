@@ -1,7 +1,7 @@
 //! OSC 72 events waiting for the attachment that owns the transfer.
 //! Terminal workers push here without the session lock; window polls drain it.
+use crate::lock_or_recover;
 use crate::session_wire::PaneDnd;
-use laztty_core::lock_or_recover;
 use laztty_core::{DndBytes, DndEvent};
 use laztty_session::PaneId;
 use std::{

@@ -1,6 +1,6 @@
 use super::*;
 use crate::session_wire::{Input, PaneEvent};
-use laztty_core::ShellEvent;
+use laztty_terminal_api::ShellEvent;
 use std::net::{Shutdown, TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,7 +143,7 @@ fn resume_launch(program_resume: bool) -> wire::Launch {
         env: Vec::new(),
         grid: (80, 24),
         cell_px: (9, 18),
-        color: laztty_core::ColorOutput::Auto,
+        color: laztty_terminal_api::ColorOutput::Auto,
         kitty_graphics: Default::default(),
         style: None,
     }
@@ -927,7 +927,7 @@ impl Write for PausePollFlush {
 
 #[test]
 fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
-    use laztty_core::{Image, ImageLayer, ImagePlacement};
+    use laztty_terminal_api::{Image, ImageLayer, ImagePlacement};
     use std::sync::Arc;
 
     let (peer, mut server) = connected_streams();
@@ -988,7 +988,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
             wire::read_with(&mut server, WireCodec::Binary).unwrap(),
             Request::Poll { after: None }
         ));
-        let mut budget = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut budget = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
         let mut sent_1 = Vec::new();
         let wf1 = crate::session_frame::WireFrame::encode_with_cache(
             &frame,
@@ -1043,7 +1043,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         ));
         confirmed.touch_or_confirm(&sent_1);
 
-        let mut budget2 = laztty_core::MAX_FRAME_IMAGE_BYTES;
+        let mut budget2 = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
         let mut sent_2 = Vec::new();
         let wf2 = crate::session_frame::WireFrame::encode_with_cache(
             &frame,

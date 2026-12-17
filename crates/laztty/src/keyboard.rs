@@ -15,8 +15,8 @@ use self::press::{PendingKey, should_wait_for_text};
 pub(crate) use self::shortcuts::{
     KeyRoute, ShortcutDecision, ShortcutState, prepare_shortcut_step,
 };
-use laztty_core::{KeyModifiers, Modifiers, PhysicalKeyEvent};
 use laztty_session::PaneId;
+use laztty_terminal_api::{KeyModifiers, Modifiers, PhysicalKeyEvent};
 use std::collections::{HashMap, VecDeque};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},

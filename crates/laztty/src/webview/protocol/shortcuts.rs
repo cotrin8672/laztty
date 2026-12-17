@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use laztty_core::KeyModifiers;
+use laztty_terminal_api::KeyModifiers;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};

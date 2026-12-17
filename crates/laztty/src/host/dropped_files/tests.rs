@@ -43,7 +43,7 @@ const FIXTURE_MARKER: &str = "osc72-child";
 #[test]
 fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
     use crate::session_wire::{Command, Request};
-    use laztty_core::{DndEvent, DndInput, KittyDropPosition};
+    use laztty_terminal_api::{DndEvent, DndInput, KittyDropPosition};
 
     let mut drag = super::FileDrag::default();
     let start = POINT { x: 100, y: 100 };

@@ -1,6 +1,6 @@
 use super::Action;
 use anyhow::{Context, Result, bail, ensure};
-use laztty_core::KeyModifiers;
+use laztty_terminal_api::KeyModifiers;
 use serde::Deserialize;
 use std::collections::HashMap;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;

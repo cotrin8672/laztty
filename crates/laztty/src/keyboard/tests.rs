@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::{Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut};
 use crate::terminal_input::append_text;
-use laztty_core::{Key, KeyAction, PhysicalKey};
+use laztty_terminal_api::{Key, KeyAction, PhysicalKey};
 use std::{ptr::null_mut, time::Instant};
 
 fn native(keyboard: &mut Keyboard, message: u32, value: WPARAM, scan: u8, repeats: u16) {
