@@ -23,7 +23,9 @@ from PIL import ImageChops
 from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
-from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
+from distribution_desktop.bundle import (
+    RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
+)
 from distribution_desktop.pointer_evidence import POINTER_TRACE, verify_click
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
@@ -388,6 +390,7 @@ def run(args, report, output):
         case = Path(directory)
         binaries = extract(args.archive, case / "bundle")
         report["binaries"] = binaries
+        report["runtime_identity"] = verify_runtime_manifest(case / "bundle", binaries)
         fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
