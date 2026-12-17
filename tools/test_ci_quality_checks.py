@@ -14,7 +14,8 @@ class QualityPlanTest(unittest.TestCase):
     def test_desktop_runs_for_windows_behavior_packaging_and_fixture_changes(self):
         for path in (
             "crates/laztty/src/host/keyboard.rs", "crates/session/src/mux.rs",
-            "crates/terminal-core/src/lib.rs", "crates/terminal-render/src/lib.rs",
+            "crates/terminal-core/src/lib.rs", "crates/terminal-display/src/lib.rs",
+            "crates/terminal-render/src/lib.rs",
             "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
             "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
             "tools/package_windows.py",
@@ -109,6 +110,7 @@ class QualityPlanTest(unittest.TestCase):
                 )
         for path in (
             "crates/terminal-core/src/lib.rs",
+            "crates/terminal-display/src/frame.rs",
             "crates/ghostty/src/native.rs",
             "crates/window-geometry/src/grid.rs",
         ):

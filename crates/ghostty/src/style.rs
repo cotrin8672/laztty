@@ -1,8 +1,17 @@
 use crate::{Rgb, UnderlineStyle};
 use libghostty_vt::{
+    color::Rgb as NativeRgb,
     render,
     style::{self, StyleColor, Underline},
 };
+
+pub(crate) fn native_rgb(Rgb { r, g, b }: Rgb) -> NativeRgb {
+    NativeRgb { r, g, b }
+}
+
+pub(crate) fn display_rgb(NativeRgb { r, g, b }: NativeRgb) -> Rgb {
+    Rgb { r, g, b }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellWidth {
@@ -69,7 +78,7 @@ fn resolve_color(color: StyleColor, colors: &RenderColors) -> Option<Rgb> {
     match color {
         StyleColor::None => None,
         StyleColor::Palette(index) => Some(colors.palette(index.0)),
-        StyleColor::Rgb(color) => Some(Rgb::from_native(color)),
+        StyleColor::Rgb(color) => Some(display_rgb(color)),
     }
 }
 
@@ -77,15 +86,15 @@ pub struct RenderColors(pub(crate) render::Colors);
 
 impl RenderColors {
     pub fn foreground(&self) -> Rgb {
-        Rgb::from_native(self.0.foreground)
+        display_rgb(self.0.foreground)
     }
     pub fn background(&self) -> Rgb {
-        Rgb::from_native(self.0.background)
+        display_rgb(self.0.background)
     }
     pub fn cursor(&self) -> Option<Rgb> {
-        self.0.cursor.map(Rgb::from_native)
+        self.0.cursor.map(display_rgb)
     }
     pub fn palette(&self, index: u8) -> Rgb {
-        Rgb::from_native(self.0.palette[usize::from(index)])
+        display_rgb(self.0.palette[usize::from(index)])
     }
 }

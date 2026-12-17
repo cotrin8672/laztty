@@ -1,5 +1,5 @@
 //! Shared test fixtures, offscreen DX12 helpers, and GPU readback harness.
-use laztty_core::{Cell, Frame, Modes, Rgb, SmolStr};
+use laztty_display::{Cell, Frame, Modes, Rgb, SmolStr};
 use std::{error::Error, sync::Arc};
 
 #[cfg(feature = "gpu-audit")]

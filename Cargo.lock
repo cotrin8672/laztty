@@ -1682,7 +1682,7 @@ dependencies = [
  "anyhow",
  "base64",
  "crossbeam-channel",
- "laztty-geometry",
+ "laztty-display",
  "laztty-ghostty",
  "linkify",
  "log",
@@ -1692,15 +1692,24 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "smol_str",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "unicode-segmentation",
- "unicode-width",
  "url",
  "vte",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "laztty-display"
+version = "0.1.0"
+dependencies = [
+ "laztty-geometry",
+ "serde",
+ "serde_json",
+ "smol_str",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1716,6 +1725,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "laztty-display",
  "libghostty-vt",
  "serde",
  "tempfile",
@@ -1728,7 +1738,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "image",
- "laztty-core",
+ "laztty-display",
  "laztty-geometry",
  "lru",
  "pollster",

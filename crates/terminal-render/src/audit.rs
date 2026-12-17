@@ -4,7 +4,7 @@ use crate::{
     native_text::Font,
     test_support::{HiddenWindow, fixture_frame, read_pixels},
 };
-use laztty_core::SmolStr;
+use laztty_display::SmolStr;
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};

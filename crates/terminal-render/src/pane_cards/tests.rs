@@ -3,7 +3,7 @@ use crate::{
     SplitLayers,
     test_support::{HiddenWindow, bgra, blank_frame as empty, pixel, read_pixels},
 };
-use laztty_core::{Frame, Rgb};
+use laztty_display::{Frame, Rgb};
 use windows::core::{Result, w};
 
 mod material;
