@@ -1,5 +1,7 @@
 //! A one-shot helper started by the ordinary interactive shell.
 mod child;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     session_pipe::{
