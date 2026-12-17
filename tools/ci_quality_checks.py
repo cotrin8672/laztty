@@ -30,7 +30,7 @@ WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
     r"^tools/distribution_desktop/|"
     r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
-    r"check_ssh_webview_windows|check_shared_webview_windows|check_session_server_windows|"
+    r"check_ssh_webview_windows|ssh_webview_evidence|check_shared_webview_windows|check_session_server_windows|"
     r"check_kitty_keyboard_windows|check_resize_windows|win32_harness|package_windows|"
     r"check_changed_coverage|quality_coverage_trace|quality_complexity|e2e_retry|webview_bootstrap_trace)\.py$"
 )

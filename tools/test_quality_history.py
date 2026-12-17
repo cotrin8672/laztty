@@ -68,13 +68,50 @@ class QualityHistory(unittest.TestCase):
         self.assertEqual(details["loom-and-fuzz"]["result"], "failure")
         self.assertEqual(details["loom-and-fuzz"]["steps"], {
             "Corpus": None, "Loom": "success", "fuzz · grid_placement": "failure",
-            "fuzz · apc_stream": "skipped", "fuzz · pane_navigation": None,
+            "fuzz · apc_stream": "skipped", "fuzz · resume_stream": None, "fuzz · pane_navigation": None,
         })
 
     def test_pending_schedule_is_not_reported_as_never_run(self):
         responses = [{"workflow_runs": []}, {"workflow_runs": [{"id": 19}]}]
         with patch.object(history, "api", side_effect=responses):
             self.assertEqual(history.runtime("actions"), {"result": "no_completed_runs"})
+
+    def test_runtime_history_keeps_resume_result_and_sibling_jobs(self):
+        steps = [
+            ("Replay geometry, APC, OSC 7577 and pane navigation corpora", "success"),
+            ("Model the session server wake", "success"),
+            ("Generate bounded geometry cases", "success"),
+            ("Vary chunk boundaries for valid registered-pane APC operations", "success"),
+            ("Vary OSC 7577 read boundaries alongside normal terminal output", "failure"),
+            ("Compare pane navigation with a cell grid after layout and focus changes", "skipped"),
+        ]
+        jobs = {"jobs": [
+            {"name": "address-sanitizer", "id": 12, "conclusion": "success", "steps": [
+                {"name": "Test the terminal core and Ghostty wrapper with Rust AddressSanitizer",
+                 "conclusion": "success"}]},
+            {"name": "loom-and-fuzz", "id": 13, "conclusion": "failure", "steps": [
+                {"name": name, "conclusion": status} for name, status in steps]},
+        ]}
+        with patch.object(history, "api", return_value=jobs):
+            result = history.runtime_jobs("actions", 17)
+        self.assertEqual(result["address-sanitizer"], {"id": 12, "result": "success", "steps": {"ASan": "success"}})
+        self.assertEqual(result["loom-and-fuzz"], {"id": 13, "result": "failure", "steps": {
+            "Corpus": "success", "Loom": "success", "fuzz · grid_placement": "success",
+            "fuzz · apc_stream": "success", "fuzz · resume_stream": "failure",
+            "fuzz · pane_navigation": "skipped",
+        }})
+
+    def test_previous_corpus_names_do_not_invent_resume_fuzz_results(self):
+        for step in (
+            "Replay the geometry, registered-pane APC and pane navigation corpora",
+            "Replay geometry, terminal stream and pane navigation corpora",
+        ):
+            jobs = {"jobs": [{"name": "loom-and-fuzz", "id": 13, "conclusion": "success",
+                              "steps": [{"name": step, "conclusion": "success"}]}]}
+            with self.subTest(step=step), patch.object(history, "api", return_value=jobs):
+                details = history.runtime_jobs("actions", 17)["loom-and-fuzz"]["steps"]
+            self.assertEqual(details["Corpus"], "success")
+            self.assertIsNone(details["fuzz · resume_stream"])
 
     def test_runtime_steps_match_workflow(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/runtime-quality.yml"
@@ -84,3 +121,21 @@ class QualityHistory(unittest.TestCase):
             job = source.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
             for step in checks.values():
                 self.assertIn(f"- name: {step}\n", job)
+
+    def test_runtime_replay_and_failure_artifacts_cover_all_four_targets(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/runtime-quality.yml"
+        source = workflow.read_text(encoding="utf-8")
+        job = source.split("\n  loom-and-fuzz:\n", 1)[1].split("\n\n  ", 1)[0]
+        replay = job.split(f"- name: {history.RUNTIME_CORPUS_STEP}\n", 1)[1].split("\n      - ", 1)[0]
+        upload = job.split("- uses: actions/upload-artifact@", 1)[1]
+        targets = {"grid_placement": "grid_fuzz", "apc_stream": "apc_fuzz",
+                   "resume_stream": "resume_fuzz", "pane_navigation": "navigation_fuzz"}
+        guard = next(line.strip() for line in replay.splitlines() if line.strip().startswith("for test in "))
+        self.assertCountEqual(guard.removeprefix("for test in ").removesuffix("; do").split(),
+                              [f"replays_{target}_corpus" for target in targets])
+        self.assertIn("name: fuzz-failure", upload)
+        for target, step_id in targets.items():
+            with self.subTest(target=target):
+                self.assertIn(f"steps.{step_id}.outcome == 'failure'", upload)
+                self.assertIn(f"fuzz/artifacts/{target}/", upload)
+                self.assertIn(f"/{target.replace('_', '-')}-fuzz.log", upload)

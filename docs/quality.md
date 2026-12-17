@@ -19,6 +19,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
 | ペイン移動 | `cargo test --locked --manifest-path fuzz/Cargo.toml --features session --test corpus replays_pane_navigation_corpus` | 分割・リサイズ・フォーカス・終了後、各ペインの上下左右の移動先がセルを埋めた参照モデルに合う |
 | ポインターの転送先 | `cargo test --locked -p laztty --bin laztty host::pointer::input::routing` | ドラッグ中や WebView が重なる場合の優先順位を守り、非アクティブペインのホイールでフォーカスを奪わない |
+| OSC 7577 の操作列 | `cargo test --locked --manifest-path fuzz/Cargo.toml --features terminal-streams --test corpus replays_resume_stream_corpus` | 一括受信、多分割、1バイトずつで、報告・画面・応答が一致することを確認する |
 | APC の操作列 | `cargo test --locked --manifest-path fuzz/Cargo.toml --target-dir target --features apc-stream --test corpus replays_apc_stream_corpus` | 保存した操作列を一括入力と分割入力で再生し、セル、配置、カーソル、返信を照合する。作業中の Cargo 出力を再利用できる |
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
@@ -79,7 +80,7 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - 通常権限で `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe> --case mixed` を実行すると、アプリと通常シェルが混在する 2 タブ・3 ペインをまとめて検査できる。サーバーを強制終了して復旧し、表示中のシェルにはすぐ入力でき、隣のアプリは承認後、非表示タブのシェルはタブ選択後にそれぞれ一度だけ起動することを確認する。分割、ペイン ID、作業ディレクトリと空文字・日本語を含む引数を照合する。
 - Windows の待機ペインでは、[通常ビルド](build.md)と同じ Ghostty 環境を準備し、`uv run tools/check_quality_mutants.py dormant --mode sample` を実行する。保存した作業先の有無、フォーカス通知、クリック先と文字入力の抑止を変える 5 件が対象。実際の子プロセスを使うため、対象は `laztty` のバイナリテスト。これはローカルの追加検査で、Ubuntu の既存の必須検査とは分ける。実ウィンドウでの確認は `uv run --script tools/check_dormant_window_windows.py` を使う。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
-- 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域、APC、ペイン移動の corpus をすべて再生できたことを必須 `check` で確認する。
+- 端末コアや Ghostty ラッパーの Rust コード・依存を変更した PR では、Miri が laztty の APC と出力上限を実行し、同じ固定版の libghostty-rs の割り当てとクリップボードなどのコールバックを検査する。Ghostty の ABI に関係する変更では、Windows の `debug` が同じビルド環境で固定版 C ヘッダーとの照合も実行する。各 PR、マージキュー、`main` への統合では、保存済みの描画領域、APC、OSC 7577、ペイン移動の corpus をすべて再生できたことを必須 `check` で確認する。
 - GitHub の `schedule` は workflow 定義が既定ブランチの `main` に入った時点で有効になる。調べた対象は実行の SHA と成果物で確認する。
 
 同じリポジトリのブランチから `cotrin8672` が開いた `dev` 宛ての PR は、Ready にすると自動マージの対象になる。PR の現在のコミットが最新の `dev` に対する必須 `check` を通過したら、ワークフローがマージする。CI やマージ条件を変更する PR は、差分を確認して手動で取り込む。

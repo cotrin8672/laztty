@@ -326,6 +326,7 @@ impl AttachedWindow {
         }
     }
 
+    #[track_caller]
     pub(super) fn release_pointer(&mut self) {
         self.clear_link();
         self.surface_cancel_drag();
