@@ -2,6 +2,9 @@
 #![deny(unsafe_code)]
 mod clipboard;
 mod control_strings;
+#[cfg(feature = "resume-fuzzing")]
+#[doc(hidden)]
+pub use control_strings::check_resume_stream;
 mod copy_mode;
 mod directory;
 mod fractional_scroll;

@@ -9,6 +9,7 @@ workspace = true
 
 [features]
 apc-fuzzing = []
+resume-fuzzing = []
 
 [dependencies]
 anyhow.workspace = true

@@ -289,7 +289,7 @@ jobs:
           }
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.152
           fallback: none
       - name: Verify mutation harness selection
         run: python -m unittest discover -s tools -p test_quality_mutants.py

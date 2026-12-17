@@ -24,6 +24,7 @@ from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import RUNTIME, extract, loaded_runtime, sha256, verify_archive
+from distribution_desktop.pointer_evidence import POINTER_TRACE, verify_click
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
     input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
@@ -81,6 +82,7 @@ class WebView:
             "method": "Runtime.evaluate",
             "params": {"returnByValue": True, "expression":
                        "({documentId, clicks, dpr:devicePixelRatio, viewport:[innerWidth,innerHeight], "
+                       f"pointerEvents:(window.lazttyPointerTrace ??= {POINTER_TRACE}), "
                        "userAgent:navigator.userAgent})"},
         }))
         while True:
@@ -295,35 +297,12 @@ class Motion:
         document = self.report["webview"]["documentId"]
         if before["documentId"] != document:
             raise RuntimeError(f"{name}: scrolling replaced the WebView document")
-        count = len(before["clicks"])
         left, top, _, _ = self.baseline["webview"]
         dpr = before["dpr"]
         x, y = round(24 * dpr), round(13 * dpr)
         point = (left + x, top + offset + y)
-        messages = self.window.click(point)
-        if blocked:
-            # Allow Chromium to dispatch a click before querying for a misdirected event.
-            time.sleep(0.2)
-            after = browser.state()
-        else:
-            def clicked():
-                state = browser.state()
-                return state if len(state["clicks"]) > count else None
-
-            after = self.window.until(clicked, f"{name} native WebView click")
-        received = after["clicks"][count:]
         expected = None if blocked else [x / dpr, y / dpr]
-        self.report["clicks"][name] = {"host_px": point, "win32_messages": messages,
-                                        "expected_dom_css_px": expected, "events": received}
-        if after["documentId"] != document:
-            raise RuntimeError(f"{name}: the WebView document changed during the click")
-        if blocked:
-            if received:
-                raise RuntimeError(f"{name}: the previous WebView position received a click: {received}")
-            return
-        if (len(received) != 1 or not received[0]["trusted"] or received[0]["target"] != "probe"
-                or any(abs(got - want) > 1 for got, want in zip(received[0]["point"], expected))):
-            raise RuntimeError(f"{name}: expected one trusted DOM click at {expected}, received {received}")
+        verify_click(self.window, browser, before, self.report["clicks"], name, point, expected)
 
     def run(self, port, binaries, owner):
         self.seed()
@@ -377,7 +356,10 @@ def run_motion(args, case, binaries, port, report, output):
     build = binaries["laztty.exe"]["sha256"]
     try:
         with pane_input.session_server(binary, case, output, build, "motion", port=port) as (owner, desktop):
-            window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop)
+            log = output / "webview-input.log"
+            report["native_pointer_log"] = log.name
+            window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop,
+                                   input_trace=log)
             try:
                 report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
                               hwnd=window.hwnd, dpi=window.dpi())

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -164,9 +165,68 @@ def prepare_scope(package, source, functions, pattern, output, *, shard=None):
     return command, len(selected)
 
 
-def describe_outcome(package, output, elapsed):
+# Pinned nextest's status lines carry the runner's verdict; match them
+# against its captured libtest output, not just cargo-mutants' exit bucket.
+NEXT_TEST_STATUS = re.compile(
+    r"^[ \t]*(PASS|FAIL) \[[^\]\r\n]+\] \( *\d+/\d+\) (\S+) (\S+)$",
+    re.MULTILINE,
+)
+LIBTEST_FAILED = re.compile(r"^[ \t]+test (\S+) \.\.\. FAILED$", re.MULTILINE)
+
+
+def verify_nextest_outcomes(report, outcomes, expected_tests, binary="laztty::bin/laztty"):
+    """Require complete baseline coverage and at least one actual test failure per caught mutant."""
+    scenarios = outcomes["outcomes"]
+    baseline = [row for row in scenarios if row["scenario"] == "Baseline"]
+    if len(baseline) != 1 or not expected_tests:
+        raise SystemExit("Expected one program-resume baseline and a nonempty test inventory")
+
+    def evidence(row, status):
+        phase = row["phase_results"]
+        if ([entry["phase"] for entry in phase] != ["Build", "Test"]
+                or phase[0]["process_status"] != "Success" or phase[1]["process_status"] != status
+                or phase[1]["argv"][1:3] != ["nextest", "run"]):
+            raise SystemExit(f"{row['log_path']}: unexpected nextest process outcome")
+        log = (report / row["log_path"]).read_text(encoding="utf-8")
+        results = [(result, test) for result, target, test in NEXT_TEST_STATUS.findall(log)
+                   if target == binary]
+        return log, results
+
+    expected = sorted(expected_tests)
+    if baseline[0]["summary"] != "Success":
+        raise SystemExit("Program-resume baseline did not pass")
+    _, results = evidence(baseline[0], "Success")
+    if sorted(results) != [("PASS", name) for name in expected]:
+        raise SystemExit("Program-resume baseline did not pass the complete test inventory")
+
+    proof = []
+    for row in scenarios:
+        if row["summary"] != "CaughtMutant":
+            continue
+        status = {"Failure": 100}  # Nextest TEST_RUN_FAILED; not build, setup or I/O failure.
+        log, results = evidence(row, status)
+        printed = set(LIBTEST_FAILED.findall(log))
+        failed = sorted({test for result, test in results
+                         if result == "FAIL" and test in expected and test in printed})
+        # A crash, cancellation or timeout can also make nextest exit 100.
+        # None suffices without a completed libtest failure on a selected test.
+        if not failed:
+            raise SystemExit(f"{row['log_path']}: nextest exited without a confirmed test failure")
+        proof.append({"mutation": row["scenario"]["Mutant"]["name"],
+                      "process_status": status, "failures": failed})
+    if len(proof) != outcomes["caught"]:
+        raise SystemExit("Mutation summary does not match confirmed test failures")
+    report.joinpath("nextest-proof.json").write_text(
+        json.dumps({"baseline_passed": expected, "caught": proof}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def describe_outcome(package, output, elapsed, *, nextest_tests=None):
     report = output / "mutants.out"
     outcomes = json.loads((report / "outcomes.json").read_text(encoding="utf-8"))
+    if nextest_tests is not None:
+        verify_nextest_outcomes(report, outcomes, nextest_tests)
     survivors = (report / "missed.txt").read_text(encoding="utf-8").splitlines()
     summary = (
         f"### {package} mutations\n\n"
@@ -189,32 +249,48 @@ def describe_outcome(package, output, elapsed):
 def require_tests(command, filters):
     listed = subprocess.run([*command, "--", "--list", *filters], cwd=ROOT, check=True,
                             stdout=subprocess.PIPE, encoding="utf-8")
-    names = [line for line in listed.stdout.splitlines() if line.endswith(": test")]
+    names = [line.removesuffix(": test") for line in listed.stdout.splitlines()
+             if line.endswith(": test")]
     missing = [filter_name for filter_name in filters if not any(filter_name in test for test in names)]
     if missing:
         raise SystemExit(f"No baseline tests match {', '.join(missing)}")
     print(f"Selected {len(names)} baseline tests", flush=True)
+    return names
 
 
 def test_target(package):
     return "--bin=laztty" if package == "laztty" else "--lib"
 
 
-def run_mutants(command, output, label, planned, in_place, filters=(), *, target="--lib"):
+def run_mutants(command, output, label, planned, in_place, filters=(), *,
+                target="--lib", nextest_tests=None):
     if in_place:
         command.extend(["--in-place", "--cap-lints=false"])
     else:
         command.extend(["--jobs", "1", "--copy-target=false"])
-    command.extend(["--build-timeout", "300", "--timeout", "60", "--output", str(output)])
-    command.append(f"--cargo-arg={target}")
-    if filters:
-        command.extend(["--", "--", *filters])
+    command.extend(["--build-timeout", "300", "--output", str(output), f"--cargo-arg={target}"])
+    if nextest_tests is not None:
+        # The unmodified baseline still runs every test. A confirmed assertion
+        # failure in a mutant need not wait for other tests in that case.
+        # Leave the safety deadline to cargo-mutants' measured baseline.
+        command.extend(["--test-tool", "nextest"])
+        command.extend(f"--cargo-test-arg={arg}" for arg in (
+            "--max-fail=1:immediate", "--color=never", "--no-tests=fail", "--retries=0",
+            "--status-level=pass", "--final-status-level=none", "--failure-output=immediate",
+        ))
+        command.extend(["--", *filters])
+    else:
+        command.extend(["--timeout", "60"])
+        if filters:
+            command.extend(["--", "--", *filters])
 
     start = time.monotonic()
     result = subprocess.run(command, cwd=ROOT, check=False)
     elapsed = time.monotonic() - start
     if (output / "mutants.out" / "outcomes.json").is_file():
-        outcomes = describe_outcome(label, output, elapsed)
+        outcomes = describe_outcome(
+            label, output, elapsed, nextest_tests=nextest_tests if result.returncode in (0, 2) else None,
+        )
     elif result.returncode in (0, 2):
         raise SystemExit(f"Missing mutation outcomes for {label}")
     if result.returncode not in (0, 2):
@@ -224,7 +300,7 @@ def run_mutants(command, output, label, planned, in_place, filters=(), *, target
     return outcomes
 
 
-def run_windows_sample(name, in_place, filters):
+def run_windows_sample(name, in_place, filters, *, nextest_tests=None):
     # The sentinels share one binary and one unmodified baseline.
     scope = SCOPES[name]
     command = ["cargo", "mutants", "--package", "laztty", "--cargo-arg=--locked"]
@@ -242,7 +318,7 @@ def run_windows_sample(name, in_place, filters):
     output.mkdir(parents=True, exist_ok=True)
     (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
     outcomes = run_mutants(command, output, label, len(selected), in_place, filters,
-                           target=test_target("laztty"))
+                           target=test_target("laztty"), nextest_tests=nextest_tests)
     if outcomes["caught"] != len(selected):
         raise SystemExit(f"{label}: {outcomes['caught']} of {len(selected)} required mutations caught")
 
@@ -375,11 +451,18 @@ def main():
     for package, *_ in SCOPES[args.scope]:
         if package not in packages:
             packages.append(package)
+    inventory = {}
     for package in packages:
-        require_tests(["cargo", "test", "--locked", "-p", package, test_target(package)], filters)
+        inventory[package] = require_tests(
+            ["cargo", "test", "--locked", "-p", package, test_target(package)], filters,
+        )
+    nextest = args.scope == "program-resume"
 
     if args.scope in ("program-resume", "retention") and args.mode == "sample" and not args.shard:
-        return run_windows_sample(args.scope, args.in_place, filters)
+        return run_windows_sample(
+            args.scope, args.in_place, filters,
+            nextest_tests=inventory["laztty"] if nextest else None,
+        )
 
     incomplete = []
     for package, source, functions, sample in SCOPES[args.scope]:
@@ -390,7 +473,8 @@ def main():
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
         outcomes = run_mutants(command, output, label, planned, args.in_place, filters,
-                               target=test_target(package))
+                               target=test_target(package),
+                               nextest_tests=inventory[package] if nextest else None)
         if outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {label} did not test the planned viable scope")
         # A generated change that Rust rejects cannot produce a testable binary.
