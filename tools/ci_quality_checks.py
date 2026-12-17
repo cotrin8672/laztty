@@ -23,7 +23,7 @@ QUALITY_HARNESS = (
     r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
 )
 CORE_COVERAGE = (
-    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|terminal-display|session|window-geometry)/((src|tests)/|.*\.rs$)|"
+    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|terminal-display|session|session-wire|window-geometry)/((src|tests)/|.*\.rs$)|"
     rf"^tools/check_vt_reference\.py$|{NATIVE_GHOSTTY}"
 )
 WINDOWS_COVERAGE = (
@@ -43,7 +43,7 @@ ACTIONS_INPUTS = r"^\.github/(workflows/|actions/|zizmor\.yml$)"
 SHEAR_INPUTS = rf"{CARGO_INPUTS}|^crates/[^/]+/.*\.rs$|^\.github/workflows/quality\.yml$"
 DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
-    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-display|terminal-render|win-ipc|window-geometry)/|^vendor/|"
+    r"^crates/(laztty|session|session-wire|surface-ipc|terminal-core|terminal-display|terminal-render|win-ipc|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
     r"^tools/(check_program_resume_windows|check_workspace_recovery_windows|check_session_server_windows|"
     r"check_kitty_keyboard_windows|win32_harness|check_shared_webview_windows|check_windows_native|"

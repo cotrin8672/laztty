@@ -227,6 +227,11 @@ jobs:
           if ($renderer -match '^(laztty-(core|ghostty)|libghostty-vt(-sys)?|portable-pty) ') {
             throw 'The renderer must consume laztty-display without a terminal engine or PTY. Run cargo tree -p laztty-render to locate the dependency.'
           }
+          $wire = cargo +stable tree --locked -p laztty-wire --edges 'normal,build' --prefix none --format '{p}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($wire -match '^(laztty-(core|ghostty|session|surface|render|win-ipc)|libghostty-vt(-sys)?|portable-pty|windows(-sys)?|webview2-com) ') {
+            throw 'The shared wire crate must not pull in the host, GUI or terminal engine. Run cargo tree -p laztty-wire to locate the dependency.'
+          }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - name: Run workspace tests and match each result to the compiled inventory
         id: workspace-tests

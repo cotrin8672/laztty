@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Read, Write};
 // A window submission includes a 4-byte header; a streamed view groups
 // logical chunk headers and data across submissions instead.
 pub(super) const SUBMISSION_BYTES: usize = 64 << 10;
-pub(super) const LIMIT: usize = 64 << 20;
+pub const LIMIT: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WireCodec {

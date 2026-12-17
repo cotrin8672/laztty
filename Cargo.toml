@@ -3,6 +3,7 @@ members = [
     "crates/ghostty",
     "crates/laztty",
     "crates/session",
+    "crates/session-wire",
     "crates/surface-ipc",
     "crates/terminal-core",
     "crates/terminal-display",
@@ -32,6 +33,7 @@ laztty-ghostty = { path = "crates/ghostty" }
 laztty-render = { path = "crates/terminal-render" }
 laztty-session = { path = "crates/session" }
 laztty-surface = { path = "crates/surface-ipc" }
+laztty-wire = { path = "crates/session-wire" }
 laztty-win-ipc = { path = "crates/win-ipc" }
 lru = { version = "0.19.2", default-features = false }
 percent-encoding = "2.3"

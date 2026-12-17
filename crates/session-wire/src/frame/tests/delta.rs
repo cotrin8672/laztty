@@ -1,5 +1,8 @@
 use super::*;
-use crate::session_wire::{PaneFrame, Snapshot};
+use crate::PaneFrame;
+
+// No terminal process, tab implementation or WebView is needed to reconstruct cells.
+type Snapshot = crate::Snapshot<(), serde_json::Value, ()>;
 
 mod sequences;
 
@@ -83,13 +86,7 @@ fn view(revision: u64, frames: Vec<WireFrame>) -> Snapshot {
         active: 1,
         tab: 0,
         tabs: 1,
-        labels: vec![crate::session_wire::TabSummary {
-            directory: String::new(),
-            program: String::new(),
-            program_status: None,
-            progress: None,
-            ssh_host: None,
-        }],
+        labels: vec![json!({"directory": "", "program": "", "program_status": null})],
         panes,
         dormant: vec![],
         scroll_ack: None,
