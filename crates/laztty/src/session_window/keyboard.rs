@@ -4,10 +4,11 @@ use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
     keyboard::{
-        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision, append_text,
+        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision,
         is_window_close_chord, prepare_shortcut_step, uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
+    terminal_input::append_text,
 };
 use anyhow::{Result, ensure};
 use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers};

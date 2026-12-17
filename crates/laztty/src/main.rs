@@ -23,9 +23,9 @@ mod logging;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
-mod palette;
+mod page_asset;
 #[cfg(windows)]
-mod search;
+mod palette;
 #[cfg(windows)]
 mod session_bridge;
 #[cfg(windows)]
@@ -44,6 +44,8 @@ mod session_window;
 mod session_wire;
 #[cfg(windows)]
 mod status_line;
+#[cfg(windows)]
+mod terminal_input;
 #[cfg(windows)]
 mod test_command;
 #[cfg(windows)]

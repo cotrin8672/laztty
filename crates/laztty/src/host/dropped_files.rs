@@ -6,10 +6,7 @@ mod tests;
 use crate::dnd::{DndHub, PaneLink, incoming::DropOffer, outgoing::DragPlan};
 use anyhow::Result;
 use laztty_core::{DndEvent, DndInput, KittyDropPosition};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeSet;
 use windows_sys::Win32::{
     Foundation::POINT,
     UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG},
@@ -20,12 +17,6 @@ pub(super) use ole::Registration;
 
 fn exceeds_drag_threshold(start: POINT, point: POINT, (dx, dy): (i32, i32)) -> bool {
     (point.x - start.x).abs() > dx.max(1) || (point.y - start.y).abs() > dy.max(1)
-}
-
-/// Quote dropped paths for the pane's shell.
-pub(crate) fn shell_paste_text(paths: &[PathBuf], program: Option<&str>) -> String {
-    let quoting = program.map_or(Quoting::Windows, Quoting::for_program);
-    arguments(paths.iter().filter_map(|path| path.to_str()), quoting)
 }
 
 struct Gesture {
@@ -265,58 +256,4 @@ impl FileDrag {
         }
         self.protocol_panes.remove(&pane);
     }
-}
-
-#[derive(Clone, Copy)]
-enum Quoting {
-    Windows,
-    Nushell,
-    PowerShell,
-}
-
-impl Quoting {
-    fn for_program(program: &str) -> Self {
-        let name = Path::new(program)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        match name.to_ascii_lowercase().as_str() {
-            "nu" => Self::Nushell,
-            "pwsh" | "powershell" => Self::PowerShell,
-            _ => Self::Windows,
-        }
-    }
-}
-
-fn arguments<'a>(paths: impl IntoIterator<Item = &'a str>, quoting: Quoting) -> String {
-    let mut text = String::new();
-    for path in paths {
-        if path
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_.:/\\-".contains(c))
-        {
-            text.push_str(path);
-        } else if matches!(quoting, Quoting::Nushell) && path.contains('\'') {
-            text.push('"');
-            text.push_str(&path.replace('\\', "\\\\").replace('"', "\\\""));
-            text.push('"');
-        } else if matches!(quoting, Quoting::Nushell | Quoting::PowerShell) {
-            text.push('\'');
-            for c in path.chars() {
-                if matches!(quoting, Quoting::PowerShell)
-                    && matches!(c, '\'' | '‘' | '’' | '‚' | '‛')
-                {
-                    text.push(c);
-                }
-                text.push(c);
-            }
-            text.push('\'');
-        } else {
-            text.push('"');
-            text.push_str(path);
-            text.push('"');
-        }
-        text.push(' ');
-    }
-    text
 }

@@ -1,5 +1,6 @@
 //! The pane owns registrations and terminal placements. Each subscribed
 //! attachment hosts its own pages and receives only its own RPC results.
+mod assets;
 mod keys;
 mod pages;
 mod placement;

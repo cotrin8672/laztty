@@ -1,3 +1,5 @@
+mod search;
+
 use super::{Live, PaneId, Reply};
 use crate::session_wire::HistoryAction;
 use anyhow::{Context, Result, ensure};
@@ -132,7 +134,7 @@ impl History {
         let (mut frame, history) = terminal.attachment_search_frame(id, &mut search.query);
         let fg = search.foreground.unwrap_or(frame.default_bg);
         let bg = search.background.unwrap_or(frame.default_fg);
-        crate::search::draw(&search.query, &mut frame, fg, bg);
+        search::draw(&search.query, &mut frame, fg, bg);
         (frame, history)
     }
 }
@@ -147,9 +149,9 @@ impl Search {
                     query.query().len().saturating_add(text.len()) <= 64 * 1024,
                     "search query too long"
                 );
-                crate::search::append(query, &text);
+                search::append(query, &text);
             }
-            Backspace(count) => crate::search::backspace(query, usize::from(count.max(1))),
+            Backspace(count) => search::backspace(query, usize::from(count.max(1))),
             Step { newer, page } => terminal.search_step(query, newer, page),
             Cycle => query.set_query(query.query().to_owned(), query.kind().next()),
             ClearQuery => query.set_query(String::new(), query.kind()),
