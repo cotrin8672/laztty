@@ -31,6 +31,7 @@ fn overlapping_names_are_selected_only_for_the_requested_operation() {
         dir: dir.clone(),
         build: registry.build.clone(),
         registration: Some(registration(&registry)),
+        split: false,
         _lease: pin(&dir).unwrap(),
     };
     let running = || (runtime(), vec!["work".into()], Vec::new());
