@@ -10,17 +10,54 @@ Scoop は隔離された固定版で、B の ZIP をインストールします�
 
 ## Windows デスクトップで実際の起動・復元を確認する
 
-用意済みの隔離 Windows x64 VM に、非管理者としてサインインし、通常の PowerShell から実行します。別途有料の CI インスタンスやクラウド契約は必須ではありません。ディスプレイセッションと Rust MSVC・Zig は [ビルド手順](../build.md) を参照してください。Windows の既存ユーザー環境や Scoop の本番環境では実行せず、テスト後に VM を破棄または元に戻してください。
+### 事前ビルド済み ZIP で検証する（VM 内にコンパイラ不要）
+
+用意済みの隔離 Windows x64 VM に、管理者グループに所属しないローカルユーザーとして対話サインインし、通常の PowerShell を使います。既存の Laztty がない使い捨ての環境で、レビュー済みソース、`uv`、Python と依存パッケージ（Pillow・psutil）を用意します。Scoop、Rust MSVC、Zig、秘密鍵は検証する VM には不要です。
+
+入力は **信頼した単一 EXE の旧 ZIP** と、**同じ一時公開鍵でビルドした、世代 ID の異なる署名済み debug ZIP A/B** の3本です。レビュー済みのビルドから未変更の ZIP と各 SHA-256 を受け取り、3本とも照合してから実行します。ZIP は既存のインストール先へ上書きしません。接続 smoke が出す JSON は ZIP の代替になりません。
+
+```powershell
+$legacy = 'C:/fixtures/legacy/laztty-windows-x64.zip'
+$a = 'C:/fixtures/a/laztty-windows-x64.zip'
+$b = 'C:/fixtures/b/laztty-windows-x64.zip'
+$trusted = @(
+    @{ Path = $legacy; Hash = '<確認済みの旧 ZIP の SHA-256>' },
+    @{ Path = $a; Hash = '<確認済みの ZIP A の SHA-256>' },
+    @{ Path = $b; Hash = '<確認済みの ZIP B の SHA-256>' }
+)
+$groups = & whoami.exe /groups /fo csv /nh
+if ($LASTEXITCODE -ne 0) { throw 'Could not read Windows token groups' }
+$sids = @($groups | ConvertFrom-Csv -Header Name,Type,Sid,Attributes | ForEach-Object Sid)
+if ('S-1-16-8192' -notin $sids -or 'S-1-5-32-544' -in $sids) {
+    throw 'Use a standard-user session at Medium integrity, not a filtered administrator'
+}
+uv run python -c "import sys; sys.path.insert(0, 'tools'); from build_split_fixture_windows import check_native_runner; check_native_runner()"
+if ($LASTEXITCODE -ne 0) { throw 'The Windows session did not pass native acceptance preflight' }
+foreach ($zip in $trusted) {
+    if ($zip.Hash -notmatch '^[0-9a-fA-F]{64}$' -or
+        (Get-FileHash -LiteralPath $zip.Path -Algorithm SHA256).Hash -ne $zip.Hash) {
+        throw "Unexpected fixture digest: $($zip.Path)"
+    }
+}
+uv run --script tools/check_session_generations_windows.py --previous-zip $legacy --zip $a
+if ($LASTEXITCODE -ne 0) { throw 'Legacy-to-A acceptance failed' }
+uv run --script tools/check_session_generations_windows.py --previous-zip $a --zip $b
+if ($LASTEXITCODE -ne 0) { throw 'A-to-B acceptance failed' }
+```
+
+旧→A、A→B はそれぞれ新しい一時プロファイルと private desktop で実行されます。どちらも公開の `laztty session` だけで起動・接続し、実際のプロセスとハッシュ、旧セッションの継続、ロールバック、強制停止後の復元、不要ランタイムの削除を確認します。両方が終了コード 0 で `ZIP upgrade, rollback, recovery and runtime cleanup passed` を返すまで合格にはしません。互換性の証跡には使ったソース・3 ZIP のハッシュ・2 ケースの成否を残し、テスト後は VM を破棄または復元します。
+
+### 隔離 VM 内で ZIP も作る場合
+
+VM にビルド環境がすでにある場合だけ、[ビルド手順](../build.md) に従って次を使えます。旧 ZIP は信頼できる配布元から取得し、別に確認した SHA-256 を指定します。
 
 ```powershell
 uv run --script tools/build_split_fixture_windows.py --out target/split-local `
-  --legacy-zip C:/fixtures/laztty-windows-x64.zip `
-  --legacy-sha256 <信頼した単一EXEリリースZIPのsha256>
+  --legacy-zip C:/fixtures/legacy/laztty-windows-x64.zip `
+  --legacy-sha256 <信頼した単一EXEリリース ZIP の SHA-256>
 ```
 
-実行するのは公開の `laztty session` コマンドです。旧 ZIP → A、A → B をそれぞれ展開し、そのまま使って、旧セッションの継続、ロールバック、強制停止後の復元、不要になったランタイムの削除を検証します。旧 ZIP は信頼できる配布元から取得し、別に確認したハッシュを指定します。必要なら検証用 ZIP を変更せず `tools/check_session_generations_windows.py --previous-zip … --zip …` で再実行できます。
-
-[GitHub の Windows ホストランナー](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) は管理者で動作します。また [Windows Job Object](https://learn.microsoft.com/windows/win32/procthread/nested-jobs) によっては、通常のサーバー独立起動が許されません。実デスクトップの検証は管理者、または Job Object 内であれば開始前にエラーにします。別プロセスを手で立ち上げるなどの代替で合格にしません。自動化する場合も、信頼したコミットのみを起動する隔離 VM を使い、非管理者の対話セッションと通常のサーバー起動が可能かを先に検査します。未検証の環境で配布を切り替えません。
+[GitHub の Windows ホストランナー](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) は管理者で動作します。また [Windows Job Object](https://learn.microsoft.com/windows/win32/procthread/nested-jobs) によっては、通常のサーバー独立起動が許されません。実デスクトップの検証は管理者、または Job Object 内であれば開始前にエラーにします。別プロセスを手で立ち上げるなどの代替で合格にしません。未検証の環境で配布を切り替えません。
 
 この手順の署名鍵とバイナリでは、本番の署名・ローテーション・実リリースを検証できません。本番配布を切り替える前には、正式な署名済み ZIP 自体で同じ検証を繰り返す必要があります。
 
