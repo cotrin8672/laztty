@@ -16,7 +16,11 @@ fn assert_wire<T: Serialize + DeserializeOwned>(value: T, json: &str, binary: &[
 
 #[test]
 fn pointer_motion_preserves_the_optional_held_button() {
-    assert_wire(MouseEvent::Move(None), r#"{"Move":null}"#, b"\xa1\x64Move\xf6");
+    assert_wire(
+        MouseEvent::Move(None),
+        r#"{"Move":null}"#,
+        b"\xa1\x64Move\xf6",
+    );
     assert_wire(
         MouseEvent::Move(Some(MouseButton::Right)),
         r#"{"Move":"Right"}"#,
