@@ -69,6 +69,33 @@ class PackageWindowsTests(unittest.TestCase):
         self.assertIn("laztty.exe", manifest["bin"])
         self.assertNotIn("laztty-view.exe", manifest["bin"])
 
+    def test_split_runtime_bytes_match_the_signed_rust_fixture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("laztty.exe", "conpty.dll", "OpenConsole.exe"):
+                (root / name).write_bytes(name.encode())
+            with self.assertRaises(FileNotFoundError):
+                package_windows.runtime_manifest(root, split=True)
+            server = root / "laztty-server.exe"
+            server.write_bytes(b"laztty.exe")
+            with self.assertRaisesRegex(ValueError, "different images"):
+                package_windows.runtime_manifest(root, split=True)
+            server.write_bytes(b"laztty-server.exe")
+            fixture = package_windows.ROOT / "tests/fixtures/split-runtime-v1.json"
+            self.assertEqual(package_windows.runtime_manifest(root, split=True),
+                             fixture.read_text(encoding="utf-8"))
+
+    def test_legacy_package_rejects_split_material_before_writing_zip(self):
+        for marker in ("laztty-server.exe", "LAZTTY-RUNTIME.SIG"):
+            with self.subTest(marker=marker), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                populate_distribution(root)
+                (root / marker).write_bytes(b"split")
+                with self.assertRaisesRegex(ValueError, "signed packaging"):
+                    package_windows.package_release(
+                        root, root / "out", version="test", download_base="https://example.invalid")
+                self.assertFalse((root / "out").exists())
+
     def test_package_release_renders_from_canonical_manifest(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "dist"
