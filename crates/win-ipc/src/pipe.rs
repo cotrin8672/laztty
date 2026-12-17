@@ -1,4 +1,5 @@
 //! Windows Named Pipe server and overlapped client helpers with explicit security attributes.
+#![warn(clippy::multiple_unsafe_ops_per_block)]
 
 use crate::security::SecurityDescriptor;
 use std::{
