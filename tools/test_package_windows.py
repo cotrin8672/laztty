@@ -5,9 +5,11 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import package_windows
+from distribution_desktop.bundle import RUNTIME, verify_runtime_manifest
 
 
 def write_fake_x64_pe(path: Path) -> None:
@@ -26,6 +28,34 @@ def populate_distribution(root: Path) -> None:
             write_fake_x64_pe(path)
         else:
             path.write_text(f"fixture: {name}\n", encoding="utf-8")
+
+
+class RuntimeEvidenceTests(unittest.TestCase):
+    def test_legacy_bundle_records_both_roles(self):
+        binaries = {name: {"path": name, "sha256": f"{i:064x}"}
+                    for i, name in enumerate(RUNTIME, 1)}
+        manifest = {name: entry["sha256"] for name, entry in binaries.items()}
+        with patch.object(Path, "read_bytes", return_value=json.dumps(manifest).encode()) as read:
+            record = verify_runtime_manifest(Path("bundle"), binaries)
+        read.assert_called_once_with()
+        self.assertEqual(record["generation_id"], manifest["laztty.exe"])
+        self.assertEqual(record["client_image"], binaries["laztty.exe"])
+        self.assertEqual(record["server_image"], binaries["laztty.exe"])
+
+    def test_incomplete_mixed_or_unknown_runtime_manifest_is_rejected(self):
+        binaries = {name: {"path": name, "sha256": f"{i:064x}"}
+                    for i, name in enumerate(RUNTIME, 1)}
+        manifest = {name: entry["sha256"] for name, entry in binaries.items()}
+        for altered in (
+            {name: digest for name, digest in manifest.items() if name != "conpty.dll"},
+            dict(manifest, **{"laztty.exe": manifest["OpenConsole.exe"]}),
+            dict(manifest, **{"laztty-server.exe": manifest["laztty.exe"]}),
+        ):
+            with self.subTest(manifest=altered), patch.object(
+                Path, "read_bytes", return_value=json.dumps(altered).encode()
+            ):
+                with self.assertRaisesRegex(RuntimeError, "does not describe"):
+                    verify_runtime_manifest(Path("bundle"), binaries)
 
 
 class PackageWindowsTests(unittest.TestCase):
