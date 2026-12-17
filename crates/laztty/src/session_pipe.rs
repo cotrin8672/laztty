@@ -48,6 +48,9 @@ use windows_sys::Win32::{
     System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW},
 };
 
+pub(crate) const SERVER_SUBCOMMAND: &str = "__session-server";
+pub(crate) const SERVER_SSH_SHARE_FLAG: &str = "--ssh-share";
+
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const CHILD_START_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_DELAY: Duration = Duration::from_millis(25);
