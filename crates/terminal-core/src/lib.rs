@@ -2,6 +2,9 @@
 #![deny(unsafe_code)]
 mod clipboard;
 mod control_strings;
+#[cfg(feature = "resume-fuzzing")]
+#[doc(hidden)]
+pub use control_strings::check_resume_stream;
 mod copy_mode;
 mod directory;
 mod fractional_scroll;
@@ -44,11 +47,11 @@ pub use kitty_drop::{
 };
 #[cfg(windows)]
 pub use launcher::resume_command_line;
+pub use laztty_display::SmolStr;
 pub use laztty_ghostty::KittyGraphicsOptions;
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
 pub use selection::SelectionKind;
-pub use smol_str::SmolStr;
 pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]

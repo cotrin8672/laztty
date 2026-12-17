@@ -19,8 +19,8 @@ use super::{
     view::{EncodedPaneCells, Location, UpdateWindow, View, ViewWake, fallback_index, tab_order},
 };
 use crate::session_wire::PaneDnd;
+use crate::terminal_input::shell_paste_text;
 use crate::{
-    host::dropped_files::shell_paste_text,
     session_frame::{
         CELL_CACHE_BYTES, CellEpoch, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES,
         WireFrame, WireImageMetaCache, WireImageSent,
@@ -314,7 +314,7 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         // Clicks on inactive splits send FocusPane first. A delayed focus or
         // shortcut from the old pane must not regain control after a switch.
-        use crate::{session_wire::PageAction, webview::NativePageEvent};
+        use crate::session_wire::{NativePageEvent, PageAction};
         if matches!(
             request.action,
             PageAction::Focus(true) | PageAction::Protocol(NativePageEvent::ForwardKey { .. })

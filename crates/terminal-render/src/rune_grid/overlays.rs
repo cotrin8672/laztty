@@ -4,7 +4,7 @@ use super::{
     rows::{active, color},
 };
 use bytemuck::Zeroable;
-use laztty_core::{Cell, Cursor, CursorShape, Rgb, UnderlineStyle};
+use laztty_display::{Cell, Cursor, CursorShape, Rgb, UnderlineStyle};
 use rune::render::Instance;
 
 fn rect(list: &mut Vec<Instance>, rect: [f32; 4], fill: [f32; 4], clip: [f32; 4]) {

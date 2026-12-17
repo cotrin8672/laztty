@@ -10,7 +10,7 @@ use self::ime::preedit;
 pub(crate) use self::ime::{LeaderImeGate, Preedit, cancel_ime_composition};
 use self::physical::filter_alt_graph;
 pub(crate) use self::physical::key_modifiers;
-pub(crate) use self::press::{HeldKey, KeyPress, append_text, uses_ime_commit};
+pub(crate) use self::press::{HeldKey, KeyPress, uses_ime_commit};
 use self::press::{PendingKey, should_wait_for_text};
 pub(crate) use self::shortcuts::{
     KeyRoute, ShortcutDecision, ShortcutState, prepare_shortcut_step,

@@ -1,11 +1,11 @@
 //! Reconstruct in wire order before the GUI can coalesce received snapshots.
 use super::{AppliedCells, CELL_CACHE_BYTES, CellEpoch, MAX_FRAME_TEXT_BYTES};
-use crate::session_wire::{Snapshot, fits_cell_limit};
+use crate::{Snapshot, fits_cell_limit};
 use anyhow::{Result, ensure};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
-pub(crate) struct ReceivedCells {
+pub struct ReceivedCells {
     epoch: Option<CellEpoch>,
     awaiting_full: bool,
     panes: BTreeMap<u64, ([u16; 4], Arc<AppliedCells>)>,
@@ -14,7 +14,7 @@ pub(crate) struct ReceivedCells {
 impl ReceivedCells {
     /// Returns false if the patch cannot be applied. Keep the last display and
     /// request a full view; never acknowledge partially reconstructed cells.
-    pub(crate) fn apply(&mut self, snapshot: &mut Snapshot) -> Result<bool> {
+    pub fn apply<S, L, E>(&mut self, snapshot: &mut Snapshot<S, L, E>) -> Result<bool> {
         ensure!(
             fits_cell_limit(&snapshot.panes, &snapshot.dormant),
             "session frame exceeds the cell limit"
@@ -103,7 +103,7 @@ impl ReceivedCells {
         Ok(false)
     }
 
-    pub(crate) fn awaiting_full(&self) -> bool {
+    pub fn awaiting_full(&self) -> bool {
         self.awaiting_full
     }
 }
