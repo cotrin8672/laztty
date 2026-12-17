@@ -115,18 +115,22 @@ def scoop_smoke(archive):
     verify_installed(archive, scoop / "apps/laztty/current", scoop / "shims")
 
 
-def check_native_runner():
-    if ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Native rollout requires an isolated, non-elevated Windows desktop")
+def windows_in_job():
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
     kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
     in_job = wintypes.BOOL()
     if not kernel.IsProcessInJob(kernel.GetCurrentProcess(), None, ctypes.byref(in_job)):
         raise ctypes.WinError(ctypes.get_last_error())
+    return bool(in_job.value)
+
+
+def check_native_runner():
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        raise RuntimeError("Native rollout requires an isolated, non-elevated Windows desktop")
     # Deliberately require a clean non-job environment. An inner job may permit
     # breakaway while an ancestor still forbids it; no alternate launch path.
-    if in_job.value:
+    if windows_in_job():
         raise RuntimeError("Native rollout requires an isolated desktop outside a Windows Job Object")
 
 
@@ -141,6 +145,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="new directory for non-release fixtures")
     parser.add_argument("--check-scoop", action="store_true", help="run the isolated, pinned Scoop checkout")
+    parser.add_argument("--check-managed-connect", action="store_true",
+                        help="verify a signed pair in an elevated, isolated hosted job only")
+    parser.add_argument("--expect-source", help="expected checked-out commit for managed connect")
+    parser.add_argument("--expect-tree", help="expected checked-out tree for managed connect")
     parser.add_argument("--legacy-zip", type=Path, help="trusted previous single-executable release ZIP")
     parser.add_argument("--legacy-sha256", help="expected SHA-256 for --legacy-zip")
     args = parser.parse_args()
@@ -148,6 +156,15 @@ def main():
         parser.error("requires native x64 Windows and Rust MSVC")
     if (args.legacy_zip is None) != (args.legacy_sha256 is None):
         parser.error("--legacy-zip and --legacy-sha256 must be provided together")
+    if args.check_managed_connect:
+        if args.legacy_zip is not None or not args.expect_source or not args.expect_tree:
+            parser.error("managed connect requires --expect-source and --expect-tree, without --legacy-zip")
+        from split_managed_smoke import check_runner, verify_managed_pair, verify_source
+
+        check_runner(windows_in_job, ctypes.windll.shell32.IsUserAnAdmin)
+        verify_source(ROOT, args.expect_source, args.expect_tree)
+    elif args.expect_source is not None or args.expect_tree is not None:
+        parser.error("source pins are for --check-managed-connect only")
     if args.legacy_zip is not None:
         args.legacy_zip = args.legacy_zip.resolve(strict=True)
         if sha256(args.legacy_zip) != args.legacy_sha256.lower():
@@ -176,6 +193,10 @@ def main():
                                                for path, ident in ((a, first), (b, second))},
               "scoop_shim_checked": args.check_scoop,
               "native_rollout_checked": args.legacy_zip is not None}
+    if args.check_managed_connect:
+        proof = verify_managed_pair(b, second["generation_id"])
+        verify_source(ROOT, args.expect_source, args.expect_tree)
+        report["managed_connect"] = proof | dict(source_sha=args.expect_source, source_tree=args.expect_tree)
     (output / "fixture-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
