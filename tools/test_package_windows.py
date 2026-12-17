@@ -102,6 +102,7 @@ class PackageWindowsTests(unittest.TestCase):
             output = Path(tmp) / "out"
             populate_distribution(source)
             write_fake_x64_pe(source / "laztty-view.exe")  # A stale build must never ship.
+            write_fake_x64_pe(source / "integrations/neovim/Laztty-Server.exe")
             (source / "laztty-runtime.json").write_text("stale", encoding="utf-8")
 
             archive, manifest_path = package_windows.package_release(
@@ -114,6 +115,7 @@ class PackageWindowsTests(unittest.TestCase):
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             with ZipFile(archive) as package:
                 self.assertNotIn("laztty-view.exe", package.namelist())
+                self.assertNotIn("integrations/neovim/Laztty-Server.exe", package.namelist())
                 self.assertEqual(package.namelist().count("laztty-runtime.json"), 1)
                 runtime = json.loads(package.read("laztty-runtime.json"))
                 self.assertEqual(set(runtime), {"laztty.exe", "OpenConsole.exe", "conpty.dll"})

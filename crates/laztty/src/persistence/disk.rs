@@ -5,9 +5,11 @@ use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::security::{create_private_file, verify_private_file};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "server")]
+use std::{fs, io};
 use std::{
-    fs::{self, File},
-    io::{self, Read, Write},
+    fs::File,
+    io::{Read, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     thread,
@@ -137,6 +139,7 @@ impl std::fmt::Display for BlockedReplacement {
     }
 }
 
+#[cfg(feature = "server")]
 pub(super) fn should_retry(error: &anyhow::Error) -> bool {
     error.is::<BlockedReplacement>()
         || error
@@ -178,6 +181,7 @@ impl Generation {
         Ok(state)
     }
 
+    #[cfg(feature = "server")]
     fn create(dir: &Path, state: &Workspace) -> Result<Self> {
         let bytes = serde_json::to_vec(state)?;
         ensure!(
@@ -267,6 +271,7 @@ pub(crate) fn read(dir: &Path) -> Result<Workspace> {
 }
 
 // Only the generations referenced by the verified index belong to this removal.
+#[cfg(feature = "server")]
 pub(super) fn committed_files(dir: &Path, expected: &Workspace) -> Result<Vec<PathBuf>> {
     let path = dir.join(INDEX);
     let (index, state) = load(dir, &read_bytes(&path, INDEX_LIMIT)?)?;
@@ -278,6 +283,7 @@ pub(super) fn committed_files(dir: &Path, expected: &Workspace) -> Result<Vec<Pa
     Ok(files)
 }
 
+#[cfg(feature = "server")]
 pub(super) fn commit(dir: &Path, state: &Workspace) -> Result<()> {
     state.validate()?;
     let path = dir.join(INDEX);

@@ -1,3 +1,7 @@
+#[cfg(not(feature = "client"))]
+fn main() {}
+
+#[cfg(feature = "client")]
 fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         // Subclass helpers require the named exports in Common Controls v6.

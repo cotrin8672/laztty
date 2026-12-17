@@ -30,6 +30,7 @@ pub enum HistoryAction {
 
 impl HistoryAction {
     /// Windows reports a repeat count per key, while the wire uses a bounded count.
+    #[cfg(feature = "client")]
     pub fn copy_mode(command: CopyCommand, repeats: usize) -> Self {
         Self::CopyMode {
             command,
@@ -38,6 +39,7 @@ impl HistoryAction {
         }
     }
 
+    #[cfg(feature = "client")]
     pub fn jump_target(target: char) -> Self {
         Self::CopyMode {
             command: CopyCommand::CancelJump,

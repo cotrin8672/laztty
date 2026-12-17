@@ -4,12 +4,55 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+default-run = "laztty"
+
+# Split builds select one role per Cargo invocation. Default still builds the
+# original package entry with both roles, not the separate server binary.
+[features]
+default = ["client", "server"]
+client = [
+    "dep:embed-manifest",
+    "dep:embed-resource",
+    "dep:clap",
+    "dep:mlua",
+    "dep:hmac",
+    "dep:notify",
+    "dep:uds_windows",
+    "dep:laztty-geometry",
+    "dep:laztty-render",
+    "dep:webview2-com",
+    "dep:winit",
+    "dep:windows",
+    "dep:windows-core",
+    "dep:windows-registry",
+    "dep:nucleo-matcher",
+]
+server = [
+    "laztty-session/runtime",
+    "dep:cap-std",
+    "dep:constant_time_eq",
+    "dep:mime_guess",
+    "dep:laztty-core",
+    "dep:uuid",
+]
+server-bin = ["server"]
+
+[[bin]]
+name = "laztty"
+path = "src/main.rs"
+required-features = ["client"]
+
+[[bin]]
+name = "laztty-server"
+path = "src/server.rs"
+required-features = ["server-bin"]
+
 [lints]
 workspace = true
 
 [build-dependencies]
-embed-manifest = "1.5.1"
-embed-resource = "3.0.12"
+embed-manifest = { version = "1.5.1", optional = true }
+embed-resource = { version = "3.0.12", optional = true }
 
 [dev-dependencies]
 loom = "0.7.2"
@@ -25,39 +68,39 @@ windows = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Shel
 anyhow.workspace = true
 laztty-terminal-api.workspace = true
 base64.workspace = true
-cap-std.workspace = true
-clap.workspace = true
+cap-std = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
 clipboard-win = "5.4.3"
-constant_time_eq = { version = "0.6", default-features = false }
+constant_time_eq = { optional = true, version = "0.6", default-features = false }
 data-encoding.workspace = true
 getrandom = "0.4"
-mime_guess = { version = "2.0", default-features = false }
-mlua = { version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
+mime_guess = { optional = true, version = "2.0", default-features = false }
+mlua = { optional = true, version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-hmac = "0.13"
+hmac = { version = "0.13", optional = true }
 sha2 = "0.11"
-notify = { version = "9.0.0", default-features = false }
+notify = { optional = true, version = "9.0.0", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "macros", "sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
-uds_windows = "1.2"
+uds_windows = { version = "1.2", optional = true }
 url.workspace = true
-laztty-core.workspace = true
-laztty-geometry.workspace = true
-laztty-render.workspace = true
+laztty-core = { workspace = true, optional = true }
+laztty-geometry = { workspace = true, optional = true }
+laztty-render = { workspace = true, optional = true }
 laztty-session.workspace = true
 laztty-surface.workspace = true
 laztty-win-ipc.workspace = true
 laztty-wire.workspace = true
-webview2-com.workspace = true
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
-windows = { workspace = true, features = [
+webview2-com = { workspace = true, optional = true }
+winit = { optional = true, version = "0.30.13", default-features = false, features = ["rwh_06"] }
+windows = { optional = true, workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectComposition",
@@ -71,8 +114,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core.workspace = true
-windows-registry.workspace = true
+windows-core = { workspace = true, optional = true }
+windows-registry = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -97,6 +140,6 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-nucleo-matcher = "0.3.1"
+nucleo-matcher = { version = "0.3.1", optional = true }
 dunce = "1.0.5"
-uuid = { version = "1.29.3", default-features = false }
+uuid = { optional = true, version = "1.29.3", default-features = false }

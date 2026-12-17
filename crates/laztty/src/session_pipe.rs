@@ -16,24 +16,29 @@ pub(crate) use io_pipe::Pipe;
 
 use anyhow::{Context, Result};
 use identity::Identity;
+#[cfg(feature = "server")]
+use laztty_win_ipc::{pipe::create_server, security::SecurityDescriptor};
 use laztty_win_ipc::{
-    pipe::{create_server, open_client_overlapped},
-    security::{SecurityDescriptor, checked, win_error},
+    pipe::open_client_overlapped,
+    security::{checked, win_error},
 };
+#[cfg(feature = "server")]
+use std::sync::Arc;
 use std::{
     io,
     os::windows::io::{AsRawHandle, IntoRawHandle},
-    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
+#[cfg(feature = "server")]
 use windows_sys::Win32::{
-    Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-        ERROR_PIPE_CONNECTED,
-    },
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_PIPE_CONNECTED},
+    System::Pipes::GetNamedPipeClientProcessId,
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY},
     Storage::FileSystem::{FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE},
-    System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW},
+    System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW},
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,6 +70,7 @@ pub(crate) fn elevated() -> io::Result<bool> {
     laztty_win_ipc::security::ProcessToken::current()?.elevated()
 }
 
+#[cfg(feature = "client")]
 pub(crate) fn can_persist() -> Result<bool> {
     Ok(Identity::current()?.can_persist())
 }
@@ -121,6 +127,7 @@ impl Endpoint {
         unsafe { Pipe::from_client(runtime, file.into_raw_handle()) }
     }
 
+    #[cfg(feature = "server")]
     fn create(&self, security: &SecurityDescriptor, first: bool) -> io::Result<Pipe> {
         let (runtime, _entered) = io_pipe::enter()?;
         let pipe = create_server(&self.name, security, first, None)?;
@@ -136,6 +143,7 @@ impl Endpoint {
         Ok(pid)
     }
 
+    #[cfg(feature = "server")]
     fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
@@ -146,6 +154,7 @@ impl Endpoint {
     }
 }
 
+#[cfg(feature = "client")]
 pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
     let image = if start {
         VerifiedImage::current(scope)?
@@ -222,6 +231,7 @@ fn connect_endpoint(
     }
 }
 
+#[cfg(feature = "server")]
 fn first_listener<T>(
     endpoint: &Endpoint,
     security: &SecurityDescriptor,
@@ -244,6 +254,7 @@ fn first_listener<T>(
     Ok(Some((pending, register()?)))
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn listen(
     scope: Scope,
     instance: &str,
@@ -284,6 +295,7 @@ pub(crate) fn listen(
     }
 }
 
+#[cfg(feature = "server")]
 fn connected(pipe: &Pipe) -> io::Result<bool> {
     match pipe.accept() {
         Ok(()) => Ok(true),

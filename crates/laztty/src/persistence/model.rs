@@ -1,6 +1,8 @@
 //! Workspace v1 stores the logical layout and restart evidence, never live handles.
 use anyhow::{Context, Result, ensure};
-use laztty_session::{MuxSnapshot, PaneId, PaneKind};
+#[cfg(feature = "server")]
+use laztty_session::PaneId;
+use laztty_session::{MuxSnapshot, PaneKind};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -139,6 +141,7 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug)]
+#[cfg(feature = "server")]
 pub struct Claim {
     pub workspace_id: String,
     pub run_epoch: u64,
@@ -254,10 +257,12 @@ impl Workspace {
     /// Apply to a private copy. The writer advances saved_generation and must
     /// commit the copy before handing the candidate to any launcher.
     #[cfg(test)]
+    #[cfg(feature = "server")]
     pub fn claim(&mut self, expected: Claim) -> Result<Resume> {
         self.decide(expected, Outcome::Claimed)
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn decide(&mut self, expected: Claim, outcome: Outcome) -> Result<Resume> {
         self.validate()?;
         ensure!(

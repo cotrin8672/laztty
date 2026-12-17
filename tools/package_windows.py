@@ -80,6 +80,8 @@ def package_release(
     archive = output / "laztty-windows-x64.zip"
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
         for path in sorted(source.rglob("*")):
+            if path.name.lower() == "laztty-server.exe":
+                continue  # Split trials never enter the legacy package.
             if path.is_file() and path.relative_to(source).as_posix().lower() not in (
                 RUNTIME_MANIFEST, "laztty-view.exe",
             ):

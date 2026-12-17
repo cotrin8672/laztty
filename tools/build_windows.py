@@ -111,10 +111,10 @@ def main():
                             "--bin", "laztty", "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
                            stdout=subprocess.PIPE, encoding="utf-8", check=True)
     artifacts = [json.loads(line) for line in build.stdout.splitlines()]
-    paths = [Path(artifact["executable"]) for artifact in artifacts if artifact.get("executable")]
-    executable = next((path for path in paths if path.name == "laztty.exe"), None)
-    if executable is None:
-        raise RuntimeError("Cargo build did not produce laztty.exe")
+    artifact, = (item for item in artifacts if item.get("executable"))
+    executable = Path(artifact["executable"])
+    if executable.name != "laztty.exe" or set(artifact["features"]) != {"default", "client", "server"}:
+        raise RuntimeError("The legacy package requires the combined Windows image")
     binary = executable.read_bytes()
     arch = binary_arch(binary)
     dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"

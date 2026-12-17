@@ -33,7 +33,7 @@ laztty-display = { path = "crates/terminal-display" }
 laztty-geometry = { path = "crates/window-geometry" }
 laztty-ghostty = { path = "crates/ghostty" }
 laztty-render = { path = "crates/terminal-render" }
-laztty-session = { path = "crates/session" }
+laztty-session = { path = "crates/session", default-features = false }
 laztty-surface = { path = "crates/surface-ipc" }
 laztty-wire = { path = "crates/session-wire" }
 laztty-win-ipc = { path = "crates/win-ipc" }
