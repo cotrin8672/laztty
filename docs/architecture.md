@@ -6,6 +6,8 @@ Windows を最初の対象にし、HTML には OS の WebView2 Runtime を使う
 
 WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観を比較する基準にする。laztty の新規タブは 設定したキーで開き、作業フォルダーを引き継いで入力フォーカスを移す。起動コマンドの一覧は、利用者がランチャーを呼んだときに表示する。
 
+通常起動も名前付きセッションも、**プロセスは分離済み、配布する exe は 1 本**。同じ `laztty.exe` が[起動引数](../crates/laztty/src/main.rs)に応じて GUI とサーバーを別プロセスで動かす。[通常起動](../crates/laztty/src/session_cli.rs)はローカルのサーバーに自動セッションの作成を要求する。[別 exe にするための設計案](session-server/runtime-roles.md) は未実装。
+
 | 領域 | 方針 | 現在地 |
 | --- | --- | --- |
 | HTML | `webview2-com`、`windows`、DirectComposition | 設定で指定した固定表示、`laztty view` を含む Orzma の WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
@@ -14,12 +16,13 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | 文字描画 | Rune の端末グリッド | Ghostty のセルを Rune の行に変換し、本文・カーソル・サイドバーとホバータイトルバーを既存の DirectComposition 描画先に合成する。[描画](../crates/terminal-render/src/frame_render.rs) |
 | 幾何・レイアウト | `laztty-geometry` | グリッド座標、Surface 配置・クリップ、ペインカード余白、スクロール補間曲線などの OS・GPU 非依存の幾何計算をまとめる。[幾何](../crates/window-geometry/src/lib.rs) |
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
-| IPC | Windows 名前付きパイプと AF_UNIX、NDJSON、`serde` | フォームの往復には名前付きパイプを使う。HTML の登録とソケットによる配置には AF_UNIX を使う。[Surface プロトコル](protocol.md) |
+| セッションの IPC | 名前付きパイプ、SSH ブリッジ | 接続時は JSON。双方の対応に応じて CBOR やセル差分を使う。[接続処理](../crates/laztty/src/session_client.rs) |
+| ペイン内の IPC | AF_UNIX、NDJSON、APC | HTML の登録とフォーム応答にはペインのソケットを使う。配置は APC またはソケットで受け付ける。[Surface プロトコル](protocol.md) |
 | 設定 | Lua 5.4（`mlua`） | ファイルを評価して共通の設定に変換し、CLI の上書きと再読み込みを適用。[Lua 設定ガイド](../guide/docs/index.md) |
 
 フォント処理、設定ファイル監視、クリップボード、URL、キー入力、履歴検索を既存クレートに任せられる範囲は、[クレート選定の調査](library-choices.md) に記録している。
 
-winit のイベントからキー入力、マウス操作、IME の未確定文字と確定文字を受け取り、候補位置を `Window::set_ime_cursor_area` で指定する。カーソル点滅などの期限はイベントループの `WaitUntil` に渡す。PTY と設定監視のスレッドは `EventLoopProxy` で UI を起こす。
+winit のイベントからキー入力、マウス操作、IME の未確定文字と確定文字を受け取り、候補位置を `Window::set_ime_cursor_area` で指定する。カーソル点滅などの期限はイベントループの `WaitUntil` に渡す。PTY の出力はサーバーが処理し、接続中の GUI に表示の更新を通知する。
 
 Windows 固有の処理には、ConPTY のキー情報の補完、IME の変換対象節とは独立したキャレット位置の取得、ホバータイトルバーのドラッグ判定、タイトルバーなしフレームの寸法、複数ファイルをまとめたドロップがある。
 
@@ -28,16 +31,23 @@ Windows 固有の処理には、ConPTY のキー情報の補完、IME の変換�
 ```mermaid
 flowchart LR
     App[CLI / TUI] <-->|ConPTY| VT[Ghostty]
-    VT -->|可視セルとカーソル| Render[Rune / wgpu]
-    VT -->|出力中のアンカー| Host[Surface 管理]
-    App <-->|ローカル IPC| Host
-    Host <-->|配置・フォーカス・イベント| Web[WebView2]
-    Render -->|端末 Visual| DComp[DirectComposition]
-    Web -->|HTML Visual| DComp
-    DComp --> Window[ウィンドウ]
+    subgraph Server[セッションサーバー]
+        VT -->|画面・履歴| Session[セッション]
+        VT -->|出力中のアンカー| Surface[Surface 登録・配置]
+        Surface <--> Session
+    end
+    App <-->|Orzma ソケット| Surface
+    Session <-->|セッション接続| Client[表示状態・入力]
+    subgraph GUI[接続ごとの GUI]
+        Client -->|表示セル・カーソル| Render[Rune / wgpu]
+        Client <-->|ページ・操作| Web[WebView2]
+        Render --> DComp[DirectComposition]
+        Web --> DComp
+        DComp --> Window[ウィンドウ]
+    end
 ```
 
-各ペインは起動時に Ghostty の端末を作る。シェルと TUI への応答、文字とカーソルの描画、履歴検索、vi コピー、URL 判定がこの端末を参照する。WebView の配置は APC とソケットの両方で受け付ける。`laztty view` も Orzma のソケットで登録し、APC が届いた位置に配置する。ホストは HTML をペイン内でクリップする。[WebView2 Composition Controller](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2compositioncontroller)
+サーバーはペインごとに Ghostty の端末を持ち、シェルや TUI への応答と画面の更新を処理する。GUI は受信した表示状態を描画する。`laztty view` は Orzma のソケットで登録し、APC が届いた位置に配置する。[登録と配置はサーバー](../crates/laztty/src/session_server/surface.rs)、[ページとクリップは各 GUI](../crates/laztty/src/session_window/surfaces.rs) が管理する。GUI を接続し直すとページは再生成され、未送信の入力は引き継がれない。[WebView2 Composition Controller](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2compositioncontroller)
 
 履歴検索は Ghostty からセルを取得し、画面ロックを解除して正規表現を照合する。vi コピーの移動は Ghostty のセルを読み、カーソルと選択範囲を同じ端末の追跡参照で保持する。[VT エンジンと端末コアの計測](vt-engines.md)
 
