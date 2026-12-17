@@ -16,7 +16,7 @@ use bounds::{BoundedText, BoundedVec};
 use cell_delta::CellDelta;
 use cells::CellTable;
 use images::FrameImages;
-pub use images::{WireImageMetaCache, WireImagePixelCache, WireImageSent};
+pub use images::{WireImageKey, WireImageMetaCache, WireImagePixelCache, WireImageSent};
 use laztty_display::{
     Cell, Cursor, ExtraCursor, Frame, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
     TerminalProgress, WebviewPlacement,
