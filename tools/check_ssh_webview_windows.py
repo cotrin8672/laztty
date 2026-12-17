@@ -27,7 +27,7 @@ from check_session_server_windows import start_managed_server, USER, Client, Des
 from check_shared_webview_windows import click, marker
 from distribution_desktop.fixture import Console, connect_control, cup, mark
 from distribution_desktop.window import private_webviews
-from ssh_webview_evidence import NAMES_PREFIX, UIA_PREFIX, probe_consent, verify_click
+from ssh_webview_evidence import NAMES_PREFIX, UIA_PREFIX, probe_consent, publish_rpc, verify_click
 from win32_harness import ROOT, key, wait_until
 
 # rustc emits this executable only in the private fixture directory.
@@ -110,13 +110,13 @@ def fixture():
                 ident = params["id"]
                 assert params.get("prior") is None, params
                 if event["method"] == "pointerTrace":
-                    Path("pointer.json").write_text(json.dumps(params))
+                    publish_rpc(Path("pointer.json"), params)
                     send(op="reply", reqId=event["reqId"], ok=True, value=ident)
                     continue
                 if event["method"] == "clicked":
                     # The reply can make the click marker visible immediately.
                     # Publish its evidence first, never the preceding guest's.
-                    Path("click.json").write_text(json.dumps(params))
+                    publish_rpc(Path("click.json"), params)
                     send(op="reply", reqId=event["reqId"], ok=True, value="#36b97c")
                     continue
                 assert event["method"] in ("roundtrip", "ack"), event
@@ -217,7 +217,7 @@ def guest(check, desktop, name, label, allow):
     texts = wait_until(lambda: consent_texts(check, desktop, prompt, label) or None, 8,
                        f"{label} consent UI Automation contents", interval=.2)
     text = "\n".join(texts)
-    assert "shared SSH session" in text and "JavaScript" in text, (text, texts)
+    assert "shared SSH session" in text and "JavaScript" in text, "missing SSH consent disclosures"
     from distribution_desktop.window import capture_client
     def painted():
         image = capture_client(prompt)

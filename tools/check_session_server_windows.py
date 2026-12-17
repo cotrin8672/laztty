@@ -121,8 +121,16 @@ class DesktopProcess:
             code = wintypes.DWORD()
             window.check(window.get_exit_code(self.handle, ctypes.byref(code)))
             self.returncode = code.value
-            window.close_handle(self.handle)
+            self.close()
         return self.returncode
+
+    def close(self):
+        """Release the owned process handle, including after an interrupted wait."""
+        from distribution_desktop import window
+
+        if self.handle is not None:
+            window.check(window.close_handle(self.handle))
+            self.handle = None
 
     def poll(self):
         try:
