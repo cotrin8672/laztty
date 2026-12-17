@@ -23,7 +23,8 @@ from check_kitty_keyboard_windows import private_desktop
 from check_session_server_windows import DesktopProcess, USER
 from check_workspace_recovery_windows import cleanup_servers, shells, stop_server, workspace
 from distribution_desktop.bundle import (
-    extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
+    RUNTIME, SERVER_IMAGE, SIGNATURE, extract, loaded_runtime, sha256, verify_archive,
+    verify_generation_manifest,
 )
 from package_windows import RUNTIME_MANIFEST, runtime_manifest
 from win32_harness import find_window, wait_until
@@ -34,9 +35,9 @@ SHELL = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
 
 def archived_generation(archive, directory):
     record = {"path": str(archive), "sha256": sha256(archive)}
-    binaries = extract(archive, directory)
+    binaries = extract(archive, directory, allow_split=True)
     if (directory / "laztty-view.exe").exists():
-        raise RuntimeError(f"Expected the current single-executable layout in {archive}")
+        raise RuntimeError(f"Unexpected historical viewer executable in {archive}")
     verify_archive(archive, None, {"archive": record, "binaries": binaries})
     return binaries, record
 
@@ -48,6 +49,8 @@ def generations(root, archive, previous=None):
         new_binaries, new_archive = archived_generation(archive, upgraded)
     else:
         old_binaries, old_archive = archived_generation(archive, original)
+        if SERVER_IMAGE in old_binaries:
+            raise RuntimeError("Signed split runtime requires --previous-zip")
         # Only the legacy synthetic mode rewrites an extracted fixture.
         shutil.copytree(original, upgraded)
         with (upgraded / "laztty.exe").open("ab") as stream:
@@ -60,26 +63,31 @@ def generations(root, archive, previous=None):
         new_archive = None
 
     def generation(directory, binaries, source):
-        identity = verify_runtime_manifest(directory, binaries)
+        identity = verify_generation_manifest(directory, binaries)
         build = identity["generation_id"]
-        runtime = root / "LOCALAPPDATA/laztty/runtimes" / build
+        split = SERVER_IMAGE in binaries
+        runtime = root / "LOCALAPPDATA/laztty/runtimes" / identity["directory_key"]
         report = {"sha256": build, "runtime_identity": identity, "archive": source}
         print(directory.name, json.dumps(report), flush=True)
-        return SimpleNamespace(root=root, cli=directory / "laztty.exe", binary=runtime / "laztty.exe",
-                               binaries=binaries, report=report)
+        return SimpleNamespace(root=root, cli=directory / RUNTIME[0], client=runtime / RUNTIME[0],
+                               binary=runtime / (SERVER_IMAGE if split else RUNTIME[0]),
+                               split=split, binaries=binaries, report=report)
 
     a = generation(original, old_binaries, old_archive)
     b = generation(upgraded, new_binaries, new_archive)
-    builds = {a.report["sha256"], b.report["sha256"]}
-    if len(builds) != 2:
+    if a.split and not b.split:
+        raise RuntimeError("Pass the single-executable release as --previous-zip, not --zip")
+    images = {name: {v.binaries[name]["sha256"] for v in (a, b) if v.binary.name == name}
+              for name in {a.binary.name, b.binary.name}}
+    if a.report["sha256"] == b.report["sha256"]:
         raise RuntimeError("Upgrade and rollback require different runtime generations")
 
     # Check both generations before launching or managing any process.
     for process in psutil.process_iter(["name"]):
         try:
-            if (process.info["name"] or "").lower() == "laztty.exe" and (
-                process.cmdline()[1:] == ["__session-server"]
-                and sha256(Path(process.exe())) in builds
+            fingerprints = images.get((process.info["name"] or "").casefold())
+            if fingerprints and process.cmdline()[1:] == ["__session-server"] and (
+                sha256(Path(process.exe())) in fingerprints
             ):
                 raise RuntimeError(f"The ZIP build already has a session server: PID {process.pid}")
         except psutil.NoSuchProcess:
@@ -155,7 +163,7 @@ class Commands:
             hwnd, pid = wait_until(window, 60, f"{action} window", interval=.05)
             gui_image = Path(psutil.Process(pid).exe())
             if version is not target:
-                assert pid != proc.pid and gui_image.samefile(target.binary)
+                assert pid != proc.pid and gui_image.samefile(target.client)
             else:
                 assert pid == proc.pid, "a different build intercepted a local window"
                 assert gui_image.samefile(target.cli)
@@ -166,7 +174,8 @@ class Commands:
             else:
                 directory, server = workspace(target, name)
             shell, = shells(server, SHELL, 1)
-            runtime = loaded_runtime(server.pid, target.binaries, localappdata=self.env["LOCALAPPDATA"])
+            runtime = loaded_runtime(server.pid, target.binaries, server_name=target.binary.name,
+                                     staged_dir=target.binary.parent)
             assert not target.binary.with_name("laztty-view.exe").exists()
             print(json.dumps({"action": action, "session": name,
                               "generation_id": target.report["runtime_identity"]["generation_id"],
@@ -205,9 +214,15 @@ def scenario(commands, a, b):
 
     directory, first, shell = commands.gui(a, a, "new", old)
     assert first != second and shell != other
-    for version in (a, b):
-        assert sorted(commands.cli(version, "list")) == sorted([old, new])
+    assert sorted(commands.cli(b, "list")) == sorted([old, new])
+    # Legacy clients cannot understand signed split generations. Rollback must
+    # preserve both, not grant the old CLI new cross-role access.
+    assert sorted(commands.cli(a, "list")) == sorted([old] if b.split and not a.split else [old, new])
     assert commands.gui(b, a, "attach", old) == (directory, first, shell)
+    assert commands.gui(a, a, "attach", old) == (directory, first, shell)
+    if a.split:
+        assert commands.gui(a, b, "attach", new) == current
+    assert commands.gui(b, b, "attach", new) == current
     panes = commands.cli(b, "panes", old)
     assert len(panes) == 1 and Path(panes[0]["cwd"]).samefile(a.cli.parent)
     assert commands.cli(b, "control", old, "--stdio") == {"result": "panes", "panes": panes}
@@ -240,6 +255,15 @@ def scenario(commands, a, b):
     commands.cli(b, "close", new)
     wait_until(lambda: not other.is_running(), 10, "new shell exit")
     assert commands.cli(b, "list") == []
+    if b.split and not a.split:
+        # A rolled-back legacy build must not partially retire a split runtime.
+        stop_server(b, second)
+        names = [*b.binaries, RUNTIME_MANIFEST, SIGNATURE]
+        names.extend(path.name for path in b.binary.parent.glob("server-*.json"))
+        assert len(names) > len(b.binaries) + 2, "missing split runtime registration"
+        before = {name: sha256(b.binary.parent / name) for name in names}
+        assert commands.cli(a, "list") == []
+        assert {name: sha256(b.binary.parent / name) for name in names} == before
 
 
 def main():

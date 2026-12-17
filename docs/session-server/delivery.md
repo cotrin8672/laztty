@@ -42,11 +42,13 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 | --- | --- |
 | `uv run --script tools/check_session_server_windows.py --binary <配布版の exe> --private-desktop` | 隔離デスクトップで自動名と指定名のセッションを起動し、分割後の再接続、切断中の出力と履歴、GUI 強制終了後の Neovim の未保存バッファと描画、非表示ペインの自然終了、明示終了を確認する。隔離時は `PrintWindow` で描画を取得し、履歴はキー割り当てで上下に 30 行動かす。通常のデスクトップで実キー入力とホイールを使う場合は `--private-desktop` を外す。旧単体版の終了動作も比較する場合だけ `--baseline <サーバー導入前の exe>` を追加する |
 | `uv run --script tools/check_ordinary_launch_windows.py --binary <配布版の exe>` | 通常起動とコマンド指定の別名、作業フォルダー、環境、GUI を閉じた後の PID 継続と再接続を確認する |
-| `uv run --script tools/check_session_generations_windows.py --zip <新版 ZIP> --previous-zip <旧版 ZIP>` | 実際に配る 2 つの ZIP を改変せず、旧世代への再接続、切り戻し、復旧と回収を確認する。配布世代と GUI・サーバー・シェルの PID を記録する。現行の単一 exe 形式が対象。`--previous-zip` を省くと、従来どおり試験用コピーで第 2 世代を作る。署名付き配布の合格判定にはその合成モードを使わない |
+| `uv run --script tools/check_session_generations_windows.py --zip <新版 ZIP> --previous-zip <旧版 ZIP>` | 実際に配る 2 つの ZIP を改変せず、旧世代への再接続、切り戻し、復旧と回収を確認する。配布世代と GUI・サーバー・シェルの PID を記録する。単一 exe → 分離版、分離版 A → B の順に試す。署名付き分離版には `--previous-zip` が必須。単一 exe へ戻した場合、その版は分離世代を一覧に出さず、消去もしない。Scoop 自体の更新は別途検査する |
 | `uv run --script tools/check_shared_webview_windows.py --binary <配布版の exe>` | 同じフォームを複数の接続から操作し、未送信の入力が他の GUI や再接続後のページに残らないことを確認する |
 | `uv run --script tools/check_program_resume_windows.py --binary <配布版の exe>` | OSC 7577 の再開候補と復旧時の確認・キャンセル・通常シェルへの切替を検査する |
 | `uv run --script tools/check_workspace_recovery_windows.py --binary <配布版の exe>` | 通常権限の実ウィンドウで専用サーバーを強制終了し、保存した名前の保護、分割の復旧、非表示タブの遅延起動、明示破棄と同名再作成を確認する |
 | `uv run --script tools/check_session_protocol_windows.py --binary <配布版の exe>` | 隔離用の exe コピーを使い、同時起動、複数接続、ビューごとの履歴位置、OSC の進捗・終了結果・クリップボード、寸法権移譲と実 PTY 寸法、古いレイアウトの拒否、サーバー異常終了を検査する |
+
+署名付きの世代試験は、ログオンした非管理者で独立したセッションサーバーを正規起動できる使い捨て Windows VM で実行する。GitHub hosted の Job Object によりサーバーの独立起動が拒否される構成では、サーバーの手動起動で代用しない。分離版の試験には、開発用の使い捨て鍵を組み込んだ異なるデバッグビルドで、実際に署名した ZIP を使う。製品の署名鍵管理・リリース判定とは分ける。
 
 ## 合否を決める試験
 
