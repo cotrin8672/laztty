@@ -164,6 +164,18 @@ class PackageWindowsTests(unittest.TestCase):
                         root, root / "out", version="test", download_base="https://example.invalid")
                 self.assertFalse((root / "out").exists())
 
+    def test_release_requires_staged_runtime_notices(self):
+        for name in ("ConPTY-LICENSE.txt", "Ghostty-VT-LICENSE.txt", "Orzma-LICENSE.txt"):
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                source = Path(tmp) / "dist"
+                output = Path(tmp) / "out"
+                populate_distribution(source)
+                (source / name).unlink(missing_ok=True)
+                with self.assertRaisesRegex(ValueError, f"missing distribution file {name}"):
+                    package_windows.package_release(source, output, version="1.0.0",
+                                                    download_base="https://example.invalid")
+                self.assertFalse(output.exists())
+
     def test_package_release_renders_from_canonical_manifest(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "dist"
