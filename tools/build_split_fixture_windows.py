@@ -1,0 +1,183 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["cryptography==50.0.0", "psutil==7.2.2", "pillow>=11.2"]
+# ///
+"""Build and test split Windows ZIP fixtures. Never publish them as releases."""
+
+import argparse
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from build_windows import ROOT, binary_arch, stage_distribution
+from distribution_desktop.bundle import RUNTIME, SERVER_IMAGE, SIGNATURE, sha256, verify_generation_manifest
+from package_windows import DEFAULT_MANIFEST, RUNTIME_MANIFEST, render_manifest, runtime_manifest
+
+FIXTURE_KEY = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY"
+ARCHIVE = "laztty-windows-x64.zip"
+IMAGES = (*RUNTIME, SERVER_IMAGE)
+PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE)
+
+
+def cargo_argv(binary, feature, image_version):
+    return ["cargo", "rustc", "--locked", "--target", "x86_64-pc-windows-msvc", "-p", "laztty",
+            "--no-default-features", "--features", feature, "--bin", binary,
+            "--message-format=json-render-diagnostics", "--", "-C", f"link-arg=/VERSION:{image_version}"]
+
+
+def cargo_image(binary, feature, image_version, env):
+    result = subprocess.run(cargo_argv(binary, feature, image_version), cwd=ROOT, env=env,
+                            text=True, encoding="utf-8", stdout=subprocess.PIPE, check=True)
+    builds = [json.loads(line) for line in result.stdout.splitlines()]
+    paths = [Path(build["executable"]) for build in builds
+             if build.get("executable") and build.get("target", {}).get("name") == binary]
+    if len(paths) != 1 or paths[0].name != binary + ".exe":
+        raise RuntimeError(f"Expected one debug image for {binary}")
+    return paths[0].read_bytes()
+
+
+def build_environment(key):
+    env = dict(os.environ)
+    # Use the pinned native preparation when no CI prefix was configured, just
+    # as tools/build_windows.py does. Reuse only within this isolated checkout.
+    if "LAZTTY_REQUIRE_WINDOWS_KGP_SHM" not in env:
+        ghostty = json.loads(subprocess.check_output([
+            "pwsh", "-NoProfile", "-File", str(ROOT / ".github/actions/ghostty-vt/prepare-source.ps1"),
+            "-Root", str(ROOT / "target/ghostty-native"), "-AsJson",
+        ], cwd=ROOT, encoding="utf-8"))
+        env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
+    env.update({FIXTURE_KEY: key, "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "true"})
+    return env
+
+
+def fixture_manifest(archive):
+    template = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+    if template.get("bin") != ["laztty.exe"]:
+        raise RuntimeError("The public Scoop shim must remain laztty.exe only")
+    manifest = render_manifest(template, version="0.0.0-ci", archive_name=archive.name,
+                               download_base="https://fixture.invalid", digest=sha256(archive))
+    for release_field in ("checkver", "autoupdate"):
+        manifest.pop(release_field, None)
+    return manifest
+
+
+def package_fixture(source, dest, signing_key):
+    """Write one ZIP. The caller owns the ephemeral key; there is no signing CLI."""
+    for name in IMAGES:
+        if binary_arch((source / name).read_bytes()) != "x64":
+            raise RuntimeError(f"{name} must be a Windows x64 image")
+    body = runtime_manifest(source, split=True).encode("utf-8")
+    (source / RUNTIME_MANIFEST).write_bytes(body)
+    (source / SIGNATURE).write_bytes(signing_key.sign(body))
+    archive = dest / ARCHIVE
+    with ZipFile(archive, "x", compression=ZIP_DEFLATED) as package:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                package.write(path, path.relative_to(source))
+    binaries = {name: {"sha256": sha256(source / name)} for name in IMAGES}
+    identity = verify_generation_manifest(source, binaries)
+    (dest / "laztty.json").write_text(json.dumps(fixture_manifest(archive), indent=2) + "\n", encoding="utf-8")
+    return archive, identity
+
+
+def build_fixture(dest, signing_key, image_version, env):
+    dest.mkdir()
+    client = cargo_image("laztty", "client", image_version, env)
+    server = cargo_image("laztty-server", "server-bin", image_version, env)
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        stage_distribution(client, "x64", stage)
+        (stage / SERVER_IMAGE).write_bytes(server)
+        return package_fixture(stage, dest, signing_key)
+
+
+def verify_installed(archive, installed, shims):
+    with ZipFile(archive) as package:
+        for name in PAIR_FILES:
+            if (installed / name).read_bytes() != package.read(name):
+                raise RuntimeError(f"Scoop install does not match the ZIP: {name}")
+    if not (shims / "laztty.exe").is_file() or any(shims.glob("laztty-server.*")):
+        raise RuntimeError("Expected only the public Laztty executable shim")
+    # The existing test_scoop_package.py also runs the installed shim.
+
+
+def scoop_smoke(archive):
+    scoop = ROOT / "target/scoop"
+    script = scoop / "apps/scoop/current/bin/scoop.ps1"
+    subprocess.run([sys.executable, str(ROOT / "tools/test_scoop_package.py"), str(archive.parent),
+                    str(script)], cwd=ROOT, check=True)
+    verify_installed(archive, scoop / "apps/laztty/current", scoop / "shims")
+
+
+def check_native_runner():
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        raise RuntimeError("Native rollout requires an isolated, non-elevated Windows desktop")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    in_job = wintypes.BOOL()
+    if not kernel.IsProcessInJob(kernel.GetCurrentProcess(), None, ctypes.byref(in_job)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # Deliberately require a clean non-job environment. An inner job may permit
+    # breakaway while an ancestor still forbids it; no alternate launch path.
+    if in_job.value:
+        raise RuntimeError("Native rollout requires an isolated desktop outside a Windows Job Object")
+
+
+def run_native(legacy, a, b):
+    harness = ROOT / "tools/check_session_generations_windows.py"
+    for previous, candidate in ((legacy, a), (a, b)):
+        subprocess.run([sys.executable, str(harness), "--previous-zip", str(previous),
+                        "--zip", str(candidate)], cwd=ROOT, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", required=True, type=Path, help="new directory for non-release fixtures")
+    parser.add_argument("--check-scoop", action="store_true", help="run the isolated, pinned Scoop checkout")
+    parser.add_argument("--legacy-zip", type=Path, help="trusted previous single-executable release ZIP")
+    parser.add_argument("--legacy-sha256", help="expected SHA-256 for --legacy-zip")
+    args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("requires native x64 Windows and Rust MSVC")
+    if (args.legacy_zip is None) != (args.legacy_sha256 is None):
+        parser.error("--legacy-zip and --legacy-sha256 must be provided together")
+    if args.legacy_zip is not None:
+        args.legacy_zip = args.legacy_zip.resolve(strict=True)
+        if sha256(args.legacy_zip) != args.legacy_sha256.lower():
+            parser.error("previous ZIP does not match --legacy-sha256")
+        check_native_runner()
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    output = args.out.resolve()
+    output.mkdir(parents=True)
+    signing_key = Ed25519PrivateKey.generate()
+    public_key = signing_key.public_key().public_bytes_raw().hex()
+    env = build_environment(public_key)
+    # Distinct MSVC links, not post-build edits. Reuse dependencies between A/B
+    # and require a different signed generation rather than assuming one.
+    a, first = build_fixture(output / "a", signing_key, "8.1", env)
+    b, second = build_fixture(output / "b", signing_key, "8.2", env)
+    del signing_key
+    if any(first[image]["sha256"] == second[image]["sha256"] for image in ("client_image", "server_image")):
+        raise RuntimeError("Both split executable roles must be distinct between generations")
+    if args.check_scoop:
+        scoop_smoke(b)
+    if args.legacy_zip is not None:
+        run_native(args.legacy_zip, a, b)
+    report = {"fixture_only": True, "archives": {path.parent.name: {"sha256": sha256(path), "runtime": ident}
+                                               for path, ident in ((a, first), (b, second))},
+              "scoop_shim_checked": args.check_scoop,
+              "native_rollout_checked": args.legacy_zip is not None}
+    (output / "fixture-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
