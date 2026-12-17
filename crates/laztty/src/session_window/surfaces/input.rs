@@ -71,8 +71,14 @@ impl AttachedWindow {
         }
     }
 
+    #[track_caller]
     pub(in crate::session_window) fn surface_cancel_drag(&mut self) {
         let mut buttons = std::mem::take(&mut self.visual.surfaces.buttons);
+        if buttons != 0 {
+            tracing::debug!(target: "laztty::webview_input",
+                pid = std::process::id(), buttons, from = %std::panic::Location::caller(),
+                "cancel captured WebView buttons");
+        }
         if let Some(id) = self.visual.surfaces.focused
             && let Some(page) = self.visual.surfaces.pages.get(&id)
         {
@@ -87,6 +93,7 @@ impl AttachedWindow {
         self.surface_leave();
     }
 
+    #[track_caller]
     pub(in crate::session_window) fn blur_surface(&mut self) {
         if self.visual.surfaces.focused.is_none() {
             return;

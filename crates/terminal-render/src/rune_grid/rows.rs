@@ -7,7 +7,7 @@ use crate::{
     ligatures,
     rune_font::{CellFit, CellRaster, is_night_blue, night_blue_spans_next, private_icon},
 };
-use laztty_core::{Cell, Rgb};
+use laztty_display::{Cell, Rgb};
 use rune::{Color, GridRow, Shape, Span};
 use std::{
     cell::RefCell,

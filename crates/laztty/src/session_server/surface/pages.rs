@@ -1,9 +1,9 @@
 //! Per-attachment delivery and bounded RPC/resource work. Only a live page
 //! holds its route strongly. A late file read cannot address a replacement.
+use super::assets::{AssetSource, queue_asset_work};
 use crate::{
     session_server::window::PushSink,
     session_wire::{ASSET_REQUESTS, PAGE_CALLS, PagePush, WindowPush},
-    webview::{AssetSource, queue_asset_work},
 };
 use laztty_surface::{MountId, PageOutcome, SocketHost, WebviewCommand};
 use std::{

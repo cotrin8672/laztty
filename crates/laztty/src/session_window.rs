@@ -1,4 +1,5 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
+mod clipboard;
 mod config;
 mod configured;
 mod consent;
@@ -106,7 +107,7 @@ pub(crate) struct AttachedWindow {
     software_retry: Option<Instant>,
     wheel: wheel::Wheel,
     zoom: i32,
-    clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
+    clipboard_reads: clipboard::ReadGate<ClipboardReadPrompt>,
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
 }
@@ -348,7 +349,7 @@ impl AttachedWindow {
             let proxy = self.output_proxy.clone();
             self.clipboard_reads
                 .offer(self.options.clipboard_read, eligible, prompt, || {
-                    crate::clipboard::ask_read(move || {
+                    clipboard::ask(move || {
                         if !queued.swap(true, Ordering::AcqRel) {
                             let _ = proxy.send_event(Wake::Output);
                         }

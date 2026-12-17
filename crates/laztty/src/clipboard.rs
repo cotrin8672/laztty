@@ -1,10 +1,6 @@
+//! Window-independent Win32 text clipboard operations shared by both endpoints.
 use clipboard_win::{Clipboard, Getter, Setter, formats::Unicode};
 use windows_sys::Win32::Foundation::HWND;
-
-mod read;
-mod rich;
-pub(crate) use read::{ReadGate, ask as ask_read};
-pub(crate) use rich::ClipboardOwner;
 
 pub fn get(hwnd: HWND) -> Option<String> {
     let _clip = Clipboard::new_for(hwnd).ok()?;

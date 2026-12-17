@@ -1,7 +1,7 @@
 //! Cell differences relative to one acknowledged, same-layout snapshot.
 use super::{AppliedCells, EncodedCells, bounds::BoundedVec, cell_storage, cells::CellTable};
 use anyhow::{Result, ensure};
-use laztty_core::{Cell, Frame};
+use laztty_display::{Cell, Frame};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

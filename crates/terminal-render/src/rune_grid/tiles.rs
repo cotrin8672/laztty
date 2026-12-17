@@ -2,7 +2,7 @@
 use super::{GridCursors, Scene, pane_tint::PaneTint, rows};
 use crate::rune_font::{CellFit, CellRaster, RuneFont};
 use bytemuck::Zeroable;
-use laztty_core::{Cell, SizedText};
+use laztty_display::{Cell, SizedText};
 use rune::{
     Color, ColorGamut, Runtime,
     render::{Instance, Kind},

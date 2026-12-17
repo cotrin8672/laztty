@@ -9,6 +9,7 @@ use windows::{
     },
     core::HSTRING,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
 
 use super::{Placement, WebView};
 
@@ -39,15 +40,20 @@ impl WebView {
             && self.placement().is_some()
         {
             // SAFETY: `live.controller.composition` is a live composition controller on this STA.
-            unsafe {
+            let result = unsafe {
                 live.controller.composition.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND(kind as i32),
                     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(keys as i32),
                     data,
                     POINT { x, y },
                 )
+            };
+            if matches!(kind, WM_LBUTTONDOWN | WM_LBUTTONUP) {
+                tracing::debug!(target: "laztty::webview_input",
+                    pid = std::process::id(), kind, ok = result.is_ok(), outside = x < 0 || y < 0,
+                    "WebView2 SendMouseInput");
             }
-            .context("send mouse input to WebView2")?;
+            result.context("send mouse input to WebView2")?;
         }
         Ok(())
     }

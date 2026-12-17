@@ -5,8 +5,9 @@ use crate::{
         incoming::{self, DropData, DropOffer},
         outgoing::DragPlan,
     },
-    host::dropped_files::{DropHost, shell_paste_text},
+    host::dropped_files::DropHost,
     session_wire::Input,
+    terminal_input::shell_paste_text,
 };
 use anyhow::Result;
 use laztty_core::{DndInput, KittyDropPosition, KittyDropStatus};

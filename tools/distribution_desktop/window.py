@@ -15,6 +15,7 @@ import winreg
 from PIL import Image, ImageChops
 import psutil
 
+from distribution_desktop.pointer_evidence import enable_native_pointer_log
 from win32_harness import ProbeTimeout, timeout_scale
 
 
@@ -302,7 +303,7 @@ def private_environment(case, port):
 
 
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None):
+    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None, input_trace=None):
         self.process = ProcessInfo()
         self.hwnd = None
         # CreateDesktopW opens another handle when the server already owns this desktop.
@@ -310,6 +311,8 @@ class PrivateWindow:
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
             env = private_environment(case, port)
+            if input_trace is not None:
+                enable_native_pointer_log(env, input_trace)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")

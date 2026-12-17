@@ -11,7 +11,7 @@ workspace = true
 gpu-audit = []
 
 [target.'cfg(windows)'.dependencies]
-laztty-core.workspace = true
+laztty-display.workspace = true
 laztty-geometry.workspace = true
 lru.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
@@ -28,6 +28,8 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Direct3D11on12",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi_Common",
+    # Rune's jump list uses PROPVARIANT even without the Windows host.
+    "Win32_System_Variant",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

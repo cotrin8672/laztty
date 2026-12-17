@@ -1,4 +1,4 @@
-use laztty_core::Cell;
+use laztty_display::Cell;
 use lru::LruCache;
 use rune::{
     Family, Runtime, TextStyle,

@@ -9,7 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from check_quality_mutants import SCOPES, list_mutants, main, windows_diff
+from check_quality_mutants import (
+    SCOPES, list_mutants, main, run_mutants, verify_nextest_outcomes, windows_diff,
+)
 
 
 class MutationDiscovery(unittest.TestCase):
@@ -19,7 +21,7 @@ class MutationDiscovery(unittest.TestCase):
         with (TemporaryDirectory() as directory,
               patch("check_quality_mutants.ROOT", Path(directory)),
               patch("sys.argv", ["mutants", "program-resume", "--mode", "sample", "--in-place"]),
-              patch("check_quality_mutants.require_tests"),
+              patch("check_quality_mutants.require_tests", return_value=["resume", "candidate"]),
               patch("check_quality_mutants.list_mutants", return_value=selected) as discover,
               patch("check_quality_mutants.run_mutants", return_value={"caught": 4}) as run):
             main()
@@ -27,6 +29,7 @@ class MutationDiscovery(unittest.TestCase):
             command, _, _, planned, _, filters = run.call_args.args
             self.assertEqual(planned, 4)
             self.assertEqual(len(filters), 2)
+            self.assertEqual(run.call_args.kwargs["nextest_tests"], ["resume", "candidate"])
             self.assertNotIn("--baseline", command)
             for flag, field in (("--file", 1), ("--re", 3)):
                 values = [value for arg, value in zip(command, command[1:]) if arg == flag]
@@ -57,6 +60,100 @@ class MutationDiscovery(unittest.TestCase):
                 list_mutants(diff)
             result.stdout = '[{"file": "source.rs"}]'
             self.assertEqual(list_mutants(diff), [{"file": "source.rs"}])
+
+
+class NextestProof(unittest.TestCase):
+    EXPECTED = ("recovery::accepted", "candidates::verified")
+    TEST = "recovery::accepted"
+    BINARY = "laztty::bin/laztty"
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.report = self.root / "mutants.out"
+        self.report.mkdir()
+        self.passed = self.report / "baseline.log"
+        self.mutant = self.report / "mutant.log"
+        self.passed.write_text(self.verdict("PASS", self.TEST) +
+                               self.verdict("PASS", "candidates::verified"), encoding="utf-8")
+        self.mutant.write_text(self.verdict("FAIL", self.TEST) +
+                               f"    test {self.TEST} ... FAILED\n" +
+                               "  Cancelling due to test failure: immediately terminating 1 test still running\n",
+                               encoding="utf-8")
+        self.outcomes = {
+            "caught": 1,
+            "outcomes": [
+                self.scenario("Baseline", self.passed, "Success", "Success"),
+                self.scenario({"Mutant": {"name": "return empty recovery candidates"}},
+                              self.mutant, "CaughtMutant", {"Failure": 100}),
+            ],
+        }
+
+    def verdict(self, state, case, binary=None):
+        return f"      {state} [   0.012s] ( 1/23) {binary or self.BINARY} {case}\n"
+
+    def scenario(self, scenario, path, summary, status):
+        return dict(scenario=scenario, log_path=path.name, summary=summary, phase_results=[
+            dict(phase="Build", process_status="Success"),
+            dict(phase="Test", process_status=status, argv=["cargo", "nextest", "run"]),
+        ])
+
+    def verify(self):
+        verify_nextest_outcomes(self.report, self.outcomes, self.EXPECTED)
+
+    def test_baseline_is_complete_and_real_failure_is_recorded(self):
+        self.verify()
+        self.assertEqual(json.loads((self.report / "nextest-proof.json").read_text()), {
+            "baseline_passed": sorted(self.EXPECTED),
+            "caught": [{"mutation": "return empty recovery candidates",
+                        "process_status": {"Failure": 100}, "failures": [self.TEST]}],
+        })
+
+    def test_failed_baseline_inventory_is_not_optional(self):
+        for invalid in [self.verdict("PASS", self.TEST),  # only one returned
+                        self.verdict("PASS", self.TEST) * 2,  # duplicate results
+                        self.verdict("PASS", self.TEST) + self.verdict("FAIL", "candidates::verified")]:
+            with self.subTest(invalid=invalid):
+                self.passed.write_text(invalid, encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "complete test inventory"):
+                    self.verify()
+
+    def test_worker_crash_or_io_failure_cannot_count_as_caught(self):
+        for verdict in ("SIGABRT", "ABORT", "EXECFAIL", "TIMEOUT", "SIGTERM", "FAIL"):
+            with self.subTest(verdict=verdict):
+                # Even a generic FAIL needs the selected libtest's explicit verdict.
+                self.mutant.write_text(self.verdict(verdict, self.TEST), encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "without a confirmed test failure"):
+                    self.verify()
+
+    def test_unselected_test_or_binary_cannot_count_as_caught(self):
+        for case, binary in [("unrelated::sample", self.BINARY), (self.TEST, "another::bin/another")]:
+            self.mutant.write_text(self.verdict("FAIL", case, binary) +
+                                   f"    test {case} ... FAILED\n", encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "without a confirmed test failure"):
+                self.verify()
+
+    def test_ambiguous_exit_status_rejected_even_with_failure_text(self):
+        for status in ({"Failure": 4}, {"Failure": 101}, {"Failure": 102}, "Timeout"):
+            self.outcomes["outcomes"][1]["phase_results"][1]["process_status"] = status
+            with self.assertRaisesRegex(SystemExit, "unexpected nextest process outcome"):
+                self.verify()
+
+    def test_mutation_timeout_keeps_error_exit_and_adaptive_command(self):
+        (self.report / "outcomes.json").touch()
+        with (patch("check_quality_mutants.subprocess.run", return_value=subprocess.CompletedProcess([], 3)) as run,
+              patch("check_quality_mutants.describe_outcome") as describe):
+            with self.assertRaises(SystemExit) as failed:
+                run_mutants(["cargo", "mutants"], self.root, "resume", 4, True,
+                            ("recovery::", "candidates::"), target="--bin=laztty",
+                            nextest_tests=self.EXPECTED)
+            self.assertEqual(failed.exception.code, 3)
+            command = run.call_args.args[0]
+            self.assertNotIn("--timeout", command)
+            self.assertIn("--max-fail=1:immediate", " ".join(command))
+            self.assertEqual(command[-3:], ["--", "recovery::", "candidates::"])
+            self.assertIsNone(describe.call_args.kwargs["nextest_tests"])
 
 
 class WindowsMutations(unittest.TestCase):

@@ -6,7 +6,7 @@ use crate::{
     test_support::read_texture,
 };
 use bytemuck::Zeroable;
-use laztty_core::Frame;
+use laztty_display::Frame;
 use rune::{
     Color, Cx, El, Env, GridRow, Runtime, Shape, TextStyle, grid,
     render::{Instance, Kind, Renderer as RuneRenderer},

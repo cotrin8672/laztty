@@ -1,19 +1,12 @@
 //! Persistent owner identity. A missing pipe alone never releases a workspace.
 use anyhow::{Context, Result, ensure};
-use laztty_win_ipc::security::{checked, win_error};
+use laztty_win_ipc::{
+    process::{ObservedProcess, ProcessState},
+    security::win_error,
+};
 use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    os::windows::io::{AsRawHandle, OwnedHandle},
-    process,
-};
-use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, FILETIME, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::{
-        GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        WaitForSingleObject,
-    },
-};
+use std::process;
+use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,13 +31,13 @@ struct RestoreStart {
 impl Owner {
     pub(crate) fn current(build: &str, instance: &str, endpoint: &str) -> Result<Self> {
         let pid = process::id();
-        let handle = open(pid).context("open current workspace owner")?;
+        let handle = ObservedProcess::open(pid).context("open current workspace owner")?;
         let owner = Self {
             build: build.into(),
             instance: instance.into(),
             endpoint: endpoint.into(),
             pid,
-            created: creation_time(&handle)?,
+            created: handle.creation_time()?,
             restoring: None,
         };
         owner.validate()?;
@@ -105,7 +98,7 @@ impl Owner {
 
     pub(crate) fn ensure_exited(&self) -> Result<()> {
         self.validate()?;
-        let handle = match open(self.pid) {
+        let handle = match ObservedProcess::open(self.pid) {
             Ok(handle) => handle,
             // PID zero was rejected above. With fixed valid access flags this
             // is the missing PID case. Do not treat access denied as absence.
@@ -116,15 +109,16 @@ impl Owner {
             }
         };
         // Read the time and wait on the same object, even if the PID is reused.
-        if creation_time(&handle).with_context(|| self.description())? != self.created {
+        if handle.creation_time().with_context(|| self.description())? != self.created {
             return Ok(());
         }
-        // SAFETY: The owned process handle has SYNCHRONIZE rights and stays open for the wait.
-        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
-            WAIT_OBJECT_0 => Ok(()),
-            WAIT_TIMEOUT => anyhow::bail!("workspace owner still running: {}", self.description()),
-            WAIT_FAILED => Err(io::Error::last_os_error()).with_context(|| self.description()),
-            status => anyhow::bail!(
+        match handle.poll() {
+            ProcessState::Exited => Ok(()),
+            ProcessState::Running => {
+                anyhow::bail!("workspace owner still running: {}", self.description())
+            }
+            ProcessState::Failed(error) => Err(error).with_context(|| self.description()),
+            ProcessState::Unexpected(status) => anyhow::bail!(
                 "unexpected process wait status {status} for {}",
                 self.description()
             ),
@@ -138,25 +132,6 @@ impl Owner {
         )
         .replace(char::is_control, "�")
     }
-}
-
-fn open(pid: u32) -> io::Result<OwnedHandle> {
-    crate::host::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, pid)
-}
-
-fn creation_time(handle: &OwnedHandle) -> io::Result<u64> {
-    let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: The handle has query rights and the four output buffers are distinct and writable.
-    checked(unsafe {
-        GetProcessTimes(
-            handle.as_raw_handle(),
-            &mut created,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )
-    })?;
-    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
 #[cfg(test)]
@@ -202,7 +177,10 @@ mod tests {
             .unwrap();
         let owner = Owner {
             pid: child.id(),
-            created: creation_time(&open(child.id()).unwrap()).unwrap(),
+            created: ObservedProcess::open(child.id())
+                .unwrap()
+                .creation_time()
+                .unwrap(),
             ..Owner::current("build", "instance", "endpoint").unwrap()
         };
         let saved: Owner = serde_json::from_slice(&serde_json::to_vec(&owner).unwrap()).unwrap();
