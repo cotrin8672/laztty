@@ -19,7 +19,8 @@ fn main() {
             .expect("write Windows application manifest");
         // Resource embedding also works with SDKs whose manifest validator
         // predates consoleAllocationPolicy.
-        embed_resource::compile_for("laztty.rc", ["laztty"], embed_resource::NONE)
+        // The library's Windows test harness needs the same v6 imports.
+        embed_resource::compile_for_everything("laztty.rc", embed_resource::NONE)
             .manifest_required()
             .expect("embed Windows application icon and manifest");
     }

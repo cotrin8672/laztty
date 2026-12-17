@@ -6,10 +6,10 @@ use laztty_win_ipc::security::{create_private_file, verify_private_file};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(feature = "server")]
-use std::{fs, io};
+use std::fs;
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     thread,
