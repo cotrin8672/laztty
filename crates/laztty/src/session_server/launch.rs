@@ -129,7 +129,9 @@ impl SpawnContext {
         let mut env = environment(launch.env)?;
         env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
         env.push(("LAZTTY_SESSION_ID".into(), id.into()));
-        if let Some(executable) = std::env::current_exe()?.to_str() {
+        if let Some(executable) =
+            crate::session_pipe::role_path(crate::session_pipe::Role::Client)?.to_str()
+        {
             env.push(("LAZTTY_EXE".into(), executable.into()));
         }
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);

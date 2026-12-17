@@ -27,7 +27,8 @@ pub(super) fn job_peer(root: Option<u32>, peer: u32) -> Option<JobPeer> {
     if root.is_some_and(|root| identity.ancestry != [root, peer]) {
         return None;
     }
-    (std::env::current_exe().ok()? == identity.image()?).then_some(JobPeer(identity))
+    crate::session_pipe::hook_peer(&identity.image()?, crate::session_pipe::Role::Client)
+        .then_some(JobPeer(identity))
 }
 use laztty_core::{TerminalSession, lock_or_recover};
 use laztty_session::PaneId;

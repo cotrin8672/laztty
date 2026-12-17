@@ -1,4 +1,4 @@
-use super::{Access, Scope, build::sha256};
+use super::{Access, PeerImage, Scope, build::sha256};
 use crate::lock_or_recover;
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "server")]
@@ -44,19 +44,38 @@ impl Identity {
         })
     }
 
-    pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
+    pub(super) fn check_peer(
+        &self,
+        pid: u32,
+        scope: Scope,
+        expected: PeerImage<'_>,
+    ) -> Result<Access> {
         let process = ProcessQuery::open(pid).context("open the session pipe peer process")?;
         let peer = Self::from_token(process.token().context("open the Windows process token")?)?;
         let access = self.access_to(&peer, scope)?;
-        if scope == Scope::SshShare {
-            let image = process
-                .image_path()
-                .context("query the session pipe peer's executable path")?;
-            let file = File::open(&image).context("open the session pipe peer's executable")?;
-            ensure!(
-                cached_sha256(Path::new(&image), file)? == build,
-                "the SSH-shared session pipe peer is from a different laztty build"
-            );
+        match expected {
+            PeerImage::Logon => ensure!(scope == Scope::Logon, "wrong endpoint scope"),
+            PeerImage::Split(runtime, role) => {
+                let image = process.image_path()?;
+                let _held = runtime.pin_peer(Path::new(&image), role)?;
+            }
+            PeerImage::Legacy(build) => {
+                let image = process
+                    .image_path()
+                    .context("query the session pipe peer's executable path")?;
+
+                if scope == Scope::Logon {
+                    let file = laztty_win_ipc::package::pin_file(Path::new(&image))?;
+                    ensure!(sha256(&file)? == build, "legacy generation image mismatch");
+                } else {
+                    let file =
+                        File::open(&image).context("open the session pipe peer's executable")?;
+                    ensure!(
+                        cached_sha256(Path::new(&image), file)? == build,
+                        "the SSH-shared session pipe peer is from a different laztty build"
+                    );
+                }
+            }
         }
         Ok(access)
     }
@@ -286,12 +305,21 @@ mod tests {
         let identity = Identity::current()?;
         let pid = std::process::id();
         let build = crate::session_pipe::build_id()?;
-        let access = identity.check_peer(pid, Scope::SshShare, &build)?;
+        let access = identity.check_peer(pid, Scope::SshShare, PeerImage::Legacy(&build))?;
         assert_eq!(access, identity.access_to(&identity, Scope::SshShare)?);
+        assert_eq!(
+            identity.check_peer(pid, Scope::Logon, PeerImage::Legacy(&build))?,
+            Access::Owner
+        );
+        assert!(
+            identity
+                .check_peer(pid, Scope::Logon, PeerImage::Legacy("wrong"))
+                .is_err()
+        );
 
         let other_build = format!("other-{build}");
         let error = identity
-            .check_peer(pid, Scope::SshShare, &other_build)
+            .check_peer(pid, Scope::SshShare, PeerImage::Legacy(&other_build))
             .unwrap_err();
         assert!(error.to_string().contains("different laztty build"));
         Ok(())

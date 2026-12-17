@@ -202,3 +202,5 @@ fn discovery_checks_the_hello_before_requesting_names() {
         }
     }
 }
+
+mod signed;

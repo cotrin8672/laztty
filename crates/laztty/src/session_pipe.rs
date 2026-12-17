@@ -10,7 +10,14 @@ mod launch;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use build::build_id;
+pub(crate) use build::{build_id, hook_peer, role_path};
+use laztty_win_ipc::package::PinnedRuntime;
+pub(crate) use laztty_win_ipc::package::Role;
+
+pub(crate) fn verify_runtime() -> Result<()> {
+    build::split().map(|_| ())
+}
+
 pub(crate) use image::VerifiedImage;
 pub(crate) use io_pipe::Pipe;
 
@@ -84,6 +91,12 @@ pub(crate) fn endpoint_name(scope: Scope) -> Result<String> {
     Ok(endpoint.name)
 }
 
+enum PeerImage<'a> {
+    Logon,
+    Legacy(&'a str),
+    Split(&'a PinnedRuntime, Role),
+}
+
 struct Endpoint {
     name: String,
     wide_name: Vec<u16>,
@@ -134,12 +147,30 @@ impl Endpoint {
         Ok(Pipe::from_server(runtime, pipe))
     }
 
+    fn expected(&self, role: Role) -> Result<PeerImage<'_>> {
+        if let Some(package) = build::split()? {
+            anyhow::ensure!(
+                package.manifest().generation() == self.build,
+                "wrong endpoint generation"
+            );
+            return Ok(PeerImage::Split(package, role));
+        }
+        Ok(match self.scope {
+            Scope::SshShare => PeerImage::Legacy(&self.build),
+            Scope::Logon => PeerImage::Logon,
+        })
+    }
+
     fn server(&self, pipe: &Pipe) -> Result<u32> {
+        self.authenticate_server(pipe, self.expected(Role::Server)?)
+    }
+
+    fn authenticate_server(&self, pipe: &Pipe, expected: PeerImage<'_>) -> Result<u32> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session server")?;
-        self.identity.check_peer(pid, self.scope, &self.build)?;
+        self.identity.check_peer(pid, self.scope, expected)?;
         Ok(pid)
     }
 
@@ -149,7 +180,9 @@ impl Endpoint {
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
-        let access = self.identity.check_peer(pid, self.scope, &self.build)?;
+        let access = self
+            .identity
+            .check_peer(pid, self.scope, self.expected(Role::Client)?)?;
         Ok((access, pid))
     }
 }

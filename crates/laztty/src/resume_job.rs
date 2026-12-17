@@ -25,7 +25,7 @@ fn verified_server(pid: u32) -> std::io::Result<bool> {
         && matches!(second.handle.poll(), ProcessState::Running)
         && image.is_absolute()
         && image.to_str().is_some()
-        && image == std::env::current_exe()?)
+        && session_pipe::hook_peer(&image, session_pipe::Role::Server))
 }
 
 pub(crate) fn run(id: &str) -> Result<()> {

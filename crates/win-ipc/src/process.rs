@@ -40,15 +40,20 @@ impl ProcessQuery {
     }
 
     pub fn image_path(&self) -> io::Result<OsString> {
-        // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
-        let mut path = vec![0; 32_768];
-        let mut length = path.len() as u32;
-        // SAFETY: The process is open for queries; path has length writable UTF-16 elements.
-        checked(unsafe {
-            QueryFullProcessImageNameW(self.0.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
-        })?;
-        Ok(OsString::from_wide(&path[..length as usize]))
+        image_path(&self.0)
     }
+}
+
+/// Check an existing process handle without reopening its PID.
+pub fn image_path(process: &OwnedHandle) -> io::Result<OsString> {
+    // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
+    let mut path = vec![0; 32_768];
+    let mut length = path.len() as u32;
+    // SAFETY: The process is open for queries; path has length writable UTF-16 elements.
+    checked(unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+    })?;
+    Ok(OsString::from_wide(&path[..length as usize]))
 }
 
 /// A workspace or resume owner must support both queries and a zero-time wait.

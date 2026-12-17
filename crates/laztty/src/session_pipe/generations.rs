@@ -6,9 +6,14 @@ mod discover;
 #[cfg(test)]
 mod tests;
 
-use super::{Endpoint, Identity, Scope, VerifiedImage, build::sha256, build_id};
+use super::{
+    Endpoint, Identity, Role, Scope, VerifiedImage,
+    build::{self, sha256},
+    build_id,
+};
 use crate::persistence::{Owner, Store, atomic_write, read_bytes};
 use anyhow::{Context, Result, ensure};
+use laztty_win_ipc::package::{PinnedRuntime, SIGNATURE, pin_file};
 use laztty_win_ipc::security::{
     ensure_private_directory, open_private_lock, verify_private_directory, verify_private_file,
 };
@@ -17,17 +22,16 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::Read,
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
 #[cfg(feature = "client")]
 pub(crate) use discover::{
     Catalog, Destination, check_instance, check_target, forward_existing, routed,
 };
 
-pub(super) const MANIFEST: &str = "laztty-runtime.json";
+pub(super) use laztty_win_ipc::package::MANIFEST;
+const SPLIT_PREFIX: &str = "split-v1-";
 const LEGACY_VIEW: &str = "laztty-view.exe";
 const FILES: [&str; 3] = ["laztty.exe", "conpty.dll", "OpenConsole.exe"];
 type Digests = BTreeMap<String, String>;
@@ -60,11 +64,7 @@ fn runtime_hashes(bytes: &[u8], build: &str, previous: bool) -> Result<Digests> 
 }
 
 fn checked_file(path: &Path, expected: &str, image: Option<&VerifiedImage>) -> Result<File> {
-    let mut file = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    let mut file = pin_file(path)?;
     verify_private_file(&file)?;
     ensure!(
         image.is_some_and(|image| image.proves(&file, expected)) || sha256(&mut file)? == expected,
@@ -105,7 +105,9 @@ struct Registry {
 impl Registry {
     fn open(exe: &Path, scope: Scope) -> Result<Option<Self>> {
         let source = exe.parent().context("missing executable directory")?;
-        if scope != Scope::Logon || !source.join(MANIFEST).try_exists()? {
+        // Manifest presence selects staging only for legacy builds. A split
+        // build always goes through signed verification, even if files are missing.
+        if scope != Scope::Logon || (!build::SPLIT && !source.join(MANIFEST).try_exists()?) {
             return Ok(None);
         }
         let identity = Identity::current()?;
@@ -139,8 +141,41 @@ impl Registry {
         dir.join(format!("server-{}.json", self.login))
     }
 
+    fn runtime_dir(&self) -> PathBuf {
+        self.root.join(runtime_name(&self.build, build::SPLIT))
+    }
+
+    fn split_dir(&self) -> PathBuf {
+        self.root.join(runtime_name(&self.build, true))
+    }
+
+    fn stage_split(
+        &self,
+        package: &PinnedRuntime,
+        pins: &'static [[u8; 32]],
+    ) -> Result<PinnedRuntime> {
+        ensure!(
+            package.manifest().generation() == self.build,
+            "wrong source generation"
+        );
+        let dir = self.split_dir();
+        ensure_private_directory(&dir)?;
+        // Manifest last: only complete a previously interrupted copy. Never
+        // patch up a published directory or trust the lease as authentication.
+        if !dir.join(MANIFEST).try_exists()? {
+            let files = package.manifest().files().map(|(name, _)| name);
+            for name in files.into_iter().chain([SIGNATURE, MANIFEST]) {
+                let path = dir.join(name);
+                if !path.try_exists()? {
+                    atomic_write(&path, &fs::read(package.directory().join(name))?)?;
+                }
+            }
+        }
+        PinnedRuntime::staged(&dir, &self.build, pins)
+    }
+
     fn stage(&self, image: Option<&VerifiedImage>) -> Result<PathBuf> {
-        let dir = self.root.join(&self.build);
+        let dir = self.runtime_dir();
         ensure_private_directory(&dir)?;
         let mut bytes = Vec::new();
         File::open(self.source.join(MANIFEST))?
@@ -170,11 +205,23 @@ impl Registry {
     }
 
     #[cfg(feature = "server")]
+    fn staged_server(&self, package: &PinnedRuntime) -> Result<PathBuf> {
+        let dir = self.split_dir();
+        verify_private_directory(&dir)?;
+        package.require_local_image(&dir.join(Role::Server.filename()), Role::Server)?;
+        package.verify_private_files()?;
+        Ok(dir)
+    }
+
+    #[cfg(feature = "server")]
     fn register(&self, entry: &Registration, image: Option<&VerifiedImage>) -> Result<File> {
         // The launcher's lease prevents retirement, not file replacement.
         // Verify every file in this process. Only reuse the digest of the very
         // same executable still pinned open since this process identified it.
-        let dir = self.stage(image)?;
+        let dir = match build::split()? {
+            Some(package) => self.staged_server(package)?,
+            None => self.stage(image)?,
+        };
         let lease = pin(&dir)?;
         atomic_write(&self.instance_file(&dir), &serde_json::to_vec(entry)?)?;
         Ok(lease)
@@ -189,16 +236,53 @@ fn pin(dir: &Path) -> Result<File> {
     Ok(lease)
 }
 
-pub(super) fn server_binary(
-    scope: Scope,
-    image: Option<&VerifiedImage>,
-) -> Result<(PathBuf, Option<File>)> {
-    let exe = std::env::current_exe()?;
+// A legacy collector enumerates only plain 64-hex directories. It must never
+// partially retire a new runtime. Pipe and workspace IDs remain unprefixed.
+fn runtime_name(build: &str, split: bool) -> String {
+    if split {
+        format!("{SPLIT_PREFIX}{build}")
+    } else {
+        build.to_owned()
+    }
+}
+
+pub(super) struct Launch {
+    pub(super) exe: PathBuf,
+    _lease: Option<File>,
+    staged: Option<PinnedRuntime>,
+}
+
+impl Launch {
+    pub(super) fn check_child(&self, process: &std::os::windows::io::OwnedHandle) -> Result<()> {
+        if let Some(runtime) = self.staged.as_ref().or(build::split()?) {
+            let path = laztty_win_ipc::process::image_path(process)?;
+            runtime.require_local_image(Path::new(&path), Role::Server)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn server_binary(scope: Scope, image: Option<&VerifiedImage>) -> Result<Launch> {
+    let exe = build::role_path(Role::Server)?;
     let Some(registry) = Registry::open(&exe, scope)? else {
-        return Ok((exe, None));
+        return Ok(Launch {
+            exe,
+            _lease: None,
+            staged: None,
+        });
     };
-    let dir = registry.stage(image)?;
-    Ok((dir.join(FILES[0]), Some(pin(&dir)?)))
+    let (exe, staged) = match build::split()? {
+        Some(package) => {
+            let staged = registry.stage_split(package, build::pins())?;
+            (staged.path(Role::Server), Some(staged))
+        }
+        None => (registry.stage(image)?.join(FILES[0]), None),
+    };
+    Ok(Launch {
+        exe,
+        _lease: Some(pin(&registry.runtime_dir())?),
+        staged,
+    })
 }
 
 #[cfg(feature = "server")]
@@ -207,7 +291,7 @@ pub(super) fn register(
     instance: &str,
     image: Option<&VerifiedImage>,
 ) -> Result<Option<File>> {
-    let exe = std::env::current_exe()?;
+    let exe = build::role_path(Role::Server)?;
     let Some(registry) = Registry::open(&exe, endpoint.scope)? else {
         return Ok(None);
     };

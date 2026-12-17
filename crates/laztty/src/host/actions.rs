@@ -32,7 +32,9 @@ pub(crate) fn spawn_window(
         _ => base,
     };
     ensure!(cwd.is_dir(), "Directory not found: {}", cwd.display());
-    let mut child = std::process::Command::new(std::env::current_exe()?);
+    let mut child = std::process::Command::new(crate::session_pipe::role_path(
+        crate::session_pipe::Role::Client,
+    )?);
     child.args(&options.window_args).arg("--cwd").arg(cwd);
     for key in PANE_IPC_ENV
         .into_iter()
