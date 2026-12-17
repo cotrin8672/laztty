@@ -1,8 +1,19 @@
-#[cfg(not(feature = "client"))]
-fn main() {}
+fn main() {
+    if cfg!(any(not(feature = "server"), feature = "server-bin")) {
+        const FIXTURE: &str = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY";
+        println!("cargo:rerun-if-env-changed={FIXTURE}");
+        assert!(
+            std::env::var_os(FIXTURE).is_none()
+                || std::env::var("PROFILE").as_deref() == Ok("debug"),
+            "fixture trust requires the debug profile"
+        );
+    }
+    #[cfg(feature = "client")]
+    embed_resources();
+}
 
 #[cfg(feature = "client")]
-fn main() {
+fn embed_resources() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         // Subclass helpers require the named exports in Common Controls v6.
         // PowerShell waits for a console executable even with redirected stdout.

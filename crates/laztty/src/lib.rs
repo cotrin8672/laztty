@@ -96,6 +96,11 @@ pub mod client {
         if entry != Entry::ResumeJob {
             initialize();
         }
+        if entry != Entry::Server
+            && let Err(err) = session_pipe::verify_runtime()
+        {
+            return report_service_result("runtime", Err(err));
+        }
         match entry {
             Entry::Window => launch_window(args),
             Entry::Session => session_cli::run(args),
@@ -172,7 +177,10 @@ fn run_server(mut args: impl Iterator<Item = String>) -> std::process::ExitCode 
         (Some("--ssh-share"), None) => session_pipe::Scope::SshShare,
         _ => return std::process::ExitCode::FAILURE,
     };
-    report_service_result("server", session_server::run(scope))
+    report_service_result(
+        "server",
+        session_pipe::verify_runtime().and_then(|()| session_server::run(scope)),
+    )
 }
 
 #[cfg(windows)]
@@ -230,7 +238,7 @@ fn interactive_window_command() -> Option<std::process::Command> {
         }
         return None;
     }
-    let mut launch = Command::new(std::env::current_exe().ok()?);
+    let mut launch = Command::new(session_pipe::role_path(session_pipe::Role::Client).ok()?);
     // The long-lived child uses its own stdio. In particular, retaining an
     // inherited copy of PowerShell's stderr pipe keeps a redirected command
     // waiting for EOF even after this launcher has exited.

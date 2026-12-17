@@ -48,8 +48,9 @@ fn server_environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<u
 pub(super) fn start(
     scope: Scope,
     image: Option<&VerifiedImage>,
-) -> Result<(OwnedHandle, Option<std::fs::File>)> {
-    let (exe, generation) = super::generations::server_binary(scope, image)?;
+) -> Result<(OwnedHandle, super::generations::Launch)> {
+    let generation = super::generations::server_binary(scope, image)?;
+    let exe = &generation.exe;
     let cwd = exe
         .parent()
         .context("resolve the session server's executable directory")?;
@@ -102,7 +103,10 @@ pub(super) fn start(
     let process = unsafe { OwnedHandle::from_raw_handle(child.hProcess) };
     // SAFETY: `CreateProcessW` succeeded and initialized `child.hThread` as an owned handle.
     let thread = unsafe { OwnedHandle::from_raw_handle(child.hThread) };
-    if let Err(error) = resume_independent(&process, &thread) {
+    if let Err(error) = generation
+        .check_child(&process)
+        .and_then(|()| resume_independent(&process, &thread))
+    {
         // This is our still-suspended process. It must not survive a failed
         // SAFETY: `process` is a live owned handle to our still-suspended child process.
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };

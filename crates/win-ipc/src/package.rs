@@ -7,6 +7,15 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+mod identity;
+#[cfg(windows)]
+pub use identity::FileIdentity;
+#[cfg(windows)]
+mod pinned;
+#[cfg(windows)]
+pub use pinned::{PinnedRuntime, pin_file, sha256};
+
 #[cfg(test)]
 mod tests;
 
