@@ -1,9 +1,40 @@
 //! Orzma's public boundary types are opaque. Send only page metadata and
 //! logical operations; asset source paths and file handles stay on the server.
-use crate::webview::NativePageEvent;
 use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome, PlacementSize};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+
+/// JavaScript may only call and emit. Host-only variants travel between
+/// session peers via the separate `page_event` codec below.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind")]
+pub(crate) enum NativePageEvent {
+    #[serde(rename = "orzma.call")]
+    Call {
+        #[serde(rename = "reqId")]
+        page_req: String,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    #[serde(rename = "orzma.emit")]
+    Emit {
+        event: String,
+        #[serde(default)]
+        payload: Value,
+    },
+    #[serde(skip)]
+    UrlChanged(String),
+    #[serde(skip)]
+    Asset { request: u64, url: String },
+    #[serde(skip)]
+    ForwardKey {
+        chord: ForwardChord,
+        scan: u8,
+        repeats: u16,
+        text: Option<char>,
+    },
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Surface {

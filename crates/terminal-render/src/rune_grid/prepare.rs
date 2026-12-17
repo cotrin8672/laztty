@@ -2,7 +2,7 @@
 
 use super::{GridCursors, RuneFont, RuneGrid, tiles};
 use crate::GridPlacement;
-use laztty_core::Cell;
+use laztty_display::Cell;
 use rune::render::KIND_GLYPH;
 use windows::{Win32::Foundation::E_INVALIDARG, core::Result};
 

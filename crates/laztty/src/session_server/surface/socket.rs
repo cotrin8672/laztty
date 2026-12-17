@@ -1,5 +1,6 @@
+use super::assets::AssetSource;
 use super::{Pane, Surface, pages::Slot};
-use crate::{session_wire::PagePush, webview::AssetSource};
+use crate::session_wire::PagePush;
 use laztty_core::{Frame, TerminalSession};
 use laztty_session::PaneId;
 use laztty_surface::{

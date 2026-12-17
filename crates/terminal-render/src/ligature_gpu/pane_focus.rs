@@ -3,7 +3,7 @@ use crate::{
     PaneBackground, PaneFocus, Renderer,
     test_support::{HiddenWindow, fixture_frame, read_pixels},
 };
-use laztty_core::{Frame, Rgb};
+use laztty_display::{Frame, Rgb};
 use std::{path::Path, sync::Arc};
 use windows::core::w;
 

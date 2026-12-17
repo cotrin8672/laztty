@@ -15,7 +15,6 @@ pub(crate) use io_pipe::Pipe;
 
 use anyhow::{Context, Result};
 use identity::Identity;
-pub(crate) use identity::image_path;
 use laztty_win_ipc::{
     pipe::{create_server, open_client_overlapped},
     security::{SecurityDescriptor, checked, win_error},

@@ -1,5 +1,5 @@
 use crate::{Screen, TerminalSession};
-pub use laztty_ghostty::{ProgressState, TerminalProgress};
+pub use laztty_display::{ProgressState, TerminalProgress};
 
 impl TerminalSession {
     pub fn progress(&self) -> Option<TerminalProgress> {

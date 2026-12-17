@@ -8,7 +8,7 @@ use crate::{
     rune_font::RuneFont,
     rune_grid::RuneGrid,
 };
-use laztty_core::{Cursor, Frame, Rgb};
+use laztty_display::{Cursor, Frame, Rgb};
 use std::time::Instant;
 use windows::{
     Win32::{

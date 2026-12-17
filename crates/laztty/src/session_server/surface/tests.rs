@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     session_server::{SessionKey, guest_can_request},
-    session_wire::{Command, LinkPoint, PageAction, PagePush, Request, WindowPush},
-    webview::NativePageEvent,
+    session_wire::{
+        Command, LinkPoint, NativePageEvent, PageAction, PagePush, Request, WindowPush,
+    },
 };
 use laztty_session::PaneRect;
 use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};

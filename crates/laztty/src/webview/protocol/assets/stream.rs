@@ -1,11 +1,5 @@
-use std::{
-    ffi::c_void,
-    fs::File,
-    io,
-    os::windows::fs::FileExt,
-    ptr,
-    sync::{Arc, Mutex},
-};
+use crate::page_asset::Body;
+use std::{ffi::c_void, fs::File, io, os::windows::fs::FileExt, ptr, sync::Mutex};
 use windows::Win32::{
     Foundation::{
         E_FAIL, E_POINTER, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION,
@@ -17,12 +11,6 @@ use windows::Win32::{
     },
 };
 use windows_core::{HRESULT, Ref, Result, implement};
-
-#[derive(Clone)]
-pub(super) enum Body {
-    File(Arc<File>),
-    Inline(Arc<Vec<u8>>),
-}
 
 impl Body {
     pub(super) fn into_stream(self, length: u64) -> IStream {

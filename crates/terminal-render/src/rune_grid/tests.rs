@@ -5,7 +5,7 @@ use crate::{
     test_support::{cell_with_colors, warp_device},
 };
 use bytemuck::Zeroable;
-use laztty_core::{
+use laztty_display::{
     Cell, Cursor, CursorShape, ExtraCursor, Rgb, SizedText, SizedTextClip, Underline,
     UnderlineStyle,
 };

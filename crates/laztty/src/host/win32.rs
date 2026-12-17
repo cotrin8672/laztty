@@ -1,17 +1,17 @@
 use super::dispatch::WindowDispatch;
 use crate::gui::{Wake, WindowEvent, window_dpi};
 use anyhow::{Result, ensure};
-use std::{
-    os::windows::io::{FromRawHandle, OwnedHandle},
-    ptr::{null, null_mut},
-};
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::{
         GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         ScreenToClient,
     },
-    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    UI::{
+        Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
+        WindowsAndMessaging::*,
+    },
 };
 use winit::window::Fullscreen;
 
@@ -19,16 +19,6 @@ pub(super) const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
-}
-
-pub(crate) fn open_process(access: u32, pid: u32) -> std::io::Result<OwnedHandle> {
-    // SAFETY: `OpenProcess` takes only value arguments and its null return is checked below.
-    let raw = unsafe { windows_sys::Win32::System::Threading::OpenProcess(access, 0, pid) };
-    if raw.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `raw` is non-null and uniquely owned from `OpenProcess`.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
 pub fn show_error(text: &str) {
@@ -90,6 +80,24 @@ fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
     None
 }
 
+// Look at native ingress before winit can buffer a button event. Pair this
+// with the same opt-in target on host cancellation and SendMouseInput.
+#[inline]
+fn trace_webview_pointer(hwnd: HWND, message: u32, lp: LPARAM) {
+    let kind = match message {
+        WM_LBUTTONDOWN => "left_down",
+        WM_LBUTTONUP => "left_up",
+        WM_MOUSELEAVE => "leave",
+        WM_CAPTURECHANGED if lp as HWND != hwnd => "capture_changed",
+        _ => return,
+    };
+    tracing::debug!(target: "laztty::webview_input",
+        pid = std::process::id(), kind,
+        // SAFETY: GetCapture takes no arguments and may return a null HWND.
+        owns_capture = (unsafe { GetCapture() }) == hwnd,
+        "WebView native pointer ingress");
+}
+
 // winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
 // Keep native handling for terminal input details absent from its public events:
 // physical control-key scans/repeats, IMM target clauses, legacy file drops,
@@ -105,6 +113,7 @@ pub(super) unsafe extern "system" fn window_proc(
     // SAFETY: `reference` is the pinned `Box<WindowDispatch>` pointer registered with `SetWindowSubclass` and removed on drop.
     unsafe {
         let dispatch = &*(reference as *const WindowDispatch);
+        trace_webview_pointer(hwnd, id, lp);
         match id {
             id if dispatch.taskbar.is_button_created(id) => {
                 dispatch.enqueue(WindowEvent::TaskbarButtonCreated);

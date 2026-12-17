@@ -154,3 +154,61 @@ fn framing_does_not_count_toward_the_view_budget() {
     writer.finish().unwrap();
     assert_eq!(transport.bytes, wire_bytes(b"abcde", &[3, 2]));
 }
+
+#[test]
+fn cbor_text_headers_and_view_chunk_boundaries_are_stable() {
+    for (len, header, chunks) in [
+        (65_532, &[0x79, 0xff, 0xfc][..], &[][..]),
+        (65_533, &[0x79, 0xff, 0xfd][..], &[][..]),
+        (65_534, &[0x79, 0xff, 0xfe][..], &[3, 65_534][..]),
+        (65_536, &[0x7a, 0, 1, 0, 0][..], &[5, 65_536][..]),
+    ] {
+        let value = "x".repeat(len);
+        let body = [header, value.as_bytes()].concat();
+        let mut writer = TestWriter::new(17);
+        write_view_with(&mut writer, &value, WireCodec::Binary).unwrap();
+        assert!(writer.bytes == wire_bytes(&body, chunks), "length {len}");
+        assert_eq!(writer.flushes, 1);
+        let mut input = writer.bytes.as_slice();
+        assert!(read_view_with::<String>(&mut input, WireCodec::Binary).unwrap() == value);
+        assert!(input.is_empty());
+    }
+}
+
+#[test]
+fn cbor_chunked_view_requires_terminator_and_no_trailing_value() {
+    for bytes in [wire_bytes(&[7, 8], &[1, 1]), wire_bytes(&[7, 8], &[2])] {
+        assert!(read_view_with::<u8>(&mut bytes.as_slice(), WireCodec::Binary).is_err());
+    }
+    let mut bytes = wire_bytes(&[7], &[1]);
+    bytes.pop();
+    assert!(read_view_with::<u8>(&mut bytes.as_slice(), WireCodec::Binary).is_err());
+}
+
+#[test]
+fn legacy_view_drops_only_over_budget_pixels_not_text() {
+    use crate::frame::{WireFrame, test_frame};
+    let frame = test_frame();
+    let pane = |id| PaneFrame {
+        id,
+        rect: [0, 0, frame.cols, frame.rows],
+        frame: WireFrame::from_frame(&frame, &mut 100).unwrap(),
+        history_rows: 0,
+        screen_revision: None,
+    };
+    let mut panes = [pane(1), pane(2)];
+    let first = panes[0].frame.image_byte_count();
+    assert!(first > 0);
+    assert!(omit_excess_images(&mut panes, first));
+    let mut bytes = Vec::new();
+    write_legacy_view(&mut bytes, panes, |panes| panes).unwrap();
+    let [first, second]: [PaneFrame; 2] = crate::read(&mut bytes.as_slice()).unwrap();
+    let first = first.frame.into_frame().unwrap();
+    let second = second.frame.into_frame().unwrap();
+    assert_eq!(first.images.len(), frame.images.len());
+    for (restored, expected) in first.images.iter().zip(frame.images) {
+        assert_eq!(restored.image.rgba, expected.image.rgba);
+    }
+    assert!(second.images.is_empty());
+    assert_eq!(second.cells, frame.cells);
+}

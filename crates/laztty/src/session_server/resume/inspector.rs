@@ -1,25 +1,11 @@
-use laztty_win_ipc::security::{SidString, checked, process_token, token_information};
-use std::{
-    collections::HashMap,
-    io,
-    os::windows::io::{AsRawHandle, OwnedHandle},
-    path::PathBuf,
+use laztty_win_ipc::{
+    process::{ObservedProcess, ProcessState},
+    security::ProcessToken,
 };
-use windows_sys::Win32::{
-    Foundation::{FILETIME, WAIT_TIMEOUT},
-    Security::{TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser},
-    System::Threading::{
-        GetCurrentProcess, GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        WaitForSingleObject,
-    },
-};
+use std::{collections::HashMap, io, path::PathBuf};
 
 pub(in crate::session_server) fn elevated() -> io::Result<bool> {
-    // SAFETY: GetCurrentProcess returns a valid pseudo-handle for this process.
-    let token = unsafe { process_token(GetCurrentProcess()) }?;
-    let info = token_information(&token, TokenElevation).map_err(io::Error::other)?;
-    // SAFETY: GetTokenInformation populated this usize-aligned buffer with TOKEN_ELEVATION.
-    Ok(unsafe { (*info.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated != 0 })
+    ProcessToken::current()?.elevated()
 }
 
 pub(super) struct Inspector {
@@ -30,12 +16,12 @@ pub(super) struct Inspector {
 pub(super) struct Identity {
     pub(super) ancestry: Vec<u32>,
     pub(super) created: u64,
-    handle: OwnedHandle,
+    handle: ObservedProcess,
 }
 
 impl Identity {
     pub(super) fn image(&self) -> Option<PathBuf> {
-        let path = PathBuf::from(crate::session_pipe::image_path(&self.handle).ok()?);
+        let path = PathBuf::from(self.handle.query().image_path().ok()?);
         (path.is_absolute() && path.to_str().is_some()).then_some(path)
     }
 
@@ -53,7 +39,10 @@ impl Inspector {
     }
 
     pub(super) fn is_shell(&self, configured: &super::super::session::ShellImage) -> bool {
-        crate::session_pipe::image_path(&self.root.handle)
+        self.root
+            .handle
+            .query()
+            .image_path()
             .is_ok_and(|actual| configured.matches(std::path::Path::new(&actual)))
     }
 
@@ -119,35 +108,26 @@ fn invalid_owner() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "unverified resume owner")
 }
 
-fn exited(process: &OwnedHandle) -> bool {
-    // SAFETY: The handle has SYNCHRONIZE access and remains live during the wait.
-    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) != WAIT_TIMEOUT }
+fn exited(process: &ObservedProcess) -> bool {
+    // Resume requires positive evidence that the process is still running.
+    !matches!(process.poll(), ProcessState::Running)
 }
 
 struct Process {
-    handle: OwnedHandle,
+    handle: ObservedProcess,
     created: u64,
     sid: String,
 }
 
 impl Process {
     fn open(pid: u32) -> io::Result<Self> {
-        let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-        let handle = crate::host::win32::open_process(rights, pid)?;
-        let raw = handle.as_raw_handle();
-        let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
-        // SAFETY: The process is open for queries and the four outputs are distinct and writable.
-        checked(unsafe { GetProcessTimes(raw, &mut created, &mut exit, &mut kernel, &mut user) })?;
-        // SAFETY: The process handle remains live throughout the token query.
-        let token = unsafe { process_token(raw) }?;
-        let info = token_information(&token, TokenUser).map_err(io::Error::other)?;
-        // SAFETY: The usize-aligned TokenUser buffer contains TOKEN_USER and
-        // its SID storage, which remains live until SidString copies the SID.
-        let sid = unsafe { SidString::new((*info.as_ptr().cast::<TOKEN_USER>()).User.Sid) }?;
+        let handle = ObservedProcess::open(pid)?;
+        let created = handle.creation_time()?;
+        let sid = handle.query().token()?.user_sid()?;
         Ok(Self {
             handle,
-            created: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
-            sid: sid.to_utf8().map_err(io::Error::other)?,
+            created,
+            sid,
         })
     }
 }

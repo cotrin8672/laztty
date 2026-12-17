@@ -6,7 +6,7 @@ use crate::{
     rune_grid::{GridCursor, GridCursors, GridPane},
     test_support::fixture_frame,
 };
-use laztty_core::{Cursor, CursorShape, Rgb, Underline, UnderlineStyle};
+use laztty_display::{Cursor, CursorShape, Rgb, Underline, UnderlineStyle};
 use std::time::{Duration, Instant};
 
 #[test]

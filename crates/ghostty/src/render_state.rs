@@ -1,6 +1,6 @@
 use crate::{
     CellWidth, CursorShape, ImagePlacement, RenderColors, Rgb, Style, Terminal,
-    images::RenderImages,
+    images::RenderImages, style::display_rgb,
 };
 use anyhow::Result;
 use libghostty_vt::{
@@ -272,12 +272,12 @@ impl RenderCell<'_> {
             .fg_color()
             .ok()
             .flatten()
-            .map_or(fallback, Rgb::from_native)
+            .map_or(fallback, display_rgb)
     }
 
     #[inline]
     pub fn background(&self) -> Option<Rgb> {
-        self.0.bg_color().ok()?.map(Rgb::from_native)
+        self.0.bg_color().ok()?.map(display_rgb)
     }
 
     #[inline]
@@ -331,7 +331,7 @@ impl PackedCell {
                     .map(|index| colors.palette(index.0)),
             ),
             CellContentTag::BgColorRgb => {
-                CellContent::Background(self.0.bg_color_rgb().ok().map(Rgb::from_native))
+                CellContent::Background(self.0.bg_color_rgb().ok().map(display_rgb))
             }
         };
         Some(DecodedCell {

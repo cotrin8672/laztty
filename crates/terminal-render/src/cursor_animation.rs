@@ -1,5 +1,5 @@
 use crate::GridPlacement;
-use laztty_core::{Cursor, CursorShape, ExtraCursor, Frame};
+use laztty_display::{Cursor, CursorShape, ExtraCursor, Frame};
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(40);

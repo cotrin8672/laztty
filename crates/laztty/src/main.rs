@@ -9,6 +9,8 @@ mod config;
 #[cfg(windows)]
 mod dnd;
 #[cfg(windows)]
+mod entry;
+#[cfg(windows)]
 mod gui;
 #[cfg(windows)]
 mod host;
@@ -21,9 +23,9 @@ mod logging;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
-mod palette;
+mod page_asset;
 #[cfg(windows)]
-mod search;
+mod palette;
 #[cfg(windows)]
 mod session_bridge;
 #[cfg(windows)]
@@ -43,6 +45,8 @@ mod session_wire;
 #[cfg(windows)]
 mod status_line;
 #[cfg(windows)]
+mod terminal_input;
+#[cfg(windows)]
 mod test_command;
 #[cfg(windows)]
 mod view_cli;
@@ -57,42 +61,34 @@ mod window_state;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    use entry::Entry;
     use std::process::ExitCode;
-    // Only the authenticated handoff can start a child in the current PTY.
-    // It must preserve the shell's environment for that child.
+
     let mut args = std::env::args().skip(1).peekable();
-    if args.next_if(|arg| arg == "__resume-job").is_some() {
-        return match (args.next(), args.next()) {
+    let entry = Entry::take(&mut args);
+    // Only the authenticated handoff may preserve the shell environment.
+    if entry != Entry::ResumeJob {
+        // SAFETY: This is Windows startup, before any worker or logging thread.
+        // A GUI started inside a pane must not pass its key to ShellExecuteW.
+        unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
+        logging::init();
+    }
+    match entry {
+        Entry::Window => launch_window(args),
+        Entry::Session => session_cli::run(args),
+        Entry::SessionWindow => session_cli::launch::child(args),
+        Entry::View => view_cli::run(args),
+        Entry::Test => test_command::run(args),
+        Entry::Server => run_server(args),
+        Entry::Bridge if args.next().is_none() => {
+            report_service_result("bridge", session_bridge::run())
+        }
+        Entry::Bridge => ExitCode::FAILURE,
+        Entry::ResumeJob => match (args.next(), args.next()) {
             (Some(id), None) if session_server::shell_job::run(&id).is_ok() => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
-        };
+        },
     }
-    // SAFETY: This is Windows startup, before any worker or logging thread.
-    // A GUI started inside a pane must not pass its key to ShellExecuteW.
-    unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
-    logging::init();
-    if args.next_if(|arg| arg == "__session-server").is_some() {
-        return run_server(args);
-    }
-    if args.next_if(|arg| arg == "__session-bridge").is_some() {
-        if args.next().is_some() {
-            return ExitCode::FAILURE;
-        }
-        return report_service_result("bridge", session_bridge::run());
-    }
-    if args.next_if(|arg| arg == "__session-window").is_some() {
-        return session_cli::launch::child(args);
-    }
-    if args.next_if(|arg| arg == "session").is_some() {
-        return session_cli::run(args);
-    }
-    if args.next_if(|arg| arg == "view").is_some() {
-        return view_cli::run(args);
-    }
-    if args.next_if(|arg| arg == "test").is_some() {
-        return test_command::run(args);
-    }
-    launch_window(args)
 }
 
 #[cfg(windows)]

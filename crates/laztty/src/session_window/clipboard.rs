@@ -16,7 +16,7 @@ use windows_sys::{
 
 /// At most one dialog at a time. A query that arrives while it is open is
 /// denied; the program can ask again after the user answers.
-pub(crate) struct ReadGate<T> {
+pub(super) struct ReadGate<T> {
     asking: Option<(Option<T>, mpsc::Receiver<bool>)>,
 }
 
@@ -72,7 +72,7 @@ impl<T> ReadGate<T> {
 }
 
 /// Show the question on a separate thread and call `wake` with the answer ready.
-pub(crate) fn ask(wake: impl Fn() + Send + 'static) -> Option<mpsc::Receiver<bool>> {
+pub(super) fn ask(wake: impl Fn() + Send + 'static) -> Option<mpsc::Receiver<bool>> {
     let (answer, decision) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("clipboard read prompt".into())

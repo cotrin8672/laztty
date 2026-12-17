@@ -3,7 +3,7 @@ use laztty_core::{Cursor, CursorShape, Frame, HistorySearch, Rgb};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub fn append(search: &mut HistorySearch, text: &str) {
+pub(super) fn append(search: &mut HistorySearch, text: &str) {
     let mut query = search.query().to_owned();
     query.extend(text.chars().filter(|c| !c.is_control()));
     if query != search.query() {
@@ -11,7 +11,7 @@ pub fn append(search: &mut HistorySearch, text: &str) {
     }
 }
 
-pub fn backspace(search: &mut HistorySearch, count: usize) {
+pub(super) fn backspace(search: &mut HistorySearch, count: usize) {
     let query = search.query();
     let cut = query
         .grapheme_indices(true)
@@ -21,7 +21,7 @@ pub fn backspace(search: &mut HistorySearch, count: usize) {
     search.set_query(query[..cut].to_owned(), search.kind());
 }
 
-pub fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, background: Rgb) {
+pub(super) fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, background: Rgb) {
     let cols = usize::from(frame.cols);
     let bottom = frame.cells.len() - cols;
     let mut bar = bottom;
