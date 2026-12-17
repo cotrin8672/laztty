@@ -80,21 +80,20 @@ fn install(
 ) -> Result<()> {
     let route = Route {
         binding,
-        _lease: compatible_lease(exe, registry)?,
+        _lease: compatible_lease(exe, &registry.runtime_dir())?,
     };
     slot.set(route)
         .map_err(|_| anyhow::anyhow!("nested session routing"))
 }
 
-fn compatible_lease(exe: &Path, registry: &Registry) -> Result<File> {
-    let dir = registry.runtime_dir();
-    verify_private_directory(&dir)?;
+fn compatible_lease(exe: &Path, dir: &Path) -> Result<File> {
+    verify_private_directory(dir)?;
     ensure!(
         exe.canonicalize()? == dir.join(FILES[0]).canonicalize()?,
         "unexpected compatible runtime"
     );
     // The caller may exit before this GUI or helper closes.
-    pin(&dir)
+    pin(dir)
 }
 
 pub(crate) fn generation_list(binding: &str) -> Result<()> {
@@ -107,19 +106,28 @@ pub(crate) fn generation_list(binding: &str) -> Result<()> {
     let _lease = {
         let exe = std::env::current_exe()?;
         let registry = Registry::open(&exe, Scope::Logon)?.context("missing compatible runtime")?;
-        let path = registry.instance_file(&registry.runtime_dir());
-        let actual: Registration = serde_json::from_slice(&read_bytes(&path, 4096)?)?;
-        ensure!(
-            registry.build == entry.owner.build
-                && actual.wire == entry.wire
-                && actual.owner == entry.owner,
-            "generation registration changed"
-        );
-        compatible_lease(&exe, &registry)?
+        registered_lease(&registry, &registry.runtime_dir(), &exe, &entry)?
     };
     let endpoint = Endpoint::current(Scope::Logon)?;
     let names = list_registered(&endpoint, &entry, Endpoint::server)?;
     wire::write(&mut io::stdout().lock(), &Reply::Sessions(names))
+}
+
+fn registered_lease(
+    registry: &Registry,
+    dir: &Path,
+    exe: &Path,
+    entry: &Registration,
+) -> Result<File> {
+    let path = registry.instance_file(dir);
+    let actual: Registration = serde_json::from_slice(&read_bytes(&path, 4096)?)?;
+    ensure!(
+        registry.build == entry.owner.build
+            && actual.wire == entry.wire
+            && actual.owner == entry.owner,
+        "generation registration changed"
+    );
+    compatible_lease(exe, dir)
 }
 
 pub(crate) fn check_instance(instance: &str) -> Result<()> {
@@ -173,9 +181,13 @@ impl Destination<'_> {
 }
 
 impl Runtime {
-    fn with_client<T>(&self, run: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    fn with_client<T>(
+        &self,
+        pins: &'static [[u8; 32]],
+        run: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
         if self.split {
-            let runtime = PinnedRuntime::staged(&self.dir, &self.build, build::pins())?;
+            let runtime = PinnedRuntime::staged(&self.dir, &self.build, pins)?;
             return run(&runtime.path(Role::Client));
         }
         verify_private_directory(&self.dir)?;
@@ -198,7 +210,9 @@ impl Runtime {
     }
 
     fn forward(&self, binding: Binding, detached: bool) -> Result<()> {
-        self.with_client(|path| Self::forward_verified(path, binding, detached))
+        self.with_client(build::pins(), |path| {
+            Self::forward_verified(path, binding, detached)
+        })
     }
 
     fn forward_verified(path: &Path, binding: Binding, detached: bool) -> Result<()> {
@@ -235,7 +249,7 @@ impl Runtime {
         if entry.owner.ensure_exited().is_ok() {
             return Ok(Vec::new());
         }
-        self.with_client(|path| {
+        self.with_client(build::pins(), |path| {
             if self.split {
                 return delegated_list(path, entry);
             }
@@ -265,9 +279,15 @@ fn list_registered(
 }
 
 fn delegated_list(path: &Path, entry: &Registration) -> Result<Vec<String>> {
-    let mut child = Command::new(path)
+    let mut command = Command::new(path);
+    command
         .args(["session", "__generation-list"])
-        .arg(serde_json::to_string(entry)?)
+        .arg(serde_json::to_string(entry)?);
+    child_list(&mut command)
+}
+
+fn child_list(command: &mut Command) -> Result<Vec<String>> {
+    let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

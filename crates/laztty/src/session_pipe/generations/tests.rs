@@ -208,7 +208,7 @@ fn discovery_checks_the_hello_before_requesting_names() {
     }
 }
 
-mod signed;
+pub(super) mod signed;
 
 #[test]
 fn previous_runtime_directory_distinguishes_release_layout() {
