@@ -5,6 +5,7 @@ members = [
     "crates/session",
     "crates/session-wire",
     "crates/surface-ipc",
+    "crates/terminal-api",
     "crates/terminal-core",
     "crates/terminal-display",
     "crates/terminal-render",
@@ -26,6 +27,7 @@ cap-std = "4"
 clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
 data-encoding = "2.11.1"
+laztty-terminal-api = { path = "crates/terminal-api" }
 laztty-core = { path = "crates/terminal-core" }
 laztty-display = { path = "crates/terminal-display" }
 laztty-geometry = { path = "crates/window-geometry" }

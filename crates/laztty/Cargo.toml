@@ -23,6 +23,7 @@ windows = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Shel
 
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
+laztty-terminal-api.workspace = true
 base64.workspace = true
 cap-std.workspace = true
 clap.workspace = true

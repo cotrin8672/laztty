@@ -477,6 +477,7 @@ dependencies = [
  "crossbeam-channel",
  "laztty-display",
  "laztty-ghostty",
+ "laztty-terminal-api",
  "linkify",
  "percent-encoding",
  "portable-pty",
@@ -522,8 +523,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "laztty-display",
+ "laztty-terminal-api",
  "libghostty-vt",
- "serde",
  "thiserror 2.0.21",
 ]
 
@@ -534,8 +535,20 @@ dependencies = [
  "anyhow",
  "kukaku",
  "laztty-core",
+ "laztty-display",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "laztty-terminal-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "laztty-display",
+ "serde",
+ "url",
 ]
 
 [[package]]

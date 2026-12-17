@@ -23,6 +23,27 @@ use std::{
     sync::{Arc, RwLock, mpsc},
 };
 
+impl LaunchStyle {
+    pub(crate) fn apply(&self, terminal: &TerminalSession) {
+        self.apply_palette(terminal);
+        self.apply_cursor(terminal);
+    }
+
+    pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
+        terminal.set_default_colors(self.foreground, self.background);
+        terminal.set_ansi_palette(self.ansi);
+    }
+
+    pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {
+        terminal.set_default_cursor(self.cursor, self.cursor_blinking);
+        terminal.set_cursor_colors(
+            self.cursor_foreground,
+            self.cursor_background,
+            self.cursor_border,
+        );
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Geometry {
     pub grid: (u16, u16),

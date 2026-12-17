@@ -392,13 +392,13 @@ def explore(args):
     command = ["cargo", "mutants", "--cargo-arg=--locked"]
     if args.scope == "diff":
         paths = ["crates/" + crate + "/src/*.rs"
-                 for crate in ("terminal-core", "terminal-display", "session", "session-wire", "ghostty", "window-geometry")]
+                 for crate in ("terminal-api", "terminal-core", "terminal-display", "session", "session-wire", "ghostty", "window-geometry")]
         diff = output / "changed.diff"
         with diff.open("wb") as stream:
             subprocess.run(["git", "diff", "--no-renames", "--no-color", "--no-ext-diff",
                             args.base, "HEAD", "--", *paths], cwd=ROOT, check=True, stdout=stream)
         command.extend(["--in-diff", str(diff)])
-        for package in ("laztty-core", "laztty-display", "laztty-session", "laztty-wire", "laztty-ghostty", "laztty-geometry"):
+        for package in ("laztty-terminal-api", "laztty-core", "laztty-display", "laztty-session", "laztty-wire", "laztty-ghostty", "laztty-geometry"):
             command.extend(["--package", package])
     else:
         for scope in ("session", "cursors", "control", "search"):

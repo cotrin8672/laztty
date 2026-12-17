@@ -1,20 +1,9 @@
 use super::{Direction, EndOutcome, Multiplexer, PaneId, TabId};
 use crate::SshHost;
+use crate::TabSummary;
 use anyhow::Result;
-use laztty_core::{TerminalProgress, TerminalSession};
-use serde::{Deserialize, Serialize};
+use laztty_core::TerminalSession;
 use std::path::PathBuf;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TabSummary {
-    pub directory: String,
-    pub program: String,
-    pub program_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<TerminalProgress>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssh_host: Option<String>,
-}
 
 pub struct TabInfo {
     pub id: TabId,

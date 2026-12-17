@@ -115,8 +115,7 @@ impl Shared {
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
-/// Set only by the session server for an eligible local PTY.
-pub const RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+pub use laztty_terminal_api::RESUME_TOKEN_ENV;
 
 /// The caller's environment is untrusted. The server-issued value is separate.
 #[derive(Clone, Copy)]
@@ -157,14 +156,7 @@ pub enum TerminalEvent {
     ProgramResume(Vec<u8>),
 }
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ShellEvent {
-    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
-    UserVarSet { name: String, value: String },
-    /// A reported OSC 133 exit code after the shell started command output.
-    CommandFinished { exit_code: i32 },
-}
+pub use laztty_terminal_api::ShellEvent;
 
 /// How consumers obtain a terminal viewport, independently of the child environment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,13 +177,7 @@ pub struct TerminalHooks<F> {
     pub kitty_graphics: KittyGraphicsOptions,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ColorOutput {
-    #[default]
-    Auto,
-    Always,
-    Never,
-}
+pub use laztty_terminal_api::ColorOutput;
 
 /// Whether portable-pty loaded the ConPTY DLL shipped alongside this exe.
 /// Call after opening the PTY.

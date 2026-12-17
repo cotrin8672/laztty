@@ -10,7 +10,7 @@ import re
 GOAL = 80
 # Hundredths of a percent. Raise a floor after validating the new baseline in CI.
 FLOORS = {"core": 8500, "host": 6100, "workspace": 7100}
-CORE = {"ghostty", "session", "session-wire", "terminal-core", "terminal-display", "window-geometry"}
+CORE = {"ghostty", "session", "session-wire", "terminal-api", "terminal-core", "terminal-display", "window-geometry"}
 HOST = {"laztty"}
 EXPECTED = {
     "core": CORE,

@@ -1,8 +1,8 @@
-use laztty_core::{
-    ColorOutput, CursorShape, DndEvent, KittyGraphicsOptions, Rgb, ShellEvent, TerminalSession,
-};
 pub use laztty_session::TabSummary;
 use laztty_session::{Direction, SshHost};
+use laztty_terminal_api::{
+    ColorOutput, CursorShape, DndEvent, KittyGraphicsOptions, Rgb, ShellEvent,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
@@ -113,27 +113,6 @@ pub struct LaunchStyle {
     pub cursor_foreground: Option<Rgb>,
     pub cursor_background: Option<Rgb>,
     pub cursor_border: Option<Rgb>,
-}
-
-impl LaunchStyle {
-    pub(crate) fn apply(&self, terminal: &TerminalSession) {
-        self.apply_palette(terminal);
-        self.apply_cursor(terminal);
-    }
-
-    pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
-        terminal.set_default_colors(self.foreground, self.background);
-        terminal.set_ansi_palette(self.ansi);
-    }
-
-    pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {
-        terminal.set_default_cursor(self.cursor, self.cursor_blinking);
-        terminal.set_cursor_colors(
-            self.cursor_foreground,
-            self.cursor_background,
-            self.cursor_border,
-        );
-    }
 }
 
 /// Identify the exact generation shown to the caller, even if a name is reused.
@@ -434,7 +413,7 @@ impl ShellEventFilter {
         anyhow::ensure!(
             self.user_vars
                 .iter()
-                .all(|name| laztty_core::UserVars::valid_name(name)),
+                .all(|name| laztty_terminal_api::UserVars::valid_name(name)),
             "invalid user variable name"
         );
         Ok(())

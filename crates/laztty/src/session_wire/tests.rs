@@ -1,5 +1,5 @@
 use super::*;
-use laztty_core::{DndInput, PhysicalKey, TerminalProgress};
+use laztty_terminal_api::{DndInput, PhysicalKey, TerminalProgress};
 use std::path::PathBuf;
 
 mod recovery;
@@ -221,7 +221,7 @@ fn follow_selection_is_an_optional_input_field() {
 
 #[test]
 fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
-    use laztty_core::{DndBytes, DndKey, ShellEvent};
+    use laztty_terminal_api::{DndBytes, DndKey, ShellEvent};
 
     let raw_payload = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x42, 0x13];
     let request = Request::Command {
@@ -284,7 +284,7 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
             program: "pwsh".into(),
             program_status: Some("ok".into()),
             progress: Some(TerminalProgress {
-                state: laztty_core::ProgressState::Normal,
+                state: laztty_terminal_api::ProgressState::Normal,
                 percent: Some(50),
             }),
             ssh_host: Some("dev".into()),

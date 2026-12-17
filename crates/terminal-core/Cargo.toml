@@ -13,6 +13,7 @@ resume-fuzzing = []
 
 [dependencies]
 anyhow.workspace = true
+laztty-terminal-api.workspace = true
 base64.workspace = true
 crossbeam-channel.workspace = true
 laztty-display.workspace = true

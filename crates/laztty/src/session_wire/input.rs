@@ -1,9 +1,9 @@
 use super::ProgramAction;
-use laztty_core::{
+use laztty_session::{Direction, SshHost};
+use laztty_terminal_api::{
     DndInput, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels, PhysicalKey,
     PhysicalKeyEvent,
 };
-use laztty_session::{Direction, SshHost};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

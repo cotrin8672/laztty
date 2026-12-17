@@ -1643,6 +1643,7 @@ dependencies = [
  "laztty-render",
  "laztty-session",
  "laztty-surface",
+ "laztty-terminal-api",
  "laztty-win-ipc",
  "laztty-wire",
  "loom",
@@ -1683,6 +1684,7 @@ dependencies = [
  "crossbeam-channel",
  "laztty-display",
  "laztty-ghostty",
+ "laztty-terminal-api",
  "linkify",
  "log",
  "percent-encoding",
@@ -1725,8 +1727,8 @@ dependencies = [
  "anyhow",
  "base64",
  "laztty-display",
+ "laztty-terminal-api",
  "libghostty-vt",
- "serde",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -1758,6 +1760,7 @@ dependencies = [
  "anyhow",
  "kukaku",
  "laztty-core",
+ "laztty-display",
  "proptest",
  "serde",
  "serde_json",
@@ -1787,6 +1790,19 @@ dependencies = [
  "uds_windows",
  "url",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "laztty-terminal-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "ciborium",
+ "laztty-display",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

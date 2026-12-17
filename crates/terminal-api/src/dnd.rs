@@ -1,7 +1,70 @@
 #![forbid(unsafe_code)]
 
-use super::DndBytes;
-use serde::{Deserialize, Serialize};
+use base64::{
+    Engine as _, alphabet,
+    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose::STANDARD},
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+const DECODE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// Bytes carried as raw bytes on binary codecs and base64 text on JSON.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DndBytes(pub Vec<u8>);
+
+const MAX_DND_WIRE_BYTES: usize = 64 << 20;
+
+impl Serialize for DndBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&STANDARD.encode(&self.0))
+        } else {
+            serializer.serialize_bytes(&self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DndBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DndVisitor;
+        impl serde::de::Visitor<'_> for DndVisitor {
+            type Value = DndBytes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("bounded DnD payload bytes or base64 text")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                DECODE
+                    .decode(text)
+                    .map(DndBytes)
+                    .map_err(serde::de::Error::custom)
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                if bytes.len() > MAX_DND_WIRE_BYTES {
+                    return Err(serde::de::Error::invalid_length(bytes.len(), &self));
+                }
+                Ok(DndBytes(bytes.to_vec()))
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                if bytes.len() > MAX_DND_WIRE_BYTES {
+                    return Err(serde::de::Error::invalid_length(bytes.len(), &self));
+                }
+                Ok(DndBytes(bytes))
+            }
+        }
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_str(DndVisitor)
+        } else {
+            deserializer.deserialize_byte_buf(DndVisitor)
+        }
+    }
+}
 
 /// Zero-based cell and physical pixel offsets in the target pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

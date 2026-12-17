@@ -1,4 +1,4 @@
-use laztty_core::{CopyCommand, Rgb, SelectionHit};
+use laztty_terminal_api::{CopyCommand, Rgb, SelectionHit};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]

@@ -227,6 +227,11 @@ jobs:
           if ($renderer -match '^(laztty-(core|ghostty)|libghostty-vt(-sys)?|portable-pty) ') {
             throw 'The renderer must consume laztty-display without a terminal engine or PTY. Run cargo tree -p laztty-render to locate the dependency.'
           }
+          $values = cargo +stable tree --locked -p laztty-terminal-api -p laztty-session --no-default-features --edges 'normal,build' --prefix none --format '{p}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit) ') {
+            throw 'Terminal values and client-side session metadata must not depend on either runtime.'
+          }
           $wire = cargo +stable tree --locked -p laztty-wire --edges 'normal,build' --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($wire -match '^(laztty-(core|ghostty|session|surface|render|win-ipc)|libghostty-vt(-sys)?|portable-pty|windows(-sys)?|webview2-com) ') {
