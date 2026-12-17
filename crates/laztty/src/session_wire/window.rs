@@ -1,5 +1,9 @@
-use super::{PagePush, WindowPush, WindowReply, WireCodec};
+use super::{PagePush, WindowPush};
+#[cfg(feature = "client")]
+use super::{WindowReply, WireCodec};
+#[cfg(feature = "client")]
 use anyhow::Result;
+#[cfg(feature = "client")]
 use std::io::Read;
 
 #[cfg(test)]
@@ -42,8 +46,10 @@ impl WindowPush {
 }
 
 #[derive(Default)]
+#[cfg(feature = "client")]
 pub(crate) struct WindowReader(laztty_wire::WindowReader);
 
+#[cfg(feature = "client")]
 impl WindowReader {
     pub(crate) fn read(
         &mut self,

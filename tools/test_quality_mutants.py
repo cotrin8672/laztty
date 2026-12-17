@@ -65,7 +65,7 @@ class MutationDiscovery(unittest.TestCase):
 class NextestProof(unittest.TestCase):
     EXPECTED = ("recovery::accepted", "candidates::verified")
     TEST = "recovery::accepted"
-    BINARY = "laztty::bin/laztty"
+    BINARY = "laztty"
 
     def setUp(self):
         directory = TemporaryDirectory()
@@ -128,7 +128,7 @@ class NextestProof(unittest.TestCase):
                     self.verify()
 
     def test_unselected_test_or_binary_cannot_count_as_caught(self):
-        for case, binary in [("unrelated::sample", self.BINARY), (self.TEST, "another::bin/another")]:
+        for case, binary in [("unrelated::sample", self.BINARY), (self.TEST, "laztty::bin/laztty"), (self.TEST, "another::bin/another")]:
             self.mutant.write_text(self.verdict("FAIL", case, binary) +
                                    f"    test {case} ... FAILED\n", encoding="utf-8")
             with self.assertRaisesRegex(SystemExit, "without a confirmed test failure"):
@@ -146,10 +146,11 @@ class NextestProof(unittest.TestCase):
               patch("check_quality_mutants.describe_outcome") as describe):
             with self.assertRaises(SystemExit) as failed:
                 run_mutants(["cargo", "mutants"], self.root, "resume", 4, True,
-                            ("recovery::", "candidates::"), target="--bin=laztty",
+                            ("recovery::", "candidates::"), target="--lib",
                             nextest_tests=self.EXPECTED)
             self.assertEqual(failed.exception.code, 3)
             command = run.call_args.args[0]
+            self.assertIn("--cargo-arg=--lib", command)
             self.assertNotIn("--timeout", command)
             self.assertIn("--max-fail=1:immediate", " ".join(command))
             self.assertEqual(command[-3:], ["--", "recovery::", "candidates::"])
@@ -181,7 +182,7 @@ class WindowsMutations(unittest.TestCase):
                 "removal_rejects_a_new_observation_of_the_same_generation",
             ])
             run.assert_called_once()
-            self.assertEqual(run.call_args.kwargs["target"], "--bin=laztty")
+            self.assertEqual(run.call_args.kwargs["target"], "--lib")
             self.assertEqual(run.call_args.args[3], 2)
             self.assertEqual(run.call_args.args[5], tests)
             discover.return_value = [selected[0], selected[0]]
@@ -245,7 +246,7 @@ class WindowsMutations(unittest.TestCase):
                 "persistence::tests::", "persistence::writer::", "session_server::tests::saved_workspace::",
                 "session_frame::",
             ))
-            self.assertEqual(run.call_args.kwargs["target"], "--bin=laztty")
+            self.assertEqual(run.call_args.kwargs["target"], "--lib")
             require.assert_called_once()
 
             discover.side_effect = [candidates, candidates]

@@ -157,7 +157,7 @@ def main():
     # Keep the bundled runtime out of Cargo's deps directory and unrelated workspace tests.
     with conpty_directory("laztty-native-") as directory:
         stage_conpty(directory, "x64")
-        host = select_binary(workspace, "bin", "laztty")
+        host = select_binary(workspace, "lib", "laztty")
         verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory), "host")
         verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS, label="gpu")
         if args.external:

@@ -1,0 +1,40 @@
+name: Windows role boundary
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/split-windows.yml'
+      - 'tools/*split_windows.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**/Cargo.toml'
+      - 'crates/laztty/build.rs'
+      - 'crates/laztty/src/lib.rs'
+      - 'crates/laztty/src/main.rs'
+      - 'crates/laztty/src/server.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-roles-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  roles:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: distribution
+      - run: python -m unittest discover -s tools -p test_split_windows.py
+      - name: Build and inspect each production image separately
+        run: python tools/check_split_windows.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-role-evidence
+          path: target/split-evidence/*.json
+          if-no-files-found: error

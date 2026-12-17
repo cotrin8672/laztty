@@ -4,38 +4,44 @@ pub(crate) mod disk;
 pub(crate) mod model;
 mod owner;
 mod recovery;
+#[cfg(feature = "server")]
 mod retention;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(feature = "server")]
 mod writer;
 
 use crate::session_pipe::{self, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
 pub(crate) use disk::{atomic_write, read_bytes};
+#[cfg(feature = "server")]
 use laztty_session::PaneId;
 use laztty_win_ipc::security::{
     create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
     verify_private_directory, verify_user_directory,
 };
+#[cfg(feature = "server")]
 pub(crate) use model::{
     CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
 };
 use model::{ShutdownState, Workspace};
 pub(crate) use owner::Owner;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "server")]
+use std::{collections::BTreeMap, sync::Arc};
 use std::{
-    collections::BTreeMap,
     fs::{File, TryLockError},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 #[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+#[cfg(feature = "server")]
 pub(crate) use writer::Writer;
 
+#[cfg(feature = "server")]
 pub(crate) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
 // A test may inspect a live writer's files without holding its workspace lease.
@@ -193,6 +199,7 @@ impl Store {
         ))
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn lookup(&self, name: &str) -> Result<Option<PathBuf>> {
         self.lookup_pointer(&self.pointer(name))
     }
@@ -216,6 +223,7 @@ impl Store {
         Ok(Some(dir))
     }
 
+    #[cfg(feature = "server")]
     fn checked(&self, dir: &Path, name: &str) -> Result<Workspace> {
         let state = self.read_owned(dir)?;
         ensure!(state.name == name, "workspace identity mismatch");
@@ -231,6 +239,7 @@ impl Store {
         Ok(state)
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn reserve(&self, name: &str) -> Result<Lease> {
         let pointer = self.pointer(name);
         // Independent names can start concurrently. Keep this short-lived
@@ -274,12 +283,14 @@ impl Store {
         })
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn create(&self, name: &str) -> Result<Writer> {
         Writer::start(self.reserve(name)?)
     }
 
     // Require the exact identity seen during enumeration, even if the name
     // has since been reused.
+    #[cfg(feature = "server")]
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
         let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
         // Being allowed to inspect or explicitly discard a saved workspace
@@ -323,11 +334,14 @@ pub(crate) struct Lease {
     observation: ObservationLock,
     pub(crate) dir: PathBuf,
     _guard: File,
+    #[cfg(feature = "server")]
     was_clean: bool,
+    #[cfg(feature = "server")]
     publish: Option<(PathBuf, File)>,
     pub(crate) state: Workspace,
 }
 
+#[cfg(feature = "server")]
 impl Lease {
     pub(crate) fn commit(&mut self, mut next: Workspace) -> Result<()> {
         ensure!(

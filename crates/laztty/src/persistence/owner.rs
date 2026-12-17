@@ -44,6 +44,7 @@ impl Owner {
         Ok(owner)
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn restoring(&self, state: &super::Workspace) -> Self {
         Self {
             restoring: Some(RestoreStart {

@@ -1,10 +1,9 @@
 use super::{Access, Scope, build::sha256};
 use crate::lock_or_recover;
 use anyhow::{Context, Result, ensure};
-use laztty_win_ipc::{
-    process::ProcessQuery,
-    security::{ProcessToken, SecurityDescriptor},
-};
+#[cfg(feature = "server")]
+use laztty_win_ipc::security::SecurityDescriptor;
+use laztty_win_ipc::{process::ProcessQuery, security::ProcessToken};
 use std::{
     collections::HashMap,
     fs::File,
@@ -97,6 +96,7 @@ impl Identity {
             .context("the process has no Windows logon SID")
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn security(&self, scope: Scope) -> Result<SecurityDescriptor> {
         let mut sddl = format!("D:P(A;;GA;;;{})", self.require_logon()?);
         if scope == Scope::SshShare {

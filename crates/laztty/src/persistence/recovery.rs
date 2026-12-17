@@ -1,9 +1,12 @@
 //! Discovery returns only durable identity and status. Always reacquire both
 //! locks and recheck the binding for an action based on an earlier list.
-use super::{Lease, ShutdownState, Store, Writer, acquire, disk, lock, read_owner};
+#[cfg(feature = "server")]
+use super::Writer;
+use super::{Lease, ShutdownState, Store, acquire, disk, lock, read_owner};
 use crate::session_wire::{RecoveryEntry, RecoveryTarget};
 use anyhow::{Context, Result, ensure};
 use data_encoding::HEXLOWER;
+#[cfg(feature = "server")]
 use laztty_session::ValidatedMux;
 use laztty_win_ipc::security::verify_private_directory;
 use std::{
@@ -12,6 +15,7 @@ use std::{
 };
 
 impl Store {
+    #[cfg(feature = "server")]
     pub(crate) fn conflict(&self, state: &super::Workspace) -> anyhow::Error {
         let arg = crate::session_wire::command_name(&state.name);
         let action = if state.build_id == self.owner.build {
@@ -24,10 +28,12 @@ impl Store {
         )
     }
 
+    #[cfg(feature = "client")]
     pub(crate) fn list_recoverable(&self) -> Result<Vec<RecoveryEntry>> {
         self.list(false)
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn list_saved(&self) -> Result<Vec<RecoveryEntry>> {
         self.list(true)
     }
@@ -126,6 +132,7 @@ impl Store {
         Ok(builds)
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn selected(
         &self,
         name: &str,
@@ -178,13 +185,16 @@ impl Store {
                 observation: self.observation.clone(),
                 dir,
                 _guard: guard,
+                #[cfg(feature = "server")]
                 publish: None,
+                #[cfg(feature = "server")]
                 was_clean: state.shutdown_state == ShutdownState::Clean,
                 state,
             },
         ))
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn recover_session(
         &self,
         target: &RecoveryTarget,
@@ -202,6 +212,7 @@ impl Store {
         Ok((layout, Writer::start(lease)?))
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn discard(&self, target: &RecoveryTarget) -> Result<()> {
         let (_reader, _registration, mut lease) =
             self.selected(&target.name, &target.id, target.generation, false)?;

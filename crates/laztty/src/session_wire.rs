@@ -19,19 +19,26 @@ mod window;
 pub(crate) const ASSET_REQUESTS: usize = 32;
 pub(crate) const PAGE_CALLS: usize = 16;
 pub use self::input::{Command, Input, Physical};
+#[cfg(feature = "client")]
+pub use laztty_wire::read_view_with;
 #[cfg(test)]
 pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT, read_view, write_view};
 pub use laztty_wire::{
-    ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantPane, DormantState,
+    ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantState,
     FEATURE_ADJUST_PANE, FEATURE_BINARY_WIRE, FEATURE_CELL_DELTAS, FEATURE_HISTORY,
     FEATURE_KITTY_DND, FEATURE_LOCAL_PASTE, FEATURE_LOCAL_SESSION, FEATURE_PROGRAM_RESUME,
-    FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, LEGACY_CLIPBOARD_BYTES, Lane,
-    PaneFrame, ScrollAck, VERSION, WireCodec, clipboard_part, fits_cell_limit, read,
-    read_view_with, read_with, write, write_view_with, write_window, write_with,
+    FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, ScrollAck, VERSION, WireCodec,
+    clipboard_part, fits_cell_limit, read, read_with, write, write_with,
+};
+#[cfg(feature = "server")]
+pub use laztty_wire::{
+    DormantPane, LEGACY_CLIPBOARD_BYTES, Lane, PaneFrame, write_view_with, write_window,
 };
 pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
+#[cfg(feature = "client")]
 pub(crate) use window::WindowReader;
 
+#[cfg(feature = "server")]
 pub fn write_legacy_view<T: Serialize>(
     writer: &mut impl std::io::Write,
     message: T,
@@ -424,6 +431,7 @@ impl ShellEventFilter {
         self.user_vars.is_empty() && !self.command_finished
     }
 
+    #[cfg(feature = "server")]
     pub fn accepts(&self, event: &ShellEvent) -> bool {
         match event {
             ShellEvent::UserVarSet { name, .. } => self.user_vars.contains(name),

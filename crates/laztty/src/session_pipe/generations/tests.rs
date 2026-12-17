@@ -1,6 +1,6 @@
 use super::*;
 use crate::session_wire::{self as wire, Reply, Request};
-use std::io::Seek;
+use std::io::{self, Seek};
 
 pub(super) fn fixture() -> (tempfile::TempDir, Registry) {
     let temp = tempfile::tempdir().unwrap();
@@ -131,16 +131,16 @@ fn collection_requires_exclusive_use_dead_owners_and_no_saved_trees() {
     let path = registry.instance_file(&dir);
     let mut entry = serde_json::to_value(registration(&registry)).unwrap();
     atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
-    assert!(discover::retire(&dir, || Ok(false)).is_err());
+    assert!(retire(&dir, || Ok(false)).is_err());
     entry["owner"]["created"] = serde_json::json!(1);
     atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
     let lease = pin(&dir).unwrap();
-    assert!(discover::retire(&dir, || Ok(false)).is_err());
+    assert!(retire(&dir, || Ok(false)).is_err());
     drop(lease);
-    assert!(discover::retire(&dir, || Ok(true)).is_err());
-    assert!(discover::retire(&dir, || anyhow::bail!("unknown workspace schema")).is_err());
+    assert!(retire(&dir, || Ok(true)).is_err());
+    assert!(retire(&dir, || anyhow::bail!("unknown workspace schema")).is_err());
     assert!(dir.join(FILES[0]).is_file());
-    discover::retire(&dir, || Ok(false)).unwrap();
+    retire(&dir, || Ok(false)).unwrap();
     assert!(!dir.exists());
 }
 

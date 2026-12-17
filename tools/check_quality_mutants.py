@@ -178,7 +178,7 @@ NEXT_TEST_STATUS = re.compile(
 LIBTEST_FAILED = re.compile(r"^[ \t]+test (\S+) \.\.\. FAILED$", re.MULTILINE)
 
 
-def verify_nextest_outcomes(report, outcomes, expected_tests, binary="laztty::bin/laztty"):
+def verify_nextest_outcomes(report, outcomes, expected_tests, binary="laztty"):
     """Require complete baseline coverage and at least one actual test failure per caught mutant."""
     scenarios = outcomes["outcomes"]
     baseline = [row for row in scenarios if row["scenario"] == "Baseline"]
@@ -262,10 +262,6 @@ def require_tests(command, filters):
     return names
 
 
-def test_target(package):
-    return "--bin=laztty" if package == "laztty" else "--lib"
-
-
 def run_mutants(command, output, label, planned, in_place, filters=(), *,
                 target="--lib", nextest_tests=None):
     if in_place:
@@ -322,7 +318,7 @@ def run_windows_sample(name, in_place, filters, *, nextest_tests=None):
     output.mkdir(parents=True, exist_ok=True)
     (output / "selection.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
     outcomes = run_mutants(command, output, label, len(selected), in_place, filters,
-                           target=test_target("laztty"), nextest_tests=nextest_tests)
+                           target="--lib", nextest_tests=nextest_tests)
     if outcomes["caught"] != len(selected):
         raise SystemExit(f"{label}: {outcomes['caught']} of {len(selected)} required mutations caught")
 
@@ -370,9 +366,9 @@ def windows_diff(base, trial, in_place):
         filters = tuple(test for area, tests in WINDOWS_DIFF_AREAS.items()
                         if any(in_windows_area(mutant["file"], area) for mutant in selected)
                         for test in tests)
-        require_tests(["cargo", "test", "--locked", "-p", "laztty", "--bin=laztty"], filters)
+        require_tests(["cargo", "test", "--locked", "-p", "laztty", "--lib"], filters)
         # Exploration reports survivors instead of requiring that they be killed.
-        run_mutants(command, output, "windows-diff", len(selected), in_place, filters, target="--bin=laztty")
+        run_mutants(command, output, "windows-diff", len(selected), in_place, filters, target="--lib")
 
 
 def in_windows_area(file, area):
@@ -459,7 +455,7 @@ def main():
     inventory = {}
     for package in packages:
         inventory[package] = require_tests(
-            ["cargo", "test", "--locked", "-p", package, test_target(package)], filters,
+            ["cargo", "test", "--locked", "-p", package, "--lib"], filters,
         )
     nextest = args.scope == "program-resume"
 
@@ -478,7 +474,7 @@ def main():
         pattern = sample if args.mode == "sample" else r"\b(?:" + "|".join(functions) + r")\b"
         command, planned = prepare_scope(package, source, functions, pattern, output, shard=args.shard)
         outcomes = run_mutants(command, output, label, planned, args.in_place, filters,
-                               target=test_target(package),
+                               target="--lib",
                                nextest_tests=inventory[package] if nextest else None)
         if outcomes["caught"] + outcomes["missed"] == 0:
             raise SystemExit(f"Mutation results for {label} did not test the planned viable scope")

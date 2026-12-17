@@ -1,5 +1,7 @@
 use crate::page_asset::Body;
-use std::{ffi::c_void, fs::File, io, os::windows::fs::FileExt, ptr, sync::Mutex};
+use std::{ffi::c_void, io, ptr, sync::Mutex};
+#[cfg(feature = "server")]
+use std::{fs::File, os::windows::fs::FileExt};
 use windows::Win32::{
     Foundation::{
         E_FAIL, E_POINTER, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION,
@@ -16,6 +18,7 @@ impl Body {
     pub(super) fn into_stream(self, length: u64) -> IStream {
         let length = match &self {
             Self::Inline(bytes) => length.min(bytes.len() as u64),
+            #[cfg(feature = "server")]
             Self::File(_) => length,
         };
         AssetStream {
@@ -63,6 +66,7 @@ impl AssetStream {
                 buffer[..count].copy_from_slice(slice);
                 Ok(count)
             }
+            #[cfg(feature = "server")]
             Body::File(file) => read_file(file, position, &mut buffer[..count]),
         })
     }
@@ -81,6 +85,7 @@ impl AssetStream {
                 }
                 Ok(count)
             }
+            #[cfg(feature = "server")]
             Body::File(file) => {
                 let mut scratch = [0u8; 16 * 1024];
                 let mut written = 0;
@@ -113,6 +118,7 @@ fn inline_slice(bytes: &[u8], position: u64, count: usize) -> io::Result<&[u8]> 
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))
 }
 
+#[cfg(feature = "server")]
 fn read_file(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
     let mut read = 0;
     while read < buffer.len() {

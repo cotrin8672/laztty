@@ -1,4 +1,5 @@
 use super::*;
+use std::io;
 #[cfg(test)]
 mod tests;
 use crate::session_wire::{self as wire, RecoveryEntry, RecoveryTarget, Reply, Request};
@@ -137,13 +138,6 @@ impl Destination<'_> {
     }
 }
 
-struct Runtime {
-    dir: PathBuf,
-    build: String,
-    registration: Option<Registration>,
-    _lease: File,
-}
-
 impl Runtime {
     fn forward(&self, binding: Binding, detached: bool) -> Result<()> {
         verify_private_directory(&self.dir)?;
@@ -259,108 +253,6 @@ pub(super) fn list(
         anyhow::bail!("unexpected generation list response");
     };
     Ok(names)
-}
-
-// Ordinary launches need not enumerate or attach to prior generations.
-// Use the same registry and per-runtime locks as discovery during cleanup.
-pub(crate) fn retire_unused() -> Result<()> {
-    Registry::discover().map(drop)
-}
-
-impl Registry {
-    fn discover() -> Result<Vec<Runtime>> {
-        let Some(registry) = Self::open(&std::env::current_exe()?, Scope::Logon)? else {
-            return Ok(Vec::new());
-        };
-        registry.runtimes()
-    }
-
-    fn runtimes(&self) -> Result<Vec<Runtime>> {
-        let mut runtimes = Vec::new();
-        for item in fs::read_dir(&self.root)? {
-            let item = item?;
-            let Some(build) = item
-                .file_name()
-                .to_str()
-                .filter(|s| valid_hash(s))
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            if build == self.build {
-                continue;
-            }
-            match self.runtime(item.path(), build) {
-                Ok(Some(runtime)) => runtimes.push(runtime),
-                Ok(None) => {}
-                Err(error) => tracing::warn!("unavailable session generation: {error:#}"),
-            }
-        }
-        Ok(runtimes)
-    }
-
-    fn runtime(&self, dir: PathBuf, build: String) -> Result<Option<Runtime>> {
-        verify_private_directory(&dir)?;
-        if retire(&dir, || {
-            Ok(Store::local(&self.build, "inventory")?
-                .saved_builds()?
-                .contains(&build))
-        })
-        .is_ok()
-        {
-            return Ok(None);
-        }
-        let path = self.instance_file(&dir);
-        let registration = if path.try_exists()? {
-            Some(serde_json::from_slice(&read_bytes(&path, 4096)?)?)
-        } else {
-            None
-        };
-        Ok(Some(Runtime {
-            _lease: pin(&dir)?,
-            dir,
-            build,
-            registration,
-        }))
-    }
-}
-
-pub(super) fn retire(dir: &Path, retained: impl FnOnce() -> Result<bool>) -> Result<()> {
-    let lock = dir.join("in-use.lock");
-    let lease = open_private_lock(&lock)?;
-    lease.try_lock()?;
-    let mut registrations = Vec::new();
-    for item in fs::read_dir(dir)? {
-        let file = item?;
-        let name = file.file_name();
-        let Some(hash) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("server-"))
-            .and_then(|name| name.strip_suffix(".json"))
-            .filter(|s| valid_hash(s))
-        else {
-            continue;
-        };
-        let record: Registration = serde_json::from_slice(&read_bytes(&file.path(), 4096)?)?;
-        record.owner.ensure_exited()?;
-        registrations.push(dir.join(format!("server-{hash}.json")));
-    }
-    ensure!(!registrations.is_empty(), "no confirmed previous owner");
-    ensure!(!retained()?, "saved workspace still requires this runtime");
-    // Never recursively remove this directory or follow unknown entries.
-    for name in FILES.into_iter().chain([MANIFEST, LEGACY_VIEW]) {
-        let path = dir.join(name);
-        if path.try_exists()? {
-            fs::remove_file(path)?;
-        }
-    }
-    for path in registrations {
-        fs::remove_file(path)?;
-    }
-    drop(lease);
-    fs::remove_file(lock)?;
-    fs::remove_dir(dir)?;
-    Ok(())
 }
 
 pub(crate) struct Catalog {

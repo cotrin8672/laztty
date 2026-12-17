@@ -1,8 +1,9 @@
 use super::ProgramAction;
 use laztty_session::{Direction, SshHost};
+#[cfg(feature = "server")]
+use laztty_terminal_api::PhysicalKey;
 use laztty_terminal_api::{
-    DndInput, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels, PhysicalKey,
-    PhysicalKeyEvent,
+    DndInput, Key, KeyAction, KeyModifiers, Modifiers, MouseEvent, MousePixels, PhysicalKeyEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -134,6 +135,7 @@ impl Command {
     }
 
     /// Whether the command can move the sending view to another pane.
+    #[cfg(feature = "client")]
     pub fn changes_selection(&self) -> bool {
         self.selects_program_pane()
             || matches!(
@@ -192,6 +194,7 @@ pub struct Physical {
 }
 
 impl Physical {
+    #[cfg(feature = "server")]
     pub fn event(&self) -> PhysicalKeyEvent<'_> {
         PhysicalKeyEvent {
             key: PhysicalKey::from_code(self.key),

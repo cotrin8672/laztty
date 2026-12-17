@@ -40,11 +40,13 @@ fn set_glyph(span: &mut [Cell], glyph: &str) {
     }
 }
 
+#[cfg(feature = "client")]
 pub struct Row {
     pub cells: Vec<Cell>,
     pub pos: usize,
 }
 
+#[cfg(feature = "client")]
 impl Row {
     pub fn push(&mut self, text: &str, fg: Rgb, bg: Rgb, bold: bool) {
         self.pos += write_text(&mut self.cells[self.pos..], text, |span| {
@@ -53,6 +55,7 @@ impl Row {
     }
 }
 
+#[cfg(feature = "client")]
 fn paint(span: &mut [Cell], fg: Rgb, bg: Rgb, bold: bool) {
     span[0].fg = fg;
     span[0].bold = bold;

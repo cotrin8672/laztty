@@ -79,6 +79,7 @@ impl AssetSource {
             Self::Inline(html) if path == Path::new("index.html") => Ok(Asset {
                 content_type: "text/html; charset=utf-8".into(),
                 length: html.len() as u64,
+                #[cfg(feature = "client")]
                 ssh: false,
                 body: (!head).then(|| Body::Inline(html.clone())),
             }),
@@ -102,6 +103,7 @@ impl AssetSource {
                         .first_or_octet_stream()
                         .to_string(),
                     length: metadata.len(),
+                    #[cfg(feature = "client")]
                     ssh: false,
                     body: (!head).then(|| Body::File(Arc::new(file.into_std()))),
                 })

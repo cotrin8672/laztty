@@ -34,14 +34,14 @@ def conpty_directory(prefix):
 def main():
     # Use Cargo's target selection, not the most recently modified test binary.
     build = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "laztty", "--bin", "laztty", "--no-run",
+        ["cargo", "test", "--locked", "-p", "laztty", "--lib", "--no-run",
          "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
     (binary,) = (
         Path(item["executable"]) for item in map(json.loads, build.stdout.splitlines())
         if item["reason"] == "compiler-artifact" and item["target"]["name"] == "laztty"
-        and item["target"]["kind"] == ["bin"] and item["profile"]["test"] and item["executable"]
+        and item["target"]["kind"] == ["lib"] and item["profile"]["test"] and item["executable"]
     )
     with conpty_directory("laztty-receive-") as directory:
         exe = directory / "receiver-test.exe"
