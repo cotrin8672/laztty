@@ -1,0 +1,115 @@
+# Disposable, test-only artifact builder. Do not merge this driver.
+name: DEBUG TEST ONLY Windows native acceptance fixtures
+on:
+  push:
+    branches: [codex/laztty-debug-native-fixture-inputs-03dd504]
+
+permissions:
+  contents: read
+
+jobs:
+  pair:
+    name: Build A/B signed debug ZIPs for the isolated native test
+    if: >-
+      github.repository == 'cotrin8672/laztty' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/laztty-debug-native-fixture-inputs-03dd504' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == '03dd50445be78e7f1d24c35f1566ef68b8b4b9e1' &&
+      github.event.after == github.sha &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == '1'
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 03dd50445be78e7f1d24c35f1566ef68b8b4b9e1
+          persist-credentials: false
+      - name: Verify exact merged source
+        run: |
+          if ((git rev-parse HEAD) -ne '03dd50445be78e7f1d24c35f1566ef68b8b4b9e1' -or
+              (git rev-parse 'HEAD^{tree}') -ne '64d94e8172b1bbe1c4e7f945c95948bb9c6162d4') {
+            throw 'Unexpected checkout'
+          }
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: split-fixture-debug
+      - name: Install the script runner
+        run: python -m pip install uv==0.12.19
+      - name: Verify the fixture packager
+        run: uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
+      - name: Build both debug-only fixture generations with one transient key
+        run: uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-native-inputs
+      - name: Prepare only the reviewed ZIPs and path-free SHA evidence
+        env:
+          DRIVER_HEAD: ${{ github.sha }}
+        run: |
+          @'
+          from hashlib import file_digest
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          from zipfile import ZipFile
+
+          input_dir = Path("target/split-native-inputs")
+          report = json.loads((input_dir / "fixture-report.json").read_bytes())
+          assert report["fixture_only"] is True
+          assert report["native_rollout_checked"] is False
+          assert report["scoop_shim_checked"] is False
+          assert "managed_connect" not in report
+          assert set(report["archives"]) == {"a", "b"}
+          transfer = Path("target/native-fixture-transfer")
+          transfer.mkdir()
+          runtime = {"laztty.exe", "laztty-server.exe", "conpty.dll", "OpenConsole.exe",
+                     "laztty-runtime.json", "laztty-runtime.sig"}
+          licenses = {name + "-LICENSE.txt" for name in (
+              "ConPTY", "Ghostty-VT", "Orzma", "Rune", "Inter", "Qwertty-Term-Sprite",
+              "Lua", "mlua", "Noto-Emoji")}
+          expected = runtime | licenses | {
+              "types/laztty.lua", "integrations/neovim/README.md",
+              "integrations/neovim/lua/laztty/smart_splits.lua",
+              "integrations/neovim/lua/laztty/resume.lua",
+          }
+          fixtures = {}
+          for label in ("a", "b"):
+              declared = report["archives"][label]
+              identity = declared["runtime"]
+              archive = input_dir / label / "laztty-windows-x64.zip"
+              with archive.open("rb") as stream:
+                  digest = file_digest(stream, "sha256").hexdigest()
+              assert digest == declared["sha256"]
+              with ZipFile(archive) as package:
+                  members = package.namelist()
+                  assert len(members) == len(expected) and set(members) == expected
+                  assert len(package.read("laztty-runtime.sig")) == 64
+              assert identity["layout"] == "laztty-split-v1"
+              sha = {"zip_sha256": digest, "generation_id": identity["generation_id"],
+                     "client_sha256": identity["client_image"]["sha256"],
+                     "server_sha256": identity["server_image"]["sha256"]}
+              assert all(re.fullmatch(r"[0-9a-f]{64}", item) for item in sha.values())
+              assert sha["client_sha256"] != sha["server_sha256"]
+              name = f"laztty-windows-x64-DEBUG-TEST-ONLY-{label.upper()}.zip"
+              shutil.copyfile(archive, transfer / name)
+              fixtures[label] = dict(file=name, **sha)
+          assert all(fixtures["a"][key] != fixtures["b"][key] for key in (
+              "zip_sha256", "generation_id", "client_sha256", "server_sha256"))
+          proof = dict(fixture_only=True, native_rollout_checked=False,
+                       source_sha="03dd50445be78e7f1d24c35f1566ef68b8b4b9e1", source_tree="64d94e8172b1bbe1c4e7f945c95948bb9c6162d4",
+                       driver_sha=os.environ["DRIVER_HEAD"], fixtures=fixtures)
+          (transfer / "debug-fixture-sha256.json").write_text(json.dumps(proof, indent=2) + "\n",
+                                                              encoding="utf-8")
+          '@ | python -
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DEBUG-TEST-ONLY-windows-split-native-acceptance-inputs
+          path: |
+            target/native-fixture-transfer/laztty-windows-x64-DEBUG-TEST-ONLY-A.zip
+            target/native-fixture-transfer/laztty-windows-x64-DEBUG-TEST-ONLY-B.zip
+            target/native-fixture-transfer/debug-fixture-sha256.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
