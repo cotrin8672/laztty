@@ -201,17 +201,6 @@ impl HeldKey {
     }
 }
 
-pub(crate) fn append_text(output: &mut String, text: &str, repeats: usize, alt: bool) {
-    for c in text.chars() {
-        for _ in 0..repeats {
-            if alt {
-                output.push('\x1b');
-            }
-            output.push(c);
-        }
-    }
-}
-
 pub(crate) fn uses_ime_commit(text: &str, alt: bool) -> bool {
     !alt && !text.chars().any(char::is_control)
 }

@@ -5,9 +5,11 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import package_windows
+from distribution_desktop.bundle import RUNTIME, verify_runtime_manifest
 
 
 def write_fake_x64_pe(path: Path) -> None:
@@ -28,6 +30,34 @@ def populate_distribution(root: Path) -> None:
             path.write_text(f"fixture: {name}\n", encoding="utf-8")
 
 
+class RuntimeEvidenceTests(unittest.TestCase):
+    def test_legacy_bundle_records_both_roles(self):
+        binaries = {name: {"path": name, "sha256": f"{i:064x}"}
+                    for i, name in enumerate(RUNTIME, 1)}
+        manifest = {name: entry["sha256"] for name, entry in binaries.items()}
+        with patch.object(Path, "read_bytes", return_value=json.dumps(manifest).encode()) as read:
+            record = verify_runtime_manifest(Path("bundle"), binaries)
+        read.assert_called_once_with()
+        self.assertEqual(record["generation_id"], manifest["laztty.exe"])
+        self.assertEqual(record["client_image"], binaries["laztty.exe"])
+        self.assertEqual(record["server_image"], binaries["laztty.exe"])
+
+    def test_incomplete_mixed_or_unknown_runtime_manifest_is_rejected(self):
+        binaries = {name: {"path": name, "sha256": f"{i:064x}"}
+                    for i, name in enumerate(RUNTIME, 1)}
+        manifest = {name: entry["sha256"] for name, entry in binaries.items()}
+        for altered in (
+            {name: digest for name, digest in manifest.items() if name != "conpty.dll"},
+            dict(manifest, **{"laztty.exe": manifest["OpenConsole.exe"]}),
+            dict(manifest, **{"laztty-server.exe": manifest["laztty.exe"]}),
+        ):
+            with self.subTest(manifest=altered), patch.object(
+                Path, "read_bytes", return_value=json.dumps(altered).encode()
+            ):
+                with self.assertRaisesRegex(RuntimeError, "does not describe"):
+                    verify_runtime_manifest(Path("bundle"), binaries)
+
+
 class PackageWindowsTests(unittest.TestCase):
     def test_canonical_manifest_has_official_checkver_and_autoupdate(self):
         manifest = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
@@ -38,6 +68,33 @@ class PackageWindowsTests(unittest.TestCase):
         )
         self.assertIn("laztty.exe", manifest["bin"])
         self.assertNotIn("laztty-view.exe", manifest["bin"])
+
+    def test_split_runtime_bytes_match_the_signed_rust_fixture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("laztty.exe", "conpty.dll", "OpenConsole.exe"):
+                (root / name).write_bytes(name.encode())
+            with self.assertRaises(FileNotFoundError):
+                package_windows.runtime_manifest(root, split=True)
+            server = root / "laztty-server.exe"
+            server.write_bytes(b"laztty.exe")
+            with self.assertRaisesRegex(ValueError, "different images"):
+                package_windows.runtime_manifest(root, split=True)
+            server.write_bytes(b"laztty-server.exe")
+            fixture = package_windows.ROOT / "tests/fixtures/split-runtime-v1.json"
+            self.assertEqual(package_windows.runtime_manifest(root, split=True),
+                             fixture.read_text(encoding="utf-8"))
+
+    def test_legacy_package_rejects_split_material_before_writing_zip(self):
+        for marker in ("laztty-server.exe", "LAZTTY-RUNTIME.SIG"):
+            with self.subTest(marker=marker), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                populate_distribution(root)
+                (root / marker).write_bytes(b"split")
+                with self.assertRaisesRegex(ValueError, "signed packaging"):
+                    package_windows.package_release(
+                        root, root / "out", version="test", download_base="https://example.invalid")
+                self.assertFalse((root / "out").exists())
 
     def test_package_release_renders_from_canonical_manifest(self):
         with TemporaryDirectory() as tmp:

@@ -22,6 +22,14 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 旧版のサーバーが終了し、互換クライアントや保存済みワークスペースからの参照もなくなると、別の版が一覧や接続先を調べる際にその版のコピーを回収する。昇格時、SSH 共有、ランタイム一覧のない Cargo 開発用 exe は、この版別起動の対象外。
 
+### 分離版の配布検証（準備段階）
+
+通常のビルドと配布はまだ単一 exe。現行の梱包処理は、サーバー exe または分離シグネチャが残るフォルダーを単一 exe 版として再梱包しない。
+
+分離版では、最終処理後の 4 ファイルで [runtime_manifest(source, split=True)](../tools/package_windows.py) を作成する。UTF-8・末尾 LF 込みの原文を `laztty-runtime.json`、その原文に対する 64 バイトの Ed25519 シグネチャを `laztty-runtime.sig` とする。[両 exe 共通の検証処理](../crates/win-ipc/src/package.rs) は、ビルドに固定した公開鍵だけを受け付ける。鍵の移行中は新旧の公開鍵を同時に指定できる。配布用の鍵・開発ビルドの信頼元は未設定。テスト鍵を配布に使わない。
+
+世代 ID は ASCII の `laztty-split-v1` と NUL に、`laztty.exe`、`conpty.dll`、`OpenConsole.exe`、`laztty-server.exe` の順で SHA-256 の生の 32 バイト値を連結し、全体を SHA-256 にかけた小文字の 16 進数。これは検索キーであり、起動時は固定したファイルと各役割のハッシュを別に照合する。検証失敗時に単一 exe 用の読み出しへ戻さない。
+
 ## Windows CI
 
 開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)

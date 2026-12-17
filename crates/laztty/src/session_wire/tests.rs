@@ -5,8 +5,23 @@ use std::path::PathBuf;
 mod recovery;
 
 #[test]
+fn host_asset_requests_are_wire_events_not_page_messages() {
+    let url = "orzma://demo/index.html";
+    let forged = serde_json::json!({"kind":"Asset", "request":9, "url":url});
+    assert!(serde_json::from_value::<NativePageEvent>(forged).is_err());
+    let request = PageAction::Protocol(NativePageEvent::Asset {
+        request: 9,
+        url: url.into(),
+    });
+    let encoded = serde_json::to_vec(&request).unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<PageAction>(&encoded).unwrap(),
+        PageAction::Protocol(NativePageEvent::Asset { request: 9, url: actual }) if actual == url
+    ));
+}
+
+#[test]
 fn page_commands_keep_the_origin_on_both_codecs() {
-    use crate::webview::NativePageEvent;
     for codec in [WireCodec::Json, WireCodec::Binary] {
         let message = Request::Webview(PageRequest {
             pane: 4,

@@ -25,13 +25,19 @@ REQUIRED_FILES = (
 )
 X64_BINARIES = ("laztty.exe", "OpenConsole.exe", "conpty.dll")
 RUNTIME_MANIFEST = "laztty-runtime.json"
+RUNTIME_SIGNATURE = "laztty-runtime.sig"
+SPLIT_SERVER = "laztty-server.exe"
 
 
-def runtime_manifest(source: Path) -> str:
-    hashes = {}
-    for name in X64_BINARIES:
+def runtime_manifest(source: Path, *, split: bool = False) -> str:
+    """The exact UTF-8 bytes of the split manifest are signed externally, LF included."""
+    hashes = {"format": "laztty-split-v1"} if split else {}
+    binaries = (*X64_BINARIES, SPLIT_SERVER) if split else X64_BINARIES
+    for name in binaries:
         with (source / name).open("rb") as stream:
             hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if split and hashes["laztty.exe"] == hashes[SPLIT_SERVER]:
+        raise ValueError("split client and server must have different images")
     return json.dumps(hashes, sort_keys=True) + "\n"
 
 
@@ -52,6 +58,9 @@ def package_release(
     download_base: str,
     manifest_template: Path = DEFAULT_MANIFEST,
 ) -> tuple[Path, Path]:
+    # Never repackage a split runtime as an unsigned, single-executable release.
+    if any(p.name.lower() in (SPLIT_SERVER, RUNTIME_SIGNATURE) for p in source.iterdir()):
+        raise ValueError("split runtime requires signed packaging")
     template = json.loads(manifest_template.read_text(encoding="utf-8"))
     required = list(REQUIRED_FILES)
     for binary in template.get("bin", []):

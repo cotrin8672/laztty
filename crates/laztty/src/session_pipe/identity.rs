@@ -1,32 +1,20 @@
-use super::{Access, Scope, build::sha256, checked};
-use anyhow::{Context, Result, bail, ensure};
+use super::{Access, Scope, build::sha256};
+use anyhow::{Context, Result, ensure};
 use laztty_core::lock_or_recover;
-use laztty_win_ipc::security::{
-    SecurityDescriptor, SidString, TokenInformationError, process_token,
+use laztty_win_ipc::{
+    process::ProcessQuery,
+    security::{ProcessToken, SecurityDescriptor},
 };
 use std::{
     collections::HashMap,
-    ffi::OsString,
     fs::File,
-    io,
-    os::windows::{
-        ffi::OsStringExt,
-        io::{AsRawHandle, OwnedHandle},
-    },
+    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
 };
-use windows_sys::Win32::{
-    Foundation::{ERROR_NOT_FOUND, HANDLE},
-    Security::{
-        PSID, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_USER,
-        TokenIntegrityLevel, TokenLogonSid, TokenUser,
-    },
-    Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
-    System::Threading::{
-        GetCurrentProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    },
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
 #[derive(PartialEq, Eq)]
@@ -42,39 +30,29 @@ impl Identity {
     }
 
     pub(super) fn current() -> Result<Self> {
-        // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
-        Self::from_process(unsafe { GetCurrentProcess() })
+        Self::from_token(ProcessToken::current().context("open the Windows process token")?)
     }
 
-    fn from_process(process: HANDLE) -> Result<Self> {
-        // SAFETY: Caller keeps `process` alive through the token query.
-        let token = unsafe { process_token(process) }.context("open the Windows process token")?;
-        let user = token_information(&token, TokenUser)?;
-        let logon = logon_sid(&token)?;
-        let integrity = token_information(&token, TokenIntegrityLevel)?;
-
-        // GetTokenInformation wrote these structures and their SID storage
-        // SAFETY: `user` and `integrity` are `usize`-aligned buffers populated by `GetTokenInformation` and live through `sid_string`.
-        unsafe {
-            Ok(Self {
-                user: sid_string((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)?,
-                logon,
-                integrity: sid_string(
-                    (*integrity.as_ptr().cast::<TOKEN_MANDATORY_LABEL>())
-                        .Label
-                        .Sid,
-                )?,
-            })
-        }
+    fn from_token(token: ProcessToken) -> Result<Self> {
+        Ok(Self {
+            user: token.user_sid().context("query the Windows token user")?,
+            logon: token
+                .logon_sid()
+                .context("query the Windows token logon SID")?,
+            integrity: token
+                .integrity_sid()
+                .context("query the Windows token integrity level")?,
+        })
     }
 
     pub(super) fn check_peer(&self, pid: u32, scope: Scope, build: &str) -> Result<Access> {
-        let process = crate::host::win32::open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid)
-            .context("open the session pipe peer process")?;
-        let peer = Self::from_process(process.as_raw_handle())?;
+        let process = ProcessQuery::open(pid).context("open the session pipe peer process")?;
+        let peer = Self::from_token(process.token().context("open the Windows process token")?)?;
         let access = self.access_to(&peer, scope)?;
         if scope == Scope::SshShare {
-            let image = image_path(&process)?;
+            let image = process
+                .image_path()
+                .context("query the session pipe peer's executable path")?;
             let file = File::open(&image).context("open the session pipe peer's executable")?;
             ensure!(
                 cached_sha256(Path::new(&image), file)? == build,
@@ -135,31 +113,6 @@ impl Identity {
     }
 }
 
-fn logon_sid(token: &OwnedHandle) -> Result<Option<String>> {
-    let buffer = match token_information(token, TokenLogonSid) {
-        Ok(groups) => groups,
-        // Tokens from network logons can omit this group.
-        Err(error)
-            if error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|error| error.raw_os_error() == Some(ERROR_NOT_FOUND as i32)) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
-    };
-    // GroupCount is the leading DWORD. Only read the first SID when the
-    // kernel reports an entry in the variable-length TOKEN_GROUPS buffer.
-    let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
-    // SAFETY: `buffer` is aligned for `TOKEN_GROUPS` and populated by `GetTokenInformation(TokenLogonSid)`.
-    match unsafe { (&raw const (*groups).GroupCount).read() } {
-        0 => Ok(None),
-        // SAFETY: `GroupCount == 1` guarantees `Groups[0].Sid` is initialized and valid for `buffer`'s lifetime.
-        1 => unsafe { sid_string((*groups).Groups[0].Sid).map(Some) },
-        _ => bail!("the process has multiple Windows logon SIDs"),
-    }
-}
-
 /// Digest of a peer executable, reused while its identity, length and
 /// modification time stay the same.
 pub(super) fn cached_sha256(path: &Path, file: File) -> Result<String> {
@@ -214,39 +167,18 @@ fn sha256_cache() -> &'static ExeDigestCache {
     CACHE.get_or_init(Mutex::default)
 }
 
-pub(crate) fn image_path(process: &OwnedHandle) -> Result<OsString> {
-    // Win32 extended-length paths have a maximum of 32,767 UTF-16 code units.
-    let mut path = vec![0; 32_768];
-    let mut length = path.len() as u32;
-    // SAFETY: `process` is a live handle and `path` has `length` UTF-16 elements of writable space.
-    checked(unsafe {
-        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
-    })
-    .context("query the session pipe peer's executable path")?;
-    Ok(OsString::from_wide(&path[..length as usize]))
-}
-
-fn token_information(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
-    match laztty_win_ipc::security::token_information(token, class) {
-        Ok(buffer) => Ok(buffer),
-        Err(TokenInformationError::Size(error)) => {
-            Err(error).with_context(|| format!("query Windows token information class {class}"))
-        }
-        Err(TokenInformationError::Read(error)) => {
-            Err(error).with_context(|| format!("read Windows token information class {class}"))
-        }
-    }
-}
-
-unsafe fn sid_string(sid: PSID) -> Result<String> {
-    // SAFETY: Caller guarantees `sid` is a valid readable `PSID` for this call.
-    let text = unsafe { SidString::new(sid) }.context("convert the Windows token SID to text")?;
-    Ok(text.to_utf8()?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use laztty_win_ipc::security::{SidString, checked};
+    use windows_sys::Win32::Security::PSID;
+
+    unsafe fn sid_string(sid: PSID) -> Result<String> {
+        // SAFETY: Caller guarantees `sid` is a valid readable `PSID` for this call.
+        let text =
+            unsafe { SidString::new(sid) }.context("convert the Windows token SID to text")?;
+        Ok(text.to_utf8()?)
+    }
 
     fn token(user: &str, logon: &str, integrity: &str) -> Identity {
         Identity {
@@ -347,6 +279,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ssh_peer_must_match_the_executable_even_when_its_token_matches() -> Result<()> {
+        let identity = Identity::current()?;
+        let pid = std::process::id();
+        let build = crate::session_pipe::build_id()?;
+        let access = identity.check_peer(pid, Scope::SshShare, &build)?;
+        assert_eq!(access, identity.access_to(&identity, Scope::SshShare)?);
+
+        let other_build = format!("other-{build}");
+        let error = identity
+            .check_peer(pid, Scope::SshShare, &other_build)
+            .unwrap_err();
+        assert!(error.to_string().contains("different laztty build"));
+        Ok(())
     }
 
     #[test]

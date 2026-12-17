@@ -6,9 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-import psutil
-
-from .window import file_version
+from package_windows import RUNTIME_MANIFEST
 
 
 RUNTIME = ("laztty.exe", "conpty.dll", "OpenConsole.exe")
@@ -29,7 +27,23 @@ def extract(archive, directory):
     return {name: {"path": str(directory / name), "sha256": sha256(directory / name)} for name in RUNTIME}
 
 
+def verify_runtime_manifest(directory, binaries):
+    """Check the current single-executable format and record its two roles."""
+    hashes = {name: binaries[name]["sha256"] for name in RUNTIME}
+    if json.loads((directory / RUNTIME_MANIFEST).read_bytes()) != hashes:
+        raise RuntimeError("Runtime manifest does not describe the ZIP binaries")
+    return {
+        "generation_id": hashes["laztty.exe"],
+        "client_image": dict(binaries["laztty.exe"]),
+        "server_image": dict(binaries["laztty.exe"]),
+    }
+
+
 def loaded_runtime(pid, binaries, *, localappdata=None):
+    import psutil
+
+    from .window import file_version
+
     process = psutil.Process(pid)
     image = Path(process.exe())
     expected_image = binaries["laztty.exe"]
