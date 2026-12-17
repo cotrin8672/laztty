@@ -1,20 +1,16 @@
 //! Keep the ownership record outside WebView2's data tree. A locked
 //! descriptor protects a live attachment, even when no controllers are open.
 use anyhow::{Context, Result, ensure};
+use laztty_win_ipc::process::{ProcessState, poll_exit};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
-    Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
-    System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    Foundation::ERROR_INVALID_PARAMETER, Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
 };
 
 const PREFIX: &str = "attach-";
@@ -195,16 +191,12 @@ fn recover_profile(root: &Path, name: &str) -> Result<Profile> {
 }
 
 fn exited(pid: u32) -> io::Result<bool> {
-    // A reused PID is treated as busy.
-    let process = match crate::host::win32::open_process(PROCESS_SYNCHRONIZE, pid) {
-        Ok(process) => process,
-        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
-            return Ok(true);
-        }
-        Err(error) => return Err(error),
-    };
-    // SAFETY: The owned handle has SYNCHRONIZE access and stays live for the wait.
-    Ok(unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 })
+    // A reused PID or a failed wait is treated as busy.
+    match poll_exit(pid) {
+        Ok(state) => Ok(matches!(state, ProcessState::Exited)),
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 use laztty_core::lock_or_recover;
+mod command;
 mod control;
 pub(super) mod history;
+mod interaction;
 mod program;
 pub(super) use program::ShellImage;
 mod recovery;
@@ -19,8 +21,8 @@ use super::{
     view::{EncodedPaneCells, Location, UpdateWindow, View, ViewWake, fallback_index, tab_order},
 };
 use crate::session_wire::PaneDnd;
+use crate::terminal_input::shell_paste_text;
 use crate::{
-    host::dropped_files::shell_paste_text,
     session_frame::{
         CELL_CACHE_BYTES, CellEpoch, EncodedCells, MAX_FRAME_CELLS, MAX_FRAME_TEXT_BYTES,
         WireFrame, WireImageMetaCache, WireImageSent,
@@ -32,7 +34,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use laztty_core::{DndEvent, DndInput, Frame, FrameHistory, KittyDropStatus};
+use laztty_core::{DndEvent, Frame, FrameHistory};
 use laztty_session::{
     Direction, EndOutcome, FIRST_PANE_ID, PaneId, PaneKind, PanePlacement, PaneProgram, SshHost,
     TabId, ValidatedMux,
@@ -314,7 +316,7 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         // Clicks on inactive splits send FocusPane first. A delayed focus or
         // shortcut from the old pane must not regain control after a switch.
-        use crate::{session_wire::PageAction, webview::NativePageEvent};
+        use crate::session_wire::{NativePageEvent, PageAction};
         if matches!(
             request.action,
             PageAction::Focus(true) | PageAction::Protocol(NativePageEvent::ForwardKey { .. })
@@ -661,272 +663,6 @@ impl Live {
         for (id, pane) in select {
             let _ = self.focus_pane(id, pane);
         }
-    }
-
-    fn apply(
-        &mut self,
-        id: u64,
-        source: Option<PaneId>,
-        command: Command,
-    ) -> Result<(Reply, bool)> {
-        let location = self
-            .views
-            .get(&id)
-            .context("attachment has ended")?
-            .location;
-        match command {
-            Command::Reload(settings) => self.reload_settings(id, *settings)?,
-            Command::Resize { grid, cell_px } => {
-                let requested = Geometry::new(grid, cell_px)?;
-                self.views
-                    .get_mut(&id)
-                    .context("attachment has ended")?
-                    .preferred = requested;
-                if self.size_owner == Some(id) {
-                    self.apply_geometry(requested)?;
-                }
-            }
-            Command::History { pane, action } => return self.history(id, pane, action),
-            Command::CopyOutput {
-                pane,
-                col,
-                row,
-                scroll_offset,
-                screen_revision,
-            } => {
-                ensure!(
-                    self.mux.visible_rect_in(location.tab, pane).is_some(),
-                    "pane is not visible"
-                );
-                let output = self.mux.terminal(pane).and_then(|terminal| {
-                    terminal.command_output_from_frame(col, row, scroll_offset, screen_revision)
-                });
-                return Ok((output.map_or(Reply::Ok, Reply::CopiedOutput), false));
-            }
-            Command::KittyDnd {
-                pane,
-                input,
-                fallback_paths,
-            } => self.drop_input(id, location.tab, pane, input, &fallback_paths)?,
-            Command::TakeSize => {
-                self.apply_geometry(self.views[&id].preferred)?;
-                self.size_owner = Some(id);
-            }
-            Command::PasteClipboard => {
-                let pane = source.unwrap_or(location.pane);
-                if let Some(terminal) = self.mux.terminal(pane)
-                    && self.clipboard.paste(id, pane, terminal)?
-                {
-                    self.views
-                        .get_mut(&id)
-                        .context("attachment has ended")?
-                        .changed();
-                }
-            }
-            Command::Input {
-                pane,
-                input,
-                follow_selection,
-            } => {
-                // Requests from one window apply in order, so the view's
-                // selection already includes the sender's earlier tab and pane
-                // changes. Pointer input stays at the pane it was aimed at.
-                let pane = if follow_selection && !matches!(input, Input::Mouse { .. }) {
-                    location.pane
-                } else {
-                    pane
-                };
-                return self.apply_input(id, pane, input);
-            }
-            Command::InspectProgram(_)
-            | Command::CancelPreparation(_)
-            | Command::DecideProgram { .. }
-            | Command::UseShell(_) => {
-                unreachable!("handled before applying ordinary commands")
-            }
-            Command::FocusPane(pane) => self.focus_pane(id, pane)?,
-            Command::FocusDirection(direction) => {
-                if !self.focus_neighbor(id, location.pane, direction)?
-                    && let Some(view) = self.views.get(&id)
-                {
-                    view.wake.notify();
-                }
-            }
-            Command::FocusTab(index) => self.focus_tab(id, index)?,
-            Command::RelativeTab(delta) => {
-                let index = self
-                    .mux
-                    .relative_tab_of(location.tab, delta)
-                    .context("tab has ended")?;
-                self.focus_tab(id, index)?;
-            }
-            Command::NewTab => {
-                self.open(
-                    id,
-                    location.pane,
-                    self.launch.default_command.clone(),
-                    None,
-                    None,
-                    None,
-                )?;
-            }
-            Command::OpenSsh(host) => {
-                self.open(id, location.pane, Vec::new(), Some(host), None, None)?
-            }
-            Command::Split(direction) => {
-                let ssh_host = self.mux.ssh_host(location.pane).cloned();
-                self.open(
-                    id,
-                    location.pane,
-                    self.launch.default_command.clone(),
-                    ssh_host,
-                    None,
-                    Some(direction),
-                )?;
-            }
-            Command::Open { split, argv, cwd } => {
-                self.open(id, location.pane, argv, None, cwd.as_deref(), split)?
-            }
-            Command::Adjust { direction, cells } => {
-                self.adjust_pane(location.pane, direction, cells)?;
-            }
-            Command::AdjustPane {
-                pane,
-                direction,
-                cells,
-            } => {
-                if self.mux.drag_divider_and_resize(pane, direction, cells)? {
-                    self.layout_changed();
-                }
-            }
-            Command::ClosePane(pane) => {
-                let previous_tabs = tab_order(&self.mux);
-                let outcome = self.mux.close_pane(pane);
-                return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
-            }
-            Command::CloseTab { pane } => {
-                if let Some(tab) = self.mux.tab_for_pane(pane) {
-                    let previous_tabs = tab_order(&self.mux);
-                    let outcome = self.mux.close_tab(tab);
-                    return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
-                }
-            }
-        }
-        Ok((Reply::Ok, false))
-    }
-
-    fn reload_settings(&mut self, id: u64, settings: crate::session_wire::Reload) -> Result<()> {
-        settings.validate()?;
-        let crate::session_wire::Reload {
-            default_command,
-            style,
-            palette_changed,
-            color,
-            kitty_graphics,
-            filter,
-        } = settings;
-        self.watch_shell_events(id, filter)?;
-        // Attachment IDs increase monotonically. The oldest remaining
-        // local owner controls shared settings, independent of PTY sizing.
-        let owner = self
-            .views
-            .iter()
-            .find(|(_, view)| view.access == Access::Owner);
-        if !matches!(owner, Some((&owner, _)) if owner == id) {
-            return Ok(());
-        }
-        self.mux.for_each(|terminal| {
-            if palette_changed {
-                style.apply_palette(terminal);
-            }
-            style.apply_cursor(terminal);
-        });
-        self.launch
-            .reload(default_command, style, color, kitty_graphics);
-        Ok(())
-    }
-
-    fn drop_input(
-        &mut self,
-        id: u64,
-        tab: TabId,
-        pane: PaneId,
-        input: DndInput,
-        fallback_paths: &[PathBuf],
-    ) -> Result<()> {
-        // Pointer requests start transfers and need the pane on screen.
-        // Replies of a running transfer follow it across tab changes.
-        // A pane that ended or left the screen declines without a notice.
-        let pointer = matches!(
-            input,
-            DndInput::Hover { .. } | DndInput::Drop { .. } | DndInput::Gesture { .. }
-        );
-        let terminal = self
-            .mux
-            .terminal(pane)
-            .filter(|_| !pointer || self.mux.visible_rect_in(tab, pane).is_some());
-        let failure = match input {
-            DndInput::Hover { hover, .. } => Some(DndEvent::DropStatus {
-                hover,
-                status: KittyDropStatus::Reject,
-            }),
-            DndInput::Drop { transfer, .. } => Some(DndEvent::DropRejected { transfer }),
-            _ => None,
-        };
-        let is_file_drop =
-            matches!(input, DndInput::Drop { operations, .. } if operations & 1 != 0);
-        match terminal.and_then(|terminal| Some((terminal, terminal.kitty_dnd(id, input).ok()?))) {
-            Some((terminal, KittyDropStatus::Disabled))
-                if is_file_drop && !fallback_paths.is_empty() =>
-            {
-                let program = if terminal.modes().alternate_screen {
-                    None
-                } else {
-                    self.mux.program(pane)
-                };
-                let text = shell_paste_text(fallback_paths, program);
-                terminal.clear_selection();
-                terminal.paste(&text)?;
-            }
-            None => {
-                if let Some(failure) = failure {
-                    self.dnd.push(id, pane, failure);
-                    if let Some(view) = self.views.get(&id) {
-                        view.wake.notify();
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn apply_input(&mut self, id: u64, pane: PaneId, input: Input) -> Result<(Reply, bool)> {
-        // Resolve after all earlier mouse requests, even when the window
-        // has not yet received a frame with the updated selection.
-        if matches!(&input, Input::Physical { event, .. }
-                    if event.legacy_interrupt && event.action == laztty_core::KeyAction::Press)
-            && let Some(text) = self
-                .mux
-                .terminal(pane)
-                .and_then(|t| t.attachment_selection(id))
-        {
-            return Ok((Reply::CopiedOutput(text), false));
-        }
-        if input::handle(
-            &self.mux,
-            &mut self.views,
-            id,
-            pane,
-            input,
-            self.geometry.cell_px,
-        )? {
-            self.views
-                .get_mut(&id)
-                .context("attachment has ended")?
-                .changed();
-        }
-        Ok((Reply::Ok, false))
     }
 
     fn apply_geometry(&mut self, geometry: Geometry) -> Result<()> {

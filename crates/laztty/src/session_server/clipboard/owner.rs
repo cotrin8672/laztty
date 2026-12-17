@@ -24,10 +24,10 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// The parser can write to the clipboard while holding the pane lock.
 /// The owner window must pump messages independently of the terminal UI.
-pub(crate) struct ClipboardOwner(usize);
+pub(super) struct ClipboardOwner(usize);
 
 impl ClipboardOwner {
-    pub(crate) fn start() -> Option<Self> {
+    pub(super) fn start() -> Option<Self> {
         let (send, receive) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("clipboard owner".into())
@@ -67,11 +67,11 @@ impl ClipboardOwner {
         (hwnd != 0).then_some(Self(hwnd))
     }
 
-    pub(crate) fn hwnd(&self) -> HWND {
+    pub(super) fn hwnd(&self) -> HWND {
         self.0 as HWND
     }
 
-    pub(crate) fn snapshot(&self) -> Vec<ClipboardData> {
+    pub(super) fn snapshot(&self) -> Vec<ClipboardData> {
         let Ok(_clipboard) = Clipboard::new_for(self.hwnd()) else {
             return Vec::new();
         };

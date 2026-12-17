@@ -37,6 +37,49 @@ fn restore_in(harness: &Harness, selected: u64, cwd: PathBuf) -> Option<Attachme
 }
 
 #[test]
+fn relative_tab_uses_the_senders_selection_and_requires_the_current_layout() {
+    let h = Harness::new();
+    let mut a = restore(&h, 0);
+    let mut b = None;
+    h.ok(&mut b, Request::Attach { name: NAME.into() });
+    let layout = h.snapshot(&mut a).layout_revision;
+
+    // A moved last, but B still starts from the first tab.
+    h.command(&mut a, Some(layout), Command::RelativeTab(1));
+    assert_eq!(h.snapshot(&mut a).active, 2);
+    assert_eq!(h.snapshot(&mut b).active, 0);
+    h.command(&mut b, Some(layout), Command::RelativeTab(1));
+    assert_eq!(h.snapshot(&mut b).active, 2);
+
+    h.command(
+        &mut a,
+        None,
+        Command::Resize {
+            grid: (70, 20),
+            cell_px: (9, 18),
+        },
+    );
+    let stale = h.server.request(
+        &mut b,
+        Request::Command {
+            layout: Some(layout),
+            command: Command::RelativeTab(-1),
+        },
+        std::process::id(),
+    );
+    assert!(matches!(stale, Err(err) if err.to_string().contains("layout has changed")));
+    let current = h.snapshot(&mut b);
+    assert_eq!(current.active, 2);
+    h.command(
+        &mut b,
+        Some(current.layout_revision),
+        Command::RelativeTab(-1),
+    );
+    assert_eq!(h.snapshot(&mut b).active, 0);
+    assert_eq!(h.snapshot(&mut a).active, 2);
+}
+
+#[test]
 fn dormant_layout_round_trips_without_frames_and_repairs_independent_views() {
     let h = Harness::new();
     let mut a = restore(&h, 0);

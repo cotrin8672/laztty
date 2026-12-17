@@ -5,8 +5,8 @@ use crate::{
     pane_cards::CardStyle,
 };
 #[cfg(all(test, feature = "gpu-audit"))]
-use laztty_core::Cell;
-use laztty_core::Rgb;
+use laztty_display::Cell;
+use laztty_display::Rgb;
 
 /// Columns the terminal keeps before the sidebar narrows, and the narrowest sidebar shown.
 const SIDEBAR_MIN_TERMINAL_COLS: u32 = 40;

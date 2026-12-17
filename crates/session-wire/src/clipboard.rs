@@ -85,3 +85,31 @@ impl ClipboardParts {
         self.0.is_some()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_text_stays_on_utf8_boundaries_and_a_changed_serial_discards_the_prefix() {
+        let text = "a".repeat(CLIPBOARD_PART_BYTES - 1) + "日";
+        let (head, prefix) = clipboard_part(9, &text, 0);
+        assert_eq!(prefix.len(), CLIPBOARD_PART_BYTES - 1);
+        let (tail, suffix) = clipboard_part(9, &text, prefix.len());
+        assert_eq!(suffix, "日");
+        let mut parts = ClipboardParts::default();
+        assert_eq!(parts.accept(head, prefix.into()), None);
+        assert!(parts.waiting());
+        assert_eq!(
+            parts.accept(tail, suffix.into()).as_deref(),
+            Some(text.as_str())
+        );
+        assert!(!parts.waiting());
+        let (wrong, _) = clipboard_part(10, &text, prefix.len());
+        assert_eq!(parts.accept(head, prefix.into()), None);
+        assert_eq!(parts.accept(wrong, suffix.into()), None);
+        assert!(!parts.waiting());
+        assert_eq!(parts.accept(tail, suffix.into()), None);
+        assert_eq!(clipboard_part(11, "短い", 0), (None, "短い"));
+    }
+}

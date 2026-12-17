@@ -44,7 +44,7 @@ use cursor_animation::Motion;
 use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 use layers::{ChromeSlot, FrameOverlays};
-use laztty_core::{Cell, Rgb};
+use laztty_display::{Cell, Rgb};
 use pane_cards::PaneCards;
 use rune_font::RuneFont;
 use rune_grid::RuneGrid;

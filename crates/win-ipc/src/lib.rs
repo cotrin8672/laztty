@@ -3,6 +3,8 @@
 #[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]
+pub mod process;
+#[cfg(windows)]
 mod runtime;
 #[cfg(windows)]
 pub mod security;

@@ -6,7 +6,7 @@ use super::{
     pane_cards::{CardStyle, PaneCards},
     rune_grid::{GridCursors, GridPane, RuneGrid},
 };
-use laztty_core::{Frame, ImageLayer, SmolStr};
+use laztty_display::{Frame, ImageLayer, SmolStr};
 use windows::core::Result;
 
 struct CellsPassContext<'a> {

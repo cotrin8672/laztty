@@ -1,7 +1,7 @@
 //! Retained Rune cell rows, drawn into the host's existing composition passes.
 
 use crate::{GridPlacement, PaneFocus, rune_font::RuneFont};
-use laztty_core::{Cursor, ExtraCursor, Frame, Rgb, SizedText};
+use laztty_display::{Cursor, ExtraCursor, Frame, Rgb, SizedText};
 use rune::render::{Instance, Renderer};
 use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};

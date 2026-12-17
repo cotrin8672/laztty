@@ -1,7 +1,7 @@
 use super::{AttachedWindow, Id, Page, PageAction, WindowConnection};
 use crate::{
-    session_wire::{ASSET_REQUESTS, PAGE_CALLS, PagePush, WindowPush},
-    webview::{FocusEvent, NativePageEvent},
+    session_wire::{ASSET_REQUESTS, NativePageEvent, PAGE_CALLS, PagePush, WindowPush},
+    webview::FocusEvent,
 };
 use anyhow::Result;
 
