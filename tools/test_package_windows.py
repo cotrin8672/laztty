@@ -9,7 +9,10 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import package_windows
-from distribution_desktop.bundle import RUNTIME, verify_runtime_manifest
+from distribution_desktop.bundle import (
+    RUNTIME, SERVER_IMAGE, SIGNATURE, SPLIT_FORMAT, extract, verify_generation_manifest,
+    verify_runtime_manifest,
+)
 
 
 def write_fake_x64_pe(path: Path) -> None:
@@ -56,6 +59,71 @@ class RuntimeEvidenceTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "does not describe"):
                     verify_runtime_manifest(Path("bundle"), binaries)
+
+
+class GenerationBundleTests(unittest.TestCase):
+    def package(self, folder, *, remove=(), changes=None, extras=(), manifest=None):
+        payloads = {"laztty.exe": b"client", "conpty.dll": b"conpty",
+                    "OpenConsole.exe": b"openconsole", SERVER_IMAGE: b"server"}
+        payloads.update(changes or {})
+        expected = {"format": SPLIT_FORMAT, **{
+            name: hashlib.sha256(data).hexdigest() for name, data in payloads.items()
+        }}
+        # Shape-only fixture. It is not a signature and cannot launch anything.
+        # The Windows app, not this archive parser, checks actual signatures.
+        files = payloads | {package_windows.RUNTIME_MANIFEST: manifest or json.dumps(expected),
+                            SIGNATURE: b"f" * 64}
+        path = folder / "fixture.zip"
+        with ZipFile(path, "w") as package:
+            for name, data in files.items():
+                if name not in remove:
+                    package.writestr(name, data)
+            for name in extras:
+                package.writestr(name, b"duplicate")
+        return path
+
+    def test_exact_split_archive_selects_distinct_roles_and_an_incompatible_registry_name(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.package(root)
+            original = path.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "single-executable"):
+                extract(path, root / "legacy")
+            directory = root / "runtime"
+            files = extract(path, directory, allow_split=True)
+            identity = verify_generation_manifest(directory, files)
+            self.assertEqual(identity["generation_id"],
+                             "8e2334b6731aa57b01f2ccba92ec2cd6fd3e3c0cab6b1329fe0ea6c83e5970b6")
+            self.assertEqual(identity["directory_key"], "split-v1-" + identity["generation_id"])
+            self.assertEqual(identity["client_image"], files["laztty.exe"])
+            self.assertEqual(identity["server_image"], files[SERVER_IMAGE])
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_incomplete_or_duplicate_split_members_fail_before_extraction(self):
+        for kwargs in ({"remove": (SIGNATURE,)}, {"remove": (SERVER_IMAGE,)},
+                       {"extras": (SERVER_IMAGE.upper(),)}, {"extras": (SIGNATURE.upper(),)}):
+            with self.subTest(kwargs=kwargs), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                directory = root / "runtime"
+                with self.assertRaisesRegex(RuntimeError, "Expected one ZIP entry"):
+                    extract(self.package(root, **kwargs), directory, allow_split=True)
+                self.assertFalse(directory.exists())
+
+    def test_bad_split_manifest_or_same_role_image_fails_without_legacy_fallback(self):
+        cases = (
+            ({"manifest": '{"format":"laztty-split-v2"}'}, "does not describe"),
+            ({"manifest": '{"format":"laztty-split-v1","format":"laztty-split-v1"}'}, "Duplicate"),
+            ({"changes": {SERVER_IMAGE: b"client"}}, "roles must differ"),
+            ({"remove": (SERVER_IMAGE, SIGNATURE)}, "does not describe"),
+        )
+        for kwargs, reason in cases:
+            with self.subTest(kwargs=kwargs), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = self.package(root, **kwargs)
+                directory = root / "runtime"
+                files = extract(path, directory, allow_split=True)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    verify_generation_manifest(directory, files)
 
 
 class PackageWindowsTests(unittest.TestCase):

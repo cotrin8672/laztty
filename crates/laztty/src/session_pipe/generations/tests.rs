@@ -131,16 +131,21 @@ fn collection_requires_exclusive_use_dead_owners_and_no_saved_trees() {
     let path = registry.instance_file(&dir);
     let mut entry = serde_json::to_value(registration(&registry)).unwrap();
     atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
-    assert!(retire(&dir, || Ok(false)).is_err());
+    assert!(retire(&dir, &registry.build, false, || Ok(false)).is_err());
     entry["owner"]["created"] = serde_json::json!(1);
     atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
     let lease = pin(&dir).unwrap();
-    assert!(retire(&dir, || Ok(false)).is_err());
+    assert!(retire(&dir, &registry.build, false, || Ok(false)).is_err());
     drop(lease);
-    assert!(retire(&dir, || Ok(true)).is_err());
-    assert!(retire(&dir, || anyhow::bail!("unknown workspace schema")).is_err());
+    assert!(retire(&dir, &registry.build, false, || Ok(true)).is_err());
+    assert!(
+        retire(&dir, &registry.build, false, || anyhow::bail!(
+            "unknown workspace schema"
+        ))
+        .is_err()
+    );
     assert!(dir.join(FILES[0]).is_file());
-    retire(&dir, || Ok(false)).unwrap();
+    retire(&dir, &registry.build, false, || Ok(false)).unwrap();
     assert!(!dir.exists());
 }
 
@@ -203,4 +208,39 @@ fn discovery_checks_the_hello_before_requesting_names() {
     }
 }
 
-mod signed;
+pub(super) mod signed;
+
+#[test]
+fn previous_runtime_directory_distinguishes_release_layout() {
+    let build = "a".repeat(64);
+    assert_eq!(generation_directory(&build), Some((build.as_str(), false)));
+    assert_eq!(
+        generation_directory(&format!("{SPLIT_PREFIX}{build}")),
+        Some((build.as_str(), true))
+    );
+    for invalid in [
+        "split-v1-".to_owned(),
+        format!("split-v2-{build}"),
+        format!("{SPLIT_PREFIX}../{build}"),
+        "A".repeat(64),
+    ] {
+        assert_eq!(generation_directory(&invalid), None);
+    }
+}
+
+#[test]
+fn collection_rejects_unknown_members_without_partially_retiring_a_package() {
+    let (_temp, registry) = fixture();
+    let dir = registry.stage(None).unwrap();
+    let path = registry.instance_file(&dir);
+    let mut entry = serde_json::to_value(registration(&registry)).unwrap();
+    entry["owner"]["created"] = serde_json::json!(1);
+    atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
+    let split_marker = dir.join(laztty_win_ipc::package::SIGNATURE);
+    atomic_write(&split_marker, b"incompatible material").unwrap();
+    assert!(retire(&dir, &registry.build, false, || Ok(false)).is_err());
+    for name in FILES.into_iter().chain([MANIFEST]) {
+        assert!(dir.join(name).is_file(), "retirement removed {name}");
+    }
+    assert!(path.is_file() && split_marker.is_file());
+}

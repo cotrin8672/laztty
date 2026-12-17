@@ -590,3 +590,19 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
     let error = parse_args(&["unknown"]).err().unwrap();
     assert_ne!(error.kind(), ErrorKind::DisplayHelp);
 }
+
+#[test]
+fn legacy_cli_rejects_internal_split_probes_before_attempting_a_session() {
+    for args in [
+        vec!["__generation-list".to_owned()],
+        vec!["__generation-list".to_owned(), "{}".to_owned()],
+        vec!["__generation-list".to_owned(), " ".repeat(4097)],
+        vec![
+            "__generation-list".to_owned(),
+            "{}".to_owned(),
+            "extra".to_owned(),
+        ],
+    ] {
+        assert_eq!(run(args.into_iter()), ExitCode::from(2));
+    }
+}

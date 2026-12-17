@@ -192,6 +192,14 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     let mut args = args.peekable();
+    if args.next_if(|arg| arg == "__generation-list").is_some() {
+        return match (args.next(), args.next()) {
+            (Some(binding), None) if generations::generation_list(&binding).is_ok() => {
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::from(2),
+        };
+    }
     if args.next_if(|arg| arg == "__generation").is_some()
         && args
             .next()

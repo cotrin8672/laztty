@@ -27,7 +27,7 @@ use std::{
 
 #[cfg(feature = "client")]
 pub(crate) use discover::{
-    Catalog, Destination, check_instance, check_target, forward_existing, routed,
+    Catalog, Destination, check_instance, check_target, forward_existing, generation_list, routed,
 };
 
 pub(super) use laztty_win_ipc::package::MANIFEST;
@@ -309,6 +309,8 @@ struct Runtime {
     build: String,
     #[cfg(feature = "client")]
     registration: Option<Registration>,
+    #[cfg(feature = "client")]
+    split: bool,
     _lease: File,
 }
 
@@ -317,6 +319,13 @@ struct Runtime {
 #[cfg(feature = "server")]
 pub(crate) fn retire_unused() -> Result<()> {
     Registry::discover().map(drop)
+}
+
+fn generation_directory(name: &str) -> Option<(&str, bool)> {
+    let (build, split) = name
+        .strip_prefix(SPLIT_PREFIX)
+        .map_or((name, false), |id| (id, true));
+    valid_hash(build).then_some((build, split))
 }
 
 impl Registry {
@@ -331,18 +340,14 @@ impl Registry {
         let mut runtimes = Vec::new();
         for item in fs::read_dir(&self.root)? {
             let item = item?;
-            let Some(build) = item
-                .file_name()
-                .to_str()
-                .filter(|s| valid_hash(s))
-                .map(str::to_owned)
-            else {
+            let name = item.file_name();
+            let Some((build, split)) = name.to_str().and_then(generation_directory) else {
                 continue;
             };
-            if build == self.build {
+            if build == self.build || (split && super::build::split()?.is_none()) {
                 continue;
             }
-            match self.runtime(item.path(), build) {
+            match self.runtime(item.path(), build, split) {
                 Ok(Some(runtime)) => runtimes.push(runtime),
                 Ok(None) => {}
                 Err(error) => tracing::warn!("unavailable session generation: {error:#}"),
@@ -351,12 +356,12 @@ impl Registry {
         Ok(runtimes)
     }
 
-    fn runtime(&self, dir: PathBuf, build: String) -> Result<Option<Runtime>> {
+    fn runtime(&self, dir: PathBuf, build: &str, split: bool) -> Result<Option<Runtime>> {
         verify_private_directory(&dir)?;
-        if retire(&dir, || {
+        if retire(&dir, build, split, || {
             Ok(Store::local(&self.build, "inventory")?
                 .saved_builds()?
-                .contains(&build))
+                .contains(build))
         })
         .is_ok()
         {
@@ -375,14 +380,27 @@ impl Registry {
             #[cfg(feature = "client")]
             dir,
             #[cfg(feature = "client")]
-            build,
+            build: build.to_owned(),
             #[cfg(feature = "client")]
             registration,
+            #[cfg(feature = "client")]
+            split,
         }))
     }
 }
 
-pub(super) fn retire(dir: &Path, retained: impl FnOnce() -> Result<bool>) -> Result<()> {
+pub(super) fn retire(
+    dir: &Path,
+    build: &str,
+    split: bool,
+    retained: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    use laztty_win_ipc::package::{Role, SIGNATURE};
+    let role_files: &[&str] = if split {
+        &[Role::Server.filename(), SIGNATURE]
+    } else {
+        &[LEGACY_VIEW]
+    };
     let lock = dir.join("in-use.lock");
     let lease = open_private_lock(&lock)?;
     lease.try_lock()?;
@@ -390,22 +408,36 @@ pub(super) fn retire(dir: &Path, retained: impl FnOnce() -> Result<bool>) -> Res
     for item in fs::read_dir(dir)? {
         let file = item?;
         let name = file.file_name();
+        let name = name.to_str().context("unexpected runtime entry")?;
+        if FILES.contains(&name)
+            || role_files.contains(&name)
+            || [MANIFEST, "in-use.lock"].contains(&name)
+        {
+            continue;
+        }
         let Some(hash) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("server-"))
+            .strip_prefix("server-")
             .and_then(|name| name.strip_suffix(".json"))
             .filter(|s| valid_hash(s))
         else {
-            continue;
+            anyhow::bail!("unexpected runtime entry");
         };
         let record: Registration = serde_json::from_slice(&read_bytes(&file.path(), 4096)?)?;
+        ensure!(
+            record.owner.build == build,
+            "runtime registration does not match the generation"
+        );
         record.owner.ensure_exited()?;
         registrations.push(dir.join(format!("server-{hash}.json")));
     }
     ensure!(!registrations.is_empty(), "no confirmed previous owner");
     ensure!(!retained()?, "saved workspace still requires this runtime");
     // Never recursively remove this directory or follow unknown entries.
-    for name in FILES.into_iter().chain([MANIFEST, LEGACY_VIEW]) {
+    for name in FILES
+        .into_iter()
+        .chain([MANIFEST])
+        .chain(role_files.iter().copied())
+    {
         let path = dir.join(name);
         if path.try_exists()? {
             fs::remove_file(path)?;

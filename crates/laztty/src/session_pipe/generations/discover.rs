@@ -2,13 +2,19 @@ use super::*;
 use std::io;
 #[cfg(test)]
 mod tests;
-use crate::session_wire::{self as wire, RecoveryEntry, RecoveryTarget, Reply, Request};
+use crate::{
+    session_pipe::{CHILD_START_TIMEOUT, PeerImage, build},
+    session_wire::{self as wire, RecoveryEntry, RecoveryTarget, Reply, Request},
+};
+use laztty_win_ipc::package::{PinnedRuntime, Role, SIGNATURE};
 use std::{
+    os::windows::process::CommandExt,
     process::{Command, Stdio},
     sync::{OnceLock, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// Recheck the particular owner after starting a compatible client. A name
 /// alone could have been reused while its process was being launched.
@@ -72,20 +78,56 @@ fn install(
     registry: &Registry,
     binding: Binding,
 ) -> Result<()> {
-    let dir = registry.root.join(&registry.build);
-    verify_private_directory(&dir)?;
+    let route = Route {
+        binding,
+        _lease: compatible_lease(exe, &registry.runtime_dir())?,
+    };
+    slot.set(route)
+        .map_err(|_| anyhow::anyhow!("nested session routing"))
+}
+
+fn compatible_lease(exe: &Path, dir: &Path) -> Result<File> {
+    verify_private_directory(dir)?;
     ensure!(
         exe.canonicalize()? == dir.join(FILES[0]).canonicalize()?,
         "unexpected compatible runtime"
     );
-    // Also pin the child itself: the calling launcher might be terminated
-    // before this GUI or stdio connection closes.
-    let route = Route {
-        binding,
-        _lease: pin(&dir)?,
+    // The caller may exit before this GUI or helper closes.
+    pin(dir)
+}
+
+pub(crate) fn generation_list(binding: &str) -> Result<()> {
+    ensure!(binding.len() <= 4096, "oversized generation registration");
+    let entry: Registration = serde_json::from_str(binding)?;
+    ensure!(
+        build::split()?.is_some(),
+        "expected a signed split generation"
+    );
+    let _lease = {
+        let exe = std::env::current_exe()?;
+        let registry = Registry::open(&exe, Scope::Logon)?.context("missing compatible runtime")?;
+        registered_lease(&registry, &registry.runtime_dir(), &exe, &entry)?
     };
-    slot.set(route)
-        .map_err(|_| anyhow::anyhow!("nested session routing"))
+    let endpoint = Endpoint::current(Scope::Logon)?;
+    let names = list_registered(&endpoint, &entry, Endpoint::server)?;
+    wire::write(&mut io::stdout().lock(), &Reply::Sessions(names))
+}
+
+fn registered_lease(
+    registry: &Registry,
+    dir: &Path,
+    exe: &Path,
+    entry: &Registration,
+) -> Result<File> {
+    let path = registry.instance_file(dir);
+    let actual: Registration = serde_json::from_slice(&read_bytes(&path, 4096)?)?;
+    ensure!(
+        registry.build == entry.owner.build
+            && actual.wire == entry.wire
+            && actual.owner == entry.owner,
+        "generation registration changed"
+    );
+    compatible_lease(exe, dir)
 }
 
 pub(crate) fn check_instance(instance: &str) -> Result<()> {
@@ -139,8 +181,21 @@ impl Destination<'_> {
 }
 
 impl Runtime {
-    fn forward(&self, binding: Binding, detached: bool) -> Result<()> {
+    fn with_client<T>(
+        &self,
+        pins: &'static [[u8; 32]],
+        run: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        if self.split {
+            let runtime = PinnedRuntime::staged(&self.dir, &self.build, pins)?;
+            return run(&runtime.path(Role::Client));
+        }
         verify_private_directory(&self.dir)?;
+        ensure!(
+            !self.dir.join(Role::Server.filename()).try_exists()?
+                && !self.dir.join(SIGNATURE).try_exists()?,
+            "split material in a legacy runtime directory"
+        );
         let manifest = runtime_hashes(
             &read_bytes(&self.dir.join(MANIFEST), 4096)?,
             &self.build,
@@ -151,7 +206,17 @@ impl Runtime {
             .chain(manifest.contains_key(LEGACY_VIEW).then_some(LEGACY_VIEW))
             .map(|name| checked_file(&self.dir.join(name), &manifest[name], None))
             .collect::<Result<Vec<_>>>()?;
-        let mut command = Command::new(self.dir.join(FILES[0]));
+        run(&self.dir.join(FILES[0]))
+    }
+
+    fn forward(&self, binding: Binding, detached: bool) -> Result<()> {
+        self.with_client(build::pins(), |path| {
+            Self::forward_verified(path, binding, detached)
+        })
+    }
+
+    fn forward_verified(path: &Path, binding: Binding, detached: bool) -> Result<()> {
+        let mut command = Command::new(path);
         command
             .args(["session", "__generation"])
             .arg(serde_json::to_string(&binding)?)
@@ -184,18 +249,82 @@ impl Runtime {
         if entry.owner.ensure_exited().is_ok() {
             return Ok(Vec::new());
         }
-        let endpoint = Endpoint::new(Identity::current()?, self.build.clone(), Scope::Logon)?;
-        ensure!(
-            entry.owner.endpoint == endpoint.name && entry.owner.build == self.build,
-            "unexpected generation endpoint"
-        );
-        let pipe = endpoint.open()?;
-        ensure!(
-            endpoint.server(&pipe)? == entry.owner.pid,
-            "generation process changed"
-        );
-        probe(pipe, entry)
+        self.with_client(build::pins(), |path| {
+            if self.split {
+                return delegated_list(path, entry);
+            }
+            let endpoint = Endpoint::new(Identity::current()?, self.build.clone(), Scope::Logon)?;
+            list_registered(&endpoint, entry, |endpoint, pipe| {
+                endpoint.authenticate_server(pipe, PeerImage::Legacy(&endpoint.build))
+            })
+        })
     }
+}
+
+fn list_registered(
+    endpoint: &Endpoint,
+    entry: &Registration,
+    authenticate: impl FnOnce(&Endpoint, &crate::session_pipe::Pipe) -> Result<u32>,
+) -> Result<Vec<String>> {
+    ensure!(
+        entry.owner.endpoint == endpoint.name && entry.owner.build == endpoint.build,
+        "unexpected generation endpoint"
+    );
+    let pipe = endpoint.open()?;
+    ensure!(
+        authenticate(endpoint, &pipe)? == entry.owner.pid,
+        "generation process changed"
+    );
+    probe(pipe, entry)
+}
+
+fn delegated_list(path: &Path, entry: &Registration) -> Result<Vec<String>> {
+    let mut command = Command::new(path);
+    command
+        .args(["session", "__generation-list"])
+        .arg(serde_json::to_string(entry)?);
+    child_list(&mut command)
+}
+
+fn child_list(command: &mut Command) -> Result<Vec<String>> {
+    let mut child = command
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start the matching laztty generation probe")?;
+    let result = (|| {
+        let mut output = child
+            .stdout
+            .take()
+            .context("missing generation probe output")?;
+        let (done, reply) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("generation probe reply".into())
+            .spawn(move || {
+                let _ = done.send(wire::read::<Reply>(&mut output));
+            })?;
+        let deadline = Instant::now() + CHILD_START_TIMEOUT;
+        let Reply::Sessions(names) = reply.recv_timeout(CHILD_START_TIMEOUT)?? else {
+            anyhow::bail!("unexpected delegated generation list");
+        };
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait()? {
+                ensure!(
+                    status.success(),
+                    "matching laztty generation probe exited with {status}"
+                );
+                return Ok(names);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        anyhow::bail!("matching laztty generation probe did not exit")
+    })();
+    if result.is_err() && child.kill().is_ok() {
+        let _ = child.wait();
+    }
+    result
 }
 
 fn probe(mut pipe: crate::session_pipe::Pipe, entry: &Registration) -> Result<Vec<String>> {

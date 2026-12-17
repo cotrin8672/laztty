@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn endpoint(scope: Scope) -> Endpoint {
+pub(super) fn endpoint(scope: Scope) -> Endpoint {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut endpoint = Endpoint::current(scope).unwrap();
     let unique = format!(
