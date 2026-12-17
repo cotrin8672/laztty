@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/split-windows.yml'
       - 'tools/*split_windows.py'
+      - 'tools/windows_split_build.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crates/**/Cargo.toml'
