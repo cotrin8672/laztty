@@ -439,3 +439,10 @@ pub struct WheelScroll {
     pub shift: bool,
     pub serial: Option<u64>,
 }
+
+pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
+    "LAZTTY_EXE",
+    "LAZTTY_SESSION",
+    "LAZTTY_SESSION_ID",
+    "LAZTTY_PANE_ID",
+];

@@ -1,5 +1,6 @@
 use super::*;
 use crate::Direction;
+use crate::snapshot::{MAX_DEPTH, MAX_PANES};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
@@ -272,3 +273,6 @@ fn workspace_limits_cover_all_tabs_and_unbalanced_trees() {
     }
     assert!(snapshot.validate().is_err());
 }
+
+use kukaku::LayoutNode;
+use std::path::PathBuf;

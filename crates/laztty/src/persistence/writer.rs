@@ -5,7 +5,7 @@ use super::{
     Candidates, Lease,
     model::{Claim, Outcome, ShutdownState},
 };
-use crate::session_server::Wake;
+use crate::output_wake::Wake;
 use anyhow::{Context, Result, ensure};
 use laztty_session::MuxSnapshot;
 use laztty_session::PaneId;
@@ -95,7 +95,7 @@ impl Status {
     }
 }
 
-pub(in crate::session_server) struct Writer {
+pub(crate) struct Writer {
     was_clean: bool,
     recovered: Candidates,
     tx: Mutex<Option<Sender<Save>>>,
@@ -106,24 +106,24 @@ pub(in crate::session_server) struct Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         // Dropping an unpublished session must synchronously release its name.
-        drop(laztty_core::lock_or_recover(&self.tx).take());
+        drop(crate::lock_or_recover(&self.tx).take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
-pub(in crate::session_server) struct Pending(Option<Receiver<Result<()>>>);
+pub(crate) struct Pending(Option<Receiver<Result<()>>>);
 
 impl Pending {
-    pub(in crate::session_server) fn wait_until(self, deadline: Instant) -> Result<()> {
+    pub(crate) fn wait_until(self, deadline: Instant) -> Result<()> {
         self.0
             .context("missing shutdown confirmation")?
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .context("workspace shutdown not confirmed before deadline")?
     }
 
-    pub(in crate::session_server) fn wait(self) -> Result<()> {
+    pub(crate) fn wait(self) -> Result<()> {
         match self.0 {
             None => Ok(()),
             Some(rx) => rx
@@ -172,32 +172,31 @@ impl Writer {
         })
     }
 
-    pub(in crate::session_server) fn take_candidates(&mut self) -> Candidates {
+    pub(crate) fn take_candidates(&mut self) -> Candidates {
         std::mem::take(&mut self.recovered)
     }
 
-    pub(in crate::session_server) fn was_clean(&self) -> bool {
+    pub(crate) fn was_clean(&self) -> bool {
         self.was_clean
     }
 
-    pub(in crate::session_server) fn notify_on_deletion(&self, wake: Wake) {
+    pub(crate) fn notify_on_deletion(&self, wake: Wake) {
         let _ = self.status.wake.set(wake);
     }
 
     // A poisoned session is an abnormal stop, never an explicit deletion.
     // Disconnect the queue so stale attachments cannot publish a tombstone.
-    pub(in crate::session_server) fn abandon(&self) {
-        drop(laztty_core::lock_or_recover(&self.tx).take());
+    pub(crate) fn abandon(&self) {
+        drop(crate::lock_or_recover(&self.tx).take());
         self.status.notify();
     }
 
-    pub(in crate::session_server) fn abandoned(&self) -> bool {
-        self.status.stopped.load(Ordering::Acquire)
-            || laztty_core::lock_or_recover(&self.tx).is_none()
+    pub(crate) fn abandoned(&self) -> bool {
+        self.status.stopped.load(Ordering::Acquire) || crate::lock_or_recover(&self.tx).is_none()
     }
 
     #[cfg(test)]
-    pub(in crate::session_server) fn panic_next(&self, stop_worker: bool) {
+    pub(crate) fn panic_next(&self, stop_worker: bool) {
         let flag = if stop_worker {
             &self.status.stop_worker
         } else {
@@ -206,12 +205,12 @@ impl Writer {
         flag.store(true, Ordering::Release);
     }
 
-    pub(in crate::session_server) fn deleted(&self) -> bool {
+    pub(crate) fn deleted(&self) -> bool {
         self.status.deleted.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
-    pub(in crate::session_server) fn failures(&self) -> usize {
+    pub(crate) fn failures(&self) -> usize {
         self.status.failed.load(Ordering::Acquire)
     }
 
@@ -223,15 +222,11 @@ impl Writer {
     // Called under Live by the session's output consumer. While one report
     // is being written, leave the policy dirty. Its acknowledgement wakes
     // the consumer to snapshot the latest value, including a possible clear.
-    pub(in crate::session_server) fn report_pending(&self) -> bool {
+    pub(crate) fn report_pending(&self) -> bool {
         self.status.report_pending.load(Ordering::Acquire)
     }
 
-    pub(in crate::session_server) fn save_report(
-        &self,
-        layout: Layout,
-        candidates: Candidates,
-    ) -> Result<()> {
+    pub(crate) fn save_report(&self, layout: Layout, candidates: Candidates) -> Result<()> {
         self.status.report_pending.store(true, Ordering::Release);
         self.enqueue(Save {
             layout: Some(layout),
@@ -240,7 +235,7 @@ impl Writer {
         })
     }
 
-    pub(in crate::session_server) fn save_with_candidates(
+    pub(crate) fn save_with_candidates(
         &self,
         layout: Option<Layout>,
         urgent: bool,
@@ -261,14 +256,14 @@ impl Writer {
     }
 
     #[cfg(test)]
-    pub(in crate::session_server) fn pause_choice(&self) -> (Receiver<()>, Sender<()>) {
+    pub(crate) fn pause_choice(&self) -> (Receiver<()>, Sender<()>) {
         let (entered, ready) = mpsc::channel();
         let (resume, wait) = mpsc::channel();
         *self.status.pause.lock().unwrap() = Some((entered, wait));
         (ready, resume)
     }
 
-    pub(in crate::session_server) fn discard(
+    pub(crate) fn discard(
         &self,
         layout: Layout,
         candidates: Candidates,
@@ -277,7 +272,7 @@ impl Writer {
         self.decision(layout, candidates, pane, Outcome::Skipped)
     }
 
-    pub(in crate::session_server) fn claim(
+    pub(crate) fn claim(
         &self,
         layout: Layout,
         candidates: Candidates,
@@ -302,15 +297,11 @@ impl Writer {
         Ok(Pending(Some(rx)))
     }
 
-    pub(in crate::session_server) fn clean(&self) -> bool {
+    pub(crate) fn clean(&self) -> bool {
         self.status.clean.load(Ordering::Acquire)
     }
 
-    pub(in crate::session_server) fn shutdown(
-        &self,
-        layout: Layout,
-        candidates: Candidates,
-    ) -> Result<Pending> {
+    pub(crate) fn shutdown(&self, layout: Layout, candidates: Candidates) -> Result<Pending> {
         let (tx, rx) = mpsc::channel();
         self.enqueue(Save {
             layout: Some(layout),
@@ -321,7 +312,7 @@ impl Writer {
     }
 
     fn enqueue(&self, save: Save) -> Result<()> {
-        laztty_core::lock_or_recover(&self.tx)
+        crate::lock_or_recover(&self.tx)
             .as_ref()
             .context("abnormal session stop; workspace retained for recovery")?
             .send(save)
@@ -701,7 +692,7 @@ mod tests {
         let writer = Writer::start(lease).unwrap();
         let (tx, rx) = mpsc::channel();
         writer.notify_on_deletion(Wake::new(
-            crate::session_server::SessionKey {
+            crate::output_wake::SessionKey {
                 name: before.name.as_str().into(),
                 id: 1,
             },
@@ -732,7 +723,7 @@ mod tests {
         let before = store.saved("twice");
         let (tx, rx) = mpsc::channel();
         writer.notify_on_deletion(Wake::new(
-            crate::session_server::SessionKey {
+            crate::output_wake::SessionKey {
                 name: "twice".into(),
                 id: 1,
             },
@@ -751,7 +742,7 @@ mod tests {
 
     #[test]
     fn report_acknowledgement_reopens_the_queue_and_wakes_on_success_and_failure() {
-        use crate::session_server::SessionKey;
+        use crate::output_wake::SessionKey;
         let status = Status::default();
         let (tx, rx) = mpsc::channel();
         let wake = Wake::new(

@@ -23,7 +23,7 @@ pub use dispatch::run;
 pub(crate) use dispatch::run_connecting;
 pub use win32::show_error;
 
-use crate::session_server::NAMED_PANE_ENV;
+use crate::session_wire::NAMED_PANE_ENV;
 use laztty_render::Renderer;
 
 fn inherited_named_pane_env() -> &'static [&'static str] {

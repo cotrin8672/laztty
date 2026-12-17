@@ -478,6 +478,7 @@ dependencies = [
  "laztty-display",
  "laztty-ghostty",
  "laztty-terminal-api",
+ "laztty-win-argv",
  "linkify",
  "percent-encoding",
  "portable-pty",
@@ -549,6 +550,13 @@ dependencies = [
  "laztty-display",
  "serde",
  "url",
+]
+
+[[package]]
+name = "laztty-win-argv"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]
@@ -707,6 +715,7 @@ dependencies = [
  "bitflags 1.3.2",
  "downcast-rs",
  "filedescriptor",
+ "laztty-win-argv",
  "lazy_static",
  "libc",
  "log",

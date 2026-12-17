@@ -1,4 +1,4 @@
-use laztty_core::lock_or_recover;
+use crate::lock_or_recover;
 mod command;
 mod control;
 pub(super) mod history;

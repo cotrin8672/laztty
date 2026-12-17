@@ -11,13 +11,13 @@ use anyhow::Result;
 pub(crate) use grid::color_frame_selection;
 use grid::{compose_frames, scroll_pane, viewport_cursor_position};
 use images::ComposedImages;
-use laztty_core::{Cursor, Frame, Rgb, SmolStr};
 use laztty_geometry::ExtentRect;
 use laztty_render::{
     CursorAnimation, GridPlacement, PaintRequest, PaneFocus, PositionedBackground, Renderer,
     ScrolledPane,
 };
 use laztty_session::{PaneId, PanePlacement};
+use laztty_terminal_api::{Cursor, Frame, Rgb, SmolStr};
 use split::SplitPaint;
 use std::time::{Duration, Instant};
 use winit::{
@@ -26,9 +26,9 @@ use winit::{
 };
 
 #[cfg(test)]
-use laztty_core::Cell;
-#[cfg(test)]
 use laztty_session::PaneRect;
+#[cfg(test)]
+use laztty_terminal_api::Cell;
 
 pub(crate) struct Viewport {
     pub body: GridPlacement,
@@ -88,12 +88,12 @@ impl ComposedFrame {
             .zip(message.chars().chain(std::iter::repeat(' ')))
         {
             cell.text = SmolStr::new(c.encode_utf8(&mut glyph));
-            cell.fg = laztty_core::Rgb {
+            cell.fg = laztty_terminal_api::Rgb {
                 r: 255,
                 g: 255,
                 b: 255,
             };
-            cell.bg = laztty_core::Rgb {
+            cell.bg = laztty_terminal_api::Rgb {
                 r: 115,
                 g: 37,
                 b: 46,

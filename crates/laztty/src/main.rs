@@ -23,9 +23,17 @@ mod logging;
 #[cfg(windows)]
 mod options;
 #[cfg(windows)]
+mod output_wake;
+#[cfg(windows)]
 mod page_asset;
 #[cfg(windows)]
 mod palette;
+#[cfg(windows)]
+mod persistence;
+#[cfg(windows)]
+use std::sync as output_sync;
+#[cfg(windows)]
+mod resume_job;
 #[cfg(windows)]
 mod session_bridge;
 #[cfg(windows)]
@@ -60,6 +68,13 @@ mod wheel_curve;
 mod window_state;
 
 #[cfg(windows)]
+fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use entry::Entry;
     use std::process::ExitCode;
@@ -70,7 +85,7 @@ fn main() -> std::process::ExitCode {
     if entry != Entry::ResumeJob {
         // SAFETY: This is Windows startup, before any worker or logging thread.
         // A GUI started inside a pane must not pass its key to ShellExecuteW.
-        unsafe { std::env::remove_var(laztty_core::RESUME_TOKEN_ENV) };
+        unsafe { std::env::remove_var(laztty_terminal_api::RESUME_TOKEN_ENV) };
         logging::init();
     }
     match entry {
@@ -85,7 +100,7 @@ fn main() -> std::process::ExitCode {
         }
         Entry::Bridge => ExitCode::FAILURE,
         Entry::ResumeJob => match (args.next(), args.next()) {
-            (Some(id), None) if session_server::shell_job::run(&id).is_ok() => ExitCode::SUCCESS,
+            (Some(id), None) if resume_job::run(&id).is_ok() => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
         },
     }

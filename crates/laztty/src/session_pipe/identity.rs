@@ -1,6 +1,6 @@
 use super::{Access, Scope, build::sha256};
+use crate::lock_or_recover;
 use anyhow::{Context, Result, ensure};
-use laztty_core::lock_or_recover;
 use laztty_win_ipc::{
     process::ProcessQuery,
     security::{ProcessToken, SecurityDescriptor},

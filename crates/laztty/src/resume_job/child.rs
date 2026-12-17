@@ -73,7 +73,7 @@ pub(super) fn spawn(job: Job) -> Result<OwnedHandle> {
 }
 
 fn spawn_with_io(job: Job, input: File, output: File) -> Result<OwnedHandle> {
-    let (application, mut command) = laztty_core::resume_command_line(&job.image, &job.argv)?;
+    let (application, mut command) = laztty_win_ipc::resume_command_line(&job.image, &job.argv)?;
     let mut cwd: Vec<_> = job.cwd.as_os_str().encode_wide().collect();
     ensure!(
         job.cwd.is_absolute() && !cwd.contains(&0),

@@ -1,7 +1,7 @@
 use super::split_motion::{SplitAnimation, SplitFrame};
-use laztty_core::Frame;
 use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement};
+use laztty_terminal_api::Frame;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,

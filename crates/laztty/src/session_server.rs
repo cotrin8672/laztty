@@ -1,14 +1,13 @@
-use laztty_core::lock_or_recover;
+use crate::lock_or_recover;
 mod clipboard;
 mod dnd;
 mod input;
 mod launch;
-mod output_wake;
-pub(crate) mod persistence;
+use crate::{persistence, session_wire::NAMED_PANE_ENV};
 mod recovery;
 mod resume;
 mod session;
-pub(crate) mod shell_job;
+mod shell_job;
 mod shutdown;
 mod surface;
 #[cfg(test)]
@@ -16,6 +15,7 @@ pub(crate) mod tests;
 mod view;
 mod window;
 
+use crate::output_wake::{OutputWake, SessionKey, Wake};
 use crate::{
     session_pipe::{self, Access, Pipe, Scope},
     session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
@@ -23,11 +23,9 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::TerminalSession;
 use laztty_session::{Multiplexer, TerminalSlot, ValidatedMux};
-use output_wake::{OutputWake, SessionKey, Wake};
 use recovery::RecoveryFeatures;
 use session::Session;
 
-use std::sync as output_sync;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     sync::{
@@ -38,13 +36,6 @@ use std::{
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
-
-pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
-    "LAZTTY_EXE",
-    "LAZTTY_SESSION",
-    "LAZTTY_SESSION_ID",
-    "LAZTTY_PANE_ID",
-];
 
 const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
 
@@ -108,10 +99,6 @@ struct Server {
     next_session: AtomicU64,
     next_attachment: AtomicU64,
     output: mpsc::Sender<Arc<OutputWake>>,
-}
-
-pub(crate) fn ordinary_resume_supported() -> bool {
-    matches!(resume::elevated(), Ok(false))
 }
 
 fn optional_store(

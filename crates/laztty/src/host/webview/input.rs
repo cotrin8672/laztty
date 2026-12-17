@@ -1,4 +1,4 @@
-use laztty_core::{Modifiers, MouseButton};
+use laztty_terminal_api::{Modifiers, MouseButton};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,

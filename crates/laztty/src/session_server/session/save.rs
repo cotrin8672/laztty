@@ -1,5 +1,5 @@
 use super::{Command, Live, Session, lock_or_recover};
-use crate::session_server::persistence::Candidates;
+use crate::persistence::Candidates;
 use anyhow::Result;
 use laztty_session::{PaneId, TabId};
 use std::sync::MutexGuard;

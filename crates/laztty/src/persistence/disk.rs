@@ -261,7 +261,7 @@ pub(super) fn saved_at_unix_ms(dir: &Path) -> Result<u64> {
         .try_into()?)
 }
 
-pub(super) fn read(dir: &Path) -> Result<Workspace> {
+pub(crate) fn read(dir: &Path) -> Result<Workspace> {
     let bytes = read_bytes(&dir.join(INDEX), INDEX_LIMIT)?;
     load(dir, &bytes).map(|(_, state)| state)
 }

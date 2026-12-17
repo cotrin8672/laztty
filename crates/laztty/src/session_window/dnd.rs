@@ -10,7 +10,7 @@ use crate::{
     terminal_input::shell_paste_text,
 };
 use anyhow::Result;
-use laztty_core::{DndInput, KittyDropPosition, KittyDropStatus};
+use laztty_terminal_api::{DndInput, KittyDropPosition, KittyDropStatus};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::POINT;
 

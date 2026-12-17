@@ -2,6 +2,7 @@
 
 mod build;
 pub(crate) mod generations;
+pub(crate) mod handoff;
 mod identity;
 mod image;
 mod io_pipe;
@@ -58,6 +59,10 @@ pub(crate) enum ServerNotRunning {
 pub(crate) enum Access {
     Owner,
     Guest,
+}
+
+pub(crate) fn elevated() -> io::Result<bool> {
+    laztty_win_ipc::security::ProcessToken::current()?.elevated()
 }
 
 pub(crate) fn can_persist() -> Result<bool> {

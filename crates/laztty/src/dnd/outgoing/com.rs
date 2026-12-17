@@ -4,7 +4,7 @@ use super::{
     virtual_files::{drop_files, file_group_descriptor},
 };
 use crate::dnd::medium::{global_medium, read_dword};
-use laztty_core::DndInput;
+use laztty_terminal_api::DndInput;
 use std::{mem::ManuallyDrop, rc::Rc};
 use windows::Win32::{
     Foundation::{

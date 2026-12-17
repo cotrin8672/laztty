@@ -1,8 +1,8 @@
 use super::{Access, SessionMux, input::InputState, launch::Geometry};
+use crate::lock_or_recover;
 use crate::session_frame::{CellEpoch, EncodedCells};
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
 use anyhow::{Result, ensure};
-use laztty_core::lock_or_recover;
 use laztty_session::{PaneId, TabId};
 use std::{
     collections::BTreeMap,

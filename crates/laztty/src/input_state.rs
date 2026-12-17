@@ -1,4 +1,4 @@
-use laztty_core::SelectionKind;
+use laztty_terminal_api::SelectionKind;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetDoubleClickTime, WindowsAndMessaging::*};
 

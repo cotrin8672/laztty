@@ -1,12 +1,12 @@
 //! Each attachment has separate control and asset writers. Neither holds the
 //! session lock during I/O. The two writers share the pipe with the poll writer
 //! for one packet at a time.
+use crate::lock_or_recover;
 use crate::{
     session_pipe::Pipe,
     session_wire::{self as wire, Lane, PagePush, WindowPush, WireCodec},
 };
 use anyhow::Result;
-use laztty_core::lock_or_recover;
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread,

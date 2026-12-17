@@ -1,5 +1,5 @@
 use super::*;
-use laztty_core::{CursorShape, Modes, PrecedingRow};
+use laztty_terminal_api::{CursorShape, Modes, PrecedingRow};
 
 pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
     let white = Rgb {
@@ -274,7 +274,7 @@ fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
 #[test]
 fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     use crate::host::split_motion::SplitAnimation;
-    use laztty_core::{Image, ImageLayer, ImagePlacement, WebviewPlacement};
+    use laztty_terminal_api::{Image, ImageLayer, ImagePlacement, WebviewPlacement};
     use std::sync::Arc;
 
     let body = GridPlacement {
@@ -534,7 +534,7 @@ fn color_frame_selection_with_empty_selection_preserves_shared_cells() {
 
 #[test]
 fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() {
-    use laztty_core::ExtraCursor;
+    use laztty_terminal_api::ExtraCursor;
 
     let extra = |col, row, border| ExtraCursor {
         col,

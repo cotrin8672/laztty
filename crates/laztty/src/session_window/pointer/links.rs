@@ -3,7 +3,7 @@ use crate::{
     session_window::scene::Pane,
     session_wire::{LinkPoint, LinkResult},
 };
-use laztty_core::{Frame, SelectionGesture};
+use laztty_terminal_api::{Frame, SelectionGesture};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -39,7 +39,7 @@ impl Links {
             return None;
         }
         let (url, _) = result.link.as_ref()?;
-        laztty_core::web_address(url).then_some(url.as_str())
+        laztty_terminal_api::web_address(url).then_some(url.as_str())
     }
 }
 
@@ -161,7 +161,7 @@ impl AttachedWindow {
             && point.offset as usize == frame.scroll_offset
             && point.preceding == frame.preceding.is_some()
         {
-            laztty_core::underline_link(frame, cells.clone());
+            laztty_terminal_api::underline_link(frame, cells.clone());
         }
     }
 }

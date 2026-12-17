@@ -3,18 +3,18 @@
 
 #[cfg(feature = "runtime")]
 mod mux;
+mod snapshot;
 mod ssh;
 mod values;
 
 #[cfg(feature = "runtime")]
-pub use mux::snapshot::{MuxSnapshot, PaneKind, PaneSnapshot, TabSnapshot, ValidatedMux};
-#[cfg(feature = "runtime")]
 pub use mux::{
-    EndOutcome, EndReason, Multiplexer, PaneProgram, PaneReservation, PlacePaneError, TabId,
-    TabInfo, TerminalSlot,
+    EndOutcome, EndReason, Multiplexer, PaneProgram, PaneReservation, PlacePaneError, TabInfo,
+    TerminalSlot,
 };
+pub use snapshot::{MuxSnapshot, PaneKind, PaneSnapshot, TabSnapshot, ValidatedMux};
 pub use ssh::{InvalidSshDestination, InvalidSshHost, SSH_EXECUTABLE, SshDestination, SshHost};
-pub use values::{Direction, FIRST_PANE_ID, PaneId, PanePlacement, PaneRect, TabSummary};
+pub use values::{Direction, FIRST_PANE_ID, PaneId, PanePlacement, PaneRect, TabId, TabSummary};
 
 /// Negative indices count from the end, saturating at the first tab.
 pub fn resolve_tab_index(index: isize, tab_count: usize) -> Option<usize> {

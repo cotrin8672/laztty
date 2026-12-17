@@ -222,9 +222,7 @@ mod tests {
     fn query_while_creating_keeps_the_published_session_available_on_cancel() {
         let root = tempfile::tempdir().unwrap();
         let mut h = Harness::new();
-        h.server.store = Some(
-            crate::session_server::persistence::Store::isolated(root.path().join("v1")).unwrap(),
-        );
+        h.server.store = Some(crate::persistence::Store::isolated(root.path().join("v1")).unwrap());
         let server = &h.server;
         let store = server.store.as_ref().unwrap();
         let attachment = server

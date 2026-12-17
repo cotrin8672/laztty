@@ -12,23 +12,27 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PERSISTENCE_TEST = "session_server::persistence::tests::retention::"
+PERSISTENCE_TEST = "persistence::tests::retention::"
 WINDOWS_DIFF_AREAS = {
-    "session_server/persistence": "session_server::persistence::",
-    "session_wire": "session_wire::",
-    "session_frame": "session_frame::",
+    # Match both parts of the old registry test inventory, not unrelated server tests.
+    "persistence": (
+        "persistence::disk::", "persistence::model::", "persistence::owner::",
+        "persistence::tests::", "persistence::writer::", "session_server::tests::saved_workspace::",
+    ),
+    "session_wire": ("session_wire::",),
+    "session_frame": ("session_frame::",),
 }
 WINDOWS_TRIAL_LIMIT = 2
 CORE_FILTERS = {
-    "program-resume": ("session_server::persistence::tests::recovery::programs::",
-                       "session_server::persistence::tests::candidates::"),
+    "program-resume": ("session_server::tests::saved_workspace::programs::",
+                       "persistence::tests::candidates::"),
     "retention": (
         PERSISTENCE_TEST + "keeps_latest_ten_across_builds_and_reclaims_old_files_only_after_grace",
         PERSISTENCE_TEST + "removal_rejects_a_new_observation_of_the_same_generation",
     ),
     "recovery": ("session_server::session::recovery::tests::", "session_server::tests::recovery::",
-                 "session_server::persistence::tests::recovery::"),
-    "workspace": ("session_server::persistence::",),
+                 "session_server::tests::saved_workspace::"),
+    "workspace": WINDOWS_DIFF_AREAS["persistence"],
     "dormant": ("session_server::tests::dormant::", "session_window::scene::tests::"),
     "session": ("mux::tests",),
     "cursors": ("tests::multiple_cursors",),
@@ -42,14 +46,14 @@ CORE_FILTERS = {
 }
 SCOPES = {
     "program-resume": (
-        ("laztty", "crates/laztty/src/session_server/persistence/writer.rs", ("merge_layout",),
+        ("laztty", "crates/laztty/src/persistence/writer.rs", ("merge_layout",),
          r"replace != with == in Lease::merge_layout"),
         ("laztty", "crates/laztty/src/session_server/session/recovery.rs",
          ("candidates", "use_shell", "finish_choice"),
          r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),
     ),
     "retention": (
-        ("laztty", "crates/laztty/src/session_server/persistence/retention.rs",
+        ("laztty", "crates/laztty/src/persistence/retention.rs",
          ("prune_at", "matches_marker"),
          r"replace < with <= in Store::prune_at$|replace && with \|\| in Candidate::matches_marker$"),
     ),
@@ -59,9 +63,9 @@ SCOPES = {
          r"replace Recovery::select with|replace && with \|\| in Live::next_shell|replace Live::forget_pending with"),
     ),
     "workspace": (
-        ("laztty", "crates/laztty/src/session_server/persistence/disk.rs", ("verify_successor",),
+        ("laztty", "crates/laztty/src/persistence/disk.rs", ("verify_successor",),
          r"replace verify_successor .* with Ok"),
-        ("laztty", "crates/laztty/src/session_server/persistence/model.rs", ("claim",),
+        ("laztty", "crates/laztty/src/persistence/model.rs", ("claim",),
          r"replace == with != in Workspace::claim"),
     ),
     "dormant": (
@@ -363,8 +367,9 @@ def windows_diff(base, trial, in_place):
         report_exploration(f"Windows changed-line mutations: {len(candidates)} discovered; none run.")
     else:
         report_exploration(f"Windows changed-line mutation trial: selected {len(selected)} of {len(candidates)} to test.")
-        filters = tuple(test for area, test in WINDOWS_DIFF_AREAS.items()
-                        if any(in_windows_area(mutant["file"], area) for mutant in selected))
+        filters = tuple(test for area, tests in WINDOWS_DIFF_AREAS.items()
+                        if any(in_windows_area(mutant["file"], area) for mutant in selected)
+                        for test in tests)
         require_tests(["cargo", "test", "--locked", "-p", "laztty", "--bin=laztty"], filters)
         # Exploration reports survivors instead of requiring that they be killed.
         run_mutants(command, output, "windows-diff", len(selected), in_place, filters, target="--bin=laztty")

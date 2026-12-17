@@ -1,4 +1,4 @@
-use laztty_core::{Rgb, TerminalProgress};
+use laztty_terminal_api::{Rgb, TerminalProgress};
 use serde::{Deserialize, Deserializer, de};
 use std::{borrow::Cow, num::NonZeroU16};
 use unicode_segmentation::UnicodeSegmentation;

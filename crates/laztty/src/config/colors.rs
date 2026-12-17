@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use laztty_core::Rgb;
+use laztty_terminal_api::Rgb;
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]

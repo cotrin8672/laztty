@@ -32,7 +32,7 @@ pub struct Config {
     pub program_resume: ProgramResume,
     pub launch_menu: Vec<LaunchCommand>,
     #[serde(deserialize_with = "deserialize_color_output")]
-    pub color_output: Option<laztty_core::ColorOutput>,
+    pub color_output: Option<laztty_terminal_api::ColorOutput>,
     pub font: Option<String>,
     pub font_size: Option<f32>,
     pub font_zoom_factor: Option<f64>,
@@ -58,7 +58,7 @@ pub struct Config {
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
-    pub kitty_graphics: laztty_core::KittyGraphicsOptions,
+    pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     #[serde(skip)]
     pub(crate) shell_handlers: ShellHandlers,
 }
@@ -100,8 +100,8 @@ pub enum CursorStyle {
 }
 
 impl CursorStyle {
-    pub fn terminal(self) -> (laztty_core::CursorShape, bool) {
-        use laztty_core::CursorShape::*;
+    pub fn terminal(self) -> (laztty_terminal_api::CursorShape, bool) {
+        use laztty_terminal_api::CursorShape::*;
         match self {
             Self::BlinkingBlock => (Block, true),
             Self::SteadyBlock => (Block, false),
@@ -186,8 +186,8 @@ fn deserialize_program_resume<'de, D: serde::Deserializer<'de>>(
 
 fn deserialize_color_output<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<laztty_core::ColorOutput>, D::Error> {
-    use laztty_core::ColorOutput;
+) -> std::result::Result<Option<laztty_terminal_api::ColorOutput>, D::Error> {
+    use laztty_terminal_api::ColorOutput;
     let setting = String::deserialize(deserializer)?;
     match setting.as_str() {
         "auto" => Ok(Some(ColorOutput::Auto)),

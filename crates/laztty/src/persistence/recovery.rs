@@ -12,7 +12,7 @@ use std::{
 };
 
 impl Store {
-    pub(super) fn conflict(&self, state: &super::Workspace) -> anyhow::Error {
+    pub(crate) fn conflict(&self, state: &super::Workspace) -> anyhow::Error {
         let arg = crate::session_wire::command_name(&state.name);
         let action = if state.build_id == self.owner.build {
             "A saved workspace already exists. Please recover or discard it first. To recover, run"
@@ -28,7 +28,7 @@ impl Store {
         self.list(false)
     }
 
-    pub(in crate::session_server) fn list_saved(&self) -> Result<Vec<RecoveryEntry>> {
+    pub(crate) fn list_saved(&self) -> Result<Vec<RecoveryEntry>> {
         self.list(true)
     }
 
@@ -40,7 +40,7 @@ impl Store {
         Ok(entries)
     }
 
-    pub(super) fn collect_saved<T>(
+    pub(crate) fn collect_saved<T>(
         &self,
         maintenance: bool,
         mut visit: impl FnMut(Lease) -> Result<T>,
@@ -126,7 +126,7 @@ impl Store {
         Ok(builds)
     }
 
-    pub(super) fn selected(
+    pub(crate) fn selected(
         &self,
         name: &str,
         id: &str,
@@ -185,7 +185,7 @@ impl Store {
         ))
     }
 
-    pub(in crate::session_server) fn recover_session(
+    pub(crate) fn recover_session(
         &self,
         target: &RecoveryTarget,
     ) -> Result<(ValidatedMux<()>, Writer)> {
@@ -202,7 +202,7 @@ impl Store {
         Ok((layout, Writer::start(lease)?))
     }
 
-    pub(in crate::session_server) fn discard(&self, target: &RecoveryTarget) -> Result<()> {
+    pub(crate) fn discard(&self, target: &RecoveryTarget) -> Result<()> {
         let (_reader, _registration, mut lease) =
             self.selected(&target.name, &target.id, target.generation, false)?;
         let mut deleted = lease.state.clone();

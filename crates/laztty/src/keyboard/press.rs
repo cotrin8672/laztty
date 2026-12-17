@@ -1,6 +1,6 @@
 use super::physical::{filter_alt_graph, key_text, physical_key, single_printable, terminal_key};
-use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey, PhysicalKeyEvent};
 use laztty_session::PaneId;
+use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey, PhysicalKeyEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use winit::{
     event::KeyEvent,

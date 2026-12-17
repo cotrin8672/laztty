@@ -13,8 +13,10 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
             PaneFrame {
                 id: index + 1,
                 rect: [index as u16 * 3, 0, 3, 2],
-                frame: WireFrame::from_frame(&frame, &mut { laztty_core::MAX_FRAME_IMAGE_BYTES })
-                    .unwrap(),
+                frame: WireFrame::from_frame(&frame, &mut {
+                    laztty_terminal_api::MAX_FRAME_IMAGE_BYTES
+                })
+                .unwrap(),
                 screen_revision: Some(1),
                 history_rows: 30,
             }
@@ -327,7 +329,7 @@ fn tiny_split_keeps_both_running_and_waiting_placements() {
 #[test]
 fn waiting_routes_focus_and_held_keys_but_no_direct_terminal_input() {
     use crate::session_wire::Physical;
-    use laztty_core::KeyAction;
+    use laztty_terminal_api::KeyAction;
     let physical = |action| Input::Physical {
         event: Physical {
             key: 1,
@@ -438,7 +440,7 @@ fn retains_previous_scene_on_error_and_moves_equal_cell_buffers_on_success() {
     first.cursor = None;
     first.scroll_fraction = 0.75;
     next.panes[0].frame =
-        WireFrame::from_frame(&first, &mut { laztty_core::MAX_FRAME_IMAGE_BYTES }).unwrap();
+        WireFrame::from_frame(&first, &mut { laztty_terminal_api::MAX_FRAME_IMAGE_BYTES }).unwrap();
     let mut next = Scene::decode(next, Some(&mut previous)).unwrap();
     let frame = &next.panes[0].frame;
     assert_eq!(frame.cells.as_ptr(), viewport);

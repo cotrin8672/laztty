@@ -1,3 +1,4 @@
+use crate::lock_or_recover;
 use crate::{
     dnd::DndHub,
     session_frame::{ReceivedCells, WireImagePixelCache},
@@ -8,8 +9,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use laztty_core::DndInput;
-use laztty_core::lock_or_recover;
+use laztty_terminal_api::DndInput;
 use std::{
     cell::Cell,
     io::{Read, Write},

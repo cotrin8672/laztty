@@ -1,12 +1,6 @@
-use laztty_win_ipc::{
-    process::{ObservedProcess, ProcessState},
-    security::ProcessToken,
-};
+use crate::session_pipe::handoff::Process;
+use laztty_win_ipc::process::{ObservedProcess, ProcessState};
 use std::{collections::HashMap, io, path::PathBuf};
-
-pub(in crate::session_server) fn elevated() -> io::Result<bool> {
-    ProcessToken::current()?.elevated()
-}
 
 pub(super) struct Inspector {
     root_pid: u32,
@@ -111,25 +105,6 @@ fn invalid_owner() -> io::Error {
 fn exited(process: &ObservedProcess) -> bool {
     // Resume requires positive evidence that the process is still running.
     !matches!(process.poll(), ProcessState::Running)
-}
-
-struct Process {
-    handle: ObservedProcess,
-    created: u64,
-    sid: String,
-}
-
-impl Process {
-    fn open(pid: u32) -> io::Result<Self> {
-        let handle = ObservedProcess::open(pid)?;
-        let created = handle.creation_time()?;
-        let sid = handle.query().token()?.user_sid()?;
-        Ok(Self {
-            handle,
-            created,
-            sid,
-        })
-    }
 }
 
 #[cfg(test)]

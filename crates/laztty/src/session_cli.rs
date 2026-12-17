@@ -407,7 +407,7 @@ pub(crate) fn open_default(options: Options) -> Result<()> {
     let scope = Scope::Logon;
     let request = ordinary_request(
         &options,
-        crate::session_server::ordinary_resume_supported() && crate::session_pipe::can_persist()?,
+        matches!(crate::session_pipe::elevated(), Ok(false)) && crate::session_pipe::can_persist()?,
     )?;
     open_session_window(Target::Local(scope), request, options, true, false)
 }
@@ -504,7 +504,7 @@ fn launch_environment(
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
         if key.starts_with('=')
-            || key.eq_ignore_ascii_case(laztty_core::RESUME_TOKEN_ENV)
+            || key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV)
             || PANE_IPC_ENV
                 .iter()
                 .any(|private| key.eq_ignore_ascii_case(private))

@@ -1,5 +1,5 @@
 use crate::config::{Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut};
-use laztty_core::KeyModifiers;
+use laztty_terminal_api::KeyModifiers;
 use std::time::Instant;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,

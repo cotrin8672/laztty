@@ -11,4 +11,6 @@ mod runtime;
 pub mod security;
 
 #[cfg(windows)]
+pub use laztty_win_argv::resume_command_line;
+#[cfg(windows)]
 pub use runtime::shared_runtime;

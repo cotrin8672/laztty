@@ -17,7 +17,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
         placement.image.height = height;
         placement.image.rgba = rgba.clone();
     }
-    let mut remaining = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut remaining = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
     let encoded = WireFrame::from_frame(&frame, &mut remaining).unwrap();
     assert_eq!(encoded.image_byte_count(), size);
     let mut bytes = Vec::new();

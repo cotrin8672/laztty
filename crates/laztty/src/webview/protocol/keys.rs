@@ -50,8 +50,8 @@ pub(super) struct PrintableKey {
 }
 
 impl PrintableKey {
-    pub(super) fn shortcut_modifiers(&self) -> laztty_core::KeyModifiers {
-        laztty_core::KeyModifiers {
+    pub(super) fn shortcut_modifiers(&self) -> laztty_terminal_api::KeyModifiers {
+        laztty_terminal_api::KeyModifiers {
             shift: self.shift,
             super_key: self.meta,
             ..Default::default()

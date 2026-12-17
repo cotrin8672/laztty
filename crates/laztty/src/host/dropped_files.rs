@@ -5,7 +5,7 @@ mod tests;
 
 use crate::dnd::{DndHub, PaneLink, incoming::DropOffer, outgoing::DragPlan};
 use anyhow::Result;
-use laztty_core::{DndEvent, DndInput, KittyDropPosition};
+use laztty_terminal_api::{DndEvent, DndInput, KittyDropPosition};
 use std::collections::BTreeSet;
 use windows_sys::Win32::{
     Foundation::POINT,

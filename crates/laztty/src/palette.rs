@@ -1,7 +1,7 @@
 use crate::cell_row::{blank, write_text};
 use crate::config::{Action, KeyMap, LaunchCommand};
-use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb, SmolStr};
 use laztty_session::Direction;
+use laztty_terminal_api::{Cell, Cursor, CursorShape, Frame, Rgb, SmolStr};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

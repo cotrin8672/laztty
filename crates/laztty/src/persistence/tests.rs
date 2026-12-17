@@ -1,5 +1,4 @@
 mod candidates;
-mod recovery;
 mod retention;
 mod shutdown;
 
@@ -10,12 +9,12 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const NAME: &str = "editor/../日本語";
+pub(crate) const NAME: &str = "editor/../日本語";
 const CHILD: &str = "LAZTTY_STORE_TEST_DIR";
-const TEST: &str = "session_server::persistence::tests::crash_writer";
+const TEST: &str = "persistence::tests::crash_writer";
 const RECORD: &str = "00112233445566778899aabbccddeeff";
 
-pub(super) fn layout<T>(data: T) -> MuxSnapshot<T> {
+pub(crate) fn layout<T>(data: T) -> MuxSnapshot<T> {
     let mux = Multiplexer::new((), (80, 24), PathBuf::from("C:/work"), "not-saved".into());
     let id = mux.active_id();
     let mut value = Some(data);
@@ -24,7 +23,7 @@ pub(super) fn layout<T>(data: T) -> MuxSnapshot<T> {
     })
 }
 
-pub(super) fn sample() -> Workspace {
+pub(crate) fn sample() -> Workspace {
     Workspace {
         schema_version: 1,
         workspace_id: "a".repeat(32),
@@ -38,7 +37,7 @@ pub(super) fn sample() -> Workspace {
     }
 }
 
-pub(super) fn start(store: &Store) -> Lease {
+pub(crate) fn start(store: &Store) -> Lease {
     let mut lease = store.reserve(NAME).unwrap();
     let mut next = lease.state.clone();
     next.layout = Some(layout(PaneData {
@@ -528,7 +527,7 @@ fn released_candidate(store: &Store) -> crate::session_wire::RecoveryTarget {
     entries.remove(0).target
 }
 
-fn block_index(store: &Store) -> File {
+pub(crate) fn block_index(store: &Store) -> File {
     File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -537,7 +536,7 @@ fn block_index(store: &Store) -> File {
 }
 
 // Simulate a previous owner whose PID has been reused by this test process.
-fn mark_departed(store: &Store, dir: &Path) {
+pub(crate) fn mark_departed(store: &Store, dir: &Path) {
     let mut old = serde_json::to_value(&store.owner).unwrap();
     old["created"] = serde_json::json!(1);
     disk::atomic_write(&dir.join("owner.json"), &serde_json::to_vec(&old).unwrap()).unwrap();

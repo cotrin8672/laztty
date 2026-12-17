@@ -8,8 +8,8 @@ mod tests;
 
 use super::{Wake, persistence::Candidates};
 use crate::session_pipe::Scope;
+pub(super) use crate::session_pipe::elevated;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-pub(super) use inspector::elevated;
 use inspector::{Identity, Inspector};
 
 pub(super) struct JobPeer(Identity);

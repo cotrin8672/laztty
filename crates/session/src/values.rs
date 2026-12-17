@@ -45,3 +45,13 @@ pub struct TabSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<String>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TabId(pub(crate) u64);
+
+impl TabId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}

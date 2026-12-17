@@ -97,7 +97,7 @@ pub(crate) struct AttachedWindow {
     title: WindowTitle,
     notice: Option<(String, Instant)>,
     shell_events: VecDeque<PaneEvent>,
-    cursor_color: Option<laztty_core::Rgb>,
+    cursor_color: Option<laztty_terminal_api::Rgb>,
     blink: Blink,
     pub(crate) focused: bool,
     size: (u32, u32, u32),
@@ -113,7 +113,7 @@ pub(crate) struct AttachedWindow {
 }
 
 impl AttachedWindow {
-    pub(crate) fn progress(&self) -> Option<laztty_core::TerminalProgress> {
+    pub(crate) fn progress(&self) -> Option<laztty_terminal_api::TerminalProgress> {
         self.scene
             .as_ref()
             .and_then(|scene| scene.active_frame()?.progress)
@@ -630,7 +630,7 @@ impl AttachedWindow {
                 | Input::Key(..)
                 | Input::Scroll(_)
                 | Input::ScrollByPrompt(_)
-        ) || matches!(&input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Release)
+        ) || matches!(&input, Input::Physical { event, .. } if event.action != laztty_terminal_api::KeyAction::Release)
         {
             self.cancel_wheel();
         }

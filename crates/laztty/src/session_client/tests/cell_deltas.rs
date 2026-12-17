@@ -3,7 +3,7 @@ use crate::session_frame::{
     CELL_CACHE_BYTES, EncodedCells, WireFrame, WireImageMetaCache, WireImageSent, test_frame,
 };
 use crate::session_wire::PaneFrame;
-use laztty_core::Frame;
+use laztty_terminal_api::Frame;
 
 fn reply(
     frame: &Frame,
@@ -13,7 +13,7 @@ fn reply(
     event: Option<&str>,
 ) -> (WindowReply, Vec<WireImageSent>) {
     let mut sent = Vec::new();
-    let mut remaining_images = laztty_core::MAX_FRAME_IMAGE_BYTES;
+    let mut remaining_images = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
     let mut wire = WireFrame::encode_for_view(
         frame,
         &mut remaining_images,

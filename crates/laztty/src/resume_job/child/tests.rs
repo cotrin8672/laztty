@@ -10,7 +10,7 @@ use windows_sys::Win32::{
 
 #[test]
 fn inherits_only_selected_streams() {
-    const TEST: &str = "session_server::shell_job::child::tests::inherits_only_selected_streams";
+    const TEST: &str = "resume_job::child::tests::inherits_only_selected_streams";
     // A second exact test filter identifies this child without changing
     // process-wide environment variables in the parallel test runner.
     const PROBE: &str = "laztty-stdio-probe";

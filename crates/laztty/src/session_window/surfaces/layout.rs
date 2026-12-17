@@ -7,8 +7,8 @@ use crate::{
     webview::Placement,
 };
 use anyhow::Result;
-use laztty_core::WebviewPlacement;
 use laztty_geometry::{GridPlacement, place_surface, surface::SurfaceOffset};
+use laztty_terminal_api::WebviewPlacement;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]

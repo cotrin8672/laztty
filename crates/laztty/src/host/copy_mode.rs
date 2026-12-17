@@ -1,5 +1,5 @@
-use laztty_core::Modifiers;
-use laztty_core::{CopyCommand, CopyMotion::*};
+use laztty_terminal_api::Modifiers;
+use laztty_terminal_api::{CopyCommand, CopyMotion::*};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 pub(crate) fn character(c: char) -> Option<CopyCommand> {

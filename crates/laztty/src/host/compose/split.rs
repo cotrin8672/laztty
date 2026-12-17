@@ -1,8 +1,8 @@
 use super::{PanePixels, SplitFrame};
-use laztty_core::{Frame, Rgb};
 use laztty_render::{
     PositionedBackground, PositionedDivider, PositionedPane, ScrolledPane, SplitLayers,
 };
+use laztty_terminal_api::{Frame, Rgb};
 
 #[derive(Default)]
 pub(super) struct SplitPaint {

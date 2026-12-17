@@ -1,6 +1,6 @@
 use super::{AttachedWindow, Command, Hit, Input, PanePixels, Pointer, shifted_row};
 use crate::{host::pointer::drag_scroll, session_wire::HistoryAction};
-use laztty_core::{Modifiers, SelectionGesture as Gesture, SelectionHit, SelectionKind};
+use laztty_terminal_api::{Modifiers, SelectionGesture as Gesture, SelectionHit, SelectionKind};
 use std::time::{Duration, Instant};
 
 pub(super) struct Selection {
@@ -171,7 +171,7 @@ mod tests {
     use super::super::{Drag, Target, WebLayer, mouse_pixels};
     use super::*;
     use crate::window_state::report_mouse_press;
-    use laztty_core::MouseButton;
+    use laztty_terminal_api::MouseButton;
     use windows_sys::Win32::Foundation::POINT;
     use winit::event::ElementState::{Pressed, Released};
 
@@ -270,7 +270,7 @@ mod tests {
                 pointer.motion(shift),
                 Some((
                     Some(7),
-                    laztty_core::MouseEvent::Move(Some(MouseButton::Right))
+                    laztty_terminal_api::MouseEvent::Move(Some(MouseButton::Right))
                 ))
             ));
         }

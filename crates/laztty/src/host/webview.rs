@@ -6,13 +6,13 @@ use crate::{watch::PathWatcher, webview::WebView};
 use anyhow::Result;
 #[cfg(test)]
 use input::*;
-use laztty_core::MouseButton;
 #[cfg(test)]
 use laztty_render::GridPlacement;
 use laztty_session::PaneId;
 #[cfg(test)]
 use laztty_session::{PanePlacement, PaneRect};
 use laztty_surface::CellSize;
+use laztty_terminal_api::MouseButton;
 #[cfg(test)]
 use placement::*;
 #[cfg(test)]

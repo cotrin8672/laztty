@@ -8,7 +8,7 @@ mod virtual_files;
 
 use super::{DndHub, DragRoute, PaneLink, incoming::URI_LIST, registered_format};
 use com::{DataObject, DropSource};
-use laztty_core::DndInput;
+use laztty_terminal_api::DndInput;
 use session::{Session, confirmed_operation};
 use std::{
     cell::{Cell, RefCell},
