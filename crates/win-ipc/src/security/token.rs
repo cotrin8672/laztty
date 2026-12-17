@@ -53,7 +53,20 @@ impl ProcessToken {
     }
 
     pub fn elevated(&self) -> io::Result<bool> {
-        token_information(&self.0, TokenElevation)?.elevated()
+        // TokenElevation is fixed-size. Windows may reject a zero-length probe with ERROR_BAD_LENGTH.
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0;
+        // SAFETY: The live token has TOKEN_QUERY and the buffer is a writable TOKEN_ELEVATION.
+        checked(unsafe {
+            GetTokenInformation(
+                self.0.as_raw_handle(),
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            )
+        })?;
+        elevation_result(elevation, returned)
     }
 }
 
@@ -129,12 +142,6 @@ impl TokenBuffer {
         }
     }
 
-    fn elevated(&self) -> io::Result<bool> {
-        let elevation = self.header::<TOKEN_ELEVATION>("short token elevation")?;
-        // SAFETY: The checked response covers the full TOKEN_ELEVATION.
-        Ok(unsafe { (*elevation).TokenIsElevated != 0 })
-    }
-
     fn copy_sid(&self, sid: PSID, missing: &'static str) -> io::Result<String> {
         if sid.is_null() {
             return Err(invalid(missing));
@@ -177,6 +184,13 @@ fn optional_logon_sid(
         Err(error) if win_error(&error, ERROR_NOT_FOUND) => Ok(None),
         result => result?.logon_sid(),
     }
+}
+
+fn elevation_result(elevation: TOKEN_ELEVATION, returned: u32) -> io::Result<bool> {
+    if returned as usize != size_of::<TOKEN_ELEVATION>() {
+        return Err(invalid("invalid token elevation length"));
+    }
+    Ok(elevation.TokenIsElevated != 0)
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -256,17 +270,26 @@ mod tests {
     }
 
     #[test]
-    fn elevation_uses_returned_bytes_not_the_rounded_allocation() {
-        let size = size_of::<TOKEN_ELEVATION>();
+    fn only_the_returned_byte_count_is_readable() {
+        let size = size_of::<TOKEN_USER>();
         assert!(buffer(size).finish(0).is_err());
         assert!(buffer(size + 1).finish((size + 2) as u32).is_err());
         let short = buffer(size).finish((size - 1) as u32).unwrap();
-        assert!(short.elevated().is_err());
+        assert!(short.user_sid().is_err());
+    }
+
+    #[test]
+    fn elevation_requires_exact_size_and_accepts_any_nonzero_value() {
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let elevation = TOKEN_ELEVATION::default();
+        for length in [0, size - 1, size + 1] {
+            assert!(elevation_result(elevation, length).is_err());
+        }
         for value in [0, 1, 2] {
-            let mut response = buffer(size + 1);
-            response.words[0] = value;
-            let response = response.finish(size as u32).unwrap();
-            assert_eq!(response.elevated().unwrap(), value != 0);
+            let elevation = TOKEN_ELEVATION {
+                TokenIsElevated: value,
+            };
+            assert_eq!(elevation_result(elevation, size).unwrap(), value != 0);
         }
     }
 
