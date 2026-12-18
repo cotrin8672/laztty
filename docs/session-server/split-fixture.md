@@ -20,32 +20,18 @@ Scoop は隔離された固定版で、B の ZIP をインストールします�
 $legacy = 'C:/fixtures/legacy/laztty-windows-x64.zip'
 $a = 'C:/fixtures/a/laztty-windows-x64.zip'
 $b = 'C:/fixtures/b/laztty-windows-x64.zip'
-$trusted = @(
-    @{ Path = $legacy; Hash = '<確認済みの旧 ZIP の SHA-256>' },
-    @{ Path = $a; Hash = '<確認済みの ZIP A の SHA-256>' },
-    @{ Path = $b; Hash = '<確認済みの ZIP B の SHA-256>' }
-)
-$groups = & whoami.exe /groups /fo csv /nh
-if ($LASTEXITCODE -ne 0) { throw 'Could not read Windows token groups' }
-$sids = @($groups | ConvertFrom-Csv -Header Name,Type,Sid,Attributes | ForEach-Object Sid)
-if ('S-1-16-8192' -notin $sids -or 'S-1-5-32-544' -in $sids) {
-    throw 'Use a standard-user session at Medium integrity, not a filtered administrator'
-}
-uv run python -c "import sys; sys.path.insert(0, 'tools'); from build_split_fixture_windows import check_native_runner; check_native_runner()"
-if ($LASTEXITCODE -ne 0) { throw 'The Windows session did not pass native acceptance preflight' }
-foreach ($zip in $trusted) {
-    if ($zip.Hash -notmatch '^[0-9a-fA-F]{64}$' -or
-        (Get-FileHash -LiteralPath $zip.Path -Algorithm SHA256).Hash -ne $zip.Hash) {
-        throw "Unexpected fixture digest: $($zip.Path)"
-    }
-}
-uv run --script tools/check_session_generations_windows.py --previous-zip $legacy --zip $a
+$legacyHash = '<確認済みの旧 ZIP の SHA-256>'
+$aHash = '<確認済みの ZIP A の SHA-256>'
+$bHash = '<確認済みの ZIP B の SHA-256>'
+uv run --script tools/check_session_generations_windows.py --previous-zip $legacy --previous-sha256 $legacyHash `
+  --zip $a --sha256 $aHash
 if ($LASTEXITCODE -ne 0) { throw 'Legacy-to-A acceptance failed' }
-uv run --script tools/check_session_generations_windows.py --previous-zip $a --zip $b
+uv run --script tools/check_session_generations_windows.py --previous-zip $a --previous-sha256 $aHash `
+  --zip $b --sha256 $bHash
 if ($LASTEXITCODE -ne 0) { throw 'A-to-B acceptance failed' }
 ```
 
-旧→A、A→B はそれぞれ新しい一時プロファイルと private desktop で実行されます。どちらも公開の `laztty session` だけで起動・接続し、実際のプロセスとハッシュ、旧セッションの継続、ロールバック、強制停止後の復元、不要ランタイムの削除を確認します。両方が終了コード 0 で `ZIP upgrade, rollback, recovery and runtime cleanup passed` を返すまで合格にはしません。互換性の証跡には使ったソース・3 ZIP のハッシュ・2 ケースの成否を残し、テスト後は VM を破棄または復元します。
+旧→A、A→B はそれぞれ新しい一時プロファイルと private desktop で実行されます。検証スクリプトは非管理者・Medium integrity・Job Object 外であることと ZIP の SHA-256 を起動前に確かめます。どちらも公開の `laztty session` だけで起動・接続し、実際のプロセスとハッシュ、旧セッションの継続、ロールバック、強制停止後の復元、不要ランタイムの削除を確認します。両方が終了コード 0 で `ZIP upgrade, rollback, recovery and runtime cleanup passed` を返すまで合格にはしません。互換性の証跡には使ったソース・3 ZIP のハッシュ・2 ケースの成否を残し、テスト後は VM を破棄または復元します。
 
 ### 隔離 VM 内で ZIP も作る場合
 
