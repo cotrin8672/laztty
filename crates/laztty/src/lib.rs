@@ -136,7 +136,7 @@ pub mod server {
         #[cfg(windows)]
         {
             let mut args = std::env::args().skip(1);
-            if args.next().as_deref() == Some("__session-server") {
+            if args.next().as_deref() == Some(super::session_pipe::SERVER_SUBCOMMAND) {
                 super::initialize();
                 return super::run_server(args);
             }
@@ -174,7 +174,7 @@ fn launch_window(args: impl Iterator<Item = String>) -> std::process::ExitCode {
 fn run_server(mut args: impl Iterator<Item = String>) -> std::process::ExitCode {
     let scope = match (args.next().as_deref(), args.next()) {
         (None, None) => session_pipe::Scope::Logon,
-        (Some("--ssh-share"), None) => session_pipe::Scope::SshShare,
+        (Some(session_pipe::SERVER_SSH_SHARE_FLAG), None) => session_pipe::Scope::SshShare,
         _ => return std::process::ExitCode::FAILURE,
     };
     report_service_result(

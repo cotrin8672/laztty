@@ -9,12 +9,11 @@ import argparse
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from zipfile import ZipFile
-from package_windows import RUNTIME_MANIFEST, runtime_manifest
+from package_windows import RUNTIME_MANIFEST, pe_machine, runtime_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.25.261109001"
@@ -54,8 +53,7 @@ def install(path, data):
 
 
 def binary_arch(binary):
-    pe_offset, = struct.unpack_from("<I", binary, 0x3c)
-    machine, = struct.unpack_from("<H", binary, pe_offset + 4)
+    machine = pe_machine(BytesIO(binary))
     return {0x8664: "x64", 0x14c: "x86", 0xaa64: "arm64"}[machine]
 
 
@@ -122,7 +120,7 @@ def main():
     print(dest / "laztty.exe")
 
 
-def stage_distribution(binary, arch, dest):
+def stage_distribution(binary, arch, dest, *, write_runtime_manifest=True):
     stage_conpty(dest, arch)
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
@@ -140,7 +138,8 @@ def stage_distribution(binary, arch, dest):
                      "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
         (dest / obsolete).unlink(missing_ok=True)
     install(dest / "laztty.exe", binary)
-    install(dest / RUNTIME_MANIFEST, runtime_manifest(dest).encode("utf-8"))
+    if write_runtime_manifest:
+        install(dest / RUNTIME_MANIFEST, runtime_manifest(dest).encode("utf-8"))
 
 
 if __name__ == "__main__":

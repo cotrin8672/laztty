@@ -106,6 +106,11 @@ fn collection_leaves_split_files_until_the_exact_generation_can_be_retired() -> 
     atomic_write(&path, &serde_json::to_vec(&wrong)?)?;
     assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
     atomic_write(&path, &serde_json::to_vec(&expected)?)?;
+    let legacy_view = dir.join(LEGACY_VIEW);
+    atomic_write(&legacy_view, b"legacy view")?;
+    assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
+    assert!(legacy_view.is_file() && path.is_file() && dir.join(SIGNATURE).is_file());
+    fs::remove_file(legacy_view)?;
 
     let generation = registry.build.clone();
     registry.build = "0".repeat(64);
