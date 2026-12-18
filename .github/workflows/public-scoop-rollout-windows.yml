@@ -1,0 +1,41 @@
+name: Public Scoop rollout smoke (test ZIP only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/public-scoop-rollout-windows.yml'
+      - 'tools/check_public_scoop_rollout_windows.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-scoop:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: split-fixture-debug
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
+          path: target/scoop/apps/scoop/current
+          persist-credentials: false
+      - name: Install the script runner
+        run: python -m pip install uv==0.12.19
+      - name: Build test-signed client and server fixtures
+        run: uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/public-scoop-fixtures
+      - name: Install public 0.4.0, update, reset, and fresh install
+        shell: pwsh
+        run: |
+          Write-Host "Candidate source $(git rev-parse HEAD)"
+          uv run --python 3.13 python tools/check_public_scoop_rollout_windows.py target/public-scoop-fixtures/b/laztty-windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
