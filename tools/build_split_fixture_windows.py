@@ -6,7 +6,6 @@
 
 import argparse
 import ctypes
-from ctypes import wintypes
 import json
 from hashlib import sha256 as byte_digest
 import os
@@ -136,30 +135,15 @@ def scoop_smoke(archive):
     verify_installed(archive, scoop / "apps/laztty/current", scoop / "shims")
 
 
-def windows_in_job():
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
-    in_job = wintypes.BOOL()
-    if not kernel.IsProcessInJob(kernel.GetCurrentProcess(), None, ctypes.byref(in_job)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return bool(in_job.value)
-
-
-def check_native_runner():
-    if ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Native rollout requires an isolated, non-elevated Windows desktop")
-    # Deliberately require a clean non-job environment. An inner job may permit
-    # breakaway while an ancestor still forbids it; no alternate launch path.
-    if windows_in_job():
-        raise RuntimeError("Native rollout requires an isolated desktop outside a Windows Job Object")
-
-
-def run_native(legacy, a, b):
+def run_native(legacy, a, b, legacy_sha256):
     harness = ROOT / "tools/check_session_generations_windows.py"
-    for previous, candidate in ((legacy, a), (a, b)):
+    a_sha256 = sha256(a)
+    for previous, previous_sha, candidate, candidate_sha in (
+        (legacy, legacy_sha256, a, a_sha256), (a, a_sha256, b, sha256(b)),
+    ):
         subprocess.run([sys.executable, str(harness), "--previous-zip", str(previous),
-                        "--zip", str(candidate)], cwd=ROOT, check=True)
+                        "--previous-sha256", previous_sha, "--zip", str(candidate),
+                        "--sha256", candidate_sha], cwd=ROOT, check=True)
 
 
 def main():
@@ -181,16 +165,20 @@ def main():
         if args.legacy_zip is not None or not args.expect_source or not args.expect_tree:
             parser.error("managed connect requires --expect-source and --expect-tree, without --legacy-zip")
         from split_managed_smoke import check_runner, verify_managed_pair, verify_source
+        from windows_rollout_preflight import windows_in_job
 
         check_runner(windows_in_job, ctypes.windll.shell32.IsUserAnAdmin)
         verify_source(ROOT, args.expect_source, args.expect_tree)
     elif args.expect_source is not None or args.expect_tree is not None:
         parser.error("source pins are for --check-managed-connect only")
     if args.legacy_zip is not None:
-        args.legacy_zip = args.legacy_zip.resolve(strict=True)
-        if sha256(args.legacy_zip) != args.legacy_sha256.lower():
-            parser.error("previous ZIP does not match --legacy-sha256")
+        from windows_rollout_preflight import check_native_runner, verified_archive
+
         check_native_runner()
+        try:
+            args.legacy_zip = verified_archive(args.legacy_zip, args.legacy_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -209,7 +197,7 @@ def main():
     if args.check_scoop:
         scoop_smoke(b)
     if args.legacy_zip is not None:
-        run_native(args.legacy_zip, a, b)
+        run_native(args.legacy_zip, a, b, args.legacy_sha256)
     report = {"fixture_only": True, "archives": {path.parent.name: {"sha256": sha256(path), "runtime": ident}
                                                for path, ident in ((a, first), (b, second))},
               "scoop_shim_checked": args.check_scoop,

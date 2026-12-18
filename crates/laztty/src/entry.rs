@@ -12,7 +12,7 @@ pub(super) enum Entry {
     Test,
     #[value(name = "__session-window")]
     SessionWindow,
-    #[value(name = "__session-server")]
+    #[value(name = crate::session_pipe::SERVER_SUBCOMMAND)]
     Server,
     #[value(name = "__session-bridge")]
     Bridge,
