@@ -33,6 +33,7 @@ pub(crate) use discover::{
 pub(super) use laztty_win_ipc::package::MANIFEST;
 const SPLIT_PREFIX: &str = "split-v1-";
 const LEGACY_VIEW: &str = "laztty-view.exe";
+const LEASE_FILE: &str = "in-use.lock";
 const FILES: [&str; 3] = ["laztty.exe", "conpty.dll", "OpenConsole.exe"];
 type Digests = BTreeMap<String, String>;
 
@@ -231,7 +232,7 @@ impl Registry {
 // Keep the generation alive between lookup and CreateProcessW. Independent
 // servers take their own shared lease after winning the first pipe instance.
 fn pin(dir: &Path) -> Result<File> {
-    let lease = open_private_lock(&dir.join("in-use.lock"))?;
+    let lease = open_private_lock(&dir.join(LEASE_FILE))?;
     lease.lock_shared()?;
     Ok(lease)
 }
@@ -395,13 +396,16 @@ pub(super) fn retire(
     split: bool,
     retained: impl FnOnce() -> Result<bool>,
 ) -> Result<()> {
-    use laztty_win_ipc::package::{Role, SIGNATURE};
     let role_files: &[&str] = if split {
         &[Role::Server.filename(), SIGNATURE]
     } else {
         &[LEGACY_VIEW]
     };
-    let lock = dir.join("in-use.lock");
+    let runtime_files = FILES
+        .into_iter()
+        .chain([MANIFEST])
+        .chain(role_files.iter().copied());
+    let lock = dir.join(LEASE_FILE);
     let lease = open_private_lock(&lock)?;
     lease.try_lock()?;
     let mut registrations = Vec::new();
@@ -409,10 +413,7 @@ pub(super) fn retire(
         let file = item?;
         let name = file.file_name();
         let name = name.to_str().context("unexpected runtime entry")?;
-        if FILES.contains(&name)
-            || role_files.contains(&name)
-            || [MANIFEST, "in-use.lock"].contains(&name)
-        {
+        if name == LEASE_FILE || runtime_files.clone().any(|known| known == name) {
             continue;
         }
         let Some(hash) = name
@@ -433,11 +434,7 @@ pub(super) fn retire(
     ensure!(!registrations.is_empty(), "no confirmed previous owner");
     ensure!(!retained()?, "saved workspace still requires this runtime");
     // Never recursively remove this directory or follow unknown entries.
-    for name in FILES
-        .into_iter()
-        .chain([MANIFEST])
-        .chain(role_files.iter().copied())
-    {
+    for name in runtime_files {
         let path = dir.join(name);
         if path.try_exists()? {
             fs::remove_file(path)?;
