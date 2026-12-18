@@ -30,7 +30,11 @@ def reconcile(local, published, archive, repository):
     if len(names) != len(set(names)):
         raise ValueError("published ZIP has duplicate names")
     launchers = ["laztty.exe"]
-    if "laztty-server.exe" in names:
+    has_server = "laztty-server.exe" in names
+    has_signature = "laztty-runtime.sig" in names
+    if not has_server and (has_signature or int(version.split(".")[0]) >= 1):
+        raise ValueError("expected a split ZIP for this release")
+    if has_server:
         if ("laztty-view.exe" in names or not
             {"laztty-runtime.json", "laztty-runtime.sig"}.issubset(names)):
             raise ValueError("inconsistent split ZIP layout")
