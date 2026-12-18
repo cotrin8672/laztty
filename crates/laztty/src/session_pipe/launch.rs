@@ -1,7 +1,7 @@
-use super::{Scope, VerifiedImage, checked, win_error};
+use super::{SERVER_SSH_SHARE_FLAG, SERVER_SUBCOMMAND, Scope, VerifiedImage, checked, win_error};
 use anyhow::{Context, Result, ensure};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     mem::size_of,
     os::windows::{
@@ -45,6 +45,21 @@ fn server_environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<u
     block
 }
 
+fn server_command(exe: &OsStr, scope: Scope) -> Vec<u16> {
+    let mut command: Vec<_> = [b'"' as u16]
+        .into_iter()
+        .chain(exe.encode_wide())
+        .chain("\" ".encode_utf16())
+        .chain(SERVER_SUBCOMMAND.encode_utf16())
+        .collect();
+    if scope == Scope::SshShare {
+        command.push(b' ' as u16);
+        command.extend(SERVER_SSH_SHARE_FLAG.encode_utf16());
+    }
+    command.push(0);
+    command
+}
+
 pub(super) fn start(
     scope: Scope,
     image: Option<&VerifiedImage>,
@@ -56,16 +71,7 @@ pub(super) fn start(
         .context("resolve the session server's executable directory")?;
     let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let directory: Vec<_> = cwd.as_os_str().encode_wide().chain([0]).collect();
-    let arguments = match scope {
-        Scope::Logon => "\" __session-server",
-        Scope::SshShare => "\" __session-server --ssh-share",
-    };
-    let command: Vec<_> = [b'"' as u16]
-        .into_iter()
-        .chain(exe.as_os_str().encode_wide())
-        .chain(arguments.encode_utf16())
-        .chain([0])
-        .collect();
+    let command = server_command(exe.as_os_str(), scope);
     let environment = server_environment(std::env::vars_os());
     let flags =
         CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
@@ -175,6 +181,27 @@ pub(super) fn exit_code(process: &OwnedHandle) -> Option<u32> {
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStringExt;
+
+    #[test]
+    fn server_command_preserves_the_quoted_image_and_exact_role_words() {
+        let image = OsStr::new(r"C:\テスト folder\laztty-server.exe");
+        for (scope, expected) in [
+            (
+                Scope::Logon,
+                "\"C:\\テスト folder\\laztty-server.exe\" __session-server\0",
+            ),
+            (
+                Scope::SshShare,
+                "\"C:\\テスト folder\\laztty-server.exe\" __session-server --ssh-share\0",
+            ),
+        ] {
+            assert!(
+                server_command(image, scope)
+                    .into_iter()
+                    .eq(expected.encode_utf16())
+            );
+        }
+    }
 
     #[test]
     fn server_environment_preserves_windows_entries_and_double_terminates() {
