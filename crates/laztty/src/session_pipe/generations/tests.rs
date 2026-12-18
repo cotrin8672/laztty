@@ -145,6 +145,7 @@ fn collection_requires_exclusive_use_dead_owners_and_no_saved_trees() {
         .is_err()
     );
     assert!(dir.join(FILES[0]).is_file());
+    atomic_write(&dir.join(LEGACY_VIEW), b"legacy view").unwrap();
     retire(&dir, &registry.build, false, || Ok(false)).unwrap();
     assert!(!dir.exists());
 }
