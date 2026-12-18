@@ -1,3 +1,5 @@
+mod wire_abi;
+
 use super::*;
 
 #[test]
