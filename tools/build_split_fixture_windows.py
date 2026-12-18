@@ -7,16 +7,18 @@
 import argparse
 import ctypes
 import json
+from hashlib import sha256 as byte_digest
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from build_windows import ROOT, binary_arch, stage_distribution
+from build_windows import ROOT, stage_distribution
 from distribution_desktop.bundle import RUNTIME, SERVER_IMAGE, SIGNATURE, sha256, verify_generation_manifest
-from package_windows import DEFAULT_MANIFEST, RUNTIME_MANIFEST, render_manifest, runtime_manifest
+from package_windows import DEFAULT_MANIFEST, RUNTIME_MANIFEST, encode_runtime_manifest, pe_machine, render_manifest
+from windows_split_build import ROLES, TARGET, split_artifact, split_options
 
 FIXTURE_KEY = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY"
 ARCHIVE = "laztty-windows-x64.zip"
@@ -25,20 +27,16 @@ PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE)
 
 
 def cargo_argv(binary, feature, image_version):
-    return ["cargo", "rustc", "--locked", "--target", "x86_64-pc-windows-msvc", "-p", "laztty",
-            "--no-default-features", "--features", feature, "--bin", binary,
+    if ROLES[feature][0] != binary:
+        raise ValueError(f"{feature}: wrong binary target")
+    return ["cargo", "rustc", *split_options(feature), "--target", TARGET, "--bin", binary,
             "--message-format=json-render-diagnostics", "--", "-C", f"link-arg=/VERSION:{image_version}"]
 
 
 def cargo_image(binary, feature, image_version, env):
     result = subprocess.run(cargo_argv(binary, feature, image_version), cwd=ROOT, env=env,
                             text=True, encoding="utf-8", stdout=subprocess.PIPE, check=True)
-    builds = [json.loads(line) for line in result.stdout.splitlines()]
-    paths = [Path(build["executable"]) for build in builds
-             if build.get("executable") and build.get("target", {}).get("name") == binary]
-    if len(paths) != 1 or paths[0].name != binary + ".exe":
-        raise RuntimeError(f"Expected one debug image for {binary}")
-    return paths[0].read_bytes()
+    return split_artifact(result.stdout, feature, debug_assertions=True).read_bytes()
 
 
 def build_environment(key):
@@ -66,20 +64,43 @@ def fixture_manifest(archive):
     return manifest
 
 
+def pack_image(package, path, name):
+    # Hash the actual byte stream that goes into the ZIP, not a second read of the stage.
+    entry = ZipInfo.from_file(path, name)
+    entry.compress_type = ZIP_DEFLATED
+    digest = byte_digest()
+    with path.open("rb") as image, package.open(entry, "w") as zipped:
+        for block in iter(lambda: image.read(1024 * 1024), b""):
+            digest.update(block)
+            zipped.write(block)
+    return {"sha256": digest.hexdigest()}
+
+
 def package_fixture(source, dest, signing_key):
     """Write one ZIP. The caller owns the ephemeral key; there is no signing CLI."""
     for name in IMAGES:
-        if binary_arch((source / name).read_bytes()) != "x64":
-            raise RuntimeError(f"{name} must be a Windows x64 image")
-    body = runtime_manifest(source, split=True).encode("utf-8")
+        with (source / name).open("rb") as image:
+            try:
+                machine = pe_machine(image)
+            except ValueError as error:
+                raise RuntimeError(f"{name} must be a Windows x64 image") from error
+            if machine != 0x8664:
+                raise RuntimeError(f"{name} must be a Windows x64 image")
+    hashes = {name: sha256(source / name) for name in IMAGES}
+    body = encode_runtime_manifest(hashes, split=True).encode("utf-8")
     (source / RUNTIME_MANIFEST).write_bytes(body)
     (source / SIGNATURE).write_bytes(signing_key.sign(body))
     archive = dest / ARCHIVE
+    binaries = {}
     with ZipFile(archive, "x", compression=ZIP_DEFLATED) as package:
         for path in sorted(source.rglob("*")):
-            if path.is_file():
-                package.write(path, path.relative_to(source))
-    binaries = {name: {"sha256": sha256(source / name)} for name in IMAGES}
+            if not path.is_file():
+                continue
+            name = path.relative_to(source).as_posix()
+            if name in hashes:
+                binaries[name] = pack_image(package, path, name)
+            else:
+                package.write(path, name)
     identity = verify_generation_manifest(source, binaries)
     (dest / "laztty.json").write_text(json.dumps(fixture_manifest(archive), indent=2) + "\n", encoding="utf-8")
     return archive, identity
@@ -91,7 +112,7 @@ def build_fixture(dest, signing_key, image_version, env):
     server = cargo_image("laztty-server", "server-bin", image_version, env)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        stage_distribution(client, "x64", stage)
+        stage_distribution(client, "x64", stage, write_runtime_manifest=False)
         (stage / SERVER_IMAGE).write_bytes(server)
         return package_fixture(stage, dest, signing_key)
 

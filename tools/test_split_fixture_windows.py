@@ -70,6 +70,17 @@ class SplitFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Scoop install does not match"):
             verify_installed(archive, self.root / "installed", shims)
 
+    def test_archive_verifier_checks_the_bytes_written_after_signing(self):
+        def sign(body):
+            # A freshly staged image must still match the signature after ZIP creation.
+            with (self.stage / "laztty-server.exe").open("ab") as stream:
+                stream.write(b"changed before ZIP")
+            return self.key.sign(body)
+
+        with self.assertRaisesRegex(RuntimeError, "manifest does not describe"):
+            package_fixture(self.stage, self.dest, Mock(sign=sign))
+        self.assertFalse((self.dest / "laztty.json").exists())
+
     def test_same_binary_for_both_roles_cannot_be_signed(self):
         (self.stage / "laztty-server.exe").write_bytes((self.stage / "laztty.exe").read_bytes())
         with self.assertRaisesRegex(ValueError, "different images"):

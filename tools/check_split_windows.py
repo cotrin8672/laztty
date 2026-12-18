@@ -7,14 +7,13 @@ from pathlib import Path
 import re
 import subprocess
 
-TARGET = "x86_64-pc-windows-msvc"
+from windows_split_build import ROLES, TARGET, split_artifact, split_options
 CLIENT = {"laztty-render", "webview2-com", "winit", "rune", "wgpu", "embed-resource", "embed-manifest"}
 SERVER = {"laztty-core", "laztty-ghostty", "libghostty-vt", "libghostty-vt-sys", "portable-pty"}
 SHARED = {"laztty", "laztty-wire", "laztty-terminal-api", "laztty-session", "laztty-win-ipc"}
-ROLES = {
-    "client": ("laztty", {"client"}, [("__session-server",)]),
-    "server-bin": ("laztty-server", {"server-bin", "server"},
-                   [(), ("session",), ("__resume-job", "unknown"), ("__session-server", "--bad")]),
+REJECTED = {
+    "client": [("__session-server",)],
+    "server-bin": [(), ("session",), ("__resume-job", "unknown"), ("__session-server", "--bad")],
 }
 
 
@@ -47,15 +46,13 @@ def dumpbin():
 
 
 def build(role, options):
-    name, expected, rejected = ROLES[role]
+    name, expected = ROLES[role]
+    rejected = REJECTED[role]
     if f"host: {TARGET}" not in output("rustc", "-vV") or os.getenv("CARGO_BUILD_TARGET", TARGET) != TARGET:
         raise ValueError(f"requires a native {TARGET} compiler")
     result = output("cargo", "build", *options, "--release", "--bin", name,
                     "--message-format=json-render-diagnostics")
-    artifact, = (item for item in map(json.loads, result.splitlines()) if item.get("executable"))
-    image = Path(artifact["executable"])
-    if image.name != name + ".exe" or set(artifact["features"]) != expected or artifact["profile"]["test"]:
-        raise ValueError(f"{role}: wrong image or features: {image.name} {artifact['features']}")
+    image = split_artifact(result, role, debug_assertions=False)
     imports = check_imports(role, output(dumpbin(), "/NOLOGO", "/DEPENDENTS", image))
     for args in rejected:
         if subprocess.run([image, *args], check=False).returncode != 1:
@@ -72,7 +69,7 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     for role in ROLES:
-        options = ["--locked", "-p", "laztty", "--no-default-features", "--features", role]
+        options = split_options(role)
         tree = output("cargo", "tree", *options, "--target", TARGET, "--edges", "normal,build",
                       "--prefix", "none", "--format", "{p}")
         packages = set(re.findall(r"(?m)^([\w-]+) v\d", tree))
