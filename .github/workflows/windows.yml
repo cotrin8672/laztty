@@ -380,6 +380,10 @@ jobs:
       - name: Package release and Scoop manifest
         shell: pwsh
         run: |
+          python -m pip install cryptography==50.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools -p test_stage_split_release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools -p test_package_windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = "0.0.0-ci.$env:GITHUB_RUN_ID"
@@ -607,6 +611,13 @@ jobs:
         with:
           name: windows-x64
           path: package
+      - name: Refuse split-era tags in the legacy publisher
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v0\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'This legacy workflow cannot publish a split release. Promote the approved ZIP instead.' >&2
+            exit 1
+          fi
       - name: Publish tested ZIP and manifest
         env:
           GH_TOKEN: ${{ github.token }}
