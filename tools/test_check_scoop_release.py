@@ -38,7 +38,7 @@ class ScoopTest(unittest.TestCase):
         self.assertEqual(reconcile(result, new, self.zip, "o/r"), result)
 
     def test_stale_launcher_or_mismatched_release_fails(self):
-        old, new = self.manifests(["laztty.exe"], "1.0.0",
+        old, new = self.manifests(["laztty.exe"], "0.4.1",
                                   ["laztty.exe"], ["laztty.exe", "laztty-view.exe"])
         with self.assertRaisesRegex(ValueError, "bin list"):
             reconcile(old, new, self.zip, "o/r")
@@ -53,4 +53,20 @@ class ScoopTest(unittest.TestCase):
             reconcile(old, new, self.zip, "o/r")
         new["architecture"]["64bit"]["hash"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "ZIP bytes"):
+            reconcile(old, new, self.zip, "o/r")
+
+    def test_monolithic_v1_and_later_are_rejected(self):
+        for version in ("1.0.0", "2.0.0"):
+            with self.subTest(version=version):
+                old, new = self.manifests(["laztty.exe"], version, ["laztty.exe"], ["laztty.exe"])
+                with self.assertRaisesRegex(ValueError, "expected a split ZIP"):
+                    reconcile(old, new, self.zip, "o/r")
+
+    def test_legacy_monolith_allows_runtime_manifest_but_not_signature(self):
+        files = ["laztty.exe", "laztty-runtime.json"]
+        old, new = self.manifests(files, "0.4.1", ["laztty.exe"], ["laztty.exe"])
+        self.assertEqual(reconcile(old, new, self.zip, "o/r"), old)
+        old, new = self.manifests(files + ["laztty-runtime.sig"], "0.4.1",
+                                  ["laztty.exe"], ["laztty.exe"])
+        with self.assertRaisesRegex(ValueError, "expected a split ZIP"):
             reconcile(old, new, self.zip, "o/r")
