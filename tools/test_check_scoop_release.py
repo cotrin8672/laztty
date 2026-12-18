@@ -1,0 +1,56 @@
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from zipfile import ZipFile
+
+from check_scoop_release import reconcile
+
+
+class ScoopTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.zip = Path(tmp.name) / "test.zip"
+
+    def manifests(self, names, version, old, new):
+        with ZipFile(self.zip, "w") as archive:
+            for name in names:
+                archive.writestr(name, b"fixture")
+        return tuple(
+            {"version": version, "bin": bins, "architecture": {"64bit": {
+                "url": f"https://github.com/o/r/releases/download/v{version}/laztty-windows-x64.zip",
+                "hash": hashlib.sha256(self.zip.read_bytes()).hexdigest(),
+            }}} for bins in (old, new)
+        )
+
+    def test_stable_legacy_retains_viewer(self):
+        old, new = self.manifests(["laztty.exe", "laztty-view.exe"], "0.4.0",
+                                  ["laztty.exe", "laztty-view.exe"], ["laztty.exe", "laztty-view.exe"])
+        self.assertEqual(reconcile(old, new, self.zip, "o/r"), old)
+
+    def test_cutover_and_idempotence(self):
+        old, new = self.manifests(["laztty.exe", "laztty-server.exe",
+                                   "laztty-runtime.json", "laztty-runtime.sig"], "1.0.0",
+                                  ["laztty.exe", "laztty-view.exe"], ["laztty.exe"])
+        result = reconcile(old, new, self.zip, "o/r")
+        self.assertEqual(result, new)
+        self.assertEqual(reconcile(result, new, self.zip, "o/r"), result)
+
+    def test_stale_launcher_or_mismatched_release_fails(self):
+        old, new = self.manifests(["laztty.exe"], "1.0.0",
+                                  ["laztty.exe"], ["laztty.exe", "laztty-view.exe"])
+        with self.assertRaisesRegex(ValueError, "bin list"):
+            reconcile(old, new, self.zip, "o/r")
+        new["version"] = "1.0.1"
+        with self.assertRaisesRegex(ValueError, "selected release"):
+            reconcile(old, new, self.zip, "o/r")
+
+    def test_bad_digest_and_incomplete_split_rejected(self):
+        old, new = self.manifests(["laztty.exe", "laztty-server.exe"], "1.0.0",
+                                  ["laztty.exe"], ["laztty.exe"])
+        with self.assertRaisesRegex(ValueError, "split ZIP"):
+            reconcile(old, new, self.zip, "o/r")
+        new["architecture"]["64bit"]["hash"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "ZIP bytes"):
+            reconcile(old, new, self.zip, "o/r")
