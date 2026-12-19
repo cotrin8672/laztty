@@ -203,6 +203,7 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             config.initial_rows = 34
             config.default_cursor_style = 'SteadyBar'
             config.cursor_blink_rate = 420
+            config.cursor_jump_trail = true
             config.webview = {html='probe.html', columns=10, rows=6}
             config.leader = {key='Space', mods='CTRL', timeout_milliseconds=1000}
             config.keys = {
@@ -241,6 +242,7 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
     assert!(!options.resize_only && !options.report_unmodified_auxiliary_buttons);
     assert_eq!(options.initial_grid, (92, 34));
     assert_eq!(options.blink_rate, 420);
+    assert!(options.cursor_jump_trail);
     assert_eq!(
         options.cursor_style.terminal(),
         (laztty_terminal_api::CursorShape::Beam, false)
@@ -439,6 +441,9 @@ fn appearance_recipe_uses_the_terminal_config() {
         (laztty_terminal_api::CursorShape::Beam, true)
     );
     assert_eq!(cfg.cursor_blink_rate, Some(500));
+    assert!(cfg.cursor_jump_trail);
+    let bare = super::super::evaluate(Path::new("laztty.lua"), "return {}").unwrap();
+    assert!(!bare.cursor_jump_trail);
     let palette = cfg.colors.palette().unwrap();
     let color = |hex| Some(super::super::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));

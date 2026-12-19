@@ -25,6 +25,7 @@ Acrylic で起動したウィンドウでは、`ToggleBackdrop`（[アクショ�
 ```lua
 config.default_cursor_style = 'BlinkingBar'
 config.cursor_blink_rate = 500
+config.cursor_jump_trail = true  -- 任意。長距離移動の着地点に短い残像を表示
 ```
 
 | 形 | 点灯したまま | 点滅 |
@@ -34,6 +35,9 @@ config.cursor_blink_rate = 500
 | 下線 | `SteadyUnderline` | `BlinkingUnderline` |
 
 `default_cursor_style` は端末の初期形状です。アプリが形状を指定したときはそちらを使います。`cursor_blink_rate` は点滅の切り替え間隔（1 以上の整数ミリ秒、既定は 500）です。常時点灯にするには上の表から `Steady` で始まる値を選びます。コマンド結果などに応じてウィンドウのカーソル色を一時変更する例は [キーマップとイベント（コマンドの終了通知）](keys.md#command-finished) にあります。
+
+`cursor_jump_trail` は既定で無効です。有効にすると、表示中の主カーソルが同じペイン内で6セル以上移動したとき、縦・横・斜めとも即座に着地し、移動方向を示す短い残像が75 msで消えます。短い移動は従来と同じ40 msの補間です。アプリが隠したカーソルは表示しません。Windowsのアニメーション効果をオフにすると、どちらも無効になります。
+
 
 ## 端末・カーソル・ペインの色 { #colors }
 
