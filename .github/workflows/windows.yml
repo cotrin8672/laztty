@@ -200,6 +200,18 @@ jobs:
           fi
           printf 'external=%s\n' "$external" >> "$GITHUB_OUTPUT"
 
+          apc=true
+          if [[ "$base" =~ ^[a-f0-9]{40}$ ]] &&
+             git diff --quiet "$base" HEAD -- crates/terminal-core crates/ghostty crates/surface-ipc \
+               crates/laztty/src/session_server.rs crates/laztty/src/session_server \
+               crates/laztty/src/session_client.rs crates/laztty/src/session_window crates/laztty/src/config* \
+               crates/laztty/src/webview crates/session-wire Cargo.toml Cargo.lock \
+               .github/workflows/windows.yml .github/actions/windows-build tools/build_windows.py \
+               tools/check_orzma_apc_windows.py tools/distribution_desktop; then
+            apc=false
+          fi
+          printf 'apc=%s\n' "$apc" >> "$GITHUB_OUTPUT"
+
           # A missing comparison must not skip the fixed retention sample.
           retention=true
           if [[ "$base" =~ ^[a-f0-9]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] &&
@@ -264,6 +276,17 @@ jobs:
             'false' { python tools/check_windows_native.py }
             default { throw 'Missing external ConPTY check decision.' }
           }
+      - name: Exercise owner-approved offline Orzma APC on a private desktop
+        if: steps.ghostty_abi.outputs.apc == 'true'
+        shell: pwsh
+        run: |
+          cargo +stable build --locked -p laztty --bin laztty
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install 'pillow>=11.2' psutil==7.2.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'debug/laztty.exe'
+          python tools/check_orzma_apc_windows.py $binary target/native-e2e/orzma-apc --hosted
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload native attempt diagnostics
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

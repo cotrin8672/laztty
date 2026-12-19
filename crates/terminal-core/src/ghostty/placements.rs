@@ -270,6 +270,19 @@ impl Terminal {
         Ok(())
     }
 
+    pub(super) fn relocates_apc_parent(&self, id: InlineTicket) -> bool {
+        self.anchors
+            .iter()
+            .any(|anchor| anchor.id == id && anchor.alternate != self.native.alternate())
+            && self.has_apc_children(id)
+    }
+
+    pub(super) fn has_apc_children(&self, id: InlineTicket) -> bool {
+        self.anchors
+            .iter()
+            .any(|anchor| anchor.parent() == Some(id))
+    }
+
     fn check_parent(
         &self,
         id: InlineTicket,

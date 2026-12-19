@@ -9,18 +9,9 @@ struct Mock {
 }
 
 impl Grid for Mock {
-    fn place(
-        &mut self,
-        key: u64,
-        replace: Option<u64>,
-        _: Placement,
-        _: Option<u64>,
-    ) -> Result<(), Code> {
+    fn place(&mut self, key: u64, _: Placement, _: Option<u64>) -> Result<(), Code> {
         if self.refuse {
             return Err(Code::Full);
-        }
-        if let Some(old) = replace {
-            self.drawn.remove(&old);
         }
         self.drawn.insert(key);
         Ok(())
