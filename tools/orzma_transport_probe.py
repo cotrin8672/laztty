@@ -36,6 +36,10 @@ BASE = chr(0x10EEEF)
 MARKERS = BASE + chr(0x305) + chr(0x305) + BASE
 DONE = {b"ORZMA_PROBE_RESULT:yes", b"ORZMA_PROBE_RESULT:no"}
 SGR = re.compile(rb"\x1b\[([0123456789;:]*)m")
+MODES = (
+    "local", "ssh-pipe", "ssh", "tmux", "tmux-passthrough", "ssh-tmux", "ssh-tmux-passthrough",
+)
+DIRECT_MODES = {"local", "ssh-pipe", "ssh"}
 
 
 def wrap_apc(data):
@@ -165,6 +169,10 @@ def observe(argv):
             except ProcessLookupError:
                 pass
         proc.wait(timeout=3)
+    return stream_observation(output)
+
+
+def stream_observation(output):
     foreground, underline = color_at_marker(output)
     completed = any(result in output for result in DONE)
     if completed:
@@ -179,6 +187,8 @@ def observe(argv):
         "query_out": QUERY in output,
         "reply_back": b"ORZMA_PROBE_RESULT:yes" in output,
         "registration_out": REGISTER in output,
+        "query_dcs_leaked": wrap_apc(QUERY) in output,
+        "registration_dcs_leaked": wrap_apc(REGISTER) in output,
         "marker_and_combining": MARKERS.encode() in output,
         "foreground_index": foreground,
         "underline_index": underline,
@@ -187,8 +197,34 @@ def observe(argv):
     }
 
 
+def hosted_transport_failures(observations):
+    """Check that the fixture ran; distinguish policy observations from failures."""
+    if sorted(record["mode"] for record in observations) != sorted(MODES):
+        return ["The hosted report must include each transport mode exactly once."]
+
+    failures = []
+    for record in observations:
+        mode = record["mode"]
+        if record["completed"] is not True or record["error"] is not None:
+            failures.append(f"{mode}: fixture failed to complete ({record['error']})")
+            continue
+        # Establish the tmux matrix from a real completed hosted run first.
+        # Until then report each behavior, including any escaped wrapper or lost color.
+        if mode not in DIRECT_MODES:
+            continue
+        if not all(record[key] is True for key in
+                   ("query_out", "reply_back", "registration_out", "marker_and_combining")):
+            failures.append(f"{mode}: APC round trip or the Unicode marker bytes were lost")
+        if record["query_dcs_leaked"] or record["registration_dcs_leaked"]:
+            failures.append(f"{mode}: unexpected tmux DCS wrapper")
+        if (record["foreground_index"], record["underline_index"]) != (42, 7):
+            failures.append(f"{mode}: marker palette indices changed")
+    return failures
+
+
 def transport(mode, tmux, ssh_config, tmp):
-    wrapped = mode.endswith("tmux-passthrough")
+    wrapped = "tmux" in mode
+    allow_passthrough = mode.endswith("tmux-passthrough")
     script = str(Path(__file__).resolve())
     command = [sys.executable, script, "--child"]
     if wrapped:
@@ -196,11 +232,11 @@ def transport(mode, tmux, ssh_config, tmp):
     if mode == "ssh-pipe":
         command.append("--pipe")
     launch = None
-    if "tmux" in mode:
+    if wrapped:
         socket = str(tmp / "mux")
         tmux_session = [tmux, "-S", socket]
         config = tmp / "tmux.conf"
-        setting = "on" if wrapped else "off"
+        setting = "on" if allow_passthrough else "off"
         config.write_text(
             f"set -g status off\nset -g allow-passthrough {setting}\n",
             encoding="utf-8",
@@ -222,9 +258,7 @@ def transport(mode, tmux, ssh_config, tmp):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=[
-        "local", "tmux", "tmux-passthrough", "ssh-pipe", "ssh", "ssh-tmux", "ssh-tmux-passthrough",
-    ], default="local")
+    parser.add_argument("--mode", choices=MODES, default="local")
     parser.add_argument("--tmux", default="tmux", help="Path to the tmux executable")
     parser.add_argument("--ssh-config", type=Path, help="Explicit private fixture for orzma-probe")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)

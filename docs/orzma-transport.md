@@ -21,6 +21,22 @@ cells actually project the expected Orzma rectangle. A green transport row
 does not by itself validate a GUI, grant permission to render, or grant
 the terminal program access to local assets or user input.
 
+## GitHub-hosted transport check
+
+The transport-only workflow uses the standard Ubuntu 24.04 VM, a one-shot
+OpenSSH instance bound to IPv4 loopback, and new host and client keys for that
+job. It does not change the system SSH configuration or use account keys from
+elsewhere. The fixture requires successful authentication and a real remote
+PTY before it measures the protocol. The output artifact contains the seven
+JSON observations and the test server log, not the temporary keys.
+
+Direct and SSH runs must preserve both directions, the Unicode marker bytes
+and the foreground/underline indices 42 and 7. For tmux, both passthrough
+settings must complete the fixture; the report records success or loss of each
+APC, the reply, any retained DCS wrapper, and the two color indices separately.
+A completed tmux row is not a promise that its APC, reply or style survived.
+The results table above is not changed until an actual hosted run is available.
+
 ## Reproduce on a permitted Linux runner
 
 ```sh
@@ -31,8 +47,8 @@ python3 tools/orzma_transport_probe.py --mode tmux-passthrough
 
 The tmux cases need tmux 3.5a or compatible and a permitted UNIX socket. Each uses
 a private one-shot server, with no user config loaded, and deletes it afterward.
-One case sets `allow-passthrough off`; the other sets `on` and sends the documented
-DCS-wrapped APC. Only the second uses tmux passthrough. Results distinguish a
+One case sets `allow-passthrough off` and the other sets it to `on`. Both send
+the same DCS-wrapped APC, so only the tmux option changes. Results distinguish a
 completed fixture with no APC from a fixture that never started. Do not read
 missing booleans in an incomplete row as proof that tmux dropped bytes.
 
