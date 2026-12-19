@@ -54,13 +54,7 @@ impl<'terminal> SelectionSnapshot<'terminal> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectionKind {
-    Simple,
-    Block,
-    Word,
-    Line,
-}
+pub use laztty_terminal_api::SelectionKind;
 
 impl Terminal {
     pub fn expanded_selection(

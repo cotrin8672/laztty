@@ -1,13 +1,16 @@
+use crate::lock_or_recover;
 use crate::session_wire::{
     ClipboardReadPrompt, ClipboardWrite, LEGACY_CLIPBOARD_BYTES, clipboard_part,
 };
 use laztty_core::ClipboardReadRequest;
-use laztty_core::lock_or_recover;
 use laztty_session::PaneId;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Default)]
-pub(super) struct Clipboard(Arc<Mutex<State>>);
+pub(super) struct Clipboard(Arc<Mutex<State>>, Option<Arc<owner::ClipboardOwner>>);
+
+mod owner;
+mod rich;
 
 #[derive(Default)]
 struct State {

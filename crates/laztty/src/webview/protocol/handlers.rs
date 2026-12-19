@@ -135,13 +135,7 @@ impl ProtocolPage {
             let method = read_string(|value| unsafe { request.Method(value) })?;
             // SAFETY: `request` is a live `ICoreWebView2WebResourceRequest` on this STA.
             let uri = read_string(|value| unsafe { request.Uri(value) })?;
-            let asset = Url::parse(&uri).ok().and_then(|url| {
-                page.site
-                    .assets_for(&url)
-                    .map(|assets| (assets, url.path().to_owned()))
-            });
-            page.resources
-                .request(args, &environment, &method, asset, inbox.wake.clone())
+            page.request_asset(args, &environment, &method, uri, &inbox)
         }))
     }
 

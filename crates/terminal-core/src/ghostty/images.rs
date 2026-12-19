@@ -174,6 +174,36 @@ mod tests {
     }
 
     #[test]
+    fn dropping_deleted_pixels_needs_no_viewport_capture() {
+        let mut screen = screen();
+        graphics(&mut screen, "a=T,i=7,f=32,s=1,v=1,C=1", &[7, 0, 0, 255]);
+        screen.write_output(b"\r\n");
+        graphics(&mut screen, "a=T,i=8,f=32,s=1,v=1,C=1", &[8, 0, 0, 255]);
+        let frame = screen.frame();
+        let pixels = |id| {
+            &frame
+                .images
+                .iter()
+                .find(|p| p.image.id == id)
+                .unwrap()
+                .image
+                .rgba
+        };
+        let deleted = Arc::downgrade(pixels(7));
+        let unchanged = pixels(8).clone();
+        drop(frame);
+
+        graphics(&mut screen, "a=d,d=I,i=7", &[]);
+        assert!(deleted.upgrade().is_some());
+        screen.ghostty.native().trim_stale_render_images();
+        assert!(deleted.upgrade().is_none());
+        let visible = screen.frame();
+        assert_eq!(visible.images.len(), 1);
+        assert_eq!(visible.images[0].image.id, 8);
+        assert!(Arc::ptr_eq(&visible.images[0].image.rgba, &unchanged));
+    }
+
+    #[test]
     fn animation_updates_owned_image_generation_and_deadline() {
         let mut screen = screen();
         let first = [255, 0, 0, 255];

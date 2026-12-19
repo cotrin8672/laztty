@@ -2,8 +2,293 @@ use super::*;
 use crate::options::Background;
 use laztty_session::SshHost;
 
+#[test]
+fn ordinary_launch_preserves_the_callers_directory_command_and_window_args() {
+    let options = Options::parse(
+        [
+            "--no-config",
+            "--cwd",
+            ".",
+            "--",
+            "cmd.exe",
+            "/c",
+            "echo a b",
+            "",
+        ]
+        .into_iter()
+        .map(String::from),
+    )
+    .unwrap()
+    .unwrap();
+    let Request::CreateAuto { launch: request } = ordinary_request(&options, true).unwrap() else {
+        panic!("must request a server-assigned name")
+    };
+    assert_eq!(request.argv, ["cmd.exe", "/c", "echo a b", ""]);
+    assert_eq!(
+        std::path::Path::new(&request.cwd),
+        std::env::current_dir().unwrap()
+    );
+    assert_eq!(options.window_args, ["--no-config"]);
+    let mut options = options;
+    options.program_resume = true;
+    options.resume_rules.push(crate::session_wire::ProgramRule {
+        image: "C:/app.exe".into(),
+        cwd_under: "C:/".into(),
+        args: vec![],
+    });
+    let Request::CreateAuto { launch: elevated } = ordinary_request(&options, false).unwrap()
+    else {
+        panic!("missing ordinary request")
+    };
+    assert!(!elevated.program_resume && elevated.resume_rules.is_empty());
+    assert_eq!(elevated.argv, request.argv);
+    assert_eq!(elevated.cwd, request.cwd);
+    assert_eq!(elevated.env, request.env);
+}
+
+#[test]
+fn launch_filters_private_values_before_unicode_conversion_and_ipc() {
+    use std::os::windows::ffi::OsStringExt;
+    let env = launch_environment(
+        [
+            ("oSc7577_ToKen".into(), OsString::from_wide(&[0xd800])),
+            (PANE_IPC_ENV[0].into(), "private".into()),
+            ("=C:".into(), "drive".into()),
+            ("OSC7577_TOKEN_EXTRA".into(), "keep".into()),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    assert_eq!(env, [("OSC7577_TOKEN_EXTRA".to_owned(), "keep".to_owned())]);
+}
+
 fn parse_args(args: &[&str]) -> std::result::Result<ParsedSession, clap::Error> {
     parse(args.iter().map(|arg| (*arg).to_owned()))
+}
+
+#[test]
+fn only_an_absent_local_pipe_counts_as_an_empty_current_list() {
+    let local = Target::Local(Scope::Logon);
+    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    let absent = Err(missing()).context(crate::session_pipe::ServerNotRunning::Logon);
+    assert!(local.list_response(absent).unwrap().is_empty());
+    assert!(
+        local
+            .list_response(Err(missing()).context("failed to verify server"))
+            .is_err()
+    );
+    assert!(local.list_response(Ok(Reply::Ok)).is_err());
+    assert_eq!(
+        local
+            .list_response(Ok(Reply::Sessions(vec!["local".into()])))
+            .unwrap(),
+        ["local"]
+    );
+}
+
+#[test]
+fn generation_routing_excludes_creation_remote_and_ssh_shared_requests() {
+    use generations::Destination::{Running, Saved};
+    for (args, expected) in [
+        (&["new", "work"][..], None),
+        (&["new", "work", "--ssh-share"], None),
+        (&["list"], None),
+        (&["recover", "--list"], None),
+        (&["attach", "work", "--via-ssh", "user@desktop"], None),
+        (&["attach", "work", "--ssh-share"], None),
+        (&["close", "work", "--ssh-share"], None),
+        (&["attach", "work", "--take-size"], Some(Running("work"))),
+        (&["close", "work"], Some(Running("work"))),
+        (&["panes", "work"], Some(Running("work"))),
+        (
+            &["split", "work", "--pane-id", "1", "--left"],
+            Some(Running("work")),
+        ),
+        (&["new-tab", "work"], Some(Running("work"))),
+        (&["control", "work", "--stdio"], Some(Running("work"))),
+        (&["recover", "work"], Some(Saved("work"))),
+        (&["recover", "work", "--discard"], Some(Saved("work"))),
+    ] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        assert_eq!(destination(&command), expected, "{args:?}");
+    }
+}
+
+#[test]
+fn interactive_window_detach_runs_before_generation_forwarding() {
+    use generations::Destination::{Running, Saved};
+    use std::cell::RefCell;
+
+    // Interactive attach/recover must detach before checking other generations,
+    // so forwarding neither runs twice nor blocks the calling console.
+    for args in [&["attach", "work"][..], &["recover", "work"][..]] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        let events = RefCell::new(Vec::new());
+        let handled = route_before_dispatch(
+            &command,
+            false,
+            || {
+                events.borrow_mut().push("detach");
+                Some(Ok(()))
+            },
+            |_, _| {
+                events.borrow_mut().push("forward");
+                Ok(true)
+            },
+            || events.borrow_mut().push("notify"),
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(*events.borrow(), ["detach"], "{args:?}");
+    }
+
+    // Inside the detached child (`pending = true`), forwarding runs once in
+    // detached mode and notifies the waiting launcher on handoff.
+    for (args, expected) in [
+        (&["attach", "work"][..], Some(Running("work"))),
+        (&["recover", "work"][..], Some(Saved("work"))),
+    ] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        let events = RefCell::new(Vec::new());
+        let handled = route_before_dispatch(
+            &command,
+            true,
+            || {
+                events.borrow_mut().push("detach");
+                Some(Ok(()))
+            },
+            |dest, detached| {
+                assert_eq!(dest, expected);
+                assert!(detached);
+                events.borrow_mut().push("forward");
+                Ok(true)
+            },
+            || events.borrow_mut().push("notify"),
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(*events.borrow(), ["forward", "notify"], "{args:?}");
+    }
+
+    // Non-window commands bypass detach and forward synchronously.
+    for args in [
+        &["close", "work"][..],
+        &["recover", "work", "--discard"][..],
+    ] {
+        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
+            panic!("expected command for {args:?}");
+        };
+        let events = RefCell::new(Vec::new());
+        let handled = route_before_dispatch(
+            &command,
+            false,
+            || {
+                events.borrow_mut().push("detach");
+                Some(Ok(()))
+            },
+            |_, detached| {
+                assert!(!detached);
+                events.borrow_mut().push("forward");
+                Ok(true)
+            },
+            || events.borrow_mut().push("notify"),
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(*events.borrow(), ["forward"], "{args:?}");
+    }
+}
+
+#[test]
+fn only_explicit_ask_reaches_a_local_logon_launch() {
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    for (setting, expected) in [
+        ("", false),
+        ("program_resume={mode='off'}", false),
+        ("program_resume={mode='ask'}", true),
+    ] {
+        std::fs::write(path, format!("return {{ {setting} }}")).unwrap();
+        let ParsedSession::Command {
+            command:
+                SessionCommand::New {
+                    window,
+                    child,
+                    argv,
+                    ..
+                },
+            window_args,
+        } = parse_args(&["new", "work", "--config-file", path]).unwrap()
+        else {
+            panic!("expected new");
+        };
+        let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+        for (scope, can_persist, enabled) in [
+            (Scope::Logon, true, expected),
+            (Scope::Logon, false, false),
+            (Scope::SshShare, true, false),
+        ] {
+            let request = new_launch(&options, scope, || Ok(can_persist)).unwrap();
+            assert_eq!(
+                request.program_resume, enabled,
+                "{setting} {scope:?} {can_persist}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_requires_one_local_target_and_explicit_discard() {
+    for (args, expected) in [
+        (&["recover", "--list"][..], (None, true, false)),
+        (&["recover", "work"], (Some("work"), false, false)),
+        (
+            &["recover", "work", "--discard"],
+            (Some("work"), false, true),
+        ),
+    ] {
+        let ParsedSession::Command {
+            command:
+                SessionCommand::Recover {
+                    name,
+                    list,
+                    discard,
+                    ..
+                },
+            ..
+        } = parse_args(args).unwrap()
+        else {
+            panic!("expected recover for {args:?}");
+        };
+        assert_eq!((name.as_deref(), list, discard), expected);
+    }
+    for args in [
+        &["recover"][..],
+        &["recover", "--discard"],
+        &["recover", "--list", "--discard"],
+        &["recover", "work", "--list"],
+        &["recover", "--list", "--no-config"],
+        &[
+            "recover",
+            "work",
+            "--discard",
+            "--config-file",
+            "invalid.lua",
+        ],
+        &["recover", "work", "--cwd", "."],
+        &["recover", "work", "--ssh-share"],
+        &["recover", "--list", "--via-ssh", "host"],
+        &["recover", "work", "--ssh", "host"],
+        &["recover", "work", "--", "app.exe"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
 }
 
 #[test]
@@ -283,6 +568,7 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
         &["new", "--help"],
         &["attach", "-h"],
         &["list", "--help"],
+        &["recover", "--help"],
         &["close", "--help"],
         &["panes", "--help"],
         &["split", "--help"],
@@ -303,4 +589,20 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
 
     let error = parse_args(&["unknown"]).err().unwrap();
     assert_ne!(error.kind(), ErrorKind::DisplayHelp);
+}
+
+#[test]
+fn legacy_cli_rejects_internal_split_probes_before_attempting_a_session() {
+    for args in [
+        vec!["__generation-list".to_owned()],
+        vec!["__generation-list".to_owned(), "{}".to_owned()],
+        vec!["__generation-list".to_owned(), " ".repeat(4097)],
+        vec![
+            "__generation-list".to_owned(),
+            "{}".to_owned(),
+            "extra".to_owned(),
+        ],
+    ] {
+        assert_eq!(run(args.into_iter()), ExitCode::from(2));
+    }
 }

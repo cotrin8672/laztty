@@ -1,25 +1,53 @@
 use super::Terminal;
-use crate::Size;
-use crate::inline_anchors::InlineTicket;
-use crate::webview_placement::{
-    Command, Extent, MAX_APC_BYTES, WebviewChange, WebviewPlacement, WebviewState,
+mod projection;
+mod tracking;
+
+use crate::webview_placement::{Command, Extent, MAX_APC_BYTES, WebviewChange};
+use crate::{
+    AnchorKind, InlineTicket, RelativeTo, Size, SurfaceLayout, SurfaceUpdate, WebviewError,
 };
-use anyhow::{Result, ensure};
-use laztty_ghostty::{
-    ApcBoundary, ApcWriteError, GridSpace, Pin, Scrollbar, Terminal as NativeTerminal,
-};
+use laztty_ghostty::{ApcBoundary, ApcWriteError, GridSpace, Pin};
 
 pub(super) const MAX_PLACEMENTS: usize = 12;
 pub(super) const MAX_PENDING_CHANGES: usize = 4096;
 
 pub(super) struct Anchor {
     pub(super) id: InlineTicket,
-    pub(super) pin: Pin,
     pub(super) alternate: bool,
-    pub(super) column: u16,
+    pub(super) base: AnchorBase,
     pub(super) extent: Extent,
-    pub(super) following: Option<Pin>,
-    pub(super) last_row: u32,
+    pub(super) layout: SurfaceLayout,
+    mount_seq: u64,
+}
+
+pub(super) enum AnchorBase {
+    Pinned {
+        pin: Pin,
+        following: Option<Pin>,
+        last_row: u32,
+        column: u16,
+    },
+    Viewport {
+        col: u16,
+        row: u16,
+    },
+    Relative(RelativeTo),
+}
+
+impl Anchor {
+    fn parent(&self) -> Option<InlineTicket> {
+        match self.base {
+            AnchorBase::Relative(relative) => Some(relative.parent),
+            _ => None,
+        }
+    }
+}
+
+enum Retirement {
+    Unmount(Option<InlineTicket>),
+    Remove,
+    Evict,
+    Replace,
 }
 
 #[derive(Clone, Copy)]
@@ -30,16 +58,6 @@ pub(super) enum PlacementChange {
 }
 
 impl PlacementChange {
-    fn removed(self, id: InlineTicket) -> Option<Self> {
-        match self {
-            Self::Unmounted(None) => Some(Self::Unmounted(Some(id))),
-            Self::Unmounted(Some(instance)) | Self::Evicted(instance) if instance == id => {
-                Some(self)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn public(self) -> WebviewChange {
         match self {
             Self::Mounted(id, extent) => WebviewChange::Mounted {
@@ -57,67 +75,10 @@ impl PlacementChange {
     }
 }
 
-impl Anchor {
-    pub(super) fn following_pin(&self, terminal: &NativeTerminal, rows: u16) -> Option<Pin> {
-        let point = self.pin.point(GridSpace::Active)?;
-        (point.y + 1 < u32::from(rows))
-            .then(|| {
-                terminal
-                    .pin_at(GridSpace::Active, point.x, point.y + 1)
-                    .ok()
-            })
-            .flatten()
-    }
-
-    pub(super) fn visible_origin(
-        &self,
-        alternate: bool,
-        cols: u16,
-        scrollbar: Scrollbar,
-        preceding: bool,
-    ) -> Option<(u16, i32)> {
-        if self.alternate != alternate {
-            return None;
-        }
-        let point = self.pin.point(GridSpace::Screen)?;
-        let col = self.column(point.x);
-        let row = i64::from(point.y) - scrollbar.offset as i64;
-        let top = if preceding { -1 } else { 0 };
-        (col < cols && row < scrollbar.len as i64 && row + i64::from(self.extent.rows) > top)
-            .then_some((col, row as i32))
-    }
-
-    pub(super) fn column(&self, physical: u16) -> u16 {
-        if self.alternate {
-            self.column
-        } else {
-            physical
-        }
-    }
-
-    pub(super) fn placement(
-        &self,
-        alternate: bool,
-        cols: u16,
-        scrollbar: Scrollbar,
-        preceding: bool,
-    ) -> Option<WebviewPlacement> {
-        let (col, row) = self.visible_origin(alternate, cols, scrollbar, preceding)?;
-        Some(WebviewPlacement {
-            id: self.id.as_str().to_owned(),
-            col,
-            row,
-            cols: self.extent.cols,
-            rows: self.extent.rows,
-        })
-    }
-}
-
 impl Terminal {
     pub(super) fn write_vt(&mut self, mut data: &[u8]) {
         while let Some(&first) = data.first() {
-            let watch_inline = self.inline_pending();
-            if self.registrations.is_empty() && !watch_inline {
+            if self.registrations.is_empty() {
                 self.vt_write(data);
                 return;
             }
@@ -129,17 +90,8 @@ impl Terminal {
                 data = &data[1..];
                 continue;
             }
-            if let Some(ticket) = self.inline_forms.awaiting_st.take()
-                && first == b'\\'
-            {
-                self.vt_write(&data[..1]);
-                self.bind_inline(ticket);
-                data = &data[1..];
-                continue;
-            }
-
             let limit = self.alternate_tail_write_limit(data);
-            let step = match self.native.write_until_apc(&data[..limit], watch_inline) {
+            let step = match self.native.write_until_apc(&data[..limit], false) {
                 Ok(step) => step,
                 Err(ApcWriteError::Rejected) => {
                     self.apc_payload_len = None;
@@ -164,20 +116,13 @@ impl Terminal {
                 }
             }
             match step.boundary {
-                ApcBoundary::Start if !self.registrations.is_empty() => {
-                    self.apc_payload_len = Some(0)
-                }
+                ApcBoundary::Start => self.apc_payload_len = Some(0),
                 ApcBoundary::End(content) => {
                     if self.apc_payload_len.take().is_some() {
                         self.awaiting_st = content.as_deref().and_then(Command::parse);
                     }
                 }
-                ApcBoundary::OscEnd { content, needs_st } => {
-                    if let Some(ticket) = InlineTicket::parse_osc(&content) {
-                        self.inline_end(ticket, needs_st);
-                    }
-                }
-                ApcBoundary::Start | ApcBoundary::None => {}
+                ApcBoundary::OscEnd { .. } | ApcBoundary::None => {}
             }
             self.check_alternate_tail();
             data = &data[step.consumed.len()..];
@@ -191,25 +136,6 @@ impl Terminal {
         }
         data.len()
             .min(usize::from(self.native.rows().saturating_sub(1).max(1)))
-    }
-
-    pub(crate) fn alternate_tail_at_risk(&self) -> bool {
-        self.anchors
-            .iter()
-            .any(|anchor| anchor.alternate && anchor.following.is_none())
-            && self.native.alternate()
-    }
-
-    fn check_alternate_tail(&mut self) {
-        if !self.alternate_tail_at_risk() {
-            return;
-        }
-        let rows = self.native.rows();
-        for anchor in &mut self.anchors {
-            if anchor.alternate && anchor.following.is_none() {
-                anchor.following = anchor.following_pin(&self.native, rows);
-            }
-        }
     }
 
     fn dispatch(&mut self, command: Command) {
@@ -228,10 +154,7 @@ impl Terminal {
         if self.registrations.contains(&id) {
             return false;
         }
-        if self.registrations.is_empty()
-            && !self.inline_pending()
-            && !self.native.set_apc_limit(MAX_APC_BYTES)
-        {
+        if self.registrations.is_empty() && !self.native.set_apc_limit(MAX_APC_BYTES) {
             return false;
         }
         self.registrations.insert(id)
@@ -243,52 +166,214 @@ impl Terminal {
         col: u16,
         row: u16,
         extent: Extent,
-    ) -> Result<()> {
-        ensure!(self.registrations.contains(&id), "unknown WebView instance");
-        let previous = self.anchors.iter().position(|anchor| anchor.id == id);
-        ensure!(
-            previous.is_some() || self.anchors.len() < MAX_PLACEMENTS,
-            "pane WebView placement limit reached"
-        );
-        let mut anchor = Anchor {
+    ) -> Result<(), WebviewError> {
+        self.mount_with(
             id,
-            pin: self.pin_at(GridSpace::Active, col, row.into())?,
-            alternate: self.native.alternate(),
-            column: col,
+            AnchorKind::Active { col, row },
             extent,
-            following: None,
-            last_row: row.into(),
+            SurfaceLayout::default(),
+        )
+    }
+
+    pub(crate) fn mount_with(
+        &mut self,
+        id: InlineTicket,
+        kind: AnchorKind,
+        extent: Extent,
+        layout: SurfaceLayout,
+    ) -> Result<(), WebviewError> {
+        if !self.registrations.contains(&id) {
+            return Err(WebviewError::UnknownInstance);
+        }
+        let previous = self.anchors.iter().find(|anchor| anchor.id == id);
+        if previous.is_none() && self.anchors.len() >= MAX_PLACEMENTS {
+            return Err(WebviewError::PlacementLimit);
+        }
+        let alternate = self.native.alternate();
+        let base = match kind {
+            AnchorKind::Active { col, row } => {
+                let pin = self
+                    .pin_at(GridSpace::Active, col, row.into())
+                    .map_err(|_| WebviewError::InvalidRequest)?;
+                let following = if alternate {
+                    Self::following_pin(&pin, &self.native)
+                } else {
+                    None
+                };
+                AnchorBase::Pinned {
+                    pin,
+                    following,
+                    last_row: row.into(),
+                    column: col,
+                }
+            }
+            AnchorKind::Viewport { col, row } => AnchorBase::Viewport { col, row },
+            AnchorKind::Relative(relative) => {
+                self.check_parent(id, relative.parent, alternate)?;
+                AnchorBase::Relative(relative)
+            }
         };
-        if anchor.alternate {
-            anchor.following = anchor.following_pin(&self.native, self.native.rows());
+
+        // No mutation of the published placement or its children until
+        // validation and acquisition of the replacement pin have succeeded.
+        if let Some(old) = previous {
+            if old.alternate != alternate {
+                self.retire_anchors(&[id], Retirement::Replace);
+            }
+            self.anchors.retain(|anchor| anchor.id != id);
         }
-        if let Some(previous) = previous {
-            self.anchors.remove(previous);
-        }
-        self.anchors.push(anchor);
-        self.changed(PlacementChange::Mounted(id, extent));
+        self.anchors.push(Anchor {
+            id,
+            alternate,
+            base,
+            extent,
+            layout,
+            mount_seq: self.next_mount_seq,
+        });
+        self.next_mount_seq = self.next_mount_seq.wrapping_add(1);
+        self.changed([PlacementChange::Mounted(id, extent)]);
         Ok(())
     }
 
+    fn check_parent(
+        &self,
+        id: InlineTicket,
+        parent: InlineTicket,
+        alternate: bool,
+    ) -> Result<(), WebviewError> {
+        if id == parent
+            || self
+                .anchors
+                .iter()
+                .any(|anchor| anchor.parent() == Some(id))
+        {
+            return Err(WebviewError::NestedParent);
+        }
+        let parent = self
+            .anchors
+            .iter()
+            .find(|anchor| anchor.id == parent)
+            .ok_or(WebviewError::UnknownParent)?;
+        if parent.parent().is_some() {
+            return Err(WebviewError::NestedParent);
+        }
+        if parent.alternate != alternate {
+            return Err(WebviewError::ParentScreen);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        id: InlineTicket,
+        update: SurfaceUpdate,
+    ) -> Result<(), WebviewError> {
+        if update == SurfaceUpdate::default() {
+            return Err(WebviewError::InvalidRequest);
+        }
+        if !self.registrations.contains(&id) {
+            return Err(WebviewError::UnknownInstance);
+        }
+        let anchor = self
+            .anchors
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or(WebviewError::NotMounted)?;
+        let layout = &mut anchor.layout;
+        layout.zindex = update.zindex.unwrap_or(layout.zindex);
+        layout.offset = update.offset.unwrap_or(layout.offset);
+        layout.interactive = update.interactive.or(layout.interactive);
+        Ok(())
+    }
+
+    pub(crate) fn interactive(&self, id: InlineTicket) -> Option<bool> {
+        if !self.registrations.contains(&id) {
+            return None;
+        }
+        if let Some(held) = &self.hold {
+            return held.interactive.get(&id).copied();
+        }
+        self.anchors.iter().find(|a| a.id == id)?.layout.interactive
+    }
+
+    pub(crate) fn take_webview_state(&mut self) -> (Vec<WebviewChange>, Vec<(String, bool)>) {
+        let changes = self.take_changes();
+        let overrides = self
+            .delivered
+            .iter()
+            .filter_map(|&id| {
+                let value = self.interactive(id)?;
+                Some((id.as_str().to_owned(), value))
+            })
+            .collect();
+        (changes, overrides)
+    }
+
     pub(crate) fn unmount(&mut self, id: Option<InlineTicket>) -> bool {
-        let previous = self.anchors.len();
         if let Some(id) = id {
-            self.anchors.retain(|anchor| anchor.id != id);
+            if !self.anchors.iter().any(|a| a.id == id) {
+                return false;
+            }
+            self.retire_anchors(&[id], Retirement::Unmount(Some(id)));
         } else {
-            self.anchors.clear();
+            if self.anchors.is_empty() {
+                return false;
+            }
+            let all: Vec<_> = self.anchors.iter().map(|a| a.id).collect();
+            self.retire_anchors(&all, Retirement::Unmount(None));
         }
-        let changed = self.anchors.len() != previous;
-        if changed {
-            self.changed(PlacementChange::Unmounted(id));
+        true
+    }
+
+    pub(super) fn evict_anchors(&mut self, ids: &[InlineTicket]) {
+        self.retire_anchors(ids, Retirement::Evict);
+    }
+
+    // Determine all dependencies before dropping a single pin. A child that
+    // was also selected by an all-screen operation gets just one eviction.
+    fn retire_anchors(&mut self, ids: &[InlineTicket], reason: Retirement) {
+        if ids.is_empty() {
+            return;
         }
-        changed
+        let children: Vec<_> = self
+            .anchors
+            .iter()
+            .filter(|a| a.parent().is_some_and(|parent| ids.contains(&parent)))
+            .map(|a| a.id)
+            .collect();
+        self.anchors.retain(|a| {
+            !children.contains(&a.id)
+                && (matches!(reason, Retirement::Replace) || !ids.contains(&a.id))
+        });
+        // Append a family atomically so that bounded queue compaction cannot
+        // synthesize a parent removal before its child eviction is recorded.
+        let mut changes: Vec<_> = children
+            .iter()
+            .copied()
+            .map(PlacementChange::Evicted)
+            .collect();
+        match reason {
+            Retirement::Unmount(target) => changes.push(PlacementChange::Unmounted(target)),
+            Retirement::Evict => changes.extend(
+                ids.iter()
+                    .copied()
+                    .filter(|id| !children.contains(id))
+                    .map(PlacementChange::Evicted),
+            ),
+            Retirement::Remove | Retirement::Replace => {}
+        }
+        self.changed(changes);
     }
 
     pub(crate) fn remove(&mut self, id: InlineTicket) -> bool {
         if !self.registrations.remove(&id) {
             return false;
         }
-        self.anchors.retain(|anchor| anchor.id != id);
+        if let Some(held) = &mut self.hold {
+            held.placed.retain(|old| *old != id);
+            held.interactive.remove(&id);
+        }
+        self.retire_anchors(&[id], Retirement::Remove);
         if matches!(self.awaiting_st, Some(Command::Mount(pending, _) | Command::Unmount(Some(pending))) if pending == id)
         {
             self.awaiting_st = None;
@@ -298,18 +383,20 @@ impl Terminal {
             self.clear_selection();
             self.apc_payload_len = None;
             self.awaiting_st = None;
-            if !self.inline_pending() {
-                self.native.set_apc_limit(0);
-            }
+            self.native.set_apc_limit(0);
         }
         true
     }
 
-    pub(super) fn changed(&mut self, change: PlacementChange) {
-        if let Some(held) = &mut self.hold {
-            push_change(&mut held.changes, change, &held.placed, &self.anchors);
+    pub(super) fn changed(&mut self, changes: impl IntoIterator<Item = PlacementChange>) {
+        let (queue, delivered) = if let Some(held) = &mut self.hold {
+            (&mut held.changes, &held.placed)
         } else {
-            push_change(&mut self.changes, change, &self.delivered, &self.anchors);
+            (&mut self.changes, &self.delivered)
+        };
+        queue.extend(changes);
+        if queue.len() >= MAX_PENDING_CHANGES {
+            compact_changes(queue, delivered, &self.anchors);
         }
     }
 
@@ -326,153 +413,35 @@ impl Terminal {
             .map(PlacementChange::public)
             .collect()
     }
-
-    pub(crate) fn state(&self, id: InlineTicket) -> WebviewState {
-        if !self.registrations.contains(&id) {
-            WebviewState::Unregistered
-        } else if let Some(held) = &self.hold {
-            held.state(id)
-        } else if let Some(anchor) = self.anchors.iter().find(|anchor| anchor.id == id) {
-            if anchor
-                .visible_origin(
-                    self.native.alternate(),
-                    self.native.cols(),
-                    self.native.scrollbar(),
-                    false,
-                )
-                .is_some()
-            {
-                WebviewState::Visible
-            } else {
-                WebviewState::Hidden
-            }
-        } else {
-            WebviewState::Unplaced
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn placements(&self) -> Vec<WebviewPlacement> {
-        self.placements_with_overscan(false)
-    }
-
-    pub(crate) fn placements_with_overscan(&self, preceding: bool) -> Vec<WebviewPlacement> {
-        if let Some(held) = &self.hold {
-            let mut placements = held.placements(&self.registrations);
-            if !preceding {
-                placements.retain(|view| view.row + i32::from(view.rows) > 0);
-            }
-            placements
-        } else {
-            self.live_placements(preceding)
-        }
-    }
-
-    pub(super) fn live_placements(&self, preceding: bool) -> Vec<WebviewPlacement> {
-        if self.anchors.is_empty() {
-            return Vec::new();
-        }
-        let alternate = self.native.alternate();
-        let cols = self.native.cols();
-        let scrollbar = self.native.scrollbar();
-        self.anchors
-            .iter()
-            .filter_map(|anchor| anchor.placement(alternate, cols, scrollbar, preceding))
-            .collect()
-    }
-
-    pub(super) fn reconcile(&mut self) {
-        let alternate =
-            self.anchors.iter().any(|anchor| anchor.alternate) && self.native.alternate();
-        let rows = if alternate { self.native.rows() } else { 0 };
-        let mut region_top = None;
-        let mut evicted = Vec::new();
-        let mut anchors = std::mem::take(&mut self.anchors);
-        anchors.retain_mut(|anchor| {
-            if !anchor.alternate && anchor.pin.has_value() {
-                return true;
-            }
-            let point = alternate
-                .then(|| anchor.pin.point(GridSpace::Active))
-                .flatten();
-            let Some(origin) = point else {
-                evicted.push(anchor.id);
-                return false;
-            };
-            // A discarded pin can clamp to the top or move a row above a
-            // custom scroll region. A neighboring pin can also coalesce
-            // with a valid anchor just outside that region.
-            let coalesced = anchor
-                .following
-                .as_ref()
-                .and_then(|next| next.point(GridSpace::Active))
-                .is_some_and(|next| origin.y == next.y);
-            if coalesced || origin.y < anchor.last_row {
-                let top = *region_top.get_or_insert_with(|| self.margin_top().map(u32::from));
-                if top.is_some_and(|top| {
-                    (coalesced && origin.y >= top) || (origin.y < top && top <= anchor.last_row)
-                }) {
-                    evicted.push(anchor.id);
-                    return false;
-                }
-                if coalesced {
-                    anchor.following = anchor.following_pin(&self.native, rows);
-                }
-            }
-            anchor.last_row = origin.y;
-            true
-        });
-        self.anchors = anchors;
-        for instance in evicted {
-            self.changed(PlacementChange::Evicted(instance));
-        }
-    }
-
-    pub(super) fn reconcile_anchors_after_resize(&mut self, size: Size, shorter: bool) {
-        let mut evicted = Vec::new();
-        self.anchors.retain_mut(|anchor| {
-            if anchor.alternate {
-                // An alternate-screen placement outside the new height is
-                // retired even if the native pin moved into a surviving row.
-                if shorter && anchor.last_row >= u32::from(size.rows) {
-                    evicted.push(anchor.id);
-                    return false;
-                }
-                if let Some(point) = anchor.pin.point(GridSpace::Active) {
-                    let column = anchor.column.min(size.cols - 1);
-                    if column != point.x {
-                        anchor.pin.move_active(&mut self.native, column, point.y);
-                    }
-                    anchor.last_row = point.y;
-                }
-                anchor.following = anchor.following_pin(&self.native, size.rows);
-            }
-            true
-        });
-        for id in evicted {
-            self.changed(PlacementChange::Evicted(id));
-        }
-        self.reconcile();
-    }
 }
 
-fn push_change(
+fn compact_changes(
     changes: &mut Vec<PlacementChange>,
-    change: PlacementChange,
     delivered: &[InlineTicket],
     anchors: &[Anchor],
 ) {
-    changes.push(change);
-    if changes.len() < MAX_PENDING_CHANGES {
-        return;
-    }
-    // Keep breaks in the life of published pages, then replay placements in
-    // order. Intermediate pages the host never saw need no controller work.
+    // Keep the first epoch break of each published page in event order,
+    // then replay the final mounts. Intermediate pages were never published.
     let mut compacted = Vec::with_capacity(delivered.len() + anchors.len());
-    for &id in delivered {
-        if let Some(removal) = changes.iter().rev().find_map(|change| change.removed(id)) {
-            compacted.push(removal);
-        } else if !anchors.iter().any(|anchor| anchor.id == id) {
+    let mut pending = delivered.to_vec();
+    for &change in changes.iter() {
+        match change {
+            PlacementChange::Unmounted(None) => {
+                compacted.push(change);
+                pending.clear();
+                break;
+            }
+            PlacementChange::Unmounted(Some(id)) | PlacementChange::Evicted(id) => {
+                if let Some(index) = pending.iter().position(|old| *old == id) {
+                    pending.swap_remove(index);
+                    compacted.push(change);
+                }
+            }
+            PlacementChange::Mounted(..) => {}
+        }
+    }
+    for id in pending {
+        if !anchors.iter().any(|anchor| anchor.id == id) {
             compacted.push(PlacementChange::Unmounted(Some(id)));
         }
     }

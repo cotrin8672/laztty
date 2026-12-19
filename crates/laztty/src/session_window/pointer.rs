@@ -1,4 +1,6 @@
 use super::{AttachedWindow, scene::Pane};
+mod links;
+mod selection;
 use crate::{
     chrome::{ChromeHit, press_window_button},
     gui::hwnd,
@@ -13,7 +15,9 @@ use crate::{
     },
 };
 use anyhow::Result;
-use laztty_core::{KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels};
+use laztty_terminal_api::{
+    KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
+};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::POINT;
 use winit::{
@@ -22,11 +26,32 @@ use winit::{
     window::CursorIcon,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PaneClick {
+    Focus(u64),
+    Inspect(u64),
+    CancelPreparation(u64),
+}
+
+impl PaneClick {
+    fn command(self) -> Command {
+        match self {
+            Self::Focus(id) => Command::FocusPane(id),
+            Self::Inspect(id) => Command::InspectProgram(id),
+            Self::CancelPreparation(id) => Command::CancelPreparation(id),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pointer {
+    links: links::Links,
+    clicks: crate::input_state::Clicks,
+    selection: Option<selection::Selection>,
     position: Option<POINT>,
+    last_position: Option<POINT>,
     press: Option<(MouseButton, Hit)>,
-    wheel: Option<(u64, WheelMode, f64)>,
+    wheel: Option<(Option<u64>, WheelMode, f64)>,
     presented_history: HashMap<u64, HistoryViewport>,
     /// The icon shown over the window chrome; `None` keeps the window's text cursor.
     chrome_cursor: Option<CursorIcon>,
@@ -67,8 +92,91 @@ struct HistoryViewport {
     displacement: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Divider,
+    Terminal,
+    Chrome,
+    Body,
+}
+
+enum WebLayer {
+    Surface,
+    Configured,
+}
+
+impl Target {
+    fn web(self, mut dispatch: impl FnMut(WebLayer) -> bool) -> bool {
+        self == Self::Body && (dispatch(WebLayer::Surface) || dispatch(WebLayer::Configured))
+    }
+}
+
 impl Pointer {
+    fn allows_selection(&self, button: MouseButton, mods: Modifiers) -> bool {
+        button == MouseButton::Left
+            && mods.shift
+            && self.selection.is_none()
+            && self
+                .press
+                .is_some_and(|(held, _)| held != MouseButton::Left)
+    }
+
+    fn take_button(&mut self, button: MouseButton) -> Option<Hit> {
+        let (held, hit) = self.press?;
+        if held != button {
+            return None;
+        }
+        self.press = None;
+        Some(hit)
+    }
+
+    fn target(&self, chrome: impl FnOnce() -> bool) -> Target {
+        if self.drag.is_some() {
+            Target::Divider
+        } else if self.terminal_gesture() {
+            Target::Terminal
+        } else if chrome() {
+            Target::Chrome
+        } else {
+            Target::Body
+        }
+    }
+
+    fn divider_button(&mut self, state: ElementState, button: MouseButton) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        if (state, button) == (ElementState::Released, MouseButton::Left) {
+            self.drag = None;
+        }
+        true
+    }
+
+    // A local selection can coexist with a reported application button.
+    fn motion(&self, shift: bool) -> Option<(Option<u64>, MouseEvent)> {
+        if let Some((button, last)) = self.press {
+            return Some((Some(last.pane), MouseEvent::Move(Some(button))));
+        }
+        (!shift && self.selection.is_none()).then_some((None, MouseEvent::Move(None)))
+    }
+
+    fn wheel_steps(&mut self, pane: Option<u64>, mode: WheelMode, rows: f64) -> i32 {
+        let mut remainder = self
+            .wheel
+            .filter(|(target, previous, _)| *target == pane && *previous == mode)
+            .map_or(0., |(_, _, fraction)| fraction);
+        let steps = wheel_ticks(&mut remainder, rows);
+        self.wheel = Some((pane, mode, remainder));
+        steps
+    }
+
+    pub(super) fn terminal_gesture(&self) -> bool {
+        self.press.is_some() || self.selection.is_some()
+    }
+
     pub(super) fn layout_changed(&mut self) {
+        self.links.clear();
+        self.selection = None;
         // The server releases every held button before announcing its new
         // layout revision. An up sent after the first new paint would be a
         // duplicate, and the former pane may already have closed.
@@ -116,6 +224,23 @@ struct Hit {
 }
 
 impl AttachedWindow {
+    fn pointer_target(&self) -> Target {
+        self.pointer
+            .target(|| self.chrome.pressing() || self.chrome_at_pointer().is_some())
+    }
+
+    fn web_pointer(
+        &mut self,
+        target: Target,
+        point: POINT,
+        button: Option<(ElementState, MouseButton)>,
+    ) -> bool {
+        target.web(|layer| match layer {
+            WebLayer::Surface => self.surface_pointer(point, button),
+            WebLayer::Configured => self.configured_pointer(point, button),
+        })
+    }
+
     pub(super) fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
         let point = client_point(position);
         self.pointer.position = Some(point);
@@ -126,23 +251,46 @@ impl AttachedWindow {
             return;
         }
         self.chrome_cursor();
-        self.move_dnd_gesture(point);
-        let mods = self.keys.mods;
-        if let Some((button, last)) = self.pointer.press {
-            if let Some(hit) = self.hit(Some(last.pane)) {
-                self.pointer.press = Some((button, hit));
-                self.report_mouse(hit, MouseEvent::Move(Some(button)), mods);
-            }
-        } else if !mods.shift
-            && let Some(hit) = self.hit(None)
-            && hit.modes.mouse_reporting
+        let target = self.pointer_target();
+        if target == Target::Chrome {
+            self.surface_leave();
+            self.visual.configured.leave();
+        }
+        if self.modal.is_active()
+            || target == Target::Chrome
+            || self.web_pointer(target, point, None)
         {
-            self.report_mouse(hit, MouseEvent::Move(None), mods);
+            self.clear_link();
+            return;
+        }
+        self.move_dnd_gesture(point);
+        self.update_link();
+        self.extend_selection(false);
+        let mods = self.keys.mods;
+        if let Some((held, event)) = self.pointer.motion(mods.shift)
+            && let Some(hit) = self.hit(held)
+            && (held.is_some() || hit.modes.mouse_reporting)
+        {
+            if let Some((_, last)) = &mut self.pointer.press {
+                *last = hit;
+            }
+            self.report_mouse(hit, event, mods);
         }
     }
 
+    pub(super) fn enter_pointer(&mut self) {
+        // winit 0.30.13 suppresses CursorMoved when WM_MOUSEMOVE is at the
+        // same pixel as before WM_MOUSELEAVE, even across a re-entry.
+        self.pointer.position = self.pointer.last_position;
+    }
+
     pub(super) fn leave_pointer(&mut self) {
-        self.pointer.position = None;
+        self.surface_leave();
+        self.visual.configured.leave();
+        if let Some(previous) = self.pointer.position.take() {
+            self.pointer.last_position = Some(previous);
+        }
+        self.clear_link();
         self.chrome_pointer(None);
     }
 
@@ -151,7 +299,7 @@ impl AttachedWindow {
         if crate::window_state::chrome_pointer_moved(
             &mut self.chrome,
             point,
-            self.pointer.press.is_some(),
+            self.pointer.terminal_gesture() || self.pointer.drag.is_some(),
             std::time::Instant::now(),
         ) {
             self.window.request_redraw();
@@ -161,10 +309,7 @@ impl AttachedWindow {
     /// Like the direct window: a hand over tabs and the arrow over the title
     /// bar overlay and buttons, back to the window's text cursor elsewhere.
     fn chrome_cursor(&mut self) {
-        let icon = self
-            .pointer
-            .press
-            .is_none()
+        let icon = (!self.pointer.terminal_gesture())
             .then(|| {
                 if let Some(drag) = self.pointer.drag.or_else(|| self.divider_at_pointer()) {
                     Some(drag.cursor())
@@ -174,6 +319,7 @@ impl AttachedWindow {
                         .position
                         .is_some_and(|point| self.chrome.covers(point));
                     crate::window_state::chrome_cursor_icon(self.chrome_at_pointer(), covered)
+                        .or_else(|| self.pointer.links.active().then_some(CursorIcon::Pointer))
                 }
             })
             .flatten();
@@ -182,7 +328,12 @@ impl AttachedWindow {
         }
     }
 
+    #[track_caller]
     pub(super) fn release_pointer(&mut self) {
+        self.clear_link();
+        self.surface_cancel_drag();
+        self.pointer.selection = None;
+        self.visual.configured.cancel();
         self.pointer.drag = None;
         if self.chrome.cancel_press(std::time::Instant::now()) {
             self.window.request_redraw();
@@ -198,6 +349,11 @@ impl AttachedWindow {
     /// The server released this view's held buttons when it selected another
     /// pane. A press on the newly selected pane selected it and remains held.
     pub(super) fn pointer_focus_changed(&mut self) {
+        if let Some(pane) = self.pointer.selection_pane()
+            && Some(pane) != self.active_terminal()
+        {
+            self.pointer.stop_selection(pane);
+        }
         let Some((button, last)) = self.pointer.press else {
             return;
         };
@@ -218,48 +374,94 @@ impl AttachedWindow {
         let Some(button) = terminal_button(button) else {
             return;
         };
-        let mods = self.keys.mods;
-        if button == MouseButton::Left {
-            if state == ElementState::Released && self.pointer.drag.take().is_some() {
-                self.chrome_cursor();
-                return;
-            }
-            if state == ElementState::Pressed
-                && self.pointer.press.is_none()
-                && let Some(drag) = self.divider_at_pointer()
-            {
-                self.cancel_wheel();
-                self.cancel_dnd_gesture();
-                self.pointer.divider_sent = None;
-                self.pointer.drag = Some(drag);
-                return;
-            }
+        if self.pointer.divider_button(state, button) {
+            self.chrome_cursor();
+            return;
         }
-        if state == ElementState::Released {
-            if button == MouseButton::Left {
-                self.cancel_dnd_gesture();
-                // After CursorLeft the position is unknown; the release still
-                // ends the press and schedules the dismissal.
-                if let Some(released) = self
-                    .chrome
-                    .release(self.pointer.position, std::time::Instant::now())
-                {
-                    if let (Some(button), Ok(hwnd)) = (released, hwnd(&self.window)) {
-                        press_window_button(&self.window, hwnd, button);
-                    }
-                    self.window.request_redraw();
-                    return;
-                }
-            }
-            if let Some((held, last)) = self.pointer.press.filter(|(held, _)| *held == button) {
-                self.pointer.press = None;
-                let hit = self.hit(Some(last.pane)).unwrap_or(last);
-                self.report_mouse(hit, MouseEvent::Release(held), mods);
+        if state == ElementState::Pressed
+            && !self.pointer.terminal_gesture()
+            && button == MouseButton::Left
+            && crate::host::is_window_drag_chord(self.keys.mods, self.super_pressed)
+            && self.window.is_resizable()
+            && self.window.fullscreen().is_none()
+        {
+            self.restore_terminal_focus();
+            self.release_pointer();
+            if let Err(error) = self.window.drag_window() {
+                self.show_notice(format!("drag terminal window: {error}"));
             }
             return;
         }
+        if self.modal.has_palette() {
+            if button == MouseButton::Left {
+                self.palette_click(state);
+            }
+            return;
+        }
+        let target = self.pointer_target();
+        if target == Target::Chrome {
+            // A real tab or button wins. A masked area without a hit still
+            // allows a captured WebView to receive its release.
+            if state == ElementState::Released {
+                self.surface_cancel_drag();
+                self.visual.configured.cancel();
+            }
+        } else if let Some(point) = self.pointer.position
+            && self.web_pointer(target, point, Some((state, button)))
+        {
+            return;
+        }
+        let mods = self.keys.mods;
+        if target == Target::Body
+            && button == MouseButton::Left
+            && state == ElementState::Pressed
+            && let Some(drag) = self.divider_at_pointer()
+        {
+            self.cancel_wheel();
+            self.cancel_dnd_gesture();
+            self.pointer.divider_sent = None;
+            self.pointer.drag = Some(drag);
+            return;
+        }
+        if state == ElementState::Released {
+            self.release_button(button, mods);
+            return;
+        }
+        if target != Target::Terminal || self.pointer.allows_selection(button, mods) {
+            self.press_button(button, mods);
+        }
+    }
+
+    fn release_button(&mut self, button: MouseButton, mods: Modifiers) {
+        if button == MouseButton::Left {
+            self.cancel_dnd_gesture();
+            if self.extend_selection(true) {
+                return;
+            }
+            // After CursorLeft the position is unknown; the release still
+            // ends the press and schedules the dismissal.
+            if let Some(released) = self
+                .chrome
+                .release(self.pointer.position, std::time::Instant::now())
+            {
+                if let (Some(button), Ok(hwnd)) = (released, hwnd(&self.window)) {
+                    press_window_button(&self.window, hwnd, button);
+                }
+                self.window.request_redraw();
+                return;
+            }
+        }
+        if let Some(last) = self.pointer.take_button(button) {
+            let hit = self.hit(Some(last.pane)).unwrap_or(last);
+            self.report_mouse(hit, MouseEvent::Release(button), mods);
+        }
+    }
+
+    fn press_button(&mut self, button: MouseButton, mods: Modifiers) {
         self.cancel_wheel();
-        if let Some(hit) = self.chrome_at_pointer() {
+        if !self.pointer.terminal_gesture()
+            && let Some(hit) = self.chrome_at_pointer()
+        {
             // The sidebar selects this view's tab; other views keep their own.
             match (hit, button) {
                 (ChromeHit::Tab(tab), MouseButton::Left) => {
@@ -272,19 +474,23 @@ impl AttachedWindow {
             }
             return;
         }
-        let Some(hit) = self.hit(None) else {
-            if self.layout_displayed()
-                && let (Some(split), Some(point)) = (&self.presented_split, self.pointer.position)
+        let held = self.pointer.press.map(|(_, hit)| hit.pane);
+        let Some(hit) = self.hit(held) else {
+            if held.is_none()
+                && self.layout_displayed()
+                && let Some(point) = self.pointer.position
                 && !self.chrome.covers(point)
-                && let Some(id) = split.retained_source_at((point.x, point.y))
-                && Some(id) != self.active_pane()
+                && let Some(click) = self.focus_target(point, button == MouseButton::Left)
             {
-                self.send(Command::FocusPane(id));
+                self.send(click.command());
             }
             return;
         };
         if self.active_pane() != Some(hit.pane) {
             self.send(Command::FocusPane(hit.pane));
+        }
+        if self.history_active() {
+            return;
         }
         if button == MouseButton::Left
             && mods.ctrl
@@ -308,6 +514,9 @@ impl AttachedWindow {
             mods,
             button,
         ) {
+            if button == MouseButton::Left {
+                self.start_selection(hit, mods);
+            }
             return;
         }
         if let Some((held, last)) = self.pointer.press.replace((button, hit)) {
@@ -317,9 +526,43 @@ impl AttachedWindow {
     }
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) -> Result<()> {
-        let Some(hit) = self.hit(None) else {
+        if let Some((pane, _)) = self.modal.history() {
+            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, true);
+            let lines = self
+                .pointer
+                .wheel_steps(Some(pane), WheelMode::History, rows);
+            if lines != 0 {
+                self.input_at(pane, Input::Scroll(lines));
+            }
+            return Ok(());
+        }
+        if let Some(palette) = self.modal.palette_mut() {
+            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, false);
+            let ticks = self.pointer.wheel_steps(None, WheelMode::History, rows);
+            palette.move_by(-(ticks as isize));
+            self.window.request_redraw();
+            return Ok(());
+        }
+        let target = self.pointer_target();
+        if matches!(target, Target::Divider | Target::Chrome) {
+            return Ok(());
+        }
+        if let Some(point) = self.pointer.position
+            && target.web(|layer| match layer {
+                WebLayer::Surface => self.surface_wheel(delta, point),
+                WebLayer::Configured => self.configured_wheel(delta, point),
+            })
+        {
+            return Ok(());
+        }
+        let held = self
+            .pointer
+            .selection_pane()
+            .or_else(|| self.pointer.press.map(|(_, hit)| hit.pane));
+        let Some(hit) = self.hit(held) else {
             return Ok(());
         };
+        self.clear_link();
         let mods = self.keys.mods;
         let mode = wheel_mode(hit.modes, mods, false);
         let rows = wheel_rows(delta, hit.pixels.cell_height, mode == WheelMode::History);
@@ -329,13 +572,7 @@ impl AttachedWindow {
             return Ok(());
         }
         self.cancel_wheel();
-        let mut remainder = self
-            .pointer
-            .wheel
-            .filter(|(pane, previous, _)| *pane == hit.pane && *previous == mode)
-            .map_or(0., |(_, _, fraction)| fraction);
-        let steps = wheel_ticks(&mut remainder, rows);
-        self.pointer.wheel = Some((hit.pane, mode, remainder));
+        let steps = self.pointer.wheel_steps(Some(hit.pane), mode, rows);
         match classify_wheel_step(mode, steps, Some(32)) {
             Some(WheelStep::Zoom(steps)) => self.zoom_by(Some(steps))?,
             Some(WheelStep::HistoryTicks(steps)) => self.input_at(hit.pane, Input::Scroll(steps)),
@@ -354,6 +591,40 @@ impl AttachedWindow {
         Ok(())
     }
 
+    fn palette_click(&mut self, state: ElementState) {
+        let grid = self.palette_grid();
+        let cell = self.visual.renderer.cell_size();
+        let (col, row) = self
+            .pointer
+            .position
+            .and_then(|point| {
+                let scene = self.scene.as_ref()?;
+                let pane = scene.placements().find(|p| p.id == scene.active)?;
+                let pixels = PanePixels::displayed(
+                    self.presented_split.as_ref(),
+                    pane,
+                    self.body_grid(),
+                    cell,
+                );
+                palette_cell(point, pixels.origin, cell)
+            })
+            .unwrap_or((u16::MAX, u16::MAX));
+        let Some(palette) = self.modal.palette_mut() else {
+            return;
+        };
+        if state == ElementState::Pressed {
+            palette.press(col, row, grid);
+        } else {
+            let (dismiss, action) = palette.release(col, row, grid);
+            if let Some(action) = action {
+                self.palette_action(action);
+            } else if dismiss {
+                self.modal.close_palette();
+            }
+        }
+        self.window.request_redraw();
+    }
+
     fn report_mouse(&mut self, hit: Hit, event: MouseEvent, mods: Modifiers) {
         self.input_at(
             hit.pane,
@@ -365,6 +636,20 @@ impl AttachedWindow {
                 pixels: hit.pixels,
             },
         );
+    }
+
+    // A waiting pane accepts focus without offering terminal mouse, drop or history targets.
+    fn focus_target(&self, point: POINT, primary: bool) -> Option<PaneClick> {
+        let point = (point.x, point.y);
+        let split = self.presented_split.as_ref();
+        if let Some(id) = split.and_then(|motion| motion.retained_source_at(point)) {
+            return (Some(id) != self.active_pane()).then_some(PaneClick::Focus(id));
+        }
+        let body = self.body_grid();
+        let cell = self.visual.renderer.cell_size();
+        self.scene
+            .as_ref()?
+            .dormant_at(split, body, cell, point, primary)
     }
 
     fn hit(&self, held_pane: Option<u64>) -> Option<Hit> {
@@ -380,14 +665,12 @@ impl AttachedWindow {
         if held_pane.is_none() && self.chrome.covers(point) {
             return None;
         }
-        let cell = self.renderer.cell_size();
+        let cell = self.visual.renderer.cell_size();
         let body = self.body_grid();
         let point = (x, y);
         if held_pane.is_none()
-            && (point.0 < 0
-                || point.1 < 0
-                || point.0 as u32 >= body.viewport.0
-                || point.1 as u32 >= body.viewport.1)
+            && !(u32::try_from(point.0).is_ok_and(|x| x < body.viewport.0)
+                && u32::try_from(point.1).is_ok_and(|y| y < body.viewport.1))
         {
             return None;
         }
@@ -431,6 +714,12 @@ impl AttachedWindow {
     }
 
     pub(super) fn drop_position(&self, point: POINT) -> Option<(u64, KittyDropPosition)> {
+        if self.modal.has_palette()
+            || self.surface_target(point).is_some()
+            || self.configured_point(point).is_some()
+        {
+            return None;
+        }
         let hit = self.hit_at(point, None)?;
         Some((hit.pane, hit.drop_position()))
     }
@@ -443,7 +732,7 @@ impl AttachedWindow {
             return None;
         }
         if let Some(grab) =
-            dividers::sidebar_grab_at(&self.renderer, self.size.0, self.size.2, point.x)
+            dividers::sidebar_grab_at(&self.visual.renderer, self.size.0, self.size.2, point.x)
         {
             return Some(Drag::Sidebar(grab));
         }
@@ -458,7 +747,7 @@ impl AttachedWindow {
             return None;
         }
         let (col, row) = self.body_cell(point);
-        let panes: Vec<_> = scene.panes.iter().map(|pane| pane.placement).collect();
+        let panes: Vec<_> = scene.placements().collect();
         dividers::split_at_cell(
             &panes,
             scene.grid,
@@ -468,7 +757,7 @@ impl AttachedWindow {
     }
 
     fn body_cell(&self, point: POINT) -> (i64, i64) {
-        let (cw, ch) = self.renderer.cell_size();
+        let (cw, ch) = self.visual.renderer.cell_size();
         let (x, y) = self.body_grid().local_pixel((point.x, point.y));
         (x.div_euclid(i64::from(cw)), y.div_euclid(i64::from(ch)))
     }
@@ -476,7 +765,7 @@ impl AttachedWindow {
     fn drag_divider(&mut self, point: POINT, drag: Drag) {
         match drag {
             Drag::Sidebar(grab) => {
-                if dividers::drag_sidebar(&mut self.renderer, self.size.0, point.x, grab)
+                if dividers::drag_sidebar(&mut self.visual.renderer, self.size.0, point.x, grab)
                     && let Err(error) = self.resize()
                 {
                     self.show_notice(format!("{error:#}"));
@@ -484,16 +773,11 @@ impl AttachedWindow {
             }
             Drag::Split(split) => {
                 let Some(scene) = &self.scene else { return };
-                let Some(pane) = scene
-                    .panes
-                    .iter()
-                    .find(|pane| pane.placement.id == split.pane)
-                else {
+                let Some(pane) = scene.placements().find(|pane| pane.id == split.pane) else {
                     self.pointer.drag = None;
                     return;
                 };
-                let cells =
-                    dividers::split_delta(split, pane.placement.rect, self.body_cell(point));
+                let cells = dividers::split_delta(split, pane.rect, self.body_cell(point));
                 let revision = scene.layout_revision;
                 let waiting = self.pointer.divider_sent.is_some_and(|(sent, at)| {
                     sent == revision && at.elapsed() < DIVIDER_REPLY_WAIT
@@ -524,7 +808,7 @@ impl AttachedWindow {
         crate::window_state::chrome_maximize_hit(
             &self.window,
             &self.chrome,
-            self.pointer.press.is_some(),
+            self.pointer.terminal_gesture() || self.pointer.drag.is_some(),
             point,
         )
     }
@@ -534,10 +818,19 @@ impl AttachedWindow {
         crate::window_state::chrome_caption_hit(
             &self.window,
             &self.chrome,
-            self.pointer.press.is_some(),
+            self.pointer.terminal_gesture() || self.pointer.drag.is_some(),
             point,
         )
     }
+}
+
+fn palette_cell(point: POINT, origin: (i32, i32), cell: (u32, u32)) -> Option<(u16, u16)> {
+    let x = u32::try_from(point.x.checked_sub(origin.0)?).ok()?;
+    let y = u32::try_from(point.y.checked_sub(origin.1)?).ok()?;
+    Some((
+        u16::try_from(x / cell.0).ok()?,
+        u16::try_from(y / cell.1).ok()?,
+    ))
 }
 
 impl Hit {
@@ -555,6 +848,46 @@ impl Hit {
 mod tests {
     use super::*;
     use crate::session_wire;
+
+    #[test]
+    fn palette_click_rejects_points_before_pane_origin() {
+        assert_eq!(
+            palette_cell(POINT { x: 9, y: 20 }, (10, 20), (10, 20)),
+            None
+        );
+        assert_eq!(
+            palette_cell(POINT { x: 10, y: 20 }, (10, 20), (10, 20)),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn modal_wheel_keeps_partial_steps_only_for_the_same_target_and_mode() {
+        let mut pointer = Pointer::default();
+        let half = |pointer: &mut Pointer, pane, mode| pointer.wheel_steps(pane, mode, 0.5);
+        assert_eq!(half(&mut pointer, Some(0), WheelMode::Mouse), 0);
+        assert_eq!(half(&mut pointer, Some(0), WheelMode::History), 0);
+        assert_eq!(half(&mut pointer, None, WheelMode::History), 0);
+        assert_eq!(half(&mut pointer, Some(0), WheelMode::History), 0);
+        assert_eq!(half(&mut pointer, Some(1), WheelMode::History), 0);
+        assert_eq!(half(&mut pointer, Some(1), WheelMode::History), 1);
+    }
+
+    #[test]
+    fn pending_click_requests_only_inspection_and_focus_never_prompts() {
+        assert!(matches!(
+            PaneClick::Inspect(7).command(),
+            Command::InspectProgram(7)
+        ));
+        assert!(matches!(
+            PaneClick::CancelPreparation(7).command(),
+            Command::CancelPreparation(7)
+        ));
+        assert!(matches!(
+            PaneClick::Focus(7).command(),
+            Command::FocusPane(7)
+        ));
+    }
 
     #[test]
     fn history_copy_uses_the_presented_phase_and_can_address_the_preceding_row() {
@@ -583,13 +916,25 @@ mod tests {
             let hit = Hit {
                 pane,
                 col: 0,
-                row: (y / 20) as u16,
+                row: u16::try_from(y / 20).unwrap(),
                 pixels: mouse_pixels((0, y), (10, 20)),
                 modes: Modes::default(),
             };
             let mut wire = Vec::new();
             session_wire::write(&mut wire, &pointer.copy_output_command(hit).unwrap()).unwrap();
             let (offset, revision) = if pane == 1 { (12, 41) } else { (0, 42) };
+            let selected = pointer
+                .selection_hit(hit, laztty_terminal_api::SelectionGesture::Start)
+                .unwrap();
+            assert_eq!(
+                (
+                    selected.row,
+                    selected.scroll_offset,
+                    selected.screen_revision
+                ),
+                (expected, offset, revision)
+            );
+            assert!(!selected.right);
             assert!(matches!(
                 session_wire::read::<Command>(&mut wire.as_slice()).unwrap(),
                 Command::CopyOutput { row, scroll_offset, screen_revision, .. }

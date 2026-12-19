@@ -1,5 +1,39 @@
 # Windows での検証
 
+## セッション内の Orzma と GUI ごとの WebView2
+
+2026-12-13 のローカル検証。ここで使ったのは Windows x64 の開発用ビルドで、以下の旧版の測定とは別に記録した。試験は専用デスクトップで実施した。共有セッション試験は利用中のセッションに接続しないよう、実行ファイルのコピーに乱数を加えてパイプ名を分けている。
+
+| 操作 | 確認結果 |
+| --- | --- |
+| 同じフォームを 2 GUI で開き、両方を強制終了して再接続 | ウィンドウごとにカウンターと入力欄は独立した。3 枚目で空の入力欄から回答すると、元の CLI は JSON を 1 回出力して正常終了した |
+| 親の上に子を置き、層と入力可否を変更 | 同じ点を押した DOM 座標は子 (63, 57)、親 (83, 98)、子 (63, 57)。子のクリック数は 1 → 2。親の解除で両方消えた |
+| 注釈の線を描いて保存後、GUI を強制終了 | 32 点の線を含む画面を再接続で復元した。線の外接矩形の中心はどちらも (556, 181) px |
+| ローカルで SSH ブリッジを起動 | 実行確認は接続ごとに既定が「いいえ」。同時接続中に 1 GUI を強制終了し、次の接続で終了した GUI の一時領域だけを回収した。許可から資産読込・RPC 応答・画面確認までは 1054、1022、974、683 ms。通常終了後の削除は 1045、1194、847 ms |
+
+スクロール試験の ZIP は SHA-256 `11fef91902713d9303651c6f84a6e2570aaf9be0406c91a0ed7bda1ad8473a1d`、実行ファイルは `8881b526`、同梱 ConPTY は 1.25.261109001。96 DPI、9 × 22 px のセルで、ホイール +120 は 66 → 82 → 121 → 132 px、−120 は 132 → 116 → 79 → 66 px。端数は 11 px。スクロール前の位置はクリックに反応せず、部分表示中、復帰後、端数スクロール後の DOM 座標はいずれも (24, 13) だった。
+
+```powershell
+cargo build --locked -p laztty
+cargo build --locked -p laztty-surface --example annotations
+uv run --script tools/check_shared_webview_windows.py --out target/measurements/form
+uv run --script tools/check_shared_webview_windows.py --socket --out target/measurements/socket
+uv run --script tools/check_shared_webview_windows.py --placement --out target/measurements/placement
+uv run --script tools/check_shared_webview_windows.py --annotations target/debug/examples/annotations.exe --out target/measurements/annotations
+uv run --script tools/check_ssh_webview_windows.py --recovery
+```
+
+最後の試験ではテスト用アダプターから `__session-bridge` を起動する。
+
+別途、同じ PC のループバックで Windows OpenSSH クライアントから一時的な AsyncSSH サーバーを経由し、実際の `__session-bridge` に接続した。試験用に隔離する前の実行ファイルは SHA-256 `b92dc83cb63b56818966936fc627cd2bd2371b2632097889174596f629f63f61`、ConPTY は 1.25.261109001。
+
+- SSH で描いた 32 点の線を保存すると、直接接続した GUI でも線を確認できた。描いた GUI を強制終了し、残る GUI を閉じてから SSH で再接続した。3 画面で線の外接矩形の中心は (556, 181) px だった。
+- フォームの入力欄を SSH 側で編集し、直接接続側の入力欄が変わらないことを確認した。両 GUI を強制終了した後、SSH で再接続すると実行許可が再び表示された。入力欄は空に戻り、回答は 1 回だけ CLI に届いた。
+
+別 PC 間の通信、異なる DPI での同時操作、日本語 IME の実変換は未検証。
+
+## 過去の配布版の検証
+
 2026-12-03 に Windows 11 x64（build 26300）、Ryzen 7 5700X、GeForce RTX 4060、1920×1080・60 Hz のデスクトップで確認した。テストは通常の実行ファイルを別プロセスとして起動する。日本語や記号は表示と保存内容の両方を調べた。
 
 ## ピクセル単位の履歴スクロール
@@ -37,6 +71,19 @@ uv run tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip
 専用デスクトップで分割ペインを開き、両方向の途中フレームと停止位置、隣のペインの静止、下端でクリップされた WebView の DOM クリックを照合する。実行・読み込みを確認した `laztty.exe`、`conpty.dll`、`OpenConsole.exe` の SHA-256 を ZIP のエントリと照合する。`target/desktop-verification/` に `result.json`、採取画像、プロセスログを保存する。別の保存先には `--output` で新規ディレクトリを指定できる。
 
 補間の開始フレームと追加入力・逆方向の入力は `cargo test --locked -p laztty --bin laztty wheel_curve` で照合できる。Neovim の代替画面での矢印転送とマウス報告は、Neovim と WezTerm を PATH に置き、`tools/check_wheel_windows.py` の `--binary` に同じ実行ファイルを指定する。[再検証コマンド](#普段の設定での確認)
+
+### WARP での描画完了とスクロール
+
+2026-12-14 に [配布版のデスクトップ試験](../tools/check_distribution_desktop.py) で、ソフトウェア描画時の途中フレームを調べた。WARP を明示的に選んだ検証用ビルド（SHA-256 先頭 `22e80447`）では 3 回とも上方向の途中で分割線と右の静止ペインが一部欠けた。直前と直後の画像や外接矩形だけでは見逃すため、入力前に全層と静止領域の一致を 2 回連続で確認し、入力後は採取した全フレームで右ペインと分割線を基準画像と照合する。
+
+ソフトウェア描画のスワップチェーンに限って、表示前に描画の完了を待つよう変更した。同じく WARP を選んだ検証用ビルド（`4291047f`、ConPTY `1.25.261109001`）では、セル高 22 px で上方向は 66 → 82 → 104 → 132 px、下方向は 132 → 116 → 81 → 68 → 66 px。文字、セル背景、Kitty 画像、WebView は各フレームで一致し、静止領域に差分はなかった。通常配布版のアダプター選択は変更していない。
+
+WARP のスワップチェーンで描画が 5 秒以内に終わらない場合は、そのフレームの表示を見送る。以後はフレーム間隔ごとに待ち時間ゼロで完了を確認し、完了後に最新のウィンドウサイズで描き直す。デバイス喪失を検出すれば再作成する。喪失の通知も描画の完了もない間は、最後に表示した画面のままになる。回帰試験 `warp_timeout_defers_present_and_resize_until_the_same_queue_recovers` では DX12 のフェンスで WARP を止め、リサイズを 2 回行い、解除後に同じデバイスで表示できることを確認する。
+
+CI では完了待ちを入れた後も、スクロール中の画像に背景色だけの領域が現れた。WARP の場合だけ前景と背景をそれぞれ専用テクスチャに描き、描画後の全面コピーまでを同じコマンドにまとめてから完了を待つ。追加メモリは表示用スワップチェーンごとに幅 × 高さ × 4 バイト相当。通常の GPU は従来どおり直接描画する。回帰試験 `warp_copies_the_complete_foreground_and_background_to_distinct_swapchains` は、前景と背景のコピー先を表示直前に読み、別々の色がそれぞれ 79 × 53 画素すべてに届くことを確認する。
+
+2026-12-14 の専用デスクトップで WARP を明示した検証用ビルドを比較した。従来版 `4291047f` は GUI を 1 論理 CPU に制限すると 16 回中 1 回、固定ペインの画素が欠けた。変更版 `bfae3e7d` は 4・2・1 論理 CPU 各 24 回で固定ペインの欠損がなく、全条件に合格した回数は順に 24・15・0 回だった。2・1 論理 CPU では中間位置の不足と停止位置の確認失敗を記録した。負荷試験ではビルドも並行していた。欠損が観測されなかった試行も、必要な中間位置と停止位置が揃わなければ不合格とする。
+
 
 ### 連続入力と反転の比較
 
@@ -106,8 +153,6 @@ Ghostty 単独版 `df0fe8db` でも同じ手順を実行し、APC と AF_UNIX �
 同じ配布版で、既定背景の空白、既定背景に文字と下線を描いたセル、明示した別色の背景、既定色と同じ RGB を明示した背景を一つの WebView に重ねた。各領域は 63 × 110 px。既定背景の空白では HTML が全域に現れ、文字と下線は HTML の手前に描画された。明示背景はどちらも全域を覆った。ページの透明な右下ではペインの既定背景が見えた。
 
 端末出力で文字と背景色を書き換えると、同じ DOM と入力値のまま手前のセルが再描画された。既定背景の空白に戻すと HTML が再び全域に現れた。明示背景の上からクリックしても WebView が領域内の座標で受信した。フォーカスを取得した後は同じ座標のホイールも WebView が受信した。
-
-WebView2 Runtime からホストへのメッセージ送信を単独で調べる場合は、`cargo run --locked -p composition-probe` で非表示 HWND に接続する。プロファイルは `%LOCALAPPDATA%\laztty\composition-probe` に作成される。
 
 ### メモリと再配置時間
 

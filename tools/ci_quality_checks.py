@@ -7,7 +7,8 @@ import re
 import sys
 
 
-CHECKS = {"mutation", "geometry", "coverage", "host-coverage", "dependencies", "shear", "miri", "actions", "timings"}
+CHECKS = {"mutation", "geometry", "kani", "extended-mutations", "coverage", "host-coverage", "dependencies",
+          "shear", "miri", "actions", "timings"}
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
@@ -22,15 +23,19 @@ QUALITY_HARNESS = (
     r"^tools/(bench_rust_tests|check_quality_mutants|check_vt_reference|ci_quality_checks|test_ci_quality_checks)\.py$"
 )
 CORE_COVERAGE = (
-    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-core|session|window-geometry)/((src|tests)/|.*\.rs$)|"
+    rf"{COVERAGE_INPUTS}|^crates/(ghostty|terminal-api|terminal-core|terminal-display|session|session-wire|window-geometry)/((src|tests)/|.*\.rs$)|"
     rf"^tools/check_vt_reference\.py$|{NATIVE_GHOSTTY}"
 )
 WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
-    r"^tools/(build_windows|check_session_protocol_windows|webview_test_artifacts)\.py$"
+    r"^tools/distribution_desktop/|"
+    r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
+    r"check_ssh_webview_windows|ssh_webview_evidence|check_shared_webview_windows|check_session_server_windows|"
+    r"check_kitty_keyboard_windows|check_resize_windows|win32_harness|package_windows|"
+    r"check_changed_coverage|quality_coverage_trace|quality_complexity|e2e_retry|webview_bootstrap_trace)\.py$"
 )
 MIRI_INPUTS = (
-    r"^crates/(ghostty|terminal-core)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
+    r"^crates/(ghostty|terminal-api|terminal-core|terminal-display)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
     rf"{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}"
 )
 GUIDE_INPUTS = r"^guide/|^\.github/workflows/pages\.yml$|^\.github/actions/build-guide/"
@@ -38,8 +43,14 @@ ACTIONS_INPUTS = r"^\.github/(workflows/|actions/|zizmor\.yml$)"
 SHEAR_INPUTS = rf"{CARGO_INPUTS}|^crates/[^/]+/.*\.rs$|^\.github/workflows/quality\.yml$"
 DESKTOP_INPUTS = (
     rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{QUALITY_WORKFLOWS}|{WINDOWS_ACTIONS}|"
-    r"^crates/(laztty|session|surface-ipc|terminal-core|terminal-render|win-ipc|window-geometry)/|^vendor/|"
+    r"^crates/(laztty|session|session-wire|surface-ipc|terminal-api|terminal-core|terminal-display|terminal-render|win-ipc|window-geometry)/|^vendor/|"
     r"^tests/fixtures/distribution-desktop/|^tools/distribution_desktop/|"
+    r"^tools/(check_program_resume_windows|check_workspace_recovery_windows|check_session_server_windows|"
+    r"check_kitty_keyboard_windows|win32_harness|check_shared_webview_windows|check_windows_native|"
+    r"check_resize_windows|check_resume_receiver_windows|"
+    r"check_ordinary_launch_windows|check_neovim_resume_windows|check_session_e2e|program_resume_mixed|"
+    r"e2e_retry|webview_bootstrap_trace)\.py$|"
+    r"^integrations/neovim/|"
     r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
 )
 
@@ -73,6 +84,8 @@ def required_jobs(check, event, paths):
         raise ValueError(f"unknown quality check {check!r}")
 
     jobs = ["mutation", "geometry"]
+    if matches(r"^crates/window-geometry/|^\.github/workflows/quality\.yml$", paths):
+        jobs.append("kani")
     coverage_paths = None if paths is None else [
         path for path in paths if not path.endswith((".md", ".rst", ".adoc"))
     ]
@@ -92,6 +105,15 @@ def required_jobs(check, event, paths):
         jobs.append("documentation")
     if timing:
         jobs.append("timings")
+    if event in {"pull_request", "merge_group"}:
+        jobs.append("complexity")
+        if "host-coverage" in jobs:
+            jobs.append("changed-coverage")
+    if matches(
+        rf"{CORE_COVERAGE}|^\.github/workflows/extended-mutations\.yml$|^tools/check_quality_mutants\.py$",
+        coverage_paths,
+    ):
+        jobs.append("extended-mutations")
     return jobs
 
 

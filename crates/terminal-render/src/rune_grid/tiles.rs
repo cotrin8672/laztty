@@ -2,7 +2,7 @@
 use super::{GridCursors, Scene, pane_tint::PaneTint, rows};
 use crate::rune_font::{CellFit, CellRaster, RuneFont};
 use bytemuck::Zeroable;
-use laztty_core::Cell;
+use laztty_display::{Cell, SizedText};
 use rune::{
     Color, ColorGamut, Runtime,
     render::{Instance, Kind},
@@ -211,12 +211,7 @@ fn emit_row_tiles(
             RichLayoutOptions::default().byte_order(true),
         );
         runtime.text.set_glyph_inks(tile.color, &[]);
-        let original = tile.color.premul_srgb(1.);
-        let fill = if active {
-            original
-        } else {
-            tint.dim_fill(original)
-        };
+        let fill = glyph_fill(tile.color.premul_srgb(1.), active, tint);
         let (scale, impression) = match tile.fit.raster {
             CellRaster::Glyph { .. } => (None, None),
             CellRaster::FittedOutline { scale, impression } => (Some(scale), impression),
@@ -239,16 +234,25 @@ fn emit_row_tiles(
                 .text
                 .set_glyph_effect(Some(GlyphEffect::Stroke { width_px: stroke }));
             emit(&mut runtime.text, origin, quads);
-            append_masks(output, quads, clip, fill, &mut pages);
+            append_masks(output, quads, clip, fill, Some(&mut pages));
             runtime.text.set_glyph_effect(None);
         }
 
         emit(&mut runtime.text, origin, quads);
-        append_quads_cached(output, runtime, quads, clip, fill, active, tint, &mut pages);
+        append_quads(
+            output,
+            runtime,
+            quads,
+            clip,
+            fill,
+            active,
+            tint,
+            Some(&mut pages),
+        );
         if let Some([dx, dy]) = impression {
             let fill = fill.map(|channel| channel * 0.94);
             emit(&mut runtime.text, [origin[0] + dx, origin[1] + dy], quads);
-            append_masks(output, quads, clip, fill, &mut pages);
+            append_masks(output, quads, clip, fill, Some(&mut pages));
         }
     }
     if let Some(pages) = pages {
@@ -271,6 +275,7 @@ fn record_mask_page(q: &GlyphQuad, pages: &mut Option<Vec<(u16, u32)>>) {
     }
     if let Some(pages) = pages.as_mut() {
         let page = q.atlas_page() as u16;
+        #[expect(clippy::cast_sign_loss, reason = "atlas texel count is non-negative")]
         let texels = (q.rect[2] * if q.lcd { 3.0 } else { 1.0 } * q.rect[3]) as u32;
         if let Some(entry) = pages.iter_mut().find(|entry| entry.0 == page) {
             entry.1 += texels;
@@ -280,38 +285,26 @@ fn record_mask_page(q: &GlyphQuad, pages: &mut Option<Vec<(u16, u32)>>) {
     }
 }
 
+fn glyph_fill(original: [f32; 4], active: bool, tint: &mut PaneTint) -> [f32; 4] {
+    if active {
+        original
+    } else {
+        tint.dim_fill(original)
+    }
+}
+
 fn append_masks(
     output: &mut Vec<Instance>,
     quads: &[GlyphQuad],
     clip: [f32; 4],
     fill: [f32; 4],
-    pages: &mut Option<Vec<(u16, u32)>>,
+    mut pages: Option<&mut Option<Vec<(u16, u32)>>>,
 ) {
     for q in quads.iter().filter(|q| q.color == 0) {
-        record_mask_page(q, pages);
-        output.push(mask(q, clip, fill));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_quads_cached(
-    output: &mut Vec<Instance>,
-    runtime: &mut Runtime<Scene>,
-    quads: &[GlyphQuad],
-    clip: [f32; 4],
-    fill: [f32; 4],
-    active: bool,
-    tint: &mut PaneTint,
-    pages: &mut Option<Vec<(u16, u32)>>,
-) {
-    for q in quads {
-        if q.color == 0 {
+        if let Some(pages) = pages.as_deref_mut() {
             record_mask_page(q, pages);
-            output.push(mask(q, clip, fill));
-        } else {
-            *pages = None;
-            push_color_glyph(output, runtime, q, clip, fill, active, tint);
         }
+        output.push(mask(q, clip, fill));
     }
 }
 
@@ -326,11 +319,12 @@ pub(super) fn append_sized(
 ) {
     let scene = &runtime.state;
     let cols = usize::from(scene.cols);
-    let [cw, ch] = [scene.cell.0 as f32, scene.cell.1 as f32];
+    let grid_cols = scene.cols;
+    let rows = u16::try_from(cells.len().checked_div(cols).unwrap_or(0)).unwrap_or(u16::MAX);
     runtime.text.set_emit(Emit::Atlas);
     for block in cursors.sized_text {
         let [ox, oy] = block.origin;
-        let [width, height] = block.size;
+        let height = block.size[1];
         let [n, d] = block.fraction;
         let fraction = if d == 0 {
             1.0
@@ -338,92 +332,142 @@ pub(super) fn append_sized(
             f32::from(n) / f32::from(d)
         };
         let scale = f32::from(height) * fraction;
-        let align = |space: f32, mode: u8| match mode {
-            1 => space.max(0.0),
-            2 => space.max(0.0) * 0.5,
-            _ => 0.0,
-        };
         for clip in &block.clips {
-            let x = ox + i32::from(clip.offset[0]);
-            let y = oy + i32::from(clip.offset[1]);
-            let [w, h] = clip.size;
-            for row in y..y + i32::from(h) {
-                let Ok(row_index) = usize::try_from(row) else {
-                    continue;
-                };
-                let mut col = x;
-                let end = x + i32::from(w);
+            let span = |axis: usize, origin, limit| {
+                laztty_geometry::clip_cell_span(
+                    origin,
+                    clip.offset[axis].into(),
+                    clip.size[axis].into(),
+                    limit,
+                )
+                .unwrap_or_default()
+            };
+            let columns = span(0, ox, grid_cols);
+            for row in span(1, oy, rows) {
+                let row_index = usize::from(row);
+                let mut col = columns.start;
+                let end = columns.end;
                 while col < end {
-                    let index = row_index * cols + col as usize;
+                    let index = row_index * cols + usize::from(col);
                     let Some(cell) = cells.get(index) else { break };
                     let start = col;
                     col += 1;
-                    while col < end && cells.get(row_index * cols + col as usize) == Some(cell) {
+                    while col < end && cells.get(row_index * cols + usize::from(col)) == Some(cell)
+                    {
                         col += 1;
                     }
-                    let mut style = font.cell_style(
-                        &block.text,
-                        cell.bold,
-                        cell.italic,
-                        u16::from(block.size[0]),
+                    append_sized_run(
+                        output,
+                        runtime,
+                        font,
+                        quads,
+                        SizedRun {
+                            block,
+                            cell,
+                            row,
+                            start,
+                            end: col,
+                            index,
+                            scale,
+                        },
+                        cursors,
+                        tint,
                     );
-                    style.size *= scale;
-                    style = style.lh(ch * scale);
-                    let layout = runtime.text.layout_rich_with(
-                        &block.text,
-                        &[],
-                        style,
-                        1.0,
-                        None,
-                        RichLayoutOptions::default().byte_order(true),
-                    );
-                    let origin = [
-                        ox as f32 * cw
-                            + align(f32::from(width) * cw - layout.full_width(), block.align[0]),
-                        oy as f32 * ch + align(ch * (f32::from(height) - scale), block.align[1]),
-                    ];
-                    let clip = [
-                        start as f32 * cw,
-                        row as f32 * ch,
-                        col as f32 * cw,
-                        (row + 1) as f32 * ch,
-                    ];
-                    let active = rows::active(cursors, start as u16, row as u16, index);
-                    let original = rows::color(cell.fg, true).premul_srgb(1.0);
-                    let fill = if active {
-                        original
-                    } else {
-                        tint.dim_fill(original)
-                    };
-                    runtime.text.set_glyph_inks(rows::color(cell.fg, true), &[]);
-                    let synthetic = cell.bold && font.synthetic_bold();
-                    if synthetic {
-                        runtime.text.set_glyph_effect(Some(GlyphEffect::Stroke {
-                            width_px: style.size / 48.0,
-                        }));
-                        quads.clear();
-                        runtime
-                            .text
-                            .glyphs_for_layout(&layout, 1.0, origin, false, quads);
-                        output.extend(
-                            quads
-                                .iter()
-                                .filter(|q| q.color == 0)
-                                .map(|q| mask(q, clip, fill)),
-                        );
-                        runtime.text.set_glyph_effect(None);
-                    }
-                    quads.clear();
-                    runtime
-                        .text
-                        .glyphs_for_layout(&layout, 1.0, origin, false, quads);
-                    append_quads(output, runtime, quads, clip, fill, active, tint);
                 }
             }
         }
     }
 }
 
+fn align_sized(space: f32, mode: u8) -> f32 {
+    match mode {
+        1 => space.max(0.0),
+        2 => space.max(0.0) * 0.5,
+        _ => 0.0,
+    }
+}
+
+struct SizedRun<'a> {
+    block: &'a SizedText,
+    cell: &'a Cell,
+    row: u16,
+    start: u16,
+    end: u16,
+    index: usize,
+    scale: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_sized_run(
+    output: &mut Vec<Instance>,
+    runtime: &mut Runtime<Scene>,
+    font: &RuneFont,
+    quads: &mut Vec<GlyphQuad>,
+    run: SizedRun<'_>,
+    cursors: GridCursors<'_>,
+    tint: &mut PaneTint,
+) {
+    let SizedRun {
+        block,
+        cell,
+        row,
+        start,
+        end,
+        index,
+        scale,
+    } = run;
+    let [cw, ch] = [runtime.state.cell.0 as f32, runtime.state.cell.1 as f32];
+    let [ox, oy] = block.origin;
+    let [width, height] = block.size;
+    let mut style = font.cell_style(
+        &block.text,
+        cell.bold,
+        cell.italic,
+        u16::from(block.size[0]),
+    );
+    style.size *= scale;
+    style = style.lh(ch * scale);
+    let layout = runtime.text.layout_rich_with(
+        &block.text,
+        &[],
+        style,
+        1.0,
+        None,
+        RichLayoutOptions::default().byte_order(true),
+    );
+    let origin = [
+        ox as f32 * cw + align_sized(f32::from(width) * cw - layout.full_width(), block.align[0]),
+        oy as f32 * ch + align_sized(ch * (f32::from(height) - scale), block.align[1]),
+    ];
+    let clip = [
+        f32::from(start) * cw,
+        f32::from(row) * ch,
+        f32::from(end) * cw,
+        f32::from(row + 1) * ch,
+    ];
+    let active = rows::active(cursors, start, row, index);
+    let fill = glyph_fill(rows::color(cell.fg, true).premul_srgb(1.0), active, tint);
+    runtime.text.set_glyph_inks(rows::color(cell.fg, true), &[]);
+    let synthetic = cell.bold && font.synthetic_bold();
+    if synthetic {
+        runtime.text.set_glyph_effect(Some(GlyphEffect::Stroke {
+            width_px: style.size / 48.0,
+        }));
+        quads.clear();
+        runtime
+            .text
+            .glyphs_for_layout(&layout, 1.0, origin, false, quads);
+        append_masks(output, quads, clip, fill, None);
+        runtime.text.set_glyph_effect(None);
+    }
+    quads.clear();
+    runtime
+        .text
+        .glyphs_for_layout(&layout, 1.0, origin, false, quads);
+    append_quads(output, runtime, quads, clip, fill, active, tint, None);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_quads(
     output: &mut Vec<Instance>,
     runtime: &mut Runtime<Scene>,
@@ -432,11 +476,18 @@ fn append_quads(
     fill: [f32; 4],
     active: bool,
     tint: &mut PaneTint,
+    mut pages: Option<&mut Option<Vec<(u16, u32)>>>,
 ) {
     for q in quads.iter() {
         if q.color == 0 {
+            if let Some(pages) = pages.as_deref_mut() {
+                record_mask_page(q, pages);
+            }
             output.push(mask(q, clip, fill));
         } else {
+            if let Some(pages) = pages.as_deref_mut() {
+                *pages = None;
+            }
             push_color_glyph(output, runtime, q, clip, fill, active, tint);
         }
     }

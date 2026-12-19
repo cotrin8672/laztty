@@ -3,31 +3,30 @@ use std::{
     io::Write,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    ptr::{from_ref, null_mut},
     thread,
     time::{Duration, Instant},
 };
 
+use super::POINT;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use windows::Win32::{
-    Foundation::POINTL,
-    System::{
-        Com::IDataObject,
-        Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget},
-        SystemServices::MODIFIERKEYS_FLAGS,
+use windows::{
+    Win32::{
+        Foundation::{E_FAIL, HANDLE, POINTL},
+        Graphics::Gdi::ClientToScreen,
+        System::{
+            Com::IDataObject,
+            Console::{
+                ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+                ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE,
+                STD_OUTPUT_HANDLE, SetConsoleMode, WriteConsoleW,
+            },
+            Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget},
+            SystemServices::MODIFIERKEYS_FLAGS,
+        },
+        UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
     },
-};
-use windows_core::{HRESULT, Interface};
-use windows_sys::Win32::{
-    Foundation::{HANDLE, POINT},
-    Graphics::Gdi::ClientToScreen,
-    System::Console::{
-        ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
-        WriteConsoleW,
-    },
-    UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
+    core::PCWSTR,
 };
 use winit::{
     application::ApplicationHandler,
@@ -35,30 +34,16 @@ use winit::{
     platform::windows::EventLoopBuilderExtWindows,
 };
 
-use crate::{
-    config::{LaunchCommand, LaunchTarget},
-    host::Wake,
-    options::Options,
-};
-use laztty_session::Direction;
+use crate::{host::Wake, options::Options};
 
 const CHILD: &str = "host::dropped_files::tests::console_fixture";
 const KEYS: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
 const FIXTURE_MARKER: &str = "osc72-child";
 
 #[test]
-fn dropped_shell_paths_keep_shell_specific_quotes() {
-    let paths = [PathBuf::from(r"C:\日本語\O'Brien x")];
-    let quote = |program| super::shell_paste_text(&paths, program);
-    assert_eq!(quote(None), r#""C:\日本語\O'Brien x" "#);
-    assert_eq!(quote(Some("nu.exe")), r#""C:\\日本語\\O'Brien x" "#);
-    assert_eq!(quote(Some("PowerShell.exe")), r"'C:\日本語\O''Brien x' ");
-}
-
-#[test]
 fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
     use crate::session_wire::{Command, Request};
-    use laztty_core::{DndEvent, DndInput, KittyDropPosition};
+    use laztty_terminal_api::{DndEvent, DndInput, KittyDropPosition};
 
     let mut drag = super::FileDrag::default();
     let start = POINT { x: 100, y: 100 };
@@ -97,7 +82,7 @@ fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
 
     let (sender, rx) = crate::session_client::DndSender::for_test();
     let hub = crate::dnd::DndHub::new(|| {});
-    let link = crate::dnd::PaneLink::Session { pane: 7, sender };
+    let link = crate::dnd::PaneLink { pane: 7, sender };
     // Mismatched gesture id does not set pending_drag.
     drag.handle_event(
         &hub,
@@ -162,7 +147,7 @@ fn file_drag_state_machine_tracks_gesture_threshold_hover_and_forget() {
 
     // Live link receives Leave on end_drag, and forget_pane also clears pending gesture.
     let (sender2, rx2) = crate::session_client::DndSender::for_test();
-    let link2 = crate::dnd::PaneLink::Session {
+    let link2 = crate::dnd::PaneLink {
         pane: 7,
         sender: sender2,
     };
@@ -195,28 +180,19 @@ fn shell_data_object(path: &Path) -> Result<IDataObject> {
     };
     let parent = wide(path.parent().context("file must have a parent")?);
     let path = wide(path);
-    let mut object = null_mut();
     // SAFETY: Both PIDLs remain live until SHCreateDataObject has copied them.
     unsafe {
-        let parent = ILCreateFromPathW(parent.as_ptr());
-        let path = ILCreateFromPathW(path.as_ptr());
+        let parent = ILCreateFromPathW(PCWSTR(parent.as_ptr()));
+        let path = ILCreateFromPathW(PCWSTR(path.as_ptr()));
         let status = if parent.is_null() || path.is_null() {
-            windows::Win32::Foundation::E_FAIL
+            Err(windows::core::Error::from(E_FAIL))
         } else {
             let child = ILFindLastID(path).cast_const();
-            HRESULT(SHCreateDataObject(
-                parent,
-                1,
-                &child,
-                null_mut(),
-                from_ref(&IDataObject::IID).cast(),
-                &mut object,
-            ))
+            SHCreateDataObject(Some(parent), Some(&[child]), None::<&IDataObject>)
         };
-        ILFree(path);
-        ILFree(parent);
-        status.ok()?;
-        Ok(IDataObject::from_raw(object))
+        ILFree(Some(path.cast_const()));
+        ILFree(Some(parent.cast_const()));
+        Ok(status?)
     }
 }
 
@@ -229,14 +205,23 @@ fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn negotiate(target: &IDropTarget, data: &IDataObject, point: POINTL) -> Result<()> {
+fn negotiate(
+    target: &IDropTarget,
+    data: &IDataObject,
+    point: POINTL,
+    protocol: bool,
+) -> Result<()> {
     let mut effect = DROPEFFECT_COPY;
     // SAFETY: The data object, effect, and registered target are live on this STA.
     unsafe { target.DragEnter(data, KEYS, point, &mut effect)? };
+    if !protocol && effect == DROPEFFECT_COPY {
+        return Ok(());
+    }
     ensure!(
         effect == DROPEFFECT_NONE,
         "copy accepted before the client replied"
     );
+    // Even the plain pane's disabled status arrives over the session connection.
     until(|| {
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
@@ -295,31 +280,15 @@ impl NativeDropTest {
             .chain(command.clone()),
         )?
         .context("fixture options")?;
+        let (client, left_id, right_id) =
+            crate::session_server::tests::drop_fixture(command.into(), &left, &right)?;
         let dispatch = crate::host::WindowDispatch::create(
             event_loop,
             options,
-            None,
+            || Ok(client),
             self.proxy.clone(),
             Default::default(),
         )?;
-        let (left_id, right_id) = {
-            let mut model = dispatch.model.borrow_mut();
-            let crate::host::Model::Direct(host) = &mut *model else {
-                unreachable!()
-            };
-            // Exercise the OLE data object against two settled drop targets.
-            host.animations_enabled = false;
-            let left_id = host.session.active_id();
-            host.open_session(
-                Some(LaunchTarget::Command(&LaunchCommand {
-                    label: None,
-                    args: command.into(),
-                    cwd: Some(right.clone()),
-                })),
-                Some(Direction::Right),
-            )?;
-            (left_id, host.session.active_id())
-        };
         let target = dispatch
             .file_drop_target
             .borrow()
@@ -327,47 +296,33 @@ impl NativeDropTest {
             .context("Windows OLE registration")?
             .target
             .clone();
-        let (left_point, right_point) = {
-            let model = dispatch.model.borrow();
-            let crate::host::Model::Direct(host) = &*model else {
-                unreachable!()
-            };
-            let point = |pane| {
-                let grid = host.pane_grid(pane, host.session.visible_rect(pane).unwrap());
-                let (width, height) = host.renderer.cell_size();
-                let (x, y) = grid.local_pixel((0, 0));
-                let mut point = POINT {
-                    x: (i64::from(width) * 2 - x) as i32,
-                    y: (i64::from(height) - y) as i32,
-                };
-                // SAFETY: Use the native window to convert its pane point to screen pixels.
-                assert_ne!(unsafe { ClientToScreen(host.hwnd, &mut point) }, 0);
-                POINTL {
-                    x: point.x,
-                    y: point.y,
-                }
-            };
-            (point(left_id), point(right_id))
+        let window = windows::Win32::Foundation::HWND(crate::gui::hwnd(&dispatch.window)?);
+        let point = |pane| -> Result<POINTL> {
+            let mut output = None;
+            until(|| {
+                output = dispatch
+                    .model
+                    .borrow_mut()
+                    .drop_fixture_point(pane)
+                    .unwrap();
+                output.is_some()
+            })?;
+            let raw = output.unwrap();
+            let mut point = windows::Win32::Foundation::POINT { x: raw.x, y: raw.y };
+            // SAFETY: Convert the live attached window's pane point to screen coordinates.
+            assert!(unsafe { ClientToScreen(window, &mut point) }.as_bool());
+            Ok(POINTL {
+                x: point.x,
+                y: point.y,
+            })
         };
-        let on_screen = |pane, text: &str| {
-            let model = dispatch.model.borrow();
-            let crate::host::Model::Direct(host) = &*model else {
-                unreachable!()
-            };
-            let frame = host.session.session(pane).unwrap().snapshot();
-            frame
-                .cells
-                .iter()
-                .map(|cell| cell.text.as_str())
-                .collect::<String>()
-                .contains(text)
-        };
-        until(|| on_screen(left_id, "DND-READY") && on_screen(right_id, "DND-READY"))?;
+        let left_point = point(left_id)?;
+        let right_point = point(right_id)?;
         let data = shell_data_object(&dropped)?;
         let left_log = || fs::read_to_string(left.join("input")).unwrap_or_default();
         let right_log = || fs::read_to_string(right.join("input")).unwrap_or_default();
 
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, right_point, &mut effect)? };
@@ -377,7 +332,7 @@ impl NativeDropTest {
         unsafe { target.DragLeave()? };
 
         // Release into the inactive pane. Wait for its program to request the URI.
-        negotiate(&target, &data, left_point)?;
+        negotiate(&target, &data, left_point, true)?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
@@ -394,26 +349,27 @@ impl NativeDropTest {
         ensure!(!right_log().contains("file.txt") && !right_log().contains("t=M:"));
 
         // A client opting out after hover must not silently get a legacy paste.
-        negotiate(&target, &data, left_point)?;
-        {
-            let model = dispatch.model.borrow();
-            let crate::host::Model::Direct(host) = &*model else {
-                unreachable!()
-            };
-            host.session.session(left_id).unwrap().write(b"!")?;
-        }
-        until(|| on_screen(left_id, "DND-CANCELLED"))?;
+        negotiate(&target, &data, left_point, true)?;
+        dispatch.model.borrow_mut().write_drop_fixture(left_id);
+        until(|| {
+            dispatch
+                .model
+                .borrow_mut()
+                .cancel_drop_fixture(left_id)
+                .unwrap()
+        })?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_NONE);
+        // Wait for a later input on the same PTY before checking for stray pastes.
+        dispatch.model.borrow_mut().write_drop_fixture(left_id);
+        until(|| left_log().matches('!').count() == 2)?;
         ensure!(!left_log().contains("file.txt") && left_log().matches("t=M:").count() == 1);
 
         // A deliberate release on the plain pane retains the existing paste path.
+        negotiate(&target, &data, right_point, false)?;
         effect = DROPEFFECT_COPY;
-        // SAFETY: `target` and `data` are live COM objects on this test STA.
-        unsafe { target.DragEnter(&data, KEYS, right_point, &mut effect)? };
-        ensure!(effect == DROPEFFECT_COPY);
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, right_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);
@@ -442,20 +398,8 @@ fn native_ole_routes_drops_to_the_release_pane() -> Result<()> {
 fn console_write(output: HANDLE, text: &str) {
     let text = text.encode_utf16().collect::<Vec<_>>();
     let mut written = 0;
-    // SAFETY: Pass the live Console handle and temporary UTF-16 buffer.
-    assert_ne!(
-        // SAFETY: `output` is a valid console handle and `text` holds the specified UTF-16 slice.
-        unsafe {
-            WriteConsoleW(
-                output,
-                text.as_ptr(),
-                text.len() as u32,
-                &mut written,
-                null_mut(),
-            )
-        },
-        0
-    );
+    // SAFETY: `output` is a valid console handle and `text` holds the specified UTF-16 slice.
+    assert!(unsafe { WriteConsoleW(output, &text, Some(&mut written), None) }.is_ok());
     assert_eq!(written as usize, text.len());
 }
 
@@ -470,15 +414,13 @@ fn console_fixture() -> Result<()> {
     let mut log = File::create("input")?;
     // SAFETY: The fixture only changes the console modes of its own PTY child.
     let (input, output) = unsafe {
-        let input = GetStdHandle(STD_INPUT_HANDLE);
-        let output = GetStdHandle(STD_OUTPUT_HANDLE);
-        ensure!(SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT) != 0);
-        ensure!(
-            SetConsoleMode(
-                output,
-                ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
-            ) != 0
-        );
+        let input = GetStdHandle(STD_INPUT_HANDLE)?;
+        let output = GetStdHandle(STD_OUTPUT_HANDLE)?;
+        SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT)?;
+        SetConsoleMode(
+            output,
+            ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+        )?;
         (input, output)
     };
     if left {
@@ -496,9 +438,10 @@ fn console_fixture() -> Result<()> {
                 input_buffer.as_mut_ptr().cast(),
                 input_buffer.len() as u32,
                 &mut read,
-                null_mut(),
+                None,
             )
-        } == 0
+        }
+        .is_err()
             || read == 0
         {
             return Ok(());

@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// Layout-independent key codes supported by the terminal encoder.
@@ -60,26 +59,7 @@ pub(crate) fn text_bytes(text: &str, win32_input: bool) -> Vec<u8> {
     out.into_bytes()
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub enum Key {
-    Up,
-    Down,
-    Left,
-    Right,
-    Home,
-    End,
-    Insert,
-    Delete,
-    PageUp,
-    PageDown,
-    Function(u8),
-    Enter,
-    Tab,
-    Backspace,
-    Space,
-    Escape,
-    ControlLetter { letter: u8, scan: u8 },
-}
+pub use laztty_terminal_api::Key;
 
 pub(crate) fn win32_key(key: Key, mods: Modifiers) -> Vec<u8> {
     let (vk, scan, uc, enhanced) = match key {

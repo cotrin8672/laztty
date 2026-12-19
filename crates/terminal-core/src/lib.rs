@@ -2,12 +2,14 @@
 #![deny(unsafe_code)]
 mod clipboard;
 mod control_strings;
+#[cfg(feature = "resume-fuzzing")]
+#[doc(hidden)]
+pub use control_strings::check_resume_stream;
 mod copy_mode;
 mod directory;
 mod fractional_scroll;
 mod frame;
 mod ghostty;
-mod inline_anchors;
 mod input;
 #[cfg(windows)]
 mod interrupt;
@@ -15,6 +17,7 @@ mod kitty_drop;
 #[cfg(windows)]
 mod launcher;
 mod links;
+pub use links::{underline_link, web_address};
 mod multiple_cursors;
 pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
 mod program_status;
@@ -32,14 +35,19 @@ mod worker;
 pub use clipboard::{ClipboardBackend, ClipboardData, ClipboardError, ClipboardFormat};
 pub use copy_mode::{CopyCommand, CopyMotion};
 pub use frame::*;
-pub use inline_anchors::InlineAnchor;
+pub use ghostty::{SelectionGesture, SelectionHit};
 pub use input::{
     Key, KeyAction, KeyDispatch, KeyModifiers, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEvent, MousePixels, PhysicalKey, PhysicalKeyEvent,
 };
+#[cfg(windows)]
+pub use interrupt::process_parents;
 pub use kitty_drop::{
     DndBytes, DndEvent, DndInput, DndKey, KittyDndPort, KittyDropPosition, KittyDropStatus,
 };
+#[cfg(windows)]
+pub use launcher::resume_command_line;
+pub use laztty_display::SmolStr;
 pub use laztty_ghostty::KittyGraphicsOptions;
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
@@ -48,7 +56,10 @@ pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
 pub use webview_placement::check_apc_stream;
-pub use webview_placement::{WebviewChange, WebviewPlacement, WebviewState};
+pub use webview_placement::{
+    AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, SurfaceUpdate, WebviewChange,
+    WebviewError, WebviewPlacement, WebviewState,
+};
 pub use worker::{ClipboardReadRequest, lock_or_recover, read_or_recover, write_or_recover};
 
 pub(crate) use laztty_ghostty::Scroll;
@@ -85,8 +96,8 @@ impl Size {
 }
 
 struct Shared {
-    display: Mutex<Arc<worker::Display>>,
-    pointer: Mutex<Option<(u16, i32)>>,
+    display: Mutex<worker::PublishedDisplay>,
+    frame_mode: FrameMode,
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     pending: AtomicBool,
     output_interval_ns: AtomicU32,
@@ -103,6 +114,18 @@ impl Shared {
 }
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
+pub use laztty_terminal_api::RESUME_TOKEN_ENV;
+
+/// The caller's environment is untrusted. The server-issued value is separate.
+#[derive(Clone, Copy)]
+pub struct LauncherEnvironment<'a> {
+    pub entries: &'a [(String, String)],
+    pub resume_token: Option<&'a str>,
+    /// An approved absolute Windows executable. Preserve the original argv[0]
+    /// and bypass normal executable discovery when this is set.
+    pub resume_image: Option<&'a std::path::Path>,
+}
 
 pub struct TerminalSession {
     #[cfg(windows)]
@@ -128,30 +151,33 @@ pub enum TerminalEvent {
         event: DndEvent,
     },
     Shell(ShellEvent),
+    /// Unverified OSC 7577 bytes. Only a local receiver with the pane's
+    /// independent key can authenticate them. Never forward to shell subscribers.
+    ProgramResume(Vec<u8>),
 }
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ShellEvent {
-    /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
-    UserVarSet { name: String, value: String },
-    /// A reported OSC 133 exit code after the shell started command output.
-    CommandFinished { exit_code: i32 },
+pub use laztty_terminal_api::ShellEvent;
+
+/// How consumers obtain a terminal viewport, independently of the child environment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameMode {
+    /// Publish complete snapshots for consumers that cannot wait on the worker.
+    #[default]
+    Cache,
+    /// Let the session's views request cells when they need them.
+    OnDemand,
 }
 
 pub struct TerminalHooks<F> {
+    /// Runs on the terminal worker. Synchronous calls back into the same worker
+    /// are rejected; view reads can fall back to the last completed frame.
     pub notify: F,
+    pub frame_mode: FrameMode,
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
     pub kitty_graphics: KittyGraphicsOptions,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ColorOutput {
-    #[default]
-    Auto,
-    Always,
-    Never,
-}
+pub use laztty_terminal_api::ColorOutput;
 
 /// Whether portable-pty loaded the ConPTY DLL shipped alongside this exe.
 /// Call after opening the PTY.

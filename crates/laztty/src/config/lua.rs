@@ -1,7 +1,7 @@
 use super::{Action, Config};
 use crate::session_wire::{PaneEvent, ShellEventFilter};
 use anyhow::{Context, Result, ensure};
-use laztty_core::{ShellEvent, UserVars};
+use laztty_terminal_api::{ShellEvent, UserVars};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
 use std::{
     cell::RefCell,
@@ -189,7 +189,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
                     return Err(mlua::Error::runtime("expected a user variable name string"));
                 };
                 let name = name.to_str()?;
-                if !laztty_core::UserVars::valid_name(name.as_ref()) {
+                if !laztty_terminal_api::UserVars::valid_name(name.as_ref()) {
                     return Err(mlua::Error::runtime("invalid OSC 1337 user variable name"));
                 }
                 let handler = match handler {
@@ -254,7 +254,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             for pair in items.pairs::<Value, Value>() {
                 let (index, _) = pair?;
                 ensure!(
-                    matches!(index, Value::Integer(i) if i >= 1 && i as usize <= length),
+                    matches!(index, Value::Integer(i) if i >= 1 && usize::try_from(i).is_ok_and(|i| i <= length)),
                     "{field} must be a list"
                 );
                 count += 1;

@@ -4,8 +4,8 @@ use crate::{
     cell_row::{Row, blank},
     status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
 };
-use laztty_core::{Cell, ProgressState, Rgb};
 use laztty_render::ChromeShape;
+use laztty_terminal_api::{Cell, ProgressState, Rgb};
 use std::{collections::HashMap, ops::Range, path::Path};
 
 pub(super) const PILL_RADIUS_DIP: f32 = 8.;
@@ -101,6 +101,10 @@ fn visible_range(tabs: &[TabLabel], rows: u16) -> Range<usize> {
 }
 
 fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "mixed channels are clamped to 0..=255"
+    )]
     let mix = |a: u8, b: u8| {
         (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
             .round()

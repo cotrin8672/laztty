@@ -15,7 +15,7 @@ impl TerminalSession {
     }
 
     pub fn user_vars(&self) -> std::sync::Arc<UserVars> {
-        self.latest_display().frame.user_vars.clone()
+        self.latest_display().user_vars.clone()
     }
 
     /// Allow the next notification even when a hidden pane wasn't drawn.
@@ -35,6 +35,11 @@ impl TerminalSession {
             1_000_000_000u32.checked_div(hz).unwrap_or(0),
             Ordering::Relaxed,
         );
+    }
+
+    #[cfg(windows)]
+    pub fn root_process_id(&self) -> Option<u32> {
+        self.interrupt.as_ref().map(|watch| watch.root)
     }
 
     #[cfg(windows)]
@@ -82,11 +87,6 @@ impl TerminalSession {
             .unwrap_or_else(|_| self.latest_display().modes)
     }
 
-    /// Modes from the completed display, for pointer feedback while painting.
-    pub fn display_modes(&self) -> Modes {
-        self.latest_display().modes
-    }
-
     pub fn exited(&self) -> bool {
         self.shared.ended.load(Ordering::Acquire)
     }
@@ -126,11 +126,22 @@ impl TerminalSession {
         input: crossbeam_channel::Receiver<Vec<u8>>,
         writer: mpsc::Sender<Vec<u8>>,
     ) -> Self {
+        Self::test_session_with_frame_mode(create, notify, input, writer, crate::FrameMode::Cache)
+    }
+
+    pub(crate) fn test_session_with_frame_mode(
+        create: impl FnOnce() -> Screen + Send + 'static,
+        notify: impl Fn(TerminalEvent) + Send + Sync + 'static,
+        input: crossbeam_channel::Receiver<Vec<u8>>,
+        writer: mpsc::Sender<Vec<u8>>,
+        frame_mode: crate::FrameMode,
+    ) -> Self {
         let (worker, shared) = worker::start(
             move || Ok(create()),
             Box::new(notify),
             input,
             writer.clone(),
+            frame_mode,
         )
         .unwrap();
         Self {

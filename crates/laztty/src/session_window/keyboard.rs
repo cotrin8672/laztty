@@ -4,13 +4,14 @@ use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
     keyboard::{
-        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision, append_text,
+        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision,
         is_window_close_chord, prepare_shortcut_step, uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
+    terminal_input::append_text,
 };
 use anyhow::{Result, ensure};
-use laztty_core::{Key, KeyAction, KeyModifiers, Modifiers};
+use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -38,6 +39,7 @@ const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
 
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
+        self.super_pressed = state.super_key();
         self.keys.mods = Modifiers {
             shift: state.shift_key(),
             alt: state.alt_key(),
@@ -46,7 +48,9 @@ impl AttachedWindow {
     }
 
     pub(super) fn native_key_message(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
-        if let Some(input) = NativeInput::capture(id, wp, lp) {
+        if let Some(input) = NativeInput::capture(id, wp, lp)
+            && (!self.webview_focused() || input.is_system_close())
+        {
             let character = input.is_character();
             self.keys.push_native(input, self.keys.mods, true);
             // Accumulate consecutive character messages for a single pipe
@@ -59,7 +63,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if !synthetic {
+        if !synthetic && !self.webview_focused() {
             let skip_late_text = self.ime_gate.take_skipped();
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
@@ -72,6 +76,9 @@ impl AttachedWindow {
         let mut commit = false;
         while let Some(input) = self.keys.next(finish_batch) {
             match input {
+                KeyboardEvent::Text(chunk, repeats, _) if self.modal.has_palette() => {
+                    self.palette_text(&chunk, repeats);
+                }
                 KeyboardEvent::Text(chunk, repeats, alt) => {
                     let next = uses_ime_commit(&chunk, alt);
                     if commit != next {
@@ -90,8 +97,13 @@ impl AttachedWindow {
                 }
                 KeyboardEvent::ImeCommit(pane, ime_text) => {
                     self.send_standalone_text(&mut text, commit);
-                    if let Some(pane) = pane
+                    if let Some(palette) = self.modal.palette_mut() {
+                        // Like pasted/dropped text, a conversion isn't a launcher shortcut.
+                        palette.type_text(&ime_text);
+                        self.window.request_redraw();
+                    } else if let Some(pane) = pane
                         && !ime_text.is_empty()
+                        && !self.history_text(&ime_text, 1)
                     {
                         self.input_at(pane, Input::ImeCommit(ime_text));
                         self.blink.on_input(Instant::now());
@@ -130,6 +142,9 @@ impl AttachedWindow {
     fn send_standalone_text(&mut self, text: &mut String, commit: bool) {
         if !text.is_empty() {
             let text = std::mem::take(text);
+            if self.history_text(&text, 1) {
+                return;
+            }
             let input = if commit {
                 Input::CommitCharacters(text)
             } else {
@@ -141,6 +156,9 @@ impl AttachedWindow {
     }
 
     fn process_key(&mut self, key: KeyPress) -> Result<()> {
+        if self.palette_key(&key)? || self.history_key(&key) {
+            return Ok(());
+        }
         if let Some(held) = self.keys.held(&key) {
             let (pane, interrupt) = (held.pane, held.interrupt());
             self.send_key(&key, pane, interrupt);
@@ -166,6 +184,12 @@ impl AttachedWindow {
     /// Send a key using the pane's keyboard protocol. A mapped interrupt
     /// reports Ctrl+C like direct launch and falls back to ETX in legacy input.
     fn send_key(&mut self, key: &KeyPress, pane: u64, interrupt: bool) {
+        if self.scene.as_ref().is_some_and(|scene| {
+            scene.suppress_press(pane, key.repeat(), self.client.selection_pending())
+        }) {
+            self.keys.suppress_character(key);
+            return;
+        }
         let mut physical = key.physical(interrupt && key.remaps_interrupt());
         if let Some(held) = self.keys.held(key) {
             held.retarget(&mut physical);
@@ -200,21 +224,26 @@ impl AttachedWindow {
     }
 
     fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
+        let empty_vars = laztty_terminal_api::UserVars::default();
         let (handlers, active, vars) = match &self.scene {
             Some(scene) => (
                 Some(&self.options.shell_handlers),
                 scene.active,
-                Some(&scene.active_frame().user_vars),
+                Some(
+                    scene
+                        .active_frame()
+                        .map_or(&empty_vars, |frame| &frame.user_vars),
+                ),
             ),
             None => (None, 0, None),
         };
         let mut callback_error = None;
         let step = prepare_shortcut_step(
-            &mut self.shortcut,
+            &mut self.shortcut.borrow_mut(),
             vk,
             mods,
             repeat,
-            false,
+            self.webview_focused(),
             Instant::now(),
             |index| {
                 let (Some(handlers), Some(vars)) = (handlers, vars) else {
@@ -241,8 +270,7 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         match step.decision {
-            // Attached windows have no selection to copy. The pane decides how
-            // the interrupt key is encoded, as it does for an unbound Ctrl+C.
+            // The server checks this view's selection before delivering the interrupt.
             ShortcutDecision::CopyOrInterrupt => return Ok(KeyRoute::Interrupt),
             ShortcutDecision::Action { action, from_lua } => match self.perform(action, None) {
                 Err(error) if from_lua => self.show_notice(format!("Lua key function: {error:#}")),
@@ -278,9 +306,12 @@ impl AttachedWindow {
     }
 
     pub(super) fn ime(&mut self, event: Ime) -> Result<()> {
-        let pane = self.active_pane();
+        if self.webview_focused() {
+            return Ok(());
+        }
+        let pane = self.active_terminal();
         let handle = hwnd(&self.window)?;
-        if self.shortcut.leader_is_active(Instant::now()) {
+        if self.shortcut.borrow().leader_is_active(Instant::now()) {
             if !matches!(event, Ime::Disabled) {
                 self.keys.cancel_composition(handle);
             }
@@ -302,22 +333,11 @@ impl AttachedWindow {
             Action::SpawnTab => Command::NewTab,
             Action::SpawnSshInNewTab(entry) => Command::OpenSsh(entry.host),
             Action::SpawnCommandInNewTab(entry) => {
-                let cwd = if let Some(cwd) = &entry.cwd {
-                    let Some(cwd) = cwd.to_str() else {
-                        self.show_notice(
-                            "The launch directory cannot be sent to the session server",
-                        );
-                        return Ok(());
-                    };
-                    Some(cwd.to_owned())
-                } else {
-                    None
+                let Ok(command) = tab_command(entry) else {
+                    self.show_notice("The launch directory cannot be sent to the session server");
+                    return Ok(());
                 };
-                Command::Open {
-                    split: None,
-                    argv: entry.args,
-                    cwd,
-                }
+                command
             }
             Action::SplitPane(direction) => Command::Split(direction),
             Action::ActivatePaneDirection(direction) => Command::FocusDirection(direction),
@@ -327,6 +347,7 @@ impl AttachedWindow {
             },
             Action::AdjustSidebarWidth(columns) => {
                 if self
+                    .visual
                     .renderer
                     .adjust_sidebar(i32::from(columns), self.size.0)
                 {
@@ -343,23 +364,14 @@ impl AttachedWindow {
                 Command::FocusTab(index)
             }
             Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
-                let Some(pane) = self.active_pane() else {
-                    return Ok(());
-                };
                 let tab = matches!(action, Action::CloseCurrentTab(_));
-                let label = if tab {
-                    "Close this tab and end its programs?"
-                } else {
-                    "Close this pane and end its program?"
-                };
-                if confirm && !self.confirm_close(label)? {
+                let Some(command) = close_command(self.active_pane(), tab, confirm, |label| {
+                    self.confirm_dialog(label)
+                })?
+                else {
                     return Ok(());
-                }
-                if tab {
-                    Command::CloseTab { pane }
-                } else {
-                    Command::ClosePane(pane)
-                }
+                };
+                command
             }
             Action::ScrollByLine(lines) => {
                 self.action_input(source_pane, Input::Scroll(-i32::from(lines)));
@@ -373,12 +385,17 @@ impl AttachedWindow {
                 let rows = self
                     .scene
                     .as_ref()
-                    .map_or(1, |scene| scene.active_frame().rows);
+                    .and_then(|scene| scene.active_frame())
+                    .map_or(1, |frame| frame.rows);
                 self.action_input(
                     source_pane,
                     Input::Scroll(-i32::from(pages) * i32::from(rows)),
                 );
                 return Ok(());
+            }
+            Action::PasteFrom if self.client.local_paste => {
+                self.cancel_wheel();
+                Command::PasteClipboard
             }
             Action::PasteFrom => {
                 if let Some(text) = get_clipboard(hwnd(&self.window)?) {
@@ -390,16 +407,20 @@ impl AttachedWindow {
                 self.action_input(source_pane, Input::Text(text));
                 return Ok(());
             }
+            Action::CopyOrInterrupt if self.client.history => {
+                self.history_action(action, source_pane);
+                return Ok(());
+            }
             Action::CopyOrInterrupt => {
                 self.action_input(source_pane, Input::Text("\x03".into()));
                 return Ok(());
             }
             Action::ActivateKeyTable(table) => {
-                self.shortcut.key_tables.push(table);
+                self.shortcut.borrow_mut().key_tables.push(table);
                 return Ok(());
             }
             Action::PopKeyTable => {
-                self.shortcut.key_tables.pop();
+                self.shortcut.borrow_mut().key_tables.pop();
                 return Ok(());
             }
             Action::MinimizeWindow => {
@@ -416,28 +437,38 @@ impl AttachedWindow {
                     .fullscreen()
                     .is_none()
                     .then_some(Fullscreen::Borderless(None));
-                self.window.set_fullscreen(full);
+                self.set_fullscreen(full)?;
                 return self.resize();
             }
             Action::IncreaseFontSize => return self.zoom_by(Some(1)),
             Action::DecreaseFontSize => return self.zoom_by(Some(-1)),
             Action::ResetFontSize => return self.zoom_by(None),
             Action::ToggleBackdrop => return self.toggle_backdrop(),
-            Action::Search => return self.unsupported("Search"),
-            Action::ActivateCopyMode | Action::CopyTo => {
-                return self.unsupported("Copy and selection");
+            Action::Search
+            | Action::ActivateCopyMode
+            | Action::CopyTo
+            | Action::ClearScrollback => {
+                self.history_action(action, source_pane);
+                return Ok(());
             }
-            Action::ClearScrollback => return self.unsupported("Clear scrollback"),
             Action::ActivateCommandPalette | Action::ShowLauncher => {
-                return self.unsupported("The launcher and command palette");
+                self.open_palette(matches!(action, Action::ShowLauncher));
+                return Ok(());
             }
             Action::SpawnWindow
             | Action::SpawnCommandInNewWindow(_)
             | Action::SpawnSshInNewWindow(_) => {
-                return self.unsupported("Opening a new window from a shortcut");
+                self.spawn_window(&action, source_pane);
+                return Ok(());
             }
-            Action::ReloadConfiguration => return self.unsupported("Reloading configuration"),
-            Action::ReleaseWebViewFocus => return self.unsupported("WebView controls"),
+            Action::ReloadConfiguration => {
+                self.reload(true);
+                return Ok(());
+            }
+            Action::ReleaseWebViewFocus => {
+                self.restore_terminal_focus();
+                return Ok(());
+            }
             Action::DisableDefaultAssignment | Action::KeyCallback(_) => return Ok(()),
         };
         if let Some(pane) = source_pane {
@@ -447,8 +478,60 @@ impl AttachedWindow {
         }
         Ok(())
     }
+}
 
-    fn confirm_close(&self, label: &str) -> Result<bool> {
+fn close_command(
+    pane: Option<u64>,
+    tab: bool,
+    confirm: bool,
+    ask: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Option<Command>> {
+    let Some(pane) = pane else {
+        return Ok(None);
+    };
+    let (command, label) = if tab {
+        (
+            Command::CloseTab { pane },
+            "Close this tab and end its programs?",
+        )
+    } else {
+        (
+            Command::ClosePane(pane),
+            "Close this pane and end its program?",
+        )
+    };
+    Ok((!confirm || ask(label)?).then_some(command))
+}
+
+fn tab_command(entry: crate::config::LaunchCommand) -> Result<Command, std::ffi::OsString> {
+    let cwd = entry
+        .cwd
+        .map(|path| path.into_os_string().into_string())
+        .transpose()?;
+    Ok(Command::Open {
+        split: None,
+        argv: entry.args,
+        cwd,
+    })
+}
+
+impl AttachedWindow {
+    fn spawn_window(&mut self, action: &Action, source_pane: Option<u64>) {
+        let base = match (
+            &self.client.local,
+            source_pane.or_else(|| self.active_pane()),
+        ) {
+            (Some(session), Some(pane)) => session.directory(pane),
+            _ => Ok(self.options.cwd.clone()),
+        };
+        if let Err(error) =
+            base.and_then(|cwd| crate::host::spawn_window(&self.options, cwd, action))
+        {
+            self.show_notice(format!("{error:#}"));
+        }
+    }
+
+    pub(super) fn confirm_dialog(&self, label: &str) -> Result<bool> {
         let label: Vec<_> = label.encode_utf16().chain(Some(0)).collect();
         let hwnd = hwnd(&self.window)?;
         // SAFETY: `hwnd` is live and all UTF-16 string pointers live through `MessageBoxW`.
@@ -470,14 +553,9 @@ impl AttachedWindow {
         }
     }
 
-    fn unsupported(&mut self, name: &str) -> Result<()> {
-        self.show_notice(format!("{name} is unavailable in attached sessions"));
-        Ok(())
-    }
-
     pub(super) fn zoom_by(&mut self, delta: Option<i32>) -> Result<()> {
         if crate::gui::zoom_font(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             &self.options,
             &mut self.zoom,
             delta,
@@ -492,7 +570,7 @@ impl AttachedWindow {
 
     fn toggle_backdrop(&mut self) -> Result<()> {
         match crate::gui::toggle_backdrop(
-            &mut self.renderer,
+            &mut self.visual.renderer,
             &self.options,
             hwnd(&self.window)?,
             self.options.background,
@@ -507,3 +585,6 @@ impl AttachedWindow {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

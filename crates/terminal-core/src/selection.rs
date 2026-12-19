@@ -13,7 +13,12 @@ impl Screen {
         )
     }
 
-    fn row_at_scroll_offset(&self, row: i32, offset: u32, preceding: bool) -> Option<u32> {
+    pub(crate) fn row_at_scroll_offset(
+        &self,
+        row: i32,
+        offset: u32,
+        preceding: bool,
+    ) -> Option<u32> {
         if self.ghostty.hold_deadline().is_some() {
             return None;
         }
@@ -21,7 +26,9 @@ impl Screen {
         let top = self.ghostty.native().history_rows().checked_sub(offset)?;
         match row {
             -1 if preceding => top.checked_sub(1),
-            row if (0..i32::from(rows)).contains(&row) => top.checked_add(row as u32),
+            row if (0..i32::from(rows)).contains(&row) => {
+                u32::try_from(row).ok().and_then(|row| top.checked_add(row))
+            }
             _ => None,
         }
     }
@@ -66,11 +73,6 @@ impl Screen {
 }
 
 impl TerminalSession {
-    pub fn command_output_at(&self, col: u16, row: i32) -> Option<String> {
-        self.worker
-            .query(move |screen| screen.ghostty.command_output(col, screen.pointer_row(row)?))
-    }
-
     /// Resolve the hit in the displayed viewport even if a wheel step has moved it.
     /// The revision is required because output and reflow can change row identity.
     pub fn command_output_from_frame(
@@ -125,10 +127,6 @@ impl TerminalSession {
     pub fn clear_selection(&self) {
         self.worker
             .update(true, |screen| ((), screen.ghostty.clear_selection()));
-    }
-
-    pub fn selection_text(&self) -> Option<String> {
-        self.worker.query(|screen| screen.selected_text())
     }
 }
 

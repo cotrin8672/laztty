@@ -166,8 +166,8 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
         config::Action,
         options::{Background, Options},
     };
-    use laztty_core::{ColorOutput, KeyModifiers};
     use laztty_session::Direction;
+    use laztty_terminal_api::{ColorOutput, KeyModifiers};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT,
     };
@@ -243,7 +243,7 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
     assert_eq!(options.blink_rate, 420);
     assert_eq!(
         options.cursor_style.terminal(),
-        (laztty_core::CursorShape::Beam, false)
+        (laztty_terminal_api::CursorShape::Beam, false)
     );
     assert_eq!(options.status_line.accent, rgb("#123456"));
     assert_eq!(options.status_line.tab_max_width.get(), 30);
@@ -436,7 +436,7 @@ fn appearance_recipe_uses_the_terminal_config() {
     ));
     assert_eq!(
         cfg.default_cursor_style.terminal(),
-        (laztty_core::CursorShape::Beam, true)
+        (laztty_terminal_api::CursorShape::Beam, true)
     );
     assert_eq!(cfg.cursor_blink_rate, Some(500));
     let palette = cfg.colors.palette().unwrap();

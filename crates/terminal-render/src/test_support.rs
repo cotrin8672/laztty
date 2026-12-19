@@ -1,10 +1,9 @@
 //! Shared test fixtures, offscreen DX12 helpers, and GPU readback harness.
-use laztty_core::{Cell, Frame, Modes, Rgb};
+use laztty_display::{Cell, Frame, Modes, Rgb, SmolStr};
 use std::{error::Error, sync::Arc};
 
 #[cfg(feature = "gpu-audit")]
 use crate::{FrameOverlays, Renderer};
-#[cfg(feature = "gpu-audit")]
 use windows::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
     core::{PCWSTR, Result, w},
@@ -12,7 +11,7 @@ use windows::{
 
 pub(crate) fn cell_with_colors(text: &str, fg: Rgb, bg: Rgb) -> Cell {
     Cell {
-        text: text.into(),
+        text: SmolStr::new(text),
         fg,
         bg,
         default_background: true,
@@ -69,7 +68,6 @@ pub(crate) fn fixture_frame() -> Frame {
         default_fg,
         default_bg,
         modes: Modes::default(),
-        inline_anchor: None,
         webviews: Vec::new(),
         sized_text: Vec::new(),
         images: Vec::new(),
@@ -106,7 +104,7 @@ pub(crate) fn warp_device() -> (wgpu::Device, wgpu::Queue) {
 pub(crate) fn blank_frame(cols: u16, rows: u16) -> Frame {
     let mut frame = fixture_frame();
     let mut blank = frame.cells[0].clone();
-    blank.text.clear();
+    blank.text = SmolStr::default();
     blank.wide = false;
     blank.wide_spacer = false;
     frame.cols = cols;
@@ -125,10 +123,8 @@ pub(crate) fn pixel(pixels: &[[u8; 4]], width: u32, x: u32, y: u32) -> [u8; 4] {
     pixels[(y * width + x) as usize]
 }
 
-#[cfg(feature = "gpu-audit")]
 pub(crate) struct HiddenWindow(pub(crate) HWND);
 
-#[cfg(feature = "gpu-audit")]
 impl HiddenWindow {
     pub(crate) fn new(title: PCWSTR) -> Result<Self> {
         Self::with_size(title, 160, 160)
@@ -160,7 +156,6 @@ impl HiddenWindow {
     }
 }
 
-#[cfg(feature = "gpu-audit")]
 impl Drop for HiddenWindow {
     fn drop(&mut self) {
         // SAFETY: `self.0` is an owned HWND created in `HiddenWindow::with_size` and destroyed once on drop.
@@ -234,22 +229,23 @@ pub(crate) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
 
 #[cfg(feature = "gpu-audit")]
 pub(crate) fn read_texture(renderer: &Renderer, source: &wgpu::Texture) -> Result<Vec<[u8; 4]>> {
+    read_surface_texture(&renderer.surface, source)
+}
+
+pub(crate) fn read_surface_texture(
+    surface: &crate::gpu_surface::GpuSurface,
+    source: &wgpu::Texture,
+) -> Result<Vec<[u8; 4]>> {
     use windows::{Win32::Foundation::E_FAIL, core::Error};
     let (width, height) = (source.width(), source.height());
     let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = renderer
-        .surface
-        .device
-        .create_buffer(&wgpu::BufferDescriptor {
-            label: Some("terminal readback buffer"),
-            size: u64::from(stride) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-    let mut encoder = renderer
-        .surface
-        .device
-        .create_command_encoder(&Default::default());
+    let buffer = surface.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("terminal readback buffer"),
+        size: u64::from(stride) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = surface.device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         source.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -262,15 +258,14 @@ pub(crate) fn read_texture(renderer: &Renderer, source: &wgpu::Texture) -> Resul
         },
         source.size(),
     );
-    renderer.surface.queue.submit([encoder.finish()]);
+    surface.queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     buffer
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |mapped| {
             let _ = tx.send(mapped);
         });
-    renderer
-        .surface
+    surface
         .device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| Error::new(E_FAIL, e.to_string()))?;

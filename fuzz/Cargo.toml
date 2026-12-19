@@ -10,13 +10,17 @@ cargo-fuzz = true
 [workspace]
 
 [features]
-apc-stream = ["dep:laztty-core"]
+# Retain the documented APC-only replay command; both stream targets share the same native core.
+apc-stream = ["terminal-streams"]
+terminal-streams = ["dep:laztty-core"]
+session = ["dep:laztty-session"]
 fuzzing = ["dep:libfuzzer-sys"]
 
 [dependencies]
 arbitrary = "1"
-laztty-core = { path = "../crates/terminal-core", optional = true, features = ["apc-fuzzing"] }
+laztty-core = { path = "../crates/terminal-core", optional = true, features = ["apc-fuzzing", "resume-fuzzing"] }
 laztty-geometry = { path = "../crates/window-geometry" }
+laztty-session = { path = "../crates/session", optional = true }
 libfuzzer-sys = { version = "0.4", optional = true }
 
 [dev-dependencies]
@@ -40,4 +44,24 @@ path = "fuzz_targets/apc_stream.rs"
 test = false
 doc = false
 bench = false
-required-features = ["fuzzing", "apc-stream"]
+required-features = ["fuzzing", "terminal-streams"]
+
+[[bin]]
+name = "resume_stream"
+path = "fuzz_targets/resume_stream.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "terminal-streams"]
+
+[[bin]]
+name = "pane_navigation"
+path = "fuzz_targets/pane_navigation.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "session"]
+
+[patch.crates-io]
+# This standalone workspace needs the same Windows launcher API as laztty.
+portable-pty = { path = "../vendor/portable-pty" }

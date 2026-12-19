@@ -5,8 +5,8 @@ use crate::{
     pane_cards::CardStyle,
 };
 #[cfg(all(test, feature = "gpu-audit"))]
-use laztty_core::Cell;
-use laztty_core::Rgb;
+use laztty_display::Cell;
+use laztty_display::Rgb;
 
 /// Columns the terminal keeps before the sidebar narrows, and the narrowest sidebar shown.
 const SIDEBAR_MIN_TERMINAL_COLS: u32 = 40;
@@ -62,11 +62,6 @@ impl Renderer {
     /// Widest tab sidebar, in cells.
     pub fn set_sidebar_columns(&mut self, cols: u16) {
         self.sidebar_cols = cols;
-    }
-
-    /// Sidebar width in cells as configured or last resized.
-    pub fn sidebar_columns(&self) -> u16 {
-        self.sidebar_cols
     }
 
     /// Widen or narrow the displayed sidebar by `delta` columns.
@@ -164,14 +159,6 @@ impl Renderer {
         self.chrome[layer as usize].placement = placement;
     }
 
-    /// Columns the footer row paints, through the final partial column.
-    pub fn footer_columns(&self) -> u16 {
-        self.size
-            .0
-            .div_ceil(self.cell_size().0.max(1))
-            .min(u32::from(u16::MAX)) as u16
-    }
-
     pub fn set_fullscreen_layout(&mut self, fullscreen: bool) {
         self.fullscreen_layout = fullscreen;
     }
@@ -222,7 +209,7 @@ fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
     let widest = total_cols
         .saturating_sub(SIDEBAR_MIN_TERMINAL_COLS)
         .max(SIDEBAR_MIN_COLS);
-    cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32) as u16
+    u16::try_from(cols.clamp(SIDEBAR_MIN_COLS as i32, widest as i32)).unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]

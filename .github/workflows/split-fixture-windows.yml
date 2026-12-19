@@ -1,0 +1,38 @@
+name: Split Windows ZIP fixture
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    name: Build signed debug pairs and verify the isolated Scoop shim
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: split-fixture-debug
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
+          path: target/scoop/apps/scoop/current
+          persist-credentials: false
+      - name: Install the script runner
+        run: python -m pip install uv==0.12.19
+      - name: Verify the fixture packager
+        run: uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
+      - name: Build both pairs, package, install, and run the public shim
+        run: uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures --check-scoop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: split-debug-fixtures-not-releases
+          path: target/split-fixtures/
+          if-no-files-found: error
+          retention-days: 3

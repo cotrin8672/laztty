@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::{Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut};
-use laztty_core::{Key, KeyAction, PhysicalKey};
+use crate::terminal_input::append_text;
+use laztty_terminal_api::{Key, KeyAction, PhysicalKey};
 use std::{ptr::null_mut, time::Instant};
 
 fn native(keyboard: &mut Keyboard, message: u32, value: WPARAM, scan: u8, repeats: u16) {
@@ -29,13 +30,6 @@ fn standalone_surrogate_pair_is_delivered_before_a_following_physical_key() {
     append_text(&mut output, &text, repeats, alt);
     assert_eq!(output, "😀😀");
     assert!(keyboard.next(false).is_none());
-}
-
-#[test]
-fn alt_text_prefixes_each_repeated_unicode_scalar() {
-    let mut output = String::new();
-    append_text(&mut output, "A界💡", 2, true);
-    assert_eq!(output, "\x1bA\x1bA\x1b界\x1b界\x1b💡\x1b💡");
 }
 
 #[test]

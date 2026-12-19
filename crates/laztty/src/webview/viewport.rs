@@ -9,6 +9,7 @@ use windows::{
     },
     core::HSTRING,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
 
 use super::{Placement, WebView};
 
@@ -39,15 +40,20 @@ impl WebView {
             && self.placement().is_some()
         {
             // SAFETY: `live.controller.composition` is a live composition controller on this STA.
-            unsafe {
+            let result = unsafe {
                 live.controller.composition.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND(kind as i32),
                     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(keys as i32),
                     data,
                     POINT { x, y },
                 )
+            };
+            if matches!(kind, WM_LBUTTONDOWN | WM_LBUTTONUP) {
+                tracing::debug!(target: "laztty::webview_input",
+                    pid = std::process::id(), kind, ok = result.is_ok(), outside = x < 0 || y < 0,
+                    "WebView2 SendMouseInput");
             }
-            .context("send mouse input to WebView2")?;
+            result.context("send mouse input to WebView2")?;
         }
         Ok(())
     }
@@ -58,29 +64,6 @@ impl WebView {
             self.placement = placement;
         }
         Ok(())
-    }
-
-    pub(crate) fn resize_hidden(&mut self, (width, height): (u32, u32)) -> Result<()> {
-        if self
-            .placement
-            .is_none_or(|placement| !placement.has_visible_area())
-        {
-            self.place(Some(Placement {
-                bounds: RECT {
-                    right: i32::try_from(width)?,
-                    bottom: i32::try_from(height)?,
-                    ..RECT::default()
-                },
-                clip: RECT::default(),
-            }))?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn place_above(&self, sibling: &Self) -> Result<()> {
-        self.overlay
-            .place_above(&sibling.overlay)
-            .context("order the WebView2 visual")
     }
 
     pub(super) fn apply_placement(

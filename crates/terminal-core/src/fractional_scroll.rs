@@ -8,8 +8,7 @@ impl TerminalSession {
         }
         let display = self.latest_display();
         let max = display.scroll_limit as f64;
-        let position =
-            (display.frame.scroll_offset as f64 + display.frame.scroll_fraction).min(max);
+        let position = (display.scroll_offset as f64 + display.scroll_fraction).min(max);
         rows.clamp(-position, max - position)
     }
 
@@ -38,25 +37,8 @@ impl TerminalSession {
         })
     }
 
-    /// Apply an animation step on the terminal thread. The receiver becomes
-    /// ready after the updated viewport can be painted.
-    pub fn schedule_history_scroll(
-        &self,
-        rows: f64,
-        shift: bool,
-        copy_mode: bool,
-    ) -> std::sync::mpsc::Receiver<()> {
-        self.worker.schedule_redraw(move |screen| {
-            if copy_mode {
-                screen.scroll_precise(rows)
-            } else {
-                screen.scroll_history(rows, shift)
-            }
-        })
-    }
-
     pub fn scroll_fraction(&self) -> f64 {
-        self.latest_display().frame.scroll_fraction
+        self.latest_display().scroll_fraction
     }
 }
 
@@ -119,6 +101,10 @@ fn scroll_position(offset: usize, max: usize, fraction: f64, delta: f64) -> (usi
         change
     };
     let clamped = (offset as f64 + change).clamp(0., max as f64);
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "clamped is between zero and max, a valid usize"
+    )]
     let whole = clamped.floor() as usize;
     (whole, clamped - whole as f64)
 }

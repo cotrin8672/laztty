@@ -1,7 +1,10 @@
 use super::{
     NAMED_PANE_ENV, Wake,
-    clipboard::{Clipboard, Source},
+    clipboard::Clipboard,
     dnd::DndOutbox,
+    resume::Hook,
+    session::ShellImage,
+    surface::{Source, Surfaces},
 };
 use crate::{
     session_frame::MAX_FRAME_CELLS,
@@ -19,6 +22,27 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, RwLock, mpsc},
 };
+
+impl LaunchStyle {
+    pub(crate) fn apply(&self, terminal: &TerminalSession) {
+        self.apply_palette(terminal);
+        self.apply_cursor(terminal);
+    }
+
+    pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
+        terminal.set_default_colors(self.foreground, self.background);
+        terminal.set_ansi_palette(self.ansi);
+    }
+
+    pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {
+        terminal.set_default_cursor(self.cursor, self.cursor_blinking);
+        terminal.set_cursor_colors(
+            self.cursor_foreground,
+            self.cursor_background,
+            self.cursor_border,
+        );
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Geometry {
@@ -52,18 +76,44 @@ impl Geometry {
 }
 
 pub(super) struct SpawnContext {
+    launcher: Arc<Launcher>,
+    pub rules: Vec<crate::session_wire::ProgramRule>,
+    pub default_command: Vec<String>,
+    pub directory: PathBuf,
+    pub shell_events: mpsc::Receiver<PaneEvent>,
+    pub surfaces: Surfaces,
+}
+
+// Only the session drains shell events. Workers share the sending side,
+// including changes to the watch filter made while a shell is starting.
+struct Launcher {
+    #[cfg(test)]
+    panic_next_shell: std::sync::atomic::AtomicBool,
     wake: Wake,
+    resume: Arc<super::resume::Policy>,
     clipboard: Clipboard,
     dnd: DndOutbox,
     env: Vec<(String, String)>,
+    defaults: RwLock<Defaults>,
+    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
+    shell_event_input: mpsc::SyncSender<PaneEvent>,
+}
+
+struct Defaults {
     color: ColorOutput,
     kitty_graphics: KittyGraphicsOptions,
     style: Option<LaunchStyle>,
-    pub default_command: Vec<String>,
-    pub directory: PathBuf,
-    shell_event_filter: Arc<RwLock<ShellEventFilter>>,
-    shell_event_input: mpsc::SyncSender<PaneEvent>,
-    pub shell_events: mpsc::Receiver<PaneEvent>,
+}
+
+pub(super) type StartedShell = (TerminalSession, PaneProgram, Source, PathBuf);
+
+pub(super) struct PreparedShell {
+    launcher: Arc<Launcher>,
+    pane: PaneId,
+    command: Vec<String>,
+    cwd: PathBuf,
+    fallback: PathBuf,
+    geometry: Geometry,
 }
 
 impl SpawnContext {
@@ -73,37 +123,102 @@ impl SpawnContext {
         launch: Launch,
         clipboard: Clipboard,
         dnd: DndOutbox,
+        resume: Arc<super::resume::Policy>,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
         env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
         env.push(("LAZTTY_SESSION_ID".into(), id.into()));
-        if let Some(executable) = std::env::current_exe()?.to_str() {
+        if let Some(executable) =
+            crate::session_pipe::role_path(crate::session_pipe::Role::Client)?.to_str()
+        {
             env.push(("LAZTTY_EXE".into(), executable.into()));
         }
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
-                wake,
-                clipboard,
-                dnd,
-                env,
-                color: launch.color,
-                kitty_graphics: launch.kitty_graphics,
-                style: launch.style,
+                rules: launch.resume_rules,
+                launcher: Arc::new(Launcher {
+                    #[cfg(test)]
+                    panic_next_shell: Default::default(),
+                    wake,
+                    resume,
+                    clipboard,
+                    dnd,
+                    env,
+                    defaults: RwLock::new(Defaults {
+                        color: launch.color,
+                        kitty_graphics: launch.kitty_graphics,
+                        style: launch.style,
+                    }),
+                    shell_event_filter: Arc::default(),
+                    shell_event_input,
+                }),
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
-                shell_event_filter: Arc::default(),
-                shell_event_input,
                 shell_events,
+                surfaces: Surfaces::default(),
             },
             launch.argv,
             geometry,
         ))
     }
 
+    pub(super) fn path(&self) -> Option<&str> {
+        self.launcher.path()
+    }
+
+    pub(super) fn resume_policy(&self) -> &super::resume::Policy {
+        &self.launcher.resume
+    }
+
+    pub(super) fn reload(
+        &mut self,
+        command: Vec<String>,
+        style: LaunchStyle,
+        color: ColorOutput,
+        kitty_graphics: KittyGraphicsOptions,
+    ) {
+        self.default_command = command;
+        *write_or_recover(&self.launcher.defaults) = Defaults {
+            color,
+            kitty_graphics,
+            style: Some(style),
+        };
+    }
+    #[cfg(test)]
+    pub(super) fn panic_next_shell(&self) {
+        self.launcher
+            .panic_next_shell
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn watch_shell_events(&self, filter: ShellEventFilter) {
-        *write_or_recover(&self.shell_event_filter) = filter;
+        *write_or_recover(&self.launcher.shell_event_filter) = filter;
+    }
+
+    /// Replay a wake that may have been drained before a worker's terminal
+    /// was installed in the mux (including an immediate process exit).
+    pub(super) fn notify_ready(&self) {
+        self.launcher.wake.ready();
+    }
+
+    /// Capture only the current default shell. Directory access and process
+    /// creation are deferred until the worker is outside the session lock.
+    pub(super) fn prepare_shell(
+        &self,
+        pane: PaneId,
+        cwd: PathBuf,
+        geometry: Geometry,
+    ) -> PreparedShell {
+        PreparedShell {
+            launcher: Arc::clone(&self.launcher),
+            pane,
+            command: self.default_command.clone(),
+            cwd,
+            fallback: self.directory.clone(),
+            geometry,
+        }
     }
 
     pub fn start(
@@ -114,11 +229,129 @@ impl SpawnContext {
         cwd: &Path,
         geometry: Geometry,
     ) -> Result<(TerminalSession, PaneProgram, Source)> {
-        ensure!(
-            cwd.is_absolute() && cwd.is_dir(),
-            "directory not found: {}",
-            cwd.display()
-        );
+        check_directory(cwd)?;
+        let origin = if argv == self.default_command {
+            Origin::Shell
+        } else {
+            Origin::Command
+        };
+        self.launcher
+            .start(pane, argv, ssh_host, cwd, geometry, origin)
+    }
+}
+
+impl PreparedShell {
+    pub(super) fn command(&self) -> &[String] {
+        &self.command
+    }
+
+    pub(super) fn start_hook(
+        &self,
+        command: Vec<String>,
+        cwd: &Path,
+        hook: Hook,
+    ) -> Result<StartedShell> {
+        let (terminal, program, source) = self.launcher.start(
+            self.pane,
+            command,
+            None,
+            cwd,
+            self.geometry,
+            Origin::Hook(&self.command, hook),
+        )?;
+        Ok((terminal, program, source, cwd.to_owned()))
+    }
+
+    pub(super) fn start_program(
+        &self,
+        argv: Vec<String>,
+        image: &Path,
+        cwd: &Path,
+    ) -> Result<StartedShell> {
+        #[cfg(test)]
+        self.check_launch();
+        let (terminal, program, source) = self
+            .launcher
+            .start(
+                self.pane,
+                argv,
+                None,
+                cwd,
+                self.geometry,
+                Origin::Program(image),
+            )
+            .map_err(|_| anyhow::anyhow!("saved program could not be started"))?;
+        Ok((terminal, program, source, cwd.to_owned()))
+    }
+
+    #[cfg(test)]
+    fn check_launch(&self) {
+        if self
+            .launcher
+            .panic_next_shell
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("injected recovery launch failure");
+        }
+    }
+
+    pub(super) fn start(self) -> Result<StartedShell> {
+        #[cfg(test)]
+        self.check_launch();
+        let cwd = shell_directory(self.cwd, self.fallback)?;
+        let (terminal, program, source) = self.launcher.start(
+            self.pane,
+            self.command,
+            None,
+            &cwd,
+            self.geometry,
+            Origin::Shell,
+        )?;
+        Ok((terminal, program, source, cwd))
+    }
+}
+
+fn shell_directory(saved: PathBuf, fallback: PathBuf) -> Result<PathBuf> {
+    if saved.is_absolute() && saved.is_dir() {
+        return Ok(saved);
+    }
+    check_directory(&fallback)?;
+    Ok(fallback)
+}
+
+fn check_directory(cwd: &Path) -> Result<()> {
+    ensure!(
+        cwd.is_absolute() && cwd.is_dir(),
+        "directory not found: {}",
+        cwd.display()
+    );
+    Ok(())
+}
+
+enum Origin<'a> {
+    Shell,
+    Hook(&'a [String], Hook),
+    Command,
+    Program(&'a Path),
+}
+
+impl Launcher {
+    fn path(&self) -> Option<&str> {
+        self.env
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn start(
+        &self,
+        pane: PaneId,
+        argv: Vec<String>,
+        ssh_host: Option<SshHost>,
+        cwd: &Path,
+        geometry: Geometry,
+        origin: Origin<'_>,
+    ) -> Result<(TerminalSession, PaneProgram, Source)> {
         let argv = ssh_host.as_ref().map_or(argv, SshHost::command);
         let program = argv.first().context("missing shell executable")?.clone();
         ensure!(!program.is_empty(), "missing shell executable");
@@ -126,24 +359,48 @@ impl SpawnContext {
             argv.iter().all(|arg| !arg.contains('\0')),
             "invalid command argument"
         );
+        let pending = self.resume.prepare(ssh_host.is_none(), self.wake.clone());
+        let shell = pending.as_ref().and_then(|_| match &origin {
+            Origin::Shell => ShellImage::configured(&argv, self.path()),
+            Origin::Hook(command, _) => ShellImage::configured(command, self.path()),
+            Origin::Program(_) | Origin::Command => None,
+        });
+        let resume = pending.as_ref().map(|item| item.inbox.clone());
         let wake = self.wake.clone();
         let shell_events = self.shell_event_input.clone();
         let shell_event_filter = self.shell_event_filter.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
-        let source = self.clipboard.source();
-        let clipboard = source.clone();
+        let source = Source::new(self.clipboard.source(), &wake, &mut env);
+        let clipboard = source.clipboard.clone();
+        let backend = clipboard.backend();
         let dnd = self.dnd.clone();
+        let (color, kitty_graphics) = {
+            let defaults = read_or_recover(&self.defaults);
+            (defaults.color, defaults.kitty_graphics)
+        };
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
             geometry.cell_px,
-            self.color,
+            color,
             cwd,
-            &env,
+            laztty_core::LauncherEnvironment {
+                entries: &env,
+                resume_image: match origin {
+                    Origin::Program(image) => Some(image),
+                    _ => None,
+                },
+                resume_token: pending.as_ref().map(|item| item.inbox.token.as_str()),
+            },
             TerminalHooks {
                 notify: move |event| match event {
                     TerminalEvent::Output => wake.ready(),
+                    TerminalEvent::ProgramResume(body) => {
+                        if let Some(inbox) = &resume {
+                            inbox.receive(body);
+                        }
+                    }
                     TerminalEvent::ClipboardWrite(text) => {
                         clipboard.write(text);
                         wake.ready();
@@ -170,12 +427,20 @@ impl SpawnContext {
                         wake.ready();
                     }
                 },
-                clipboard: None,
-                kitty_graphics: self.kitty_graphics.for_local_pty(ssh_host.is_none()),
+                clipboard: backend,
+                kitty_graphics: kitty_graphics.for_local_pty(ssh_host.is_none()),
+                frame_mode: laztty_core::FrameMode::OnDemand,
             },
         )
         .context("launch terminal process")?;
-        if let Some(style) = &self.style {
+        if let Some(pending) = pending {
+            let hook = match origin {
+                Origin::Hook(_, hook) => Some(hook),
+                _ => None,
+            };
+            self.resume.bind(pane, pending, &terminal, shell, hook);
+        }
+        if let Some(style) = &read_or_recover(&self.defaults).style {
             style.apply(&terminal);
         }
         let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
@@ -193,7 +458,11 @@ fn environment(caller: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
         result.insert(key.to_ascii_uppercase(), (key, value));
     }
     // Inherited Surface credentials belong to the originating pane.
-    for key in PANE_IPC_ENV.into_iter().chain(NAMED_PANE_ENV) {
+    for key in PANE_IPC_ENV
+        .into_iter()
+        .chain(NAMED_PANE_ENV)
+        .chain([laztty_core::RESUME_TOKEN_ENV])
+    {
         result.remove(&key.to_ascii_uppercase());
     }
     Ok(result.into_values().collect())
@@ -204,16 +473,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovered_shell_prefers_saved_directory_and_requires_a_usable_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let fallback = root.path().to_owned();
+        let saved = fallback.join("saved");
+        let missing = fallback.join("missing");
+        std::fs::create_dir(&saved).unwrap();
+        assert_eq!(
+            shell_directory(saved.clone(), missing.clone()).unwrap(),
+            saved
+        );
+        assert_eq!(
+            shell_directory(missing.clone(), fallback.clone()).unwrap(),
+            fallback
+        );
+        assert!(shell_directory(missing, PathBuf::from(".")).is_err());
+    }
+
+    #[test]
     fn named_launch_drops_inherited_pane_variables_case_insensitively() {
         let inherited = [
             "laztty_surface_pipe",
             "laztty_surface_token",
             "orzma_sock",
             "orzma_token",
+            "laztty_orzma_ext",
+            "laztty_orzma_ext_sock",
             "laztty_exe",
             "laztty_session",
             "laztty_session_id",
             "laztty_pane_id",
+            "oSc7577_ToKeN",
         ]
         .into_iter()
         .map(|key| (key.to_owned(), "old pane".to_owned()))

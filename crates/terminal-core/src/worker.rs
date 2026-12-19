@@ -1,8 +1,7 @@
-use crate::{Frame, FrameHistory, Modes, Screen, Shared, TerminalEvent};
-use anyhow::{Context, Result};
+use crate::{FrameMode, Screen, Shared, TerminalEvent};
+use anyhow::{Context, Result, ensure};
 use crossbeam_channel::{Receiver, Sender, after, never, select_biased, unbounded};
 use std::{
-    ops::RangeInclusive,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
         atomic::Ordering, mpsc,
@@ -10,6 +9,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+mod display;
+pub(super) use display::{Display, DisplayFrame, PublishedDisplay};
 
 /// Acquire a mutex even if another thread panicked while holding it.
 /// Used for mutexes protecting single-value swaps, caches, or simple
@@ -77,40 +79,12 @@ impl Drop for ClipboardReadRequest {
     }
 }
 
-/// A complete view produced on the same thread as the Ghostty terminal.
-pub(super) struct Display {
-    pub frame: Frame,
-    pub history: FrameHistory,
-    pub revision: u64,
-    pub modes: Modes,
-    pub scroll_limit: usize,
-    pub program_status: Option<String>,
-    pub hover: Option<((u16, i32), RangeInclusive<usize>)>,
-}
-
-impl Display {
-    fn capture(screen: &mut Screen, pointer: Option<(u16, i32)>) -> Self {
-        let frame = screen.frame_for_display(true);
-        let hover = pointer.and_then(|(col, row)| {
-            screen
-                .link_cells(&frame, col, row)
-                .map(|cells| ((col, row), cells))
-        });
-        Self {
-            frame,
-            history: screen.frame_history(),
-            revision: screen.revision,
-            modes: screen.ghostty.native().modes(),
-            scroll_limit: screen.ghostty.max_scroll_offset(),
-            program_status: screen.program_status.summary(),
-            hover,
-        }
-    }
-}
-
 /// The only strong sender. Read requests hold weak senders, so they never keep
 /// a closed pane's worker and Ghostty terminal alive.
-pub(super) struct Worker(Arc<Sender<Command>>);
+pub(super) struct Worker {
+    commands: Arc<Sender<Command>>,
+    thread_id: thread::ThreadId,
+}
 
 impl Worker {
     pub fn query<T: Default + Send + 'static>(
@@ -143,38 +117,14 @@ impl Worker {
         })
     }
 
+    #[cfg(test)]
     pub fn schedule_update(&self, f: impl FnOnce(&mut Screen) -> bool + Send + 'static) {
-        let _ = self.0.send(Box::new(move |owner| {
+        let _ = self.commands.send(Box::new(move |owner| {
             if f(&mut owner.screen) {
                 owner.publish(true);
             }
         }));
     }
-
-    pub fn schedule_redraw(
-        &self,
-        f: impl FnOnce(&mut Screen) -> bool + Send + 'static,
-    ) -> mpsc::Receiver<()> {
-        let (done, receiver) = mpsc::channel();
-        let _ = self.0.send(Box::new(move |owner| {
-            if f(&mut owner.screen) {
-                owner.publish(false);
-            }
-            let _ = done.send(());
-            owner.shared.dirty();
-        }));
-        receiver
-    }
-
-    pub fn update_hover(&self, shared: &Shared, position: Option<(u16, i32)>) {
-        let mut pointer = lock_or_recover(&shared.pointer);
-        if *pointer != position {
-            *pointer = position;
-            drop(pointer);
-            self.schedule_update(|_| true);
-        }
-    }
-
     /// Native transfers can outlive the pane that started them.
     pub fn try_query<T: Send + 'static>(
         &self,
@@ -187,8 +137,13 @@ impl Worker {
         &self,
         f: impl FnOnce(&mut Owner) -> T + Send + 'static,
     ) -> Result<T> {
+        // A notification callback can call a public session method from this thread.
+        ensure!(
+            thread::current().id() != self.thread_id,
+            "reentrant terminal worker call"
+        );
         let (send, reply) = mpsc::sync_channel(1);
-        self.0
+        self.commands
             .send(Box::new(move |owner| {
                 let _ = send.send(f(owner));
             }))
@@ -202,12 +157,13 @@ pub(super) fn start(
     notify: Box<dyn Fn(TerminalEvent) + Send + Sync>,
     output: Receiver<Vec<u8>>,
     replies: mpsc::Sender<Vec<u8>>,
+    frame_mode: FrameMode,
 ) -> Result<(Worker, Arc<Shared>)> {
     let (send, commands) = unbounded::<Command>();
     let send = Arc::new(send);
     let requests = Arc::downgrade(&send);
     let (ready, initialized) = mpsc::sync_channel(1);
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("laztty-vt".into())
         .spawn(move || {
             let mut screen = match create() {
@@ -217,11 +173,12 @@ pub(super) fn start(
                     return;
                 }
             };
-            let display = Display::capture(&mut screen, None);
-            let next_image = display.frame.next_image_frame;
+            let cached = Arc::new(DisplayFrame::capture(&mut screen));
+            let next_image = cached.frame.next_image_frame;
+            let status = Arc::new(Display::capture(&screen, Some(&cached.frame)));
             let shared = Arc::new(Shared {
-                display: Mutex::new(Arc::new(display)),
-                pointer: Mutex::new(None),
+                display: Mutex::new(PublishedDisplay { status, cached }),
+                frame_mode,
                 notify,
                 pending: Default::default(),
                 output_interval_ns: Default::default(),
@@ -242,7 +199,13 @@ pub(super) fn start(
             }
         })?;
     let shared = initialized.recv().context("initialize terminal worker")??;
-    Ok((Worker(send), shared))
+    Ok((
+        Worker {
+            commands: send,
+            thread_id: thread.thread().id(),
+        },
+        shared,
+    ))
 }
 
 struct Owner {
@@ -257,14 +220,29 @@ struct Owner {
 
 impl Owner {
     fn publish(&mut self, notify: bool) {
+        self.publish_with(self.shared.frame_mode, notify);
+    }
+
+    fn publish_with(&mut self, frame_mode: FrameMode, notify: bool) {
         self.next_repaint = Instant::now() + self.interval();
-        let pointer = *lock_or_recover(&self.shared.pointer);
-        let display = Display::capture(&mut self.screen, pointer);
-        self.next_image = display.frame.next_image_frame;
-        // The consumer takes an Arc and releases this lock before copying or drawing.
+        let frame = (frame_mode == FrameMode::Cache)
+            .then(|| Arc::new(DisplayFrame::capture(&mut self.screen)));
+        self.next_image = if let Some(frame) = &frame {
+            frame.frame.next_image_frame
+        } else {
+            let next = self.screen.ghostty.tick_image_animation(Instant::now());
+            self.screen.ghostty.native().trim_stale_render_images();
+            next
+        };
+        let display = Arc::new(Display::capture(
+            &self.screen,
+            frame.as_ref().map(|frame| &frame.frame),
+        ));
         let previous = {
             let mut latest = lock_or_recover(&self.shared.display);
-            std::mem::replace(&mut *latest, Arc::new(display))
+            let status = std::mem::replace(&mut latest.status, display);
+            let cached = frame.map(|frame| std::mem::replace(&mut latest.cached, frame));
+            (status, cached)
         };
         drop(previous);
         self.dirty = false;
@@ -296,6 +274,9 @@ impl Owner {
         for event in self.screen.shell_events.drain(..) {
             (self.shared.notify)(TerminalEvent::Shell(event));
         }
+        for body in self.screen.program_resume_reports.drain(..) {
+            (self.shared.notify)(TerminalEvent::ProgramResume(body));
+        }
         for (owner, event) in self.screen.kitty_drop.take_events() {
             (self.shared.notify)(TerminalEvent::KittyDnd { owner, event });
         }
@@ -306,12 +287,13 @@ impl Owner {
         let mut input_revision = 0;
         let mut interactive_until = Instant::now();
         loop {
-            let clear_deadline = self.screen.multiple_cursors.clear_deadline();
+            let cursors = &self.screen.multiple_cursors;
+            let clear_held = cursors.clear_is_held();
             let deadline = [
-                (self.dirty && clear_deadline.is_none()).then_some(self.next_repaint),
+                (self.dirty && !clear_held).then_some(self.next_repaint),
                 self.screen.ghostty.hold_deadline(),
-                clear_deadline,
-                self.next_image.filter(|_| clear_deadline.is_none()),
+                cursors.clear_wakeup(),
+                self.next_image.filter(|_| !clear_held),
             ]
             .into_iter()
             .flatten()
@@ -341,7 +323,8 @@ impl Owner {
                         self.flush_effects();
                         self.screen.program_status.expire_transient();
                         self.screen.update_progress(None);
-                        self.publish(false);
+                        // Keep a last complete frame even if the worker is later unavailable.
+                        self.publish_with(FrameMode::Cache, false);
                         self.shared.ended.store(true, Ordering::Release);
                         (self.shared.notify)(TerminalEvent::Output);
                         // The host may still inspect the final screen after EOF.
@@ -363,16 +346,9 @@ impl Owner {
             {
                 self.dirty |= self.screen.ghostty.release_render_hold();
             }
-            if self
-                .screen
-                .multiple_cursors
-                .clear_deadline()
-                .is_some_and(|at| at <= now)
-            {
-                self.dirty |= self.screen.multiple_cursors.commit_pending_clear();
-            }
-            let clear_held = self.screen.multiple_cursors.clear_deadline().is_some();
-            // Avoid building another full frame for every PTY chunk during
+            self.dirty |= self.screen.multiple_cursors.expire_pending_clear(now);
+            let clear_held = self.screen.multiple_cursors.clear_is_held();
+            // Avoid requesting another publication for every PTY chunk during
             // a key burst while the host already has a redraw queued.
             let interactive =
                 now < interactive_until && !self.shared.pending.load(Ordering::Acquire);
@@ -431,7 +407,12 @@ mod tests {
     fn stopped_worker_returns_errors_and_defaults_without_panicking() {
         let (send, recv) = unbounded::<Command>();
         drop(recv);
-        let worker = Worker(Arc::new(send));
+        let stopped = thread::spawn(|| ());
+        let worker = Worker {
+            commands: Arc::new(send),
+            thread_id: stopped.thread().id(),
+        };
+        stopped.join().unwrap();
 
         let query_err = worker.try_query(|screen| screen.revision).unwrap_err();
         assert!(query_err.to_string().contains("terminal worker stopped"));
@@ -448,13 +429,15 @@ mod tests {
     #[test]
     fn dropped_reply_returns_error_and_default_without_panicking() {
         let (send, recv) = unbounded::<Command>();
-        let worker = Worker(Arc::new(send));
-
         let dropper = thread::spawn(move || {
             for command in recv {
                 drop(command);
             }
         });
+        let worker = Worker {
+            commands: Arc::new(send),
+            thread_id: dropper.thread().id(),
+        };
 
         let query_err = worker.try_query(|screen| screen.revision).unwrap_err();
         assert!(
@@ -470,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_and_publish_recover_from_poisoned_shared_mutexes() {
+    fn publish_recovers_from_poisoned_display() {
         let (_out_tx, out_rx) = unbounded::<Vec<u8>>();
         let (reply_tx, _reply_rx) = mpsc::channel::<Vec<u8>>();
         let (worker, shared) = start(
@@ -478,17 +461,9 @@ mod tests {
             Box::new(|_| {}),
             out_rx,
             reply_tx,
+            FrameMode::Cache,
         )
         .unwrap();
-
-        let shared_for_pointer = shared.clone();
-        let _ = thread::spawn(move || {
-            let mut guard = shared_for_pointer.pointer.lock().unwrap();
-            *guard = Some((1, 2));
-            panic!("poison pointer");
-        })
-        .join();
-        assert!(shared.pointer.is_poisoned());
 
         let shared_for_display = shared.clone();
         let _ = thread::spawn(move || {
@@ -498,14 +473,12 @@ mod tests {
         .join();
         assert!(shared.display.is_poisoned());
 
-        worker.update_hover(&shared, Some((3, 1)));
         let revision = worker
             .try_update(false, |screen| {
                 screen.revision = screen.revision.wrapping_add(1);
                 (screen.revision, true)
             })
             .unwrap();
-        assert_eq!(lock_or_recover(&shared.display).revision, revision);
-        assert_eq!(*lock_or_recover(&shared.pointer), Some((3, 1)));
+        assert_eq!(lock_or_recover(&shared.display).status.revision, revision);
     }
 }

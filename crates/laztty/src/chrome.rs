@@ -14,8 +14,8 @@ mod win32;
 
 use crate::status_line::{StatusLineOptions, TabLabel};
 use layout::{DISMISS_DELAY, Layout, REVEAL_DIP, Reveal, SETTLE_LIMIT, buttons_width, dips};
-use laztty_core::Rgb;
 use laztty_render::{ChromeCells, ChromeLayer, ChromePlacement, Renderer};
+use laztty_terminal_api::Rgb;
 use sidebar::{SidebarKey, sidebar_cells, sidebar_shapes};
 use std::time::{Duration, Instant};
 use title_bar::{ButtonsKey, button_shapes, title_bar_shapes};
@@ -26,8 +26,8 @@ pub(crate) use win32::{cursor_in_client, press_window_button};
 #[cfg(test)]
 use {
     layout::{REVEAL_DURATION, SidebarLayout},
-    laztty_core::Cell,
     laztty_render::ChromeShape,
+    laztty_terminal_api::Cell,
     sidebar::{HOVER_PILL_ALPHA, PILL_RADIUS_DIP, SELECTED_PILL_ALPHA, STATUS_OK, sidebar_titles},
     title_bar::{BUTTON_HOVER_ALPHA, CLOSE_HOVER, CLOSE_HOVER_ICON},
 };
@@ -87,6 +87,10 @@ impl WindowChrome {
             self.reset_title_bar();
         }
         let band = dips(REVEAL_DIP, frame.dpi).max(renderer.cell_size().1);
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "reveal progress and band are non-negative"
+        )]
         let offset = (self.reveal.progress(now) * band as f32).round() as u32;
         renderer.set_chrome_overlay(offset);
         let layout = Layout::new(renderer, client, frame.dpi, offset);
@@ -111,9 +115,14 @@ impl WindowChrome {
                 renderer.set_chrome_shapes(ChromeLayer::TitleButtons, button_shapes(key));
                 self.buttons_key = Some(key);
             }
-            let clip_x = layout.buttons_x.max(layout.bar_x as i32).max(0) as u32;
-            let clip_right = (layout.buttons_x + buttons_width(layout.button_width) as i32)
-                .clamp(clip_x as i32, layout.client.0 as i32) as u32;
+            let clip_x = u32::try_from(layout.buttons_x.max(layout.bar_x as i32).max(0))
+                .unwrap_or(0)
+                .min(layout.client.0);
+            let clip_right = u32::try_from(
+                i64::from(layout.buttons_x) + i64::from(buttons_width(layout.button_width) as i32),
+            )
+            .unwrap_or(0)
+            .clamp(clip_x, layout.client.0);
             ChromePlacement {
                 // The buttons rest where the open bar shows them; the reveal
                 // only uncovers them as the card edge moves down past them.
@@ -189,7 +198,12 @@ impl WindowChrome {
             ChromeLayer::Sidebar,
             (!self.tab_rows.is_empty()).then_some(ChromePlacement {
                 origin: (sidebar.x, sidebar.y),
-                clip: [sidebar.x.max(0) as u32, 0, sidebar.width, layout.bottom],
+                clip: [
+                    u32::try_from(sidebar.x.max(0)).unwrap_or(0),
+                    0,
+                    sidebar.width,
+                    layout.bottom,
+                ],
             }),
         );
     }
@@ -221,13 +235,6 @@ impl WindowChrome {
         }
         let row = layout.sidebar_row(point)?;
         self.tab_rows.get(row).map(|&tab| ChromeHit::Tab(tab))
-    }
-
-    pub(crate) fn tab_at(&self, point: POINT) -> Option<usize> {
-        match self.hit(point)? {
-            ChromeHit::Tab(tab) => Some(tab),
-            ChromeHit::Button(_) => None,
-        }
     }
 
     /// The revealed title bar around the buttons drags the window like a caption.
@@ -329,6 +336,10 @@ impl WindowChrome {
 
     fn target_offset(&self, now: Instant) -> Option<u32> {
         let layout = self.layout.as_ref()?;
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "reveal progress and band are non-negative"
+        )]
         Some((self.reveal.progress(now) * layout.band as f32).round() as u32)
     }
 

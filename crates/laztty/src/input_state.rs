@@ -1,4 +1,4 @@
-use laztty_core::SelectionKind;
+use laztty_terminal_api::SelectionKind;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetDoubleClickTime, WindowsAndMessaging::*};
 
@@ -12,7 +12,7 @@ impl Clicks {
         // SAFETY: `GetMessageTime` and `GetDoubleClickTime`/`GetSystemMetrics` take only value parameters.
         unsafe {
             self.advance(
-                GetMessageTime() as u32,
+                GetMessageTime().cast_unsigned(),
                 x,
                 y,
                 GetDoubleClickTime(),
@@ -34,8 +34,8 @@ impl Clicks {
             Some((old, px, py, n))
                 if n < 3
                     && time.wrapping_sub(old) <= delay
-                    && x.abs_diff(px) <= dx as u32
-                    && y.abs_diff(py) <= dy as u32 =>
+                    && x.abs_diff(px) <= u32::try_from(dx).unwrap_or(0)
+                    && y.abs_diff(py) <= u32::try_from(dy).unwrap_or(0) =>
             {
                 n + 1
             }

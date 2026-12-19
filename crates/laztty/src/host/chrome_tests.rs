@@ -1,5 +1,5 @@
 use super::is_window_drag_chord;
-use laztty_core::Modifiers;
+use laztty_terminal_api::Modifiers;
 
 #[test]
 fn window_move_chords_do_not_consume_ctrl_click_or_alt_selection() {

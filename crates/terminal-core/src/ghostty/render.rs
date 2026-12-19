@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 use super::Terminal;
-use crate::{Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, Underline};
+use crate::{
+    Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, SmolStr, Underline,
+};
 use laztty_ghostty::{
     CellContent, CellWidth, GridSpace, Overscan, PackedCell, RenderCell, RenderColors, RenderRow,
     RenderSnapshot, Rgb, Style, StyleId,
@@ -70,7 +72,7 @@ impl CachedStyle {
         self,
         bg_override: Option<Rgb>,
         width: CellWidth,
-        text: String,
+        text: SmolStr,
         default_bg: Rgb,
     ) -> Cell {
         let bg = bg_override.or(self.style_bg);
@@ -96,6 +98,7 @@ impl CachedStyle {
 }
 
 const STYLE_CACHE_CAP: usize = 8;
+const KITTY_PLACEHOLDER: char = '\u{10EEEE}';
 
 #[derive(Default)]
 struct RowStyleCache {
@@ -228,7 +231,7 @@ fn append_row_fast(
     let default_fg = colors.foreground();
     let default_bg = colors.background();
     let unstyled = CachedStyle::unstyled(default_fg);
-    let blank = unstyled.into_cell(None, CellWidth::Narrow, String::new(), default_bg);
+    let blank = unstyled.into_cell(None, CellWidth::Narrow, SmolStr::default(), default_bg);
     // Style IDs are local to Ghostty's native page; scope this cache to one row.
     let mut style_cache = RowStyleCache::default();
     for (col, raw) in raw_cells.enumerate() {
@@ -259,13 +262,13 @@ fn append_row_fast(
             None => unstyled,
         };
         let (bg_override, text) = match decoded.content {
-            CellContent::Background(bg) => (bg, String::new()),
+            CellContent::Background(bg) => (bg, SmolStr::default()),
             CellContent::Codepoint(cp) => (
                 None,
                 if style.visible {
                     codepoint_text(cp)
                 } else {
-                    String::new()
+                    SmolStr::default()
                 },
             ),
             CellContent::Grapheme => (
@@ -273,7 +276,7 @@ fn append_row_fast(
                 if style.visible {
                     cell_text(&cells.select(col as u16)?, text_buffer)
                 } else {
-                    String::new()
+                    SmolStr::default()
                 },
             ),
         };
@@ -314,60 +317,43 @@ fn adjust_row_selection(
     }
 }
 
-fn codepoint_text(cp: u32) -> String {
-    if cp == 0 || cp == b' ' as u32 || cp == 0x10EEEE {
-        String::new()
+fn codepoint_text(cp: u32) -> SmolStr {
+    if cp == 0 || cp == b' ' as u32 || cp == KITTY_PLACEHOLDER as u32 {
+        SmolStr::default()
     } else {
-        char::from_u32(cp).map(String::from).unwrap_or_default()
+        match char::from_u32(cp) {
+            Some(ch) => {
+                let mut buf = [0; 4];
+                SmolStr::new(ch.encode_utf8(&mut buf))
+            }
+            None => SmolStr::default(),
+        }
     }
 }
 
 fn display_cell(cell: &RenderCell<'_>, colors: &RenderColors, text_buffer: &mut String) -> Cell {
     let width = cell.raw().map_or(CellWidth::Narrow, |raw| raw.width());
-    let (style, mut fg) = match cell.style() {
-        Some(style) => (style, style.foreground_color(colors)),
-        None => (Default::default(), cell.foreground(colors.foreground())),
+    let style = match cell.style() {
+        Some(style) => CachedStyle::resolve(&style, colors),
+        None => CachedStyle::unstyled(cell.foreground(colors.foreground())),
     };
-    let inverse = style.inverse();
-    let visible = !style.invisible();
-    let bg = cell.background();
-    let bg_set = bg.is_some();
-    let mut bg = bg.unwrap_or_else(|| colors.background());
-    if style.faint() {
-        fg = fg * 0.66;
-    }
-    if inverse {
-        std::mem::swap(&mut fg, &mut bg);
-    }
-    Cell {
-        text: if visible {
-            cell_text(cell, text_buffer)
-        } else {
-            String::new()
-        },
-        fg,
-        bg,
-        default_background: !inverse && !bg_set,
-        bold: style.bold(),
-        italic: style.italic(),
-        underline: style
-            .underline()
-            .filter(|_| visible)
-            .map(|style_kind| Underline {
-                style: style_kind,
-                color: style.underline_color(colors),
-            }),
-        strikeout: visible && style.strikethrough(),
-        wide: width == CellWidth::Wide,
-        wide_spacer: matches!(width, CellWidth::SpacerTail | CellWidth::SpacerHead),
-    }
+    let text = if style.visible {
+        cell_text(cell, text_buffer)
+    } else {
+        SmolStr::default()
+    };
+    style.into_cell(cell.background(), width, text, colors.background())
 }
 
-fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> String {
-    if cell.graphemes(text).is_none() || text == " " || text == "\0" || text.starts_with('􎻮') {
-        String::new()
+fn cell_text(cell: &RenderCell<'_>, text: &mut String) -> SmolStr {
+    if cell.graphemes(text).is_none()
+        || text == " "
+        || text == "\0"
+        || text.starts_with(KITTY_PLACEHOLDER)
+    {
+        SmolStr::default()
     } else {
-        text.clone()
+        SmolStr::new(text.as_str())
     }
 }
 
@@ -551,7 +537,6 @@ impl Terminal {
                 default_fg,
                 default_bg,
                 modes,
-                inline_anchor: self.inline_anchor_for_frame(),
                 webviews: self.placements_with_overscan(preceding),
                 images: snapshot.images(),
                 sized_text: self.collect_sized_text(&viewport.sized_rows, scroll_offset),

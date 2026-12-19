@@ -7,7 +7,7 @@ mod snapshot;
 #[cfg(test)]
 mod graphics_conformance;
 
-use crate::{CursorShape, Rgb, Scroll, render_state::RenderState};
+use crate::{CursorShape, Rgb, Scroll, render_state::RenderState, style::native_rgb};
 use anyhow::{Result, ensure};
 use libghostty_vt::{
     Error, Terminal,
@@ -149,10 +149,14 @@ impl NativeTerminal {
     ) {
         let _ = self
             .inner
-            .set_default_color_palette(Some(Palette(palette.map(Rgb::native))));
-        let _ = self.inner.set_default_fg_color(Some(foreground.native()));
-        let _ = self.inner.set_default_bg_color(Some(background.native()));
-        let _ = self.inner.set_default_cursor_color(cursor.map(Rgb::native));
+            .set_default_color_palette(Some(Palette(palette.map(native_rgb))));
+        let _ = self
+            .inner
+            .set_default_fg_color(Some(native_rgb(foreground)));
+        let _ = self
+            .inner
+            .set_default_bg_color(Some(native_rgb(background)));
+        let _ = self.inner.set_default_cursor_color(cursor.map(native_rgb));
     }
 
     pub fn set_default_cursor(&mut self, shape: CursorShape, blinking: bool) {

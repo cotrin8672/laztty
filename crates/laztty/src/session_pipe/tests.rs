@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn endpoint(scope: Scope) -> Endpoint {
+pub(super) fn endpoint(scope: Scope) -> Endpoint {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut endpoint = Endpoint::current(scope).unwrap();
     let unique = format!(
@@ -15,6 +15,59 @@ fn endpoint(scope: Scope) -> Endpoint {
     endpoint.name.push_str(&unique);
     endpoint.wide_name = endpoint.name.encode_utf16().chain([0]).collect();
     endpoint
+}
+
+pub(crate) fn window_test_pair() -> (Pipe, Pipe) {
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
+    let server = endpoint.create(&security, true).unwrap();
+    let client = endpoint.open().unwrap();
+    assert!(connected(&server).unwrap());
+    (server, client)
+}
+
+#[test]
+fn the_losing_launcher_cannot_replace_the_winners_registration() {
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let record = root.path().join("owner");
+    let attempt = |instance| {
+        first_listener(&endpoint, &security, || {
+            std::fs::write(&record, instance)?;
+            Ok(())
+        })
+        .unwrap()
+    };
+    let (winner, ()) = attempt("winner").unwrap();
+    assert!(attempt("loser").is_none());
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "winner");
+    drop(winner);
+}
+
+#[test]
+fn a_losing_launcher_waits_while_the_first_client_occupies_the_pipe() {
+    let endpoint = endpoint(Scope::Logon);
+    let security = endpoint.identity.security(Scope::Logon).unwrap();
+    let winner = endpoint.create(&security, true).unwrap();
+    let _client = endpoint.open().unwrap();
+    assert!(connected(&winner).unwrap());
+    assert!(matches!(endpoint.open(), Err(e) if win_error(&e, ERROR_PIPE_BUSY)));
+
+    thread::scope(|scope| {
+        let next = scope.spawn(|| {
+            thread::sleep(RETRY_DELAY * 2);
+            let security = endpoint.identity.security(Scope::Logon).unwrap();
+            endpoint.create(&security, false).unwrap()
+        });
+        let loser = first_listener(&endpoint, &security, || -> Result<()> {
+            panic!("the competing server must not register")
+        });
+        let _next = next.join().unwrap();
+        assert!(loser.unwrap().is_none());
+        // Returning success on BUSY alone would leave the next instance unused.
+        assert!(matches!(endpoint.open(), Err(e) if win_error(&e, ERROR_PIPE_BUSY)));
+    });
 }
 
 #[test]
@@ -112,4 +165,13 @@ fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
     output.join().unwrap();
     input.join().unwrap();
     receiving.join().unwrap();
+}
+
+#[test]
+fn session_pipes_and_surface_sockets_share_one_runtime() {
+    let (runtime, _guard) = io_pipe::enter().unwrap();
+    assert!(std::ptr::eq(
+        runtime,
+        laztty_surface::shared_runtime().unwrap()
+    ));
 }

@@ -1,5 +1,5 @@
-use laztty_core::{Key, Modes, Modifiers, MouseEvent};
 pub(crate) use laztty_geometry::WheelCurve;
+use laztty_terminal_api::{Key, Modes, Modifiers, MouseEvent};
 use winit::event::MouseScrollDelta;
 
 pub(crate) fn is_notched(delta: MouseScrollDelta) -> bool {

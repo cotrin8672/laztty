@@ -8,12 +8,11 @@ mod source;
 mod target;
 #[cfg(test)]
 mod tests;
-mod types;
-
-pub use codec::DndBytes;
 pub(crate) use codec::DropRequest;
+pub use laztty_terminal_api::{
+    DndBytes, DndEvent, DndInput, DndKey, KittyDropPosition, KittyDropStatus,
+};
 pub use port::KittyDndPort;
-pub use types::{DndEvent, DndInput, DndKey, KittyDropPosition, KittyDropStatus};
 
 use codec::{Meta, message};
 use target::Target;
@@ -57,10 +56,24 @@ fn is_data(meta: &Meta) -> bool {
 }
 
 impl KittyDrop {
+    fn reset_target(&mut self) {
+        // The attached window can receive Drop without another DragOver.
+        // Revoke its cached answer as soon as this negotiation ends.
+        if let Target::Hover(hover) = &self.target {
+            self.events.push((
+                hover.owner,
+                DndEvent::DropStatus {
+                    hover: hover.hover,
+                    status: KittyDropStatus::Reject,
+                },
+            ));
+        }
+        self.end_drop(0);
+    }
+
     /// Reset after RIS: the transfer ends while registrations remain.
     pub(crate) fn reset_transfer(&mut self) {
-        self.end_drop(0);
-        self.target = Target::Idle;
+        self.reset_target();
         self.chain = None;
         self.source.reset(&mut self.events);
     }
@@ -171,8 +184,7 @@ impl KittyDrop {
                 }
             }
             Some(b'a') if meta.x == 0 => {
-                self.end_drop(0);
-                self.target = Target::Idle;
+                self.reset_target();
                 let machine = self.pending_machine.take();
                 let previous = self.accept.take().and_then(|accept| accept.machine);
                 self.accept = Some(Registration {
@@ -181,8 +193,7 @@ impl KittyDrop {
                 });
             }
             Some(b'A') if self.matches_client(id) => {
-                self.end_drop(0);
-                self.target = Target::Idle;
+                self.reset_target();
                 self.accept = None;
             }
             Some(b'm') if self.matches_client(id) => {

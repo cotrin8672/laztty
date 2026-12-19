@@ -1,0 +1,139 @@
+"""Check fixture ZIP bytes, trust metadata, and the public-only Scoop entry."""
+
+import ctypes
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from build_split_fixture_windows import (
+    IMAGES, PAIR_FILES, cargo_argv, package_fixture, run_native, verify_installed,
+)
+from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
+from windows_rollout_preflight import check_native_runner
+
+
+def pe_placeholder(image):
+    # A tiny header tests packaging on any OS. It is never executed.
+    header = bytearray(0x60)
+    struct.pack_into("<I", header, 0x3C, 0x40)
+    header[0x40:0x46] = b"PE\x00\x00\x64\x86"
+    return header + image
+
+
+class SplitFixtureTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        self.dest = self.root / "dest"
+        self.dest.mkdir()
+        self.key = Ed25519PrivateKey.generate()
+        for name in IMAGES:
+            (self.stage / name).write_bytes(pe_placeholder(name.encode()))
+
+    def test_archive_contains_signed_pair_without_any_private_key_or_release_update(self):
+        archive, identity = package_fixture(self.stage, self.dest, self.key)
+        manifest = json.loads((self.dest / "laztty.json").read_bytes())
+        self.assertEqual(identity["layout"], "laztty-split-v1")
+        self.assertEqual(manifest["bin"], ["laztty.exe"])
+        self.assertNotIn("autoupdate", manifest)
+        with ZipFile(archive) as package:
+            self.assertCountEqual(package.namelist(), PAIR_FILES)
+            body, signature = (package.read(name) for name in (RUNTIME_MANIFEST, RUNTIME_SIGNATURE))
+            self.assertEqual(len(signature), 64)
+            self.assertTrue(body.endswith(b"\n"))
+            self.key.public_key().verify(signature, body)
+            with self.assertRaises(InvalidSignature):
+                self.key.public_key().verify(signature, body.replace(b"\n", b"\r\n"))
+            package.extractall(self.root / "installed")
+        with self.assertRaisesRegex(ValueError, "split runtime requires signed packaging"):
+            package_release(self.stage, self.root / "legacy", version="1.0.0", download_base="https://fixture.invalid")
+
+        shims = self.root / "shims"
+        shims.mkdir()
+        (shims / "laztty.exe").touch()
+        verify_installed(archive, self.root / "installed", shims)
+        (shims / "laztty-server.exe").touch()
+        with self.assertRaisesRegex(RuntimeError, "public Laztty executable shim"):
+            verify_installed(archive, self.root / "installed", shims)
+        (shims / "laztty-server.exe").unlink()
+        (self.root / "installed/laztty-server.exe").write_bytes(b"wrong")
+        with self.assertRaisesRegex(RuntimeError, "Scoop install does not match"):
+            verify_installed(archive, self.root / "installed", shims)
+
+    def test_archive_verifier_checks_the_bytes_written_after_signing(self):
+        def sign(body):
+            # A freshly staged image must still match the signature after ZIP creation.
+            with (self.stage / "laztty-server.exe").open("ab") as stream:
+                stream.write(b"changed before ZIP")
+            return self.key.sign(body)
+
+        with self.assertRaisesRegex(RuntimeError, "manifest does not describe"):
+            package_fixture(self.stage, self.dest, Mock(sign=sign))
+        self.assertFalse((self.dest / "laztty.json").exists())
+
+    def test_same_binary_for_both_roles_cannot_be_signed(self):
+        (self.stage / "laztty-server.exe").write_bytes((self.stage / "laztty.exe").read_bytes())
+        with self.assertRaisesRegex(ValueError, "different images"):
+            package_fixture(self.stage, self.dest, self.key)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_native_launch_refuses_administrator_before_using_job_api(self):
+        shell32 = Mock()
+        shell32.IsUserAnAdmin.return_value = True
+        with patch.object(ctypes, "windll", Mock(shell32=shell32), create=True), \
+                patch.object(ctypes, "WinDLL", create=True) as create, \
+                self.assertRaisesRegex(RuntimeError, "non-elevated"):
+            check_native_runner()
+        create.assert_not_called()
+
+    def test_native_launch_does_not_attempt_breakaway(self):
+        kernel = Mock()
+        kernel.GetCurrentProcess.return_value = 42
+
+        def is_in_job(process, job, result):
+            self.assertEqual((process, job), (42, None))
+            result._obj.value = True
+            return True
+
+        kernel.IsProcessInJob.side_effect = is_in_job
+        with patch.object(ctypes, "windll", Mock(shell32=Mock(IsUserAnAdmin=lambda: False)), create=True), \
+                patch.object(ctypes, "WinDLL", Mock(return_value=kernel), create=True), \
+                self.assertRaisesRegex(RuntimeError, "outside a Windows Job Object"):
+            check_native_runner()
+        self.assertEqual(len(kernel.mock_calls), 2)
+
+    def test_native_pair_calls_pin_both_exact_zip_inputs(self):
+        a = self.root / "a.zip"
+        b = self.root / "b.zip"
+        for file in (a, b):
+            file.write_bytes(file.name.encode())
+        with patch("build_split_fixture_windows.subprocess.run") as launcher:
+            run_native(self.root / "old.zip", a, b, "1" * 64)
+        first, second = (call.args[0] for call in launcher.call_args_list)
+        self.assertEqual(first[first.index("--previous-sha256") + 1], "1" * 64)
+        self.assertEqual(first[first.index("--sha256") + 1], second[second.index("--previous-sha256") + 1])
+        self.assertNotEqual(second[second.index("--sha256") + 1], first[first.index("--sha256") + 1])
+
+
+    def test_debug_build_has_isolated_roles_and_link_versions(self):
+        client = cargo_argv("laztty", "client", "8.1")
+        server = cargo_argv("laztty-server", "server-bin", "8.2")
+        for command, feature in ((client, "client"), (server, "server-bin")):
+            self.assertIn("--no-default-features", command)
+            self.assertNotIn("--release", command)
+            self.assertEqual(command[command.index("--features") + 1], feature)
+        self.assertNotEqual(client[-1], server[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

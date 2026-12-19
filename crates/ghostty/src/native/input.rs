@@ -84,7 +84,7 @@ impl Mouse {
         self.event
             .set_action(action)
             .set_button(button)
-            .set_mods(KeyModifiers::from(mods).native())
+            .set_mods(crate::input::native_mods(KeyModifiers::from(mods)))
             .set_position(position);
         let mut encoded = Vec::with_capacity(64);
         self.encoder.encode_to_vec(&self.event, &mut encoded)?;
@@ -117,9 +117,9 @@ impl NativeTerminal {
         encoder.set_options_from_terminal(&self.inner);
         event
             .set_action(action)
-            .set_key(input.key.native().unwrap_or(Key::Unidentified))
-            .set_mods(input.modifiers.native())
-            .set_consumed_mods(input.consumed_modifiers.native())
+            .set_key(crate::physical_key::native(input.key).unwrap_or(Key::Unidentified))
+            .set_mods(crate::input::native_mods(input.modifiers))
+            .set_consumed_mods(crate::input::native_mods(input.consumed_modifiers))
             .set_composing(input.composing)
             .set_unshifted_codepoint(unshifted)
             .set_utf8(text);

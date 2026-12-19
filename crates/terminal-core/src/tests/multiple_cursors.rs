@@ -1,11 +1,11 @@
 use crate::{
-    CursorShape, Rgb, Screen, Scroll, Size, TerminalSession, control_strings::ControlStrings,
+    CursorShape, FrameMode, Rgb, Screen, Scroll, Size, TerminalEvent, TerminalSession,
+    control_strings::ControlStrings,
 };
 use std::{
     fmt::Write as _,
-    sync::{atomic::Ordering, mpsc},
-    thread,
-    time::Duration,
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 #[test]
@@ -264,24 +264,68 @@ fn clear_reset_alt_screen_ed_and_ind_scroll_semantics() {
 }
 
 #[test]
+fn querying_cursor_visibility_does_not_soft_reset_extra_cursors() {
+    let mut screen = Screen::new(Size::new(6, 4).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    // DECRQM and DECSTR both end in 'p', but only CSI ! p resets the terminal.
+    controls.advance(&mut screen, b"\x1b[>1;2:2:3 q\x1b[?25$p");
+    let frame = screen.frame();
+    assert_eq!(frame.extra_cursors.len(), 1);
+    let cursor = frame.extra_cursors[0];
+    assert_eq!((cursor.col, cursor.row), (2, 1));
+}
+
+#[test]
+fn deferred_clear_ends_on_valid_replacement_or_loss_of_last_held_cursor() {
+    let mut screen = Screen::new(Size::new(6, 4).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    // Drive the parser without a worker so no timer can commit the clear.
+    controls.advance(&mut screen, b"\x1b[>29;2:2:3 q\x1b[>0 q");
+    let deadline = screen.multiple_cursors.clear_deadline().unwrap();
+    controls.advance(&mut screen, b"\x1b[>29;2:5:1 q"); // invalid row
+    assert_eq!(screen.multiple_cursors.clear_deadline(), Some(deadline));
+    controls.advance(&mut screen, b"\x1b[>29;2:2:6;2:4:3 q");
+    assert_eq!(screen.multiple_cursors.clear_deadline(), None);
+
+    controls.advance(&mut screen, b"\x1b[>0;4 q");
+    let deadline = screen.multiple_cursors.clear_deadline().unwrap();
+    screen.multiple_cursors.clip_to(5, 4); // drops column 6, keeps row 4
+    assert_eq!(screen.multiple_cursors.clear_deadline(), Some(deadline));
+    screen.multiple_cursors.clip_to(5, 3); // row 4 is now outside too
+    assert_eq!(screen.multiple_cursors.clear_deadline(), None);
+}
+
+#[test]
 fn neovim_clear_and_set_across_pty_splits_avoids_flash_while_preserving_intentional_clear() {
+    for mode in [FrameMode::Cache, FrameMode::OnDemand] {
+        verify_neovim_clear_and_set(mode);
+    }
+}
+
+fn verify_neovim_clear_and_set(mode: FrameMode) {
+    const TIMEOUT: Duration = Duration::from_secs(2);
     let (wake, wakes) = mpsc::channel();
     let (write, reads) = crossbeam_channel::bounded(4);
-    let (replies, _received) = mpsc::channel();
-    let session = TerminalSession::test_session(
-        || Screen::new(Size::new(20, 6).unwrap()).unwrap(),
-        move |_| {
-            let _ = wake.send(());
+    let (replies, received) = mpsc::channel();
+    // Start behind wall time so a mistaken real-clock read expires the hold immediately.
+    let time = Instant::now() - Duration::from_secs(1);
+    let session = TerminalSession::test_session_with_frame_mode(
+        move || {
+            let mut screen = Screen::new(Size::new(20, 6).unwrap()).unwrap();
+            screen.multiple_cursors.set_test_clear_time(Some(time));
+            screen
+        },
+        move |event| {
+            if matches!(event, TerminalEvent::Output) {
+                let _ = wake.send(());
+            }
         },
         reads,
         replies,
+        mode,
     );
 
-    let next_extras = || -> Vec<(u16, u16)> {
-        wakes
-            .recv_timeout(Duration::from_secs(2))
-            .expect("frame notification");
-        session.shared.pending.store(false, Ordering::Release);
+    let extras = || -> Vec<(u16, u16)> {
         session
             .snapshot()
             .extra_cursors
@@ -289,41 +333,93 @@ fn neovim_clear_and_set_across_pty_splits_avoids_flash_while_preserving_intentio
             .map(|c| (c.col, c.row))
             .collect()
     };
+    let next_extras = || {
+        wakes.recv_timeout(TIMEOUT).expect("frame notification");
+        session.acknowledge_redraw();
+        extras()
+    };
 
-    // Initial Neovim multicursor positions.
     write.send(b"\x1b[>29;2:2:3;2:3:3 q".to_vec()).unwrap();
-    assert_eq!(next_extras(), [(2, 1), (2, 2)]);
+    assert_eq!(next_extras(), [(2, 1), (2, 2)], "{mode:?}");
 
-    // Simulate a PTY split right between Neovim's clear-all and its fresh shape-29 set.
-    write.send(b"\x1b[>0 q".to_vec()).unwrap();
-    let wait_until = std::time::Instant::now() + Duration::from_secs(2);
-    while !session
-        .worker
-        .query(|screen| screen.multiple_cursors.clear_deadline().is_some())
-    {
-        assert!(
-            std::time::Instant::now() < wait_until,
-            "worker did not arm deferred clear hold"
-        );
-        thread::yield_now();
-    }
+    // Put clear-all and the replacement in separate PTY reads. The FIFO query
+    // reply acknowledges the clear; the worker command then runs after that read.
+    write.send(b"\x1b[>0 q\x1b[>100 q".to_vec()).unwrap();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[>100 q");
+    session.worker.query(|screen| {
+        let cursors = &mut screen.multiple_cursors;
+        let deadline = cursors.clear_deadline().expect("clear hold is armed");
+        cursors.set_test_clear_time(Some(deadline - Duration::from_nanos(1)));
+    });
     assert!(
         matches!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty)),
-        "intermediate cleared frame must not be published during batching window"
+        "{mode:?}: no intermediate cleared frame within the hold"
     );
-    assert_eq!(
-        session
-            .snapshot()
-            .extra_cursors
-            .into_iter()
-            .map(|c| (c.col, c.row))
-            .collect::<Vec<_>>(),
-        [(2, 1), (2, 2)]
-    );
+    assert_eq!(extras(), [(2, 1), (2, 2)], "{mode:?}");
     write.send(b"\x1b[>29;2:2:4;2:3:4 q".to_vec()).unwrap();
-    assert_eq!(next_extras(), [(3, 1), (3, 2)]);
+    assert_eq!(next_extras(), [(3, 1), (3, 2)], "{mode:?}");
 
-    // Intentional clear with no follow-up set must commit once the bounded delay expires.
+    // Restore real time to exercise the OS wakeup. No subsequent PTY read or
+    // worker command is needed for an intentional clear to reach the consumer.
+    session
+        .worker
+        .query(|screen| screen.multiple_cursors.set_test_clear_time(None));
     write.send(b"\x1b[>0 q".to_vec()).unwrap();
-    assert!(next_extras().is_empty());
+    assert!(next_extras().is_empty(), "{mode:?}");
+}
+
+#[test]
+fn bare_full_clear_batches_but_targeted_clear_is_immediate() {
+    use crate::multiple_cursors::MultipleCursors;
+    let grid = (3, 2);
+    let primary = (1, 0);
+    let mut cursors = MultipleCursors::default();
+    cursors.set_test_clear_time(Some(Instant::now()));
+    cursors.apply(b"1", grid, primary);
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100;1:1:2 q".as_slice())
+    );
+    assert!(cursors.apply(b"100;", grid, primary).is_none());
+    assert!(cursors.apply(b"101;0", grid, primary).is_none());
+
+    cursors.apply(b"0;4", grid, primary);
+    assert!(cursors.clear_is_held());
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100 q".as_slice())
+    );
+    cursors.apply(b"2;bogus;2:2:3", grid, primary);
+    assert!(!cursors.clear_is_held());
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100;2:2:3 q".as_slice())
+    );
+
+    // Full-screen coordinates followed by another group are not the
+    // special deferred-clear command, even if that group is invalid.
+    cursors.apply(b"0;4;", grid, primary);
+    assert!(!cursors.clear_is_held());
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100 q".as_slice())
+    );
+}
+
+#[test]
+fn saturated_rectangle_does_not_drop_a_later_update_to_an_existing_cursor() {
+    use crate::multiple_cursors::{MAX_EXTRA_CURSORS, MultipleCursors};
+    let columns = u16::try_from(MAX_EXTRA_CURSORS + 1).unwrap();
+    let grid = (columns, 1);
+    let mut cursors = MultipleCursors::default();
+    cursors.apply(b"1;4", grid, (0, 0));
+    let update = format!("2;4:1:{columns}:1:{columns};2:1:1");
+    cursors.apply(update.as_bytes(), grid, (0, 0));
+    let reply = cursors.apply(b"100", grid, (0, 0)).unwrap();
+    assert!(reply.starts_with(b"\x1b[>100;2:1:1;1:1:2;"));
+    assert_eq!(
+        reply.iter().filter(|&&b| b == b';').count(),
+        MAX_EXTRA_CURSORS
+    );
+    assert!(reply.ends_with(format!(";1:1:{MAX_EXTRA_CURSORS} q").as_bytes()));
 }

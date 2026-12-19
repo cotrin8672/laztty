@@ -8,7 +8,7 @@ use crate::{
     rune_font::RuneFont,
     rune_grid::RuneGrid,
 };
-use laztty_core::{Cursor, Frame, Rgb};
+use laztty_display::{Cursor, Frame, Rgb};
 use std::time::Instant;
 use windows::{
     Win32::{
@@ -147,6 +147,11 @@ impl Renderer {
         Ok(())
     }
 
+    /// A software frame timed out. Schedule another paint to check its completion.
+    pub fn waiting_for_software_frame(&self) -> bool {
+        self.surface.warp_pending
+    }
+
     pub fn cursor_animation_deadline(&self) -> Option<Instant> {
         self.cursor_motion.deadline
     }
@@ -167,8 +172,8 @@ impl Renderer {
 
     /// Paint a terminal frame with optional cursor animation, scroll/image overlays, and split layers.
     ///
-    /// Returns `Ok(true)` when a frame was presented, or `Ok(false)` when no swapchain texture was
-    /// acquired for this frame.
+    /// Returns `Ok(true)` when a frame was presented, or `Ok(false)` if acquisition
+    /// was skipped or the software rasterizer did not finish in time.
     pub fn paint(&mut self, request: PaintRequest<'_>) -> Result<bool> {
         if !request.split.is_empty() {
             self.reset_cursor_animation();

@@ -1,5 +1,10 @@
 use laztty_geometry::GridPlacement;
 
+#[cfg(feature = "session")]
+mod pane_navigation;
+#[cfg(feature = "session")]
+pub use pane_navigation::check_pane_navigation;
+
 pub fn check_grid_placement(input: &[u8]) {
     if input.len() > 20 {
         return;
@@ -41,7 +46,8 @@ fn check_clip(grid: GridPlacement, cells: (u16, u16), size: (u32, u32)) {
     let visible_y = |y| (top..bottom).contains(&y) && (0..i64::from(grid.viewport.1)).contains(&y);
 
     match grid.clip_grid(cells, size) {
-        Some([x, y, width, height]) => {
+        Some(clip) => {
+            let [x, y, width, height] = clip.as_array();
             assert!(width > 0 && height > 0);
             let (x, y) = (i64::from(x), i64::from(y));
             let end_x = x + i64::from(width);

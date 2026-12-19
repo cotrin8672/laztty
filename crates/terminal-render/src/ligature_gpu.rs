@@ -5,7 +5,7 @@ use crate::{
     rune_grid::{GridCursors, RuneGrid},
     test_support::{cell_with_colors, dx12_device},
 };
-use laztty_core::{Cell, Rgb};
+use laztty_display::{Cell, Rgb};
 #[cfg(feature = "gpu-audit")]
 use rune::text::{RichLayoutOptions, parley::PositionedLayoutItem};
 use std::error::Error;
@@ -390,7 +390,7 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
 #[test]
 #[ignore = "requires a DX12 adapter"]
 fn text_sizing_preserves_glyph_origin_when_only_the_lower_row_is_visible() -> TestResult {
-    use laztty_core::{SizedText, SizedTextClip};
+    use laztty_display::{SizedText, SizedTextClip};
     let mut scene = Offscreen::with_adapter(RuneFont::new(96, None, 12., true)?, false)?;
     let (cw, ch) = scene.font.cell_size();
     let (cw, ch) = (cw as usize, ch as usize);

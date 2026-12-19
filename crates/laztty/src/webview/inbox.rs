@@ -5,9 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Result;
-use laztty_core::KeyModifiers;
-use serde_json::Value;
+use laztty_terminal_api::KeyModifiers;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::Interface;
 
@@ -23,6 +21,7 @@ pub(crate) type ShortcutResolver =
 pub(super) struct Controller {
     pub(super) composition: ICoreWebView2CompositionController,
     pub(super) base: ICoreWebView2Controller,
+    pub(super) lease: Option<super::ssh::ControllerLease>,
 }
 
 impl Controller {
@@ -32,6 +31,7 @@ impl Controller {
         Ok(Self {
             base: composition.cast()?,
             composition,
+            lease: None,
         })
     }
 }
@@ -58,12 +58,6 @@ pub(super) enum Step {
     Navigation(windows::core::Result<Option<COREWEBVIEW2_WEB_ERROR_STATUS>>),
 }
 
-#[derive(Default)]
-pub(super) struct FormInbox {
-    pub(super) received: Cell<bool>,
-    pub(super) submission: Cell<Option<Result<Value>>>,
-}
-
 #[derive(Clone, Copy, Default)]
 pub(super) struct InputFocus {
     pub(super) owned: bool,
@@ -80,7 +74,6 @@ impl InputFocus {
 pub(super) struct Inbox {
     pub(super) next: Cell<Option<Step>>,
     pub(super) focus_events: RefCell<Vec<FocusEvent>>,
-    pub(super) form: Option<FormInbox>,
     pub(super) shortcuts: RefCell<Option<ShortcutResolver>>,
     pub(super) shortcut_actions: RefCell<Vec<(Action, u16, bool)>>,
     pub(super) shortcut_nonce: String,
