@@ -13,6 +13,7 @@ from package_windows import (
     DEFAULT_MANIFEST, REQUIRED_FILES, RUNTIME_MANIFEST, RUNTIME_SIGNATURE,
     SPLIT_SERVER, X64_BINARIES, encode_runtime_manifest, pe_machine, render_manifest,
 )
+from release_version import release_layout
 from windows_split_build import ROLES, TARGET, split_artifact, split_options
 
 ARCHIVE = "laztty-windows-x64.zip"
@@ -55,8 +56,8 @@ def signed_manifest(body, signature, keys):
 
 
 def version_url(version):
-    if not re.fullmatch(r"[1-9][0-9]*\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
-        raise ValueError("expected a stable split version, such as 1.0.0")
+    if release_layout(version) != "split":
+        raise ValueError("split distribution begins with 0.6.0 (including prereleases)")
     return f"https://github.com/cotrin8672/laztty/releases/download/v{version}"
 
 
