@@ -17,19 +17,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50440645896" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne 'a2d1b54496c3bab194f790846e101b3c6c890b82' -or $run.path -ne '.github/workflows/windows.yml') {
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50441219897" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne 'a1678071401ee7a7eff25376ff9af90c15015bf8' -or $run.path -ne '.github/workflows/windows.yml') {
               throw 'The source build is not the pinned feature commit'
           }
-          $job = gh api "repos/$env:GITHUB_REPOSITORY/actions/jobs/155636118667" | ConvertFrom-Json
+          $job = gh api "repos/$env:GITHUB_REPOSITORY/actions/jobs/155637883831" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $job.run_id -ne $run.id -or $job.name -ne 'distribution' -or $job.conclusion -ne 'success') {
               throw 'The pinned distribution job failed provenance or success checks'
           }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: '50440645896'
-          artifact-ids: '17290656644'
+          run-id: '50441219897'
+          artifact-ids: '17290567404'
           merge-multiple: true
           path: target/cursor-package
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -43,7 +43,7 @@ jobs:
           $manifest = Get-Content -Raw target/cursor-package/laztty.json | ConvertFrom-Json
           $actual = (Get-FileHash $zip).Hash
           if ($actual -ne $manifest.architecture.'64bit'.hash) { throw 'Published build ZIP hash mismatch' }
-          Write-Host "Source head a2d1b54496c3bab194f790846e101b3c6c890b82; distribution 50440645896/155636118667; artifact 17290656644; ZIP SHA-256 $actual"
+          Write-Host "Source head a1678071401ee7a7eff25376ff9af90c15015bf8; distribution 50441219897/155637883831; artifact 17290567404; ZIP SHA-256 $actual"
           Expand-Archive -LiteralPath $zip -DestinationPath target/cursor-bundle
           python tools/record_cursor_demo_windows.py target/cursor-bundle/laztty.exe target/cursor-demo
           exit $LASTEXITCODE
@@ -55,4 +55,4 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-# Capture revision 3.
+# Capture revision 4.
