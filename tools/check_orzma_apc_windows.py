@@ -10,6 +10,7 @@ from contextlib import closing
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
+import re
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -22,7 +23,7 @@ from check_session_protocol_windows import Wire, endpoint
 from distribution_desktop import bundle, fixture, pane_input
 from distribution_desktop.window import (
     PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
-    input_desktop_name, owner, post, reap, set_thread_dpi, user32, window_class,
+    input_desktop_name, kernel32, owner, post, reap, set_thread_dpi, user32, window_class,
 )
 
 PAGE = (20, 173, 147)
@@ -32,9 +33,32 @@ MARKERS = ((38, 140, 231), (171, 202, 43), (32, 201, 100), (6, 123, 221))
 ENTRY = Path(__file__).resolve()
 
 
+def raw_replies():
+    stdin = api(kernel32, "GetStdHandle", wt.HANDLE, wt.DWORD)(-10)
+    set_mode = api(kernel32, "SetConsoleMode", wt.BOOL, wt.HANDLE, wt.DWORD)
+    check(set_mode(stdin, 0x0200))  # VT input without echo or line buffering.
+    read = api(kernel32, "ReadConsoleW", wt.BOOL, wt.HANDLE, wt.LPWSTR, wt.DWORD,
+               ct.POINTER(wt.DWORD), ct.c_void_p)
+
+    def through_dsr():
+        # The same PTY returns the ordinary DSR only after interpreting APC.
+        data, chunk, count = "", ct.create_unicode_buffer(256), wt.DWORD()
+        while len(data) < 4096:
+            check(read(stdin, chunk, len(chunk), ct.byref(count), None))
+            if not count.value:
+                raise RuntimeError("ConPTY input closed before DSR")
+            data += chunk[:count.value]
+            if re.search(r"\x1b\[\d+;\d+R", data):
+                return data
+        raise RuntimeError("ConPTY input exceeded the probe reply bound")
+
+    return through_dsr
+
+
 def child(case):
     try:
         console = fixture.Console()
+        read = raw_replies()
         console.send(f"{fixture.ESC}[?25l{fixture.ESC}[2J")
         fixture.mark_ready(case)
         for phase, marker in enumerate(MARKERS):
@@ -47,8 +71,24 @@ def child(case):
 document.body.style.backgroundColor = 'rgb(180,52,213)';
 }});</script>"""
             encoded = base64.b64encode(html.encode()).decode("ascii")
-            command = f"{fixture.ESC}_Oa=T,i={phase + 1},p=1,c=22,r=7,C=1,q=2,t=d;{encoded}{fixture.ST}"
-            console.send(fixture.cup(3, 3) + command + fixture.mark(0, 0, marker, 4))
+            if phase == 2:
+                # The window's owner decision and PTY output travel on
+                # separate queues. Do not send the page until the grant is live.
+                deadline = time.monotonic() + 8
+                while True:
+                    console.send(f"{fixture.ESC}_Oa=q,i=700,e=T{fixture.ST}{fixture.ESC}[6n")
+                    answer = read()
+                    if f"{fixture.ESC}_Oi=700,e=T;OK{fixture.ST}" in answer:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"Owner approval did not enable the PTY capability: {answer!r}")
+                    time.sleep(0.02)
+            command = f"{fixture.ESC}_Oa=T,i={phase + 1},p=1,c=22,r=7,C=1,t=d;{encoded}{fixture.ST}"
+            console.send(fixture.cup(3, 3) + command + fixture.mark(0, 0, marker, 4) + f"{fixture.ESC}[6n")
+            frame_replies = re.findall(r"\x1b_O([^\x1b]*)\x1b\\", read())
+            note = case / f"reply-{phase}.tmp"
+            note.write_text(json.dumps(frame_replies), encoding="ascii")
+            note.rename(case / f"reply-{phase}")
         while True:
             time.sleep(0.1)
     except Exception:
@@ -97,10 +137,15 @@ def probe(window, case, output, report, *, hosted):
             if error.is_file():
                 raise RuntimeError(error.read_text(encoding="utf-8"))
             frame = window.capture()
-            return frame if bounds(frame, MARKERS[phase]) else None
+            return frame if bounds(frame, MARKERS[phase]) and (case / f"reply-{phase}").is_file() else None
 
         frame = window.until(rendered, f"{name}: ordinary terminal output after APC")
         frame.save(output / f"{name}.png")
+        replies = json.loads((case / f"reply-{phase}").read_bytes())
+        report.setdefault("pty_replies", {})[name] = replies
+        expected = ["i=3,p=1;OK"] if phase == 2 else []
+        if replies != expected:
+            raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
         return frame
 
     def absent(frame):
@@ -112,7 +157,11 @@ def probe(window, case, output, report, *, hosted):
     absent(send(1, "declined"))
     consent(window, allow=True)
     send(2, "granted")
-    page = window.until(lambda: bounds(window.capture(), PAGE), "approved Orzma HTML page", timeout=20)
+    try:
+        page = window.until(lambda: bounds(window.capture(), PAGE), "approved Orzma HTML page", timeout=20)
+    except RuntimeError:
+        window.capture().save(output / "last-page-frame.png")
+        raise
     window.capture().save(output / "approved-page.png")
     point = ((page[0] + page[2]) // 2, (page[1] + page[3]) // 2)
     with window.aligned_click(hosted) as click:
@@ -149,7 +198,8 @@ return {{
     check(set_thread_dpi(ct.c_void_p(-4)))
     # This only changes this test driver's inherited environment; no registry
     # settings, user profiles, or globally enabled WebView debugging.
-    with patch.dict("os.environ", {"LAZTTY_DEV_ORZMA_APC": "1"}):
+    with patch.dict("os.environ", {"LAZTTY_DEV_ORZMA_APC": "1",
+                                   "RUST_LOG": "warn,laztty::webview_bootstrap=debug"}):
         with pane_input.session_server(binary, case, output, build, "orzma-apc") as (server, desktop):
             with closing(Wire(endpoint(build), {server})) as wire:
                 if "orzma-apc-offline-v2" not in wire.handshake(build)["features"]:

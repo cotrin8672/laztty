@@ -195,15 +195,20 @@ impl Surfaces {
         if let Some(apc) = &mut apc
             && let Some(mux) = mux
         {
-            apc.begin_snapshot(mux);
+            apc.begin_snapshot(|pane, instance| {
+                mux.terminal(pane)
+                    .and_then(|terminal| terminal.apc_document(instance))
+                    .is_some()
+            });
         }
         for (placement, frame, _) in panes.iter_mut() {
             let terminal = mux.and_then(|mux| mux.terminal(placement.id));
             frame.webviews.retain(|p| {
                 if self.apc_grants.get(&placement.id) == Some(&view)
                     && let Some(apc) = &mut apc
-                    && let Some(terminal) = terminal
-                    && apc.project(terminal, placement.id, p, &mut output)
+                    && let Some(document) =
+                        terminal.and_then(|terminal| terminal.apc_document(&p.id))
+                    && apc.project(placement.id, p, &document, &mut output)
                 {
                     return true;
                 }
@@ -230,7 +235,10 @@ impl Surfaces {
             .context("WebView delivery disabled")?;
         if self.apc_grants.get(&request.pane) == Some(&view)
             && let Some(apc) = self.apc.get_mut(&view)
-            && apc.request(subscriber, &request, mux)
+            && apc.request(subscriber, &request, |pane, instance| {
+                mux.terminal(pane)
+                    .and_then(|terminal| terminal.apc_document(instance))
+            })
         {
             return Ok(());
         }

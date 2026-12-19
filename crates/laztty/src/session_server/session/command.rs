@@ -53,9 +53,15 @@ impl Live {
                     "offline APC requires the selected local pane"
                 );
                 let terminal = self.mux.terminal(pane).context("pane has ended")?;
-                self.launch
+                let grant = self
+                    .launch
                     .surfaces
-                    .set_apc_grant(id, pane, terminal, allowed)?;
+                    .set_apc_grant(id, pane, terminal, allowed);
+                tracing::debug!(
+                    target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
+                    pane, allowed, accepted = grant.is_ok(), "Orzma APC owner decision"
+                );
+                grant?;
                 self.launch.notify_ready();
             }
 

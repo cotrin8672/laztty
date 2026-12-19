@@ -1,12 +1,11 @@
 //! Projection for terminal-owned documents. This path never constructs a
 //! socket registration or grants a document any command or bridge capability.
 use super::{
-    SessionMux,
     assets::AssetSource,
     pages::{Connection, Slot},
 };
 use crate::session_wire::{PageAction, PageRequest, Surface};
-use laztty_core::{TerminalSession, WebviewPlacement};
+use laztty_core::{ApcDocument, WebviewPlacement};
 use laztty_surface::{MountSpec, PlacementSize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -23,25 +22,20 @@ struct Page {
 }
 
 impl View {
-    pub(super) fn begin_snapshot(&mut self, mux: &SessionMux) {
+    pub(super) fn begin_snapshot(&mut self, mut has_document: impl FnMut(u64, &str) -> bool) {
         self.pages.retain(|(pane, instance), page| {
             page.visible = false;
-            mux.terminal(*pane)
-                .and_then(|terminal| terminal.apc_document(instance))
-                .is_some()
+            has_document(*pane, instance)
         });
     }
 
     pub(super) fn project(
         &mut self,
-        terminal: &TerminalSession,
         pane: u64,
         placement: &WebviewPlacement,
+        document: &ApcDocument,
         output: &mut Vec<Surface>,
     ) -> bool {
-        let Some(document) = terminal.apc_document(&placement.id) else {
-            return false;
-        };
         if placement.zindex >= 0 {
             return false;
         }
@@ -53,6 +47,7 @@ impl View {
                     .next
                     .checked_add(1)
                     .expect("surface identifier space exhausted");
+                crate::logging::webview_bootstrap(&placement.id, "apc_server_projected");
                 Page {
                     id: (1 << 63) | self.next,
                     visible: false,
@@ -88,7 +83,7 @@ impl View {
         &mut self,
         subscriber: &Arc<Connection>,
         request: &PageRequest,
-        mux: &SessionMux,
+        document_at: impl FnOnce(u64, &str) -> Option<Arc<ApcDocument>>,
     ) -> bool {
         let Some(((pane, instance), page)) = self
             .pages
@@ -103,9 +98,7 @@ impl View {
                 request: asset,
                 url,
             } if page.visible => {
-                if let Some(document) = mux
-                    .terminal(*pane)
-                    .and_then(|terminal| terminal.apc_document(instance))
+                if let Some(document) = document_at(*pane, instance)
                     && page.slot.bind_offline(subscriber, request)
                 {
                     let source = Arc::new(AssetSource::Apc(document));

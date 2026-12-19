@@ -119,6 +119,12 @@ impl ProtocolPage {
                     page.navigation_id.set(None);
                     page.loading.set(false);
                     let status = read_navigation_status(&args);
+                    if page.offline {
+                        tracing::debug!(
+                            target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
+                            ?status, "Offline WebView2 navigation completed"
+                        );
+                    }
                     if matches!(status, Ok(None)) {
                         page.document_loaded(sender.as_ref(), &inbox);
                     }

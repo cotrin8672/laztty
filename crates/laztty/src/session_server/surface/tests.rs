@@ -86,6 +86,83 @@ fn apc_grant_requires_the_current_capable_owner_and_can_be_revoked() {
 }
 
 #[test]
+fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
+    const PANE: u64 = 17;
+    const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
+    const HTML: &str = "<p>offline document</p>";
+    let document = Arc::new(laztty_core::ApcDocument::new(HTML.into(), false).unwrap());
+    let lookup = |pane: u64, instance: &str| {
+        (pane == PANE && instance == INSTANCE).then(|| document.clone())
+    };
+    let (tx, rx) = mpsc::channel();
+    let subscriber = Arc::new(Connection::new(Arc::new(move |push, _| {
+        tx.send(push).is_ok()
+    })));
+    let mut view = apc::View::default();
+    let mut frame = Vec::new();
+    let mut placement = laztty_core::WebviewPlacement {
+        id: INSTANCE.into(),
+        cols: 13,
+        rows: 4,
+        zindex: 0,
+        ..Default::default()
+    };
+    assert!(!view.project(PANE, &placement, &document, &mut frame));
+    placement.zindex = -1;
+    assert!(view.project(PANE, &placement, &document, &mut frame));
+    let surface = frame.pop().unwrap();
+    assert_eq!(surface.pane, PANE);
+    assert_eq!(surface.instance, INSTANCE);
+    assert!(surface.apc_offline && surface.interactive);
+    assert!(!surface.spec.bridged() && surface.spec.preload().is_empty());
+    assert!(surface.keys.is_empty() && surface.url.is_none());
+    let request = |pane, generation, action| PageRequest {
+        pane,
+        id: surface.id,
+        generation,
+        action,
+    };
+    let asset = |number, url: &str| PageAction::Asset {
+        request: number,
+        url: url.into(),
+    };
+    let url = surface.spec.url();
+    assert!(!view.request(&subscriber, &request(PANE + 1, 4, asset(1, url)), lookup));
+    for (number, target, expected) in [(2, url.to_owned(), 200), (3, format!("{url}?other"), 403)] {
+        assert!(view.request(
+            &subscriber,
+            &request(PANE, 4, asset(number, &target)),
+            lookup
+        ));
+        let push = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!((push.pane, push.id, push.generation), (PANE, surface.id, 4));
+        let PagePush::Asset {
+            request,
+            status,
+            bytes,
+            ..
+        } = push.action
+        else {
+            panic!("expected an asset response");
+        };
+        assert_eq!((request, status), (number, expected));
+        assert_eq!(bytes, if status == 200 { HTML.as_bytes() } else { b"" });
+    }
+    assert!(view.request(&subscriber, &request(PANE, 4, PageAction::Closed), lookup));
+    assert!(view.request(&subscriber, &request(PANE, 4, asset(4, url)), lookup));
+    view.begin_snapshot(|pane, instance| lookup(pane, instance).is_some());
+    assert!(view.request(&subscriber, &request(PANE, 5, asset(5, url)), lookup));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(view.project(PANE, &placement, &document, &mut frame));
+    assert_eq!(frame.pop().unwrap().id, surface.id);
+    assert!(view.request(&subscriber, &request(PANE, 5, asset(6, url)), lookup));
+    assert_eq!(rx.recv_timeout(WAIT).unwrap().generation, 5);
+
+    view.begin_snapshot(|_, _| false);
+    assert!(!view.request(&subscriber, &request(PANE, 6, asset(7, url)), |_, _| None));
+}
+
+#[test]
 fn last_foreground_subscriber_wins_until_blur_or_detach() {
     let mut s = Surfaces::default();
     s.subscribe(1, Arc::new(|_, _| true), false);
