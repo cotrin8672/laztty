@@ -95,7 +95,6 @@ pub(crate) trait Grid {
     fn place(
         &mut self,
         key: Serial,
-        replace: Option<Serial>,
         placement: Placement,
         parent: Option<Serial>,
     ) -> Result<(), Code>;
@@ -145,7 +144,7 @@ impl State {
             Operation::Place(reference, placement) => {
                 let result = self
                     .resolve(reference)
-                    .and_then(|id| self.place(grid, id, placement).map(|_| id));
+                    .and_then(|id| self.place(grid, id, placement, false).map(|_| id));
                 let result = result.map(|id| (id, None));
                 reply(Some(reference), placement.id, quiet, result)
             }
@@ -218,7 +217,7 @@ impl State {
         let next = doc
             .request
             .placement
-            .map(|placement| self.place(grid, id, placement))
+            .map(|placement| self.place(grid, id, placement, true))
             .transpose()?;
         self.remove_draws(grid, |key, draw| draw.content == id && Some(key) != next);
         for old in retire {
@@ -243,6 +242,7 @@ impl State {
         grid: &mut impl Grid,
         id: Id,
         placement: Placement,
+        replace_document: bool,
     ) -> Result<Serial, Code> {
         let previous = placement.id.and_then(|p| self.named_placement(id, p));
         if self.draws.len() >= MAX_PLACEMENTS && previous.is_none() {
@@ -256,6 +256,7 @@ impl State {
             } => {
                 let key = self.named_placement(owner, parent).ok_or(Code::NotFound)?;
                 if previous == Some(key)
+                    || (replace_document && owner == id)
                     || matches!(
                         self.draws[&key].placement.anchor,
                         wire::Anchor::Relative { .. }
@@ -267,11 +268,16 @@ impl State {
             }
             _ => None,
         };
-        let key = self.tick()?;
-        grid.place(key, previous, placement, parent)?;
-        if let Some(previous) = previous {
-            self.draws.remove(&previous);
-        }
+        let used = self.tick()?;
+        // Moving a named placement keeps its identity and relative children.
+        // A new document instead gets a fresh identity; install retires the
+        // old placement family only after the new one succeeds.
+        let key = if replace_document {
+            used
+        } else {
+            previous.unwrap_or(used)
+        };
+        grid.place(key, placement, parent)?;
         self.draws.insert(
             key,
             Draw {
@@ -280,7 +286,7 @@ impl State {
             },
         );
         if let Some(doc) = self.content.get_mut(&id) {
-            doc.used = key;
+            doc.used = used;
         }
         Ok(key)
     }

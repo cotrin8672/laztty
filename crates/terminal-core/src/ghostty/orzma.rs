@@ -145,16 +145,13 @@ fn parse_ticket(id: &InlineTicket, namespace: u64) -> Option<u64> {
 }
 
 impl Grid for Projection<'_> {
-    fn place(
-        &mut self,
-        key: u64,
-        replace: Option<u64>,
-        placement: Placement,
-        parent: Option<u64>,
-    ) -> Result<(), Code> {
+    fn place(&mut self, key: u64, placement: Placement, parent: Option<u64>) -> Result<(), Code> {
         let id = ticket(self.namespace, key);
-        if self.terminal.registrations.contains(&id) || self.terminal.apc_tickets.contains(&id) {
+        if self.terminal.registrations.contains(&id) {
             return Err(Code::Busy);
+        }
+        if self.terminal.relocates_apc_parent(id) {
+            return Err(Code::Invalid);
         }
         let (col, row) = self.terminal.native.cursor_position();
         let anchor = match placement.anchor {
@@ -167,7 +164,7 @@ impl Grid for Projection<'_> {
             }),
         };
         let size = Extent::new(placement.cols, placement.rows).ok_or(Code::Invalid)?;
-        self.terminal.apc_tickets.insert(id);
+        let fresh = self.terminal.apc_tickets.insert(id);
         let result = self.terminal.mount_with(
             id,
             anchor,
@@ -179,15 +176,14 @@ impl Grid for Projection<'_> {
             },
         );
         if let Err(error) = result {
-            self.terminal.apc_tickets.remove(&id);
+            if fresh {
+                self.terminal.apc_tickets.remove(&id);
+            }
             return Err(match error {
                 WebviewError::PlacementLimit => Code::Full,
                 WebviewError::UnknownParent | WebviewError::UnknownInstance => Code::NotFound,
                 _ => Code::Invalid,
             });
-        }
-        if let Some(old) = replace {
-            self.remove(old);
         }
         if matches!(placement.anchor, Anchor::Cursor { advance: true }) {
             let movement = format!("\x1b[{}C\x1b[{}B", size.cols, size.rows);
@@ -291,5 +287,94 @@ mod tests {
         terminal.write(b"\x1b_Om=0;eDwvYj4=\x1b\\");
         assert!(terminal.placements().is_empty());
         assert!(pty_replies(&mut terminal).is_empty());
+    }
+
+    fn send_apc(terminal: &mut Terminal, request: &[u8], expected: &[u8]) {
+        terminal.write(request);
+        assert_eq!(pty_replies(terminal), [expected.to_vec()]);
+    }
+
+    fn projected_parent_and_child(terminal: &mut Terminal) {
+        assert!(terminal.enable_apc_v2());
+        send_apc(
+            terminal,
+            b"\x1b[2;4H\x1b_Oa=T,i=8,p=3,r=1,c=2,C=1;b2xk\x1b\\",
+            b"\x1b_Oi=8,p=3;OK\x1b\\",
+        );
+        send_apc(
+            terminal,
+            b"\x1b_Oa=T,i=9,p=4,r=1,c=2,P=8,Q=3,H=2,V=1;Y2hpbGQ=\x1b\\",
+            b"\x1b_Oi=9,p=4;OK\x1b\\",
+        );
+    }
+
+    #[test]
+    fn moving_named_parent_keeps_child_and_rejects_move_across_screens() {
+        let mut terminal = Terminal::new(Size::new(30, 10).unwrap()).unwrap();
+        projected_parent_and_child(&mut terminal);
+        let initial = terminal.placements();
+        assert_eq!(initial.len(), 2);
+        send_apc(
+            &mut terminal,
+            b"\x1b[4;8H\x1b_Oa=p,i=8,p=3,r=2,c=4,C=1\x1b\\",
+            b"\x1b_Oi=8,p=3;OK\x1b\\",
+        );
+        let moved = terminal.placements();
+        assert_eq!(moved.len(), 2);
+        for before in initial {
+            let after = moved
+                .iter()
+                .find(|position| position.id == before.id)
+                .unwrap();
+            assert_eq!((after.row, after.col), (before.row + 2, before.col + 4));
+        }
+        terminal.write(b"\x1b[?1049h");
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=p,i=8,p=3,r=1,c=1,C=1\x1b\\",
+            b"\x1b_Oi=8,p=3;EINVAL\x1b\\",
+        );
+        assert!(terminal.placements().is_empty());
+        terminal.write(b"\x1b[?1049l");
+        assert_eq!(terminal.placements(), moved);
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=d,d=i,i=8,p=3\x1b\\",
+            b"\x1b_Oi=8,p=3;OK\x1b\\",
+        );
+        assert!(terminal.placements().is_empty());
+        assert!(
+            moved
+                .iter()
+                .all(|position| terminal.apc_document(&position.id).is_none())
+        );
+    }
+
+    #[test]
+    fn retransmitting_document_retires_all_of_its_old_placement_family() {
+        let mut terminal = Terminal::new(Size::new(30, 10).unwrap()).unwrap();
+        projected_parent_and_child(&mut terminal);
+        let original = terminal.placements();
+        // The new document would delete its proposed parent. Keep both old
+        // placements and their original content on this failed replacement.
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=8,p=5,r=1,c=1,P=8,Q=3;bmV3\x1b\\",
+            b"\x1b_Oi=8,p=5;EINVAL\x1b\\",
+        );
+        assert_eq!(terminal.placements(), original);
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=8,p=3,r=1,c=1,C=1;bmV3\x1b\\",
+            b"\x1b_Oi=8,p=3;OK\x1b\\",
+        );
+        let revised = terminal.placements();
+        assert_eq!(revised.len(), 1);
+        assert_eq!(terminal.apc_document(&revised[0].id).unwrap().text(), "new");
+        assert!(
+            original
+                .iter()
+                .all(|position| terminal.apc_document(&position.id).is_none())
+        );
     }
 }
