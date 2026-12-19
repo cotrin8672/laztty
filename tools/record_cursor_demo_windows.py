@@ -15,6 +15,7 @@ import time
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from distribution_desktop.fixture import Console, cup, mark
+from distribution_desktop.pane_input import session_server
 from distribution_desktop.window import (
     PrivateWindow, check, enable_client_area_animations, input_desktop_name,
     set_thread_dpi,
@@ -29,6 +30,15 @@ CAPTION = "Actual Windows render | motion slowed 5x"
 
 
 def child(case):
+    try:
+        return child_run(case)
+    except Exception:
+        import traceback
+        (case / "child-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        raise
+
+
+def child_run(case):
     term = Console()
     term.send("\x1b[2J" + mark(0, 0, RULER, 2) +
               cup(1, 4) + "LAZTTY  /  CURSOR MOTION" +
@@ -157,7 +167,13 @@ return config
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
     initial_desktop = input_desktop_name()
-    window = PrivateWindow(binary, case, output / "process.log", None)
+    build = hashlib.sha256(binary.read_bytes()).hexdigest()
+    with session_server(binary, case, output, build, "cursor-demo") as (_, desktop):
+        return capture(binary, case, output, initial_desktop, desktop)
+
+
+def capture(binary, case, output, initial_desktop, desktop):
+    window = PrivateWindow(binary, case, output / "process.log", None, desktop_name=desktop)
     try:
         ruler = window.until(lambda: exact_bounds(window.capture().convert("RGB"), RULER), "ConPTY color ruler")
         # Stimulate the existing app focus handlers on this owned private-desktop
@@ -198,7 +214,13 @@ def main():
     binary, output = (Path(x).resolve() for x in sys.argv[1:])
     output.mkdir(exist_ok=False, parents=True)
     with TemporaryDirectory(prefix="laztty-gif-") as d, enable_client_area_animations():
-        meta = run(binary, Path(d), output)
+        try:
+            meta = run(binary, Path(d), output)
+        except Exception:
+            for source in (Path(d) / "child-error.txt", output / "process.log", output / "cursor-demo-server.log"):
+                if source.is_file():
+                    print(source.name, source.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+            raise
     (output / "capture.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(json.dumps(meta, indent=2))
     return 0 if all(row["passed"] for row in meta["scenes"]) else 1
