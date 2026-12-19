@@ -1,0 +1,21 @@
+name: CI cache calibration (temporary, never merge)
+on:
+  push:
+    branches: [codex/benchmark-local-external-cache-keys]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: debug
+      - name: Compare actual Cargo builds with and without a preserved dependency snapshot
+        run: python tools/experiment_windows_cache.py
