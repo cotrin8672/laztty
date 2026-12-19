@@ -54,3 +54,5 @@ jobs:
           path: target/cursor-demo/
           if-no-files-found: error
           retention-days: 14
+
+# Capture revision 2.

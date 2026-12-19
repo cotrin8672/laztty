@@ -159,10 +159,12 @@ return config
     initial_desktop = input_desktop_name()
     window = PrivateWindow(binary, case, output / "process.log", None)
     try:
-        window.focus_terminal()
+        ruler = window.until(lambda: exact_bounds(window.capture().convert("RGB"), RULER), "ConPTY color ruler")
+        # Stimulate the existing app focus handlers on this owned private-desktop
+        # window only. The fixture writes CUP to ConPTY; no OS keyboard or mouse
+        # focus is needed, and the input desktop remains untouched.
         window.message(0x0086, 1)
         window.message(0x0007)
-        ruler = window.until(lambda: exact_bounds(window.capture().convert("RGB"), RULER), "ConPTY color ruler")
         cw, ch = (ruler[2] - ruler[0]) // 2, ruler[3] - ruler[1]
         # Resizing can change frame placement; reacquire the ruler and caret.
         window.resize_client(42 * cw, 15 * ch)
