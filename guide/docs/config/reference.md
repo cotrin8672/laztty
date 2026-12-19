@@ -1,6 +1,6 @@
 # 設定項目リファレンス
 
-`laztty.lua` で指定できる最上位 **27 項目**、色 **12 項目**、実装済みの入れ子テーブル、および Lua 実行環境の制約をまとめています。実用例は [はじめての設定](index.md)、[フォント・背景・カーソル](appearance.md)、[キーマップとイベント](keys.md) を参照してください。アクションとイベント API は [アクション・イベント一覧](actions.md) にあります。
+`laztty.lua` で指定できる最上位の設定項目、色、入れ子テーブル、および Lua 実行環境の制約をまとめています。実用例は [はじめての設定](index.md)、[フォント・背景・カーソル](appearance.md)、[キーマップとイベント](keys.md) を参照してください。アクションとイベント API は [アクション・イベント一覧](actions.md) にあります。
 
 - [Lua 実行環境と検証ルール](#lua-runtime)
 - [起動・端末](#launch-terminal) · [フォント・ウィンドウ・背景](#font-window) · [カーソル・色](#cursor-colors) · [サイドバー・タイトルバー](#status-line) · [クリップボード・入力](#clipboard-input) · [キーマップ](#keymaps) · [画像・WebView](#graphics-webview)
@@ -165,6 +165,14 @@ return {
 | `clipboard_read` | `'ask'` / `'allow'` / `'deny'` | `'ask'`（組み込み: `'ask'`） | 各ウィンドウの起動・再読み込み時。フォーカス中ウィンドウの選択中ペインのみ対象 |
 | `report_unmodified_auxiliary_buttons` | 真偽値 | `true`（組み込み: `false`） | 各ウィンドウの起動・再読み込み時。マウス報告有効時に修飾なしの左以外ボタンを端末へ送るか制御 |
 
+既定の確認を保つ場合の例です。次の行は設定テーブルを返す前に書きます。
+
+```lua
+config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確認する
+-- config.clipboard_read = 'allow' -- 確認せずに読ませる
+-- config.clipboard_read = 'deny' -- 常に拒否する
+```
+
 ## キーマップ（3 項目） { #keymaps }
 
 書き方と修飾キー・キー名の詳細は [キーマップとイベント](keys.md) を参照してください。
@@ -199,6 +207,15 @@ return {
 | --- | --- | --- | --- |
 | `allow_local_media` | 真偽値 | `false` | ローカル PTY ペインでのファイル・共有メモリ転送許可。`--ssh` や SSH 起動アクションで開いたペインでは常に無効 |
 | `image_storage_mib` | 整数 `1`〜`256` | `64` | 通常画面・代替画面ごとの画像保存上限（MiB） |
+
+ローカルアプリでファイルや共有メモリによる画像転送を使うには、設定ファイルに次を追加します。
+
+```lua
+config.kitty_graphics = {
+  allow_local_media = true,
+  image_storage_mib = 128,
+}
+```
 
 ### `webview` の入れ子項目（5 項目）
 
