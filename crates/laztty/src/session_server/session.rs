@@ -91,6 +91,7 @@ struct Live {
 pub(super) struct Services {
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
+    pub offline_apc: bool,
 }
 
 impl Session {
@@ -125,6 +126,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.offline_apc,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -275,7 +277,6 @@ impl Session {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
-        live.launch.surfaces.revoke_apc_owner(id, &live.mux);
         live.launch.surfaces.detach(id);
         live.launch.notify_ready();
         live.programs.detach(id);
@@ -306,8 +307,7 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        let apc = view.access == Access::Owner && super::surface::apc_development_enabled();
-        live.launch.surfaces.subscribe(id, push, apc);
+        live.launch.surfaces.subscribe(id, push, view.access);
         view.changed();
         live.launch.notify_ready();
         Ok(())

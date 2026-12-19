@@ -290,13 +290,6 @@ impl<S> Multiplexer<S> {
         self.panes.get(&id).map(|pane| pane.program.as_str())
     }
 
-    /// Unlike ssh_host(), also identifies an unconnected restored SSH leaf.
-    pub fn is_local_program(&self, id: PaneId) -> bool {
-        self.panes
-            .get(&id)
-            .is_some_and(|pane| matches!(pane.program, PaneProgram::Local(_)))
-    }
-
     pub fn active_ssh_host(&self) -> Option<&SshHost> {
         self.ssh_host(self.try_active_id()?)
     }

@@ -175,6 +175,8 @@ pub struct TerminalHooks<F> {
     /// are rejected; view reads can fall back to the last completed frame.
     pub notify: F,
     pub frame_mode: FrameMode,
+    /// Host-only capability selected before any bytes from the child are read.
+    pub offline_orzma_apc: bool,
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
     pub kitty_graphics: KittyGraphicsOptions,
 }

@@ -1,12 +1,11 @@
 //! Projection for terminal-owned documents. This path never constructs a
 //! socket registration or grants a document any command or bridge capability.
 use super::{
-    SessionMux,
     assets::AssetSource,
     pages::{Connection, Slot},
 };
 use crate::session_wire::{PageAction, PageRequest, Surface};
-use laztty_core::{TerminalSession, WebviewPlacement};
+use laztty_core::{ApcDocument, WebviewPlacement};
 use laztty_surface::{MountSpec, PlacementSize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -23,25 +22,24 @@ struct Page {
 }
 
 impl View {
-    pub(super) fn begin_snapshot(&mut self, mux: &SessionMux) {
+    pub(super) fn remove_pane(&mut self, pane: u64) {
+        self.pages.retain(|(id, _), _| *id != pane);
+    }
+
+    pub(super) fn begin_snapshot(&mut self, mut has_document: impl FnMut(u64, &str) -> bool) {
         self.pages.retain(|(pane, instance), page| {
             page.visible = false;
-            mux.terminal(*pane)
-                .and_then(|terminal| terminal.apc_document(instance))
-                .is_some()
+            has_document(*pane, instance)
         });
     }
 
     pub(super) fn project(
         &mut self,
-        terminal: &TerminalSession,
         pane: u64,
         placement: &WebviewPlacement,
+        document: &ApcDocument,
         output: &mut Vec<Surface>,
     ) -> bool {
-        let Some(document) = terminal.apc_document(&placement.id) else {
-            return false;
-        };
         if placement.zindex >= 0 {
             return false;
         }
@@ -53,6 +51,7 @@ impl View {
                     .next
                     .checked_add(1)
                     .expect("surface identifier space exhausted");
+                crate::logging::webview_bootstrap(&placement.id, "apc_server_projected");
                 Page {
                     id: (1 << 63) | self.next,
                     visible: false,
@@ -61,9 +60,11 @@ impl View {
             });
         page.visible = true;
         let interactive = placement.interactive.unwrap_or(true);
+        let handle = document_handle(&placement.id);
+        let url = document_url(&handle, document.svg());
         let spec = MountSpec::new(
-            placement.id.as_str().into(),
-            document_url(&placement.id, document.svg()),
+            handle.into(),
+            url,
             PlacementSize {
                 rows: placement.rows,
                 cols: placement.cols,
@@ -88,7 +89,7 @@ impl View {
         &mut self,
         subscriber: &Arc<Connection>,
         request: &PageRequest,
-        mux: &SessionMux,
+        document_at: impl FnOnce(u64, &str) -> Option<Arc<ApcDocument>>,
     ) -> bool {
         let Some(((pane, instance), page)) = self
             .pages
@@ -103,14 +104,16 @@ impl View {
                 request: asset,
                 url,
             } if page.visible => {
-                if let Some(document) = mux
-                    .terminal(*pane)
-                    .and_then(|terminal| terminal.apc_document(instance))
+                if let Some(document) = document_at(*pane, instance)
                     && page.slot.bind_offline(subscriber, request)
                 {
                     let source = Arc::new(AssetSource::Apc(document));
-                    page.slot
-                        .asset(Some(&source), instance, *asset, url.clone());
+                    page.slot.asset(
+                        Some(&source),
+                        &document_handle(instance),
+                        *asset,
+                        url.clone(),
+                    );
                 }
             }
             // Native focus transitions stay inside the attachment, and no
@@ -121,7 +124,13 @@ impl View {
     }
 }
 
-pub(super) fn document_url(instance: &str, svg: bool) -> String {
+fn document_handle(instance: &str) -> String {
+    // Authority-form WebView2 URLs parse an all-numeric host as an IPv4
+    // number. Low-valued 32-digit placement tickets need a DNS-label prefix.
+    format!("apc-{instance}")
+}
+
+pub(super) fn document_url(handle: &str, svg: bool) -> String {
     let extension = if svg { "svg" } else { "html" };
-    format!("orzma://{instance}/index.{extension}")
+    format!("orzma://{handle}/index.{extension}")
 }

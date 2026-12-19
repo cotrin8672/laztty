@@ -163,37 +163,47 @@ fn adjacent_and_incomplete_placements_across_terminators_and_utf8() {
 // The normal worker consumes arbitrary PTY read chunks and serializes
 // protocol replies through the same path as other terminal queries.
 #[test]
-fn apc_v2_requires_host_consent_on_the_terminal_worker() {
+fn offline_apc_worker_obeys_host_startup_and_deletes_documents() {
     use std::{sync::mpsc, time::Duration};
-    let (pty, input) = crossbeam_channel::unbounded();
-    let (output, replies) = mpsc::channel();
-    let terminal = TerminalSession::test_session_with_frame_mode(
-        || crate::Screen::new(crate::Size::new(20, 8).unwrap()).unwrap(),
-        |_| {},
-        input,
-        output,
-        crate::FrameMode::OnDemand,
-    );
-    let read = || replies.recv_timeout(Duration::from_secs(3)).unwrap();
+    let start = |offline_apc| {
+        let (pty, input) = crossbeam_channel::unbounded();
+        let (output, replies) = mpsc::channel();
+        let terminal = TerminalSession::test_session_with_frame_mode(
+            move || {
+                let mut screen = crate::Screen::new(crate::Size::new(20, 8).unwrap()).unwrap();
+                if offline_apc {
+                    assert!(screen.ghostty.enable_apc_v2());
+                }
+                screen
+            },
+            |_| {},
+            input,
+            output,
+            crate::FrameMode::OnDemand,
+        );
+        (terminal, pty, replies)
+    };
+    let wait = Duration::from_secs(3);
     const PUT: &[u8] = b"\x1b_Oa=T,i=9,p=3,r=1,c=2,C=1;PGI+T0s8L2I+\x1b\\";
-    let mut denied = PUT.to_vec();
-    denied.extend_from_slice(b"\x1b[6n");
-    pty.send(denied).unwrap();
-    assert_eq!(read(), b"\x1b[1;1R");
+    let (terminal, pty, replies) = start(false);
+    let mut ignored = PUT.to_vec();
+    ignored.extend_from_slice(b"\x1b[6n");
+    pty.send(ignored).unwrap();
+    assert_eq!(replies.recv_timeout(wait).unwrap(), b"\x1b[1;1R");
     assert!(terminal.frame_with_history(false).0.webviews.is_empty());
 
-    assert!(terminal.set_apc_v2_allowed(true));
+    let (terminal, pty, replies) = start(true);
     for byte in PUT {
         pty.send(vec![*byte]).unwrap();
     }
-    assert_eq!(read(), b"\x1b_Oi=9,p=3;OK\x1b\\");
+    assert_eq!(
+        replies.recv_timeout(wait).unwrap(),
+        b"\x1b_Oi=9,p=3;OK\x1b\\"
+    );
     let id = terminal.frame_with_history(false).0.webviews[0].id.clone();
     assert_eq!(terminal.apc_document(&id).unwrap().text(), "<b>OK</b>");
-
-    assert!(terminal.set_apc_v2_allowed(false));
+    pty.send(b"\x1b_Oa=d,d=I,i=9\x1b\\".to_vec()).unwrap();
+    assert_eq!(replies.recv_timeout(wait).unwrap(), b"\x1b_Oi=9;OK\x1b\\");
     assert!(terminal.apc_document(&id).is_none());
     assert!(terminal.frame_with_history(false).0.webviews.is_empty());
-    pty.send(b"\x1b_Oa=q,i=5,e=T\x1b\\\x1b[6n".to_vec())
-        .unwrap();
-    assert_eq!(read(), b"\x1b[1;1R");
 }
