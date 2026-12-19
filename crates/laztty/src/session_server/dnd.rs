@@ -1,7 +1,7 @@
 //! OSC 72 events waiting for the attachment that owns the transfer.
 //! Terminal workers push here without the session lock; window polls drain it.
+use crate::lock_or_recover;
 use crate::session_wire::PaneDnd;
-use laztty_core::lock_or_recover;
 use laztty_core::{DndBytes, DndEvent};
 use laztty_session::PaneId;
 use std::{
@@ -271,7 +271,11 @@ mod tests {
         use crate::dnd::DndHub;
         let outbox = DndOutbox::default();
         outbox.attach(1);
-        let bytes: Vec<u8> = (0..8_000_000).map(|offset| (offset % 251) as u8).collect();
+        // Avoid a coverage counter update per byte while preserving the non-aligned pattern.
+        const SIZE: usize = 8_000_000;
+        let pattern: Vec<u8> = (0..251).collect();
+        let mut bytes = pattern.repeat(SIZE.div_ceil(pattern.len()));
+        bytes.truncate(SIZE);
         outbox.push(
             1,
             3,

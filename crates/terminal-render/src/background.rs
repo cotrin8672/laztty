@@ -1,4 +1,4 @@
-use laztty_core::Rgb;
+use laztty_display::Rgb;
 
 mod rects;
 

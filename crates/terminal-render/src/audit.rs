@@ -4,6 +4,7 @@ use crate::{
     native_text::Font,
     test_support::{HiddenWindow, fixture_frame, read_pixels},
 };
+use laztty_display::SmolStr;
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -231,7 +232,7 @@ fn scan(
     )?;
     let mut frame = fixture_frame();
     let mut blank = frame.cells[0].clone();
-    blank.text.clear();
+    blank.text = SmolStr::default();
     blank.bold = bold;
     blank.italic = italic;
     frame.cols = STRIDE as u16;
@@ -251,7 +252,7 @@ fn scan(
         for (i, c) in batch.iter().enumerate() {
             let col = i % TILE_COLS * TILE_W + PAD_X;
             let row = i / TILE_COLS * TILE_H + PAD_Y;
-            cells[row * STRIDE + col].text.clone_from(&c.text);
+            cells[row * STRIDE + col].text = SmolStr::new(&c.text);
             cells[row * STRIDE + col].wide = c.span == 2;
             if c.span == 2 {
                 cells[row * STRIDE + col + 1].wide_spacer = true;

@@ -1,0 +1,428 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index b8d1123..4cc7070 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -31,22 +31,6 @@ resolver = "2"
+ name = "portable_pty"
+ path = "src/lib.rs"
+
+-[[example]]
+-name = "bash"
+-path = "examples/bash.rs"
+-
+-[[example]]
+-name = "narrow"
+-path = "examples/narrow.rs"
+-
+-[[example]]
+-name = "whoami"
+-path = "examples/whoami.rs"
+-
+-[[example]]
+-name = "whoami_async"
+-path = "examples/whoami_async.rs"
+-
+ [dependencies.anyhow]
+ version = "1.0"
+
+@@ -83,12 +67,6 @@ version = "0.2"
+ [dependencies.shell-words]
+ version = "1.1"
+
+-[dev-dependencies.futures]
+-version = "0.3"
+-
+-[dev-dependencies.smol]
+-version = "2.0"
+-
+ [features]
+ default = []
+ serde_support = [
+@@ -99,6 +77,9 @@ serde_support = [
+ [target."cfg(windows)".dependencies.bitflags]
+ version = "1.3"
+
++[target."cfg(windows)".dependencies.laztty-win-argv]
++path = "argv"
++
+ [target."cfg(windows)".dependencies.lazy_static]
+ version = "1.4"
+
+diff --git b/README.md b/README.md
+new file mode 100644
+index 0000000..4e6ae35
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,33 @@
++# portable-pty 0.9.0
++
++This is a laztty-maintained fork of the [crates.io release](https://crates.io/crates/portable-pty/0.9.0)
++from [wezterm/pty at f8921727](https://github.com/wezterm/wezterm/tree/f8921727a11b9f8b073e8c24821d72fd41283500/pty).
++The original package SHA-256 is `b4a596a2b3d2752d94f51fac2d4a96737b8705dddd311a32b9af47211f08671e`.
++See [LICENSE.md](LICENSE.md) for the MIT terms.
++
++The workspace uses the released `src/`, license and normalized manifest, omitting
++examples and their development dependencies. Keep these Windows changes when updating.
++
++- `src/cmdbuilder.rs` adds `new_with_application` for an absolute executable and
++  an independent first argument. The caller supplies the environment and working
++  directory. A missing directory must fail instead of falling back to the home
++  directory. Ordinary commands retain the upstream executable search.
++- `src/win/psuedocon.rs` passes both buffers to `CreateProcessW` as before.
++  Errors omit the command line and working directory. Argument encoding errors
++  also omit the offending argument.
++
++To refresh, run `python tools/vendor_crates.py update portable-pty --ref <version>`
++(or `python tools/vendor_crates.py check portable-pty` to verify `vendor/portable-pty/`
++matches the pinned crates.io release plus `vendor/portable-pty.patch`). Check whether
++upstream covers these contracts, then run the following from the workspace root on Windows.
++
++```powershell
++cargo test --locked -p laztty-core --test resume_launch --test conpty
++cargo build --locked -p laztty-core --example resume_probe
++uv run --script tools/check_resume_launch_windows.py target/debug/examples/resume_probe.exe --require-argv0
++uv run --script tools/check_resume_launch_windows.py target/debug/examples/resume_probe.exe --require-argv0 --system
++```
++
++Both probes require the chosen image, working directory and original argument
++vector. The bundled runtime must also deliver all 24 OSC frames. The inbox
++runtime may consume unknown OSC messages, so its delivery count is reported separately.
+diff --git b/argv/Cargo.toml b/argv/Cargo.toml
+new file mode 100644
+index 0000000..31a61e5
+--- /dev/null
++++ b/argv/Cargo.toml
+@@ -0,0 +1,12 @@
++[package]
++name = "laztty-win-argv"
++version = "0.1.0"
++edition = "2021"
++license = "MIT"
++publish = false
++
++[lib]
++path = "lib.rs"
++
++[dependencies]
++anyhow = "1"
+diff --git b/argv/lib.rs b/argv/lib.rs
+new file mode 100644
+index 0000000..c98b405
+--- /dev/null
++++ b/argv/lib.rs
+@@ -0,0 +1,112 @@
++//! Windows command-line encoding shared by ConPTY and the native shell helper.
++//! Extracted from portable-pty 0.9.0 (MIT, see ../LICENSE.md).
++#![cfg(windows)]
++#![forbid(unsafe_code)]
++
++use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
++
++pub fn validate_image(image: &Path) -> anyhow::Result<()> {
++    anyhow::ensure!(
++        image.is_absolute()
++            && image
++                .extension()
++                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
++            && !image.as_os_str().encode_wide().any(|c| c == 0),
++        "expected an absolute executable image"
++    );
++    Ok(())
++}
++
++/// No PATH or environment lookup. The approved image and argv[0] are independent.
++pub fn resume_command_line(image: &Path, argv: &[String]) -> anyhow::Result<(Vec<u16>, Vec<u16>)> {
++    anyhow::ensure!(!argv.is_empty(), "missing application");
++    validate_image(image)?;
++    encode(image.as_os_str(), argv, true)
++}
++
++/// CommandBuilder also supports ordinary launches without an explicit image.
++pub fn encode(
++    exe: &OsStr,
++    args: &[impl AsRef<OsStr>],
++    exact: bool,
++) -> anyhow::Result<(Vec<u16>, Vec<u16>)> {
++    let mut cmdline = Vec::<u16>::new();
++    if exact {
++        // Windows parses argv[0] separately. Backslashes in this word
++        // are literal, and an embedded quote cannot be represented.
++        let first = args.first().and_then(|arg| arg.as_ref().to_str());
++        let first = first
++            .filter(|s| !s.is_empty() && !s.contains(['\0', '"']))
++            .ok_or_else(|| anyhow::anyhow!("invalid application name"))?;
++        cmdline.push(b'"' as u16);
++        cmdline.extend(first.encode_utf16());
++        cmdline.push(b'"' as u16);
++    } else {
++        append_quoted(exe, &mut cmdline);
++    }
++
++    // Ensure that we nul terminate the module name, otherwise we'll
++    // ask CreateProcessW to start something random!
++    let mut exe: Vec<u16> = exe.encode_wide().collect();
++    exe.push(0);
++
++    for arg in args.iter().skip(1) {
++        let arg = arg.as_ref();
++        cmdline.push(' ' as u16);
++        anyhow::ensure!(
++            !arg.encode_wide().any(|c| c == 0),
++            "invalid encoding for command line argument"
++        );
++        append_quoted(arg, &mut cmdline);
++    }
++    // Ensure that the command line is nul terminated too!
++    cmdline.push(0);
++    Ok((exe, cmdline))
++}
++
++// Borrowed from https://github.com/hniksic/rust-subprocess/blob/873dfed165173e52907beb87118b2c0c05d8b8a1/src/popen.rs#L1117
++// which in turn was translated from ArgvQuote at http://tinyurl.com/zmgtnls
++fn append_quoted(arg: &OsStr, cmdline: &mut Vec<u16>) {
++    if !arg.is_empty()
++        && !arg.encode_wide().any(|c| {
++            c == ' ' as u16
++                || c == '\t' as u16
++                || c == '\n' as u16
++                || c == '\x0b' as u16
++                || c == '\"' as u16
++        })
++    {
++        cmdline.extend(arg.encode_wide());
++        return;
++    }
++    cmdline.push('"' as u16);
++
++    let arg: Vec<_> = arg.encode_wide().collect();
++    let mut i = 0;
++    while i < arg.len() {
++        let mut num_backslashes = 0;
++        while i < arg.len() && arg[i] == '\\' as u16 {
++            i += 1;
++            num_backslashes += 1;
++        }
++
++        if i == arg.len() {
++            for _ in 0..num_backslashes * 2 {
++                cmdline.push('\\' as u16);
++            }
++            break;
++        } else if arg[i] == b'"' as u16 {
++            for _ in 0..num_backslashes * 2 + 1 {
++                cmdline.push('\\' as u16);
++            }
++            cmdline.push(arg[i]);
++        } else {
++            for _ in 0..num_backslashes {
++                cmdline.push('\\' as u16);
++            }
++            cmdline.push(arg[i]);
++        }
++        i += 1;
++    }
++    cmdline.push('"' as u16);
++}
+diff --git a/src/cmdbuilder.rs b/src/cmdbuilder.rs
+index b4ce50a..b28df81 100644
+--- a/src/cmdbuilder.rs
++++ b/src/cmdbuilder.rs
+@@ -202,6 +202,9 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
+ #[cfg_attr(feature = "serde_support", derive(Serialize, Deserialize))]
+ pub struct CommandBuilder {
+     args: Vec<OsString>,
++    #[cfg(windows)]
++    #[cfg_attr(feature = "serde_support", serde(skip))]
++    application: Option<OsString>,
+     envs: BTreeMap<OsString, EnvEntry>,
+     cwd: Option<OsString>,
+     #[cfg(unix)]
+@@ -215,6 +218,8 @@ impl CommandBuilder {
+     pub fn new<S: AsRef<OsStr>>(program: S) -> Self {
+         Self {
+             args: vec![program.as_ref().to_owned()],
++            #[cfg(windows)]
++            application: None,
+             envs: get_base_env(),
+             cwd: None,
+             #[cfg(unix)]
+@@ -227,6 +232,8 @@ impl CommandBuilder {
+     pub fn from_argv(args: Vec<OsString>) -> Self {
+         Self {
+             args,
++            #[cfg(windows)]
++            application: None,
+             envs: get_base_env(),
+             cwd: None,
+             #[cfg(unix)]
+@@ -254,6 +261,8 @@ impl CommandBuilder {
+     pub fn new_default_prog() -> Self {
+         Self {
+             args: vec![],
++            #[cfg(windows)]
++            application: None,
+             envs: get_base_env(),
+             cwd: None,
+             #[cfg(unix)]
+@@ -607,6 +616,11 @@ impl CommandBuilder {
+     }
+
+     pub(crate) fn current_directory(&self) -> Option<Vec<u16>> {
++        if self.application.is_some() {
++            // If the approved directory disappears, fail rather than running
++            // the command from the user's home or the server's directory.
++            return self.cwd.as_ref().map(|dir| dir.encode_wide().chain([0]).collect());
++        }
+         let home: Option<&OsStr> = self
+             .get_env("USERPROFILE")
+             .filter(|path| Path::new(path).is_dir());
+@@ -651,6 +665,9 @@ impl CommandBuilder {
+             block.push(0);
+         }
+         // and a final terminator for CreateProcessW
++        if block.is_empty() {
++            block.push(0);
++        }
+         block.push(0);
+
+         block
+@@ -665,10 +682,24 @@ impl CommandBuilder {
+             .unwrap_or_else(|_| "%CompSpec%".to_string())
+     }
+
+-    pub(crate) fn cmdline(&self) -> anyhow::Result<(Vec<u16>, Vec<u16>)> {
+-        let mut cmdline = Vec::<u16>::new();
++    /// Use this exact application without searching PATH or inheriting the
++    /// parent environment. The caller supplies the complete environment.
++    pub fn new_with_application(image: &Path, argv0: &str) -> anyhow::Result<Self> {
++        laztty_win_argv::validate_image(image)?;
++        Ok(Self {
++            args: vec![argv0.into()],
++            application: Some(image.as_os_str().to_owned()),
++            envs: BTreeMap::new(),
++            cwd: None,
++            controlling_tty: true,
++        })
++    }
+
+-        let exe: OsString = if self.is_default_prog() {
++    /// Application and mutable command-line buffers suitable for CreateProcessW.
++    pub fn cmdline(&self) -> anyhow::Result<(Vec<u16>, Vec<u16>)> {
++        let exe: OsString = if let Some(image) = &self.application {
++            image.clone()
++        } else if self.is_default_prog() {
+             self.get_env("ComSpec")
+                 .unwrap_or(OsStr::new("cmd.exe"))
+                 .into()
+@@ -676,72 +707,7 @@ impl CommandBuilder {
+             self.search_path(&self.args[0])
+         };
+
+-        Self::append_quoted(&exe, &mut cmdline);
+-
+-        // Ensure that we nul terminate the module name, otherwise we'll
+-        // ask CreateProcessW to start something random!
+-        let mut exe: Vec<u16> = exe.encode_wide().collect();
+-        exe.push(0);
+-
+-        for arg in self.args.iter().skip(1) {
+-            cmdline.push(' ' as u16);
+-            anyhow::ensure!(
+-                !arg.encode_wide().any(|c| c == 0),
+-                "invalid encoding for command line argument {:?}",
+-                arg
+-            );
+-            Self::append_quoted(arg, &mut cmdline);
+-        }
+-        // Ensure that the command line is nul terminated too!
+-        cmdline.push(0);
+-        Ok((exe, cmdline))
+-    }
+-
+-    // Borrowed from https://github.com/hniksic/rust-subprocess/blob/873dfed165173e52907beb87118b2c0c05d8b8a1/src/popen.rs#L1117
+-    // which in turn was translated from ArgvQuote at http://tinyurl.com/zmgtnls
+-    fn append_quoted(arg: &OsStr, cmdline: &mut Vec<u16>) {
+-        if !arg.is_empty()
+-            && !arg.encode_wide().any(|c| {
+-                c == ' ' as u16
+-                    || c == '\t' as u16
+-                    || c == '\n' as u16
+-                    || c == '\x0b' as u16
+-                    || c == '\"' as u16
+-            })
+-        {
+-            cmdline.extend(arg.encode_wide());
+-            return;
+-        }
+-        cmdline.push('"' as u16);
+-
+-        let arg: Vec<_> = arg.encode_wide().collect();
+-        let mut i = 0;
+-        while i < arg.len() {
+-            let mut num_backslashes = 0;
+-            while i < arg.len() && arg[i] == '\\' as u16 {
+-                i += 1;
+-                num_backslashes += 1;
+-            }
+-
+-            if i == arg.len() {
+-                for _ in 0..num_backslashes * 2 {
+-                    cmdline.push('\\' as u16);
+-                }
+-                break;
+-            } else if arg[i] == b'"' as u16 {
+-                for _ in 0..num_backslashes * 2 + 1 {
+-                    cmdline.push('\\' as u16);
+-                }
+-                cmdline.push(arg[i]);
+-            } else {
+-                for _ in 0..num_backslashes {
+-                    cmdline.push('\\' as u16);
+-                }
+-                cmdline.push(arg[i]);
+-            }
+-            i += 1;
+-        }
+-        cmdline.push('"' as u16);
++        laztty_win_argv::encode(&exe, &self.args, self.application.is_some())
+     }
+ }
+
+diff --git a/src/win/psuedocon.rs b/src/win/psuedocon.rs
+index 13c7c5d..775f3ef 100644
+--- a/src/win/psuedocon.rs
++++ b/src/win/psuedocon.rs
+@@ -5,9 +5,7 @@ use anyhow::{bail, ensure, Error};
+ use filedescriptor::{FileDescriptor, OwnedHandle};
+ use lazy_static::lazy_static;
+ use shared_library::shared_library;
+-use std::ffi::OsString;
+ use std::io::Error as IoError;
+-use std::os::windows::ffi::OsStringExt;
+ use std::os::windows::io::{AsRawHandle, FromRawHandle};
+ use std::path::Path;
+ use std::sync::Mutex;
+@@ -131,7 +129,6 @@ impl PsuedoCon {
+         let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+
+         let (mut exe, mut cmdline) = cmd.cmdline()?;
+-        let cmd_os = OsString::from_wide(&cmdline);
+
+         let cwd = cmd.current_directory();
+
+@@ -153,14 +150,7 @@ impl PsuedoCon {
+         };
+         if res == 0 {
+             let err = IoError::last_os_error();
+-            let msg = format!(
+-                "CreateProcessW `{:?}` in cwd `{:?}` failed: {}",
+-                cmd_os,
+-                cwd.as_ref().map(|c| OsString::from_wide(c)),
+-                err
+-            );
+-            log::error!("{}", msg);
+-            bail!("{}", msg);
++            bail!("CreateProcessW failed: {}", err);
+         }
+
+         // Make sure we close out the thread handle so we don't leak it;

@@ -1,6 +1,7 @@
-use super::{Scope, checked, win_error};
+use super::{SERVER_SSH_SHARE_FLAG, SERVER_SUBCOMMAND, Scope, VerifiedImage, checked, win_error};
 use anyhow::{Context, Result, ensure};
 use std::{
+    ffi::{OsStr, OsString},
     io,
     mem::size_of,
     os::windows::{
@@ -18,31 +19,62 @@ use windows_sys::Win32::{
             QueryInformationJobObject,
         },
         Threading::{
-            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CreateProcessW,
-            DETACHED_PROCESS, GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION,
-            ResumeThread, STARTUPINFOW, TerminateProcess,
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess,
+            GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
         },
     },
 };
 
-pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
-    let exe = std::env::current_exe().context("resolve the local session server executable")?;
+// Preserve the Windows environment order and drive entries (=C:=...).
+fn server_environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<u16> {
+    let mut block = Vec::new();
+    for (key, value) in vars {
+        if key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV) {
+            continue;
+        }
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn server_command(exe: &OsStr, scope: Scope) -> Vec<u16> {
+    let mut command: Vec<_> = [b'"' as u16]
+        .into_iter()
+        .chain(exe.encode_wide())
+        .chain("\" ".encode_utf16())
+        .chain(SERVER_SUBCOMMAND.encode_utf16())
+        .collect();
+    if scope == Scope::SshShare {
+        command.push(b' ' as u16);
+        command.extend(SERVER_SSH_SHARE_FLAG.encode_utf16());
+    }
+    command.push(0);
+    command
+}
+
+pub(super) fn start(
+    scope: Scope,
+    image: Option<&VerifiedImage>,
+) -> Result<(OwnedHandle, super::generations::Launch)> {
+    let generation = super::generations::server_binary(scope, image)?;
+    let exe = &generation.exe;
     let cwd = exe
         .parent()
         .context("resolve the session server's executable directory")?;
     let application: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let directory: Vec<_> = cwd.as_os_str().encode_wide().chain([0]).collect();
-    let arguments = match scope {
-        Scope::Logon => "\" __session-server",
-        Scope::SshShare => "\" __session-server --ssh-share",
-    };
-    let command: Vec<_> = [b'"' as u16]
-        .into_iter()
-        .chain(exe.as_os_str().encode_wide())
-        .chain(arguments.encode_utf16())
-        .chain([0])
-        .collect();
-    let flags = CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    let command = server_command(exe.as_os_str(), scope);
+    let environment = server_environment(std::env::vars_os());
+    let flags =
+        CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
     let (breakaway, silent_fallback) = job_launch_options()?;
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -51,7 +83,6 @@ pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
     let create = |breakaway| {
         let mut command = command.clone();
         let mut child = PROCESS_INFORMATION::default();
-        // Detachment and no inherited handles keep the new process and its
         // SAFETY: UTF-16 buffers, `STARTUPINFOW`, and `PROCESS_INFORMATION` out-pointer remain valid through `CreateProcessW`.
         checked(unsafe {
             CreateProcessW(
@@ -61,7 +92,7 @@ pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
                 ptr::null(),
                 0,
                 flags | breakaway,
-                ptr::null(),
+                environment.as_ptr().cast(),
                 directory.as_ptr(),
                 &startup,
                 &mut child,
@@ -78,13 +109,16 @@ pub(super) fn start(scope: Scope) -> Result<OwnedHandle> {
     let process = unsafe { OwnedHandle::from_raw_handle(child.hProcess) };
     // SAFETY: `CreateProcessW` succeeded and initialized `child.hThread` as an owned handle.
     let thread = unsafe { OwnedHandle::from_raw_handle(child.hThread) };
-    if let Err(error) = resume_independent(&process, &thread) {
+    if let Err(error) = generation
+        .check_child(&process)
+        .and_then(|()| resume_independent(&process, &thread))
+    {
         // This is our still-suspended process. It must not survive a failed
         // SAFETY: `process` is a live owned handle to our still-suspended child process.
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
         return Err(error);
     }
-    Ok(process)
+    Ok((process, generation))
 }
 
 fn resume_independent(process: &OwnedHandle, thread: &OwnedHandle) -> Result<()> {
@@ -141,4 +175,51 @@ pub(super) fn exit_code(process: &OwnedHandle) -> Option<u32> {
     // SAFETY: `process` is a live owned process handle and `code` is a valid out-pointer.
     let success = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
     (success != 0 && code != STILL_ACTIVE as u32).then_some(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[test]
+    fn server_command_preserves_the_quoted_image_and_exact_role_words() {
+        let image = OsStr::new(r"C:\テスト folder\laztty-server.exe");
+        for (scope, expected) in [
+            (
+                Scope::Logon,
+                "\"C:\\テスト folder\\laztty-server.exe\" __session-server\0",
+            ),
+            (
+                Scope::SshShare,
+                "\"C:\\テスト folder\\laztty-server.exe\" __session-server --ssh-share\0",
+            ),
+        ] {
+            assert!(
+                server_command(image, scope)
+                    .into_iter()
+                    .eq(expected.encode_utf16())
+            );
+        }
+    }
+
+    #[test]
+    fn server_environment_preserves_windows_entries_and_double_terminates() {
+        let vars = [
+            ("=C:".into(), r"C:\work".into()),
+            ("EMPTY".into(), "".into()),
+            ("Osc7577_token".into(), "private".into()),
+            ("OSC7577_TOKEN_EXTRA".into(), "東京=a".into()),
+            ("RAW".into(), OsString::from_wide(&[0xd800])),
+        ];
+        let expected: Vec<_> = "=C:=C:\\work\0EMPTY=\0OSC7577_TOKEN_EXTRA=東京=a\0RAW="
+            .encode_utf16()
+            .chain([0xd800, 0, 0])
+            .collect();
+        assert_eq!(server_environment(vars.into_iter()), expected);
+        assert_eq!(
+            server_environment([("OSC7577_TOKEN".into(), "private".into())].into_iter()),
+            [0, 0]
+        );
+    }
 }

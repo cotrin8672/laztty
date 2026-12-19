@@ -9,18 +9,17 @@ import argparse
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from zipfile import ZipFile
+from package_windows import RUNTIME_MANIFEST, pe_machine, runtime_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.25.261109001"
 PACKAGE = "microsoft.windows.console.conpty"
 DIGEST = "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
 URL = f"https://api.nuget.org/v3-flatcontainer/{PACKAGE}/{VERSION}/{PACKAGE}.{VERSION}.nupkg"
-EXECUTABLES = ("laztty-view.exe", "laztty.exe")
 
 
 def install(path, data):
@@ -34,7 +33,7 @@ def install(path, data):
         try:
             os.replace(tmp, path)
         except PermissionError:
-            if path.name not in EXECUTABLES or not path.is_file():
+            if path.name != "laztty.exe" or not path.is_file():
                 raise
             # Windows can rename a running executable while its image stays mapped.
             previous = tmp.with_suffix(".previous.exe")
@@ -54,8 +53,7 @@ def install(path, data):
 
 
 def binary_arch(binary):
-    pe_offset, = struct.unpack_from("<I", binary, 0x3c)
-    machine, = struct.unpack_from("<H", binary, pe_offset + 4)
+    machine = pe_machine(BytesIO(binary))
     return {0x8664: "x64", 0x14c: "x86", 0xaa64: "arm64"}[machine]
 
 
@@ -108,18 +106,21 @@ def main():
         ], cwd=ROOT, encoding="utf-8"))
         build_env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
-                            "-p", "laztty-surface",
-                            "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
+                            "--bin", "laztty", "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
                            stdout=subprocess.PIPE, encoding="utf-8", check=True)
     artifacts = [json.loads(line) for line in build.stdout.splitlines()]
-    paths = [Path(artifact["executable"]) for artifact in artifacts if artifact.get("executable")]
-    executable_paths = {path.name: path for path in paths}
-    missing = ", ".join(name for name in EXECUTABLES if name not in executable_paths)
-    if missing:
-        raise RuntimeError(f"Cargo build did not produce {missing}")
-    binaries = {name: executable_paths[name].read_bytes() for name in EXECUTABLES}
-    arch = binary_arch(binaries["laztty.exe"])
+    artifact, = (item for item in artifacts if item.get("executable"))
+    executable = Path(artifact["executable"])
+    if executable.name != "laztty.exe" or set(artifact["features"]) != {"default", "client", "server"}:
+        raise RuntimeError("The legacy package requires the combined Windows image")
+    binary = executable.read_bytes()
+    arch = binary_arch(binary)
     dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"
+    stage_distribution(binary, arch, dest)
+    print(dest / "laztty.exe")
+
+
+def stage_distribution(binary, arch, dest, *, write_runtime_manifest=True):
     stage_conpty(dest, arch)
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
@@ -129,16 +130,16 @@ def main():
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
     install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())
-    for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua"):
+    for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
         install(path, (ROOT / name).read_bytes())
-    for obsolete in ("laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
+    for obsolete in ("laztty-view.exe", "laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
                      "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
         (dest / obsolete).unlink(missing_ok=True)
-    for name, data in binaries.items():
-        install(dest / name, data)
-    print(dest / "laztty.exe")
+    install(dest / "laztty.exe", binary)
+    if write_runtime_manifest:
+        install(dest / RUNTIME_MANIFEST, runtime_manifest(dest).encode("utf-8"))
 
 
 if __name__ == "__main__":

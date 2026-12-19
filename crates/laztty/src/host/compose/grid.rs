@@ -1,8 +1,8 @@
 use super::{ComposedFrame, images::ComposedImages, split::SplitPaint};
 use crate::host::split_motion::SplitFrame;
-use laztty_core::{Cell, Cursor, Frame, Rgb};
 use laztty_render::{GridPlacement, PaneBackground, PaneFocus, ScrolledPane};
 use laztty_session::{PaneId, PanePlacement, PaneRect};
+use laztty_terminal_api::{Cell, Cursor, Frame, Rgb, SmolStr};
 
 pub(crate) fn color_frame_selection(frame: &mut Frame, palette: &crate::config::Palette) {
     let color = |cells: &mut [Cell], selection: &[std::ops::RangeInclusive<usize>]| {
@@ -103,7 +103,7 @@ pub(super) fn viewport_cursor_position(
 
 fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
     Cell {
-        text: String::new(),
+        text: SmolStr::default(),
         fg,
         bg,
         default_background: true,
@@ -116,7 +116,11 @@ fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
     }
 }
 
-fn place_sized_text(blocks: &mut Vec<laztty_core::SizedText>, pane: PaneRect, grid: (u16, u16)) {
+fn place_sized_text(
+    blocks: &mut Vec<laztty_terminal_api::SizedText>,
+    pane: PaneRect,
+    grid: (u16, u16),
+) {
     let x = i32::from(pane.x);
     let y = i32::from(pane.y);
     let right = i32::from(pane.w.min(grid.0.saturating_sub(pane.x)));
@@ -241,11 +245,7 @@ pub(super) fn compose_frames(
             }
         }
     }
-    let separator = split_color.unwrap_or(if cards {
-        output.default_fg * 0.28
-    } else {
-        output.default_fg * 0.66
-    });
+    let separator = split_color.unwrap_or(output.default_fg * 0.66);
     let mut dividers = Vec::new();
     for row in 0..grid.1 {
         for col in 0..grid.0 {
@@ -257,6 +257,9 @@ pub(super) fn compose_frames(
                 continue;
             }
             dividers.push(index);
+            if cards {
+                continue;
+            }
             let line = |x: u16, y: u16| {
                 !occupied[usize::from(y) * usize::from(grid.0) + usize::from(x)]
                     && !split.is_some_and(|split| split.divider_cell(x, y))
@@ -276,8 +279,9 @@ pub(super) fn compose_frames(
                 _ if grid.1 == 1 => '│',
                 _ => '─',
             };
+            let mut utf8 = [0; 4];
             let cells = output.cells_mut();
-            cells[index].text.push(glyph);
+            cells[index].text = SmolStr::new(glyph.encode_utf8(&mut utf8));
             cells[index].fg = separator;
         }
     }
@@ -346,7 +350,7 @@ fn blit(
         let last = &mut output_cells[target + count - 1];
         if last.wide {
             // A snapshot racing a pane resize must not draw across the divider.
-            last.text.clear();
+            last.text = SmolStr::default();
             last.wide = false;
         }
         for range in selection {

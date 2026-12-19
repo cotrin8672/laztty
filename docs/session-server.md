@@ -12,7 +12,7 @@ Windows 上のセッションに、同じ PC の複数ウィンドウや SSH 経
 
 ## 所有権と再利用するコード
 
-現在は [GUI の起動](../crates/laztty/src/main.rs) から [Host](../crates/laztty/src/host.rs) がペインを生成し、ウィンドウの破棄で各セッションを shutdown する。ペイン単位の Surface 接続にも GUI のイベントループが必要。[PaneForms](../crates/laztty/src/host/forms.rs)
+計画当初は GUI がペインを生成し、ウィンドウの破棄で各セッションを終了していた。以下の表は当初の案。実装では[サーバーが Surface の登録と配置](../crates/laztty/src/session_server/surface.rs)を管理し、各 GUI が自分の WebView を持つ。[現在の構成](architecture.md)・[別 exe への移行案](session-server/runtime-roles.md)
 
 | サーバーが所有する状態 | GUI が所有する状態 |
 | --- | --- |

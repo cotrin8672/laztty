@@ -1,5 +1,5 @@
 use super::*;
-use laztty_core::{CursorShape, Modes, PrecedingRow};
+use laztty_terminal_api::{CursorShape, Modes, PrecedingRow};
 
 pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
     let white = Rgb {
@@ -43,7 +43,6 @@ pub(crate) fn frame(cols: u16, rows: u16, text: &str) -> Frame {
         scroll_offset: 0,
         scroll_fraction: 0.,
         preceding: None,
-        inline_anchor: None,
         webviews: Vec::new(),
         sized_text: Vec::new(),
         images: Vec::new(),
@@ -84,7 +83,10 @@ fn split_waits_for_first_presentation_and_retries_missed_final_frame() {
     let now = Instant::now();
     let later = now + Duration::from_secs(1);
     let first = motion.as_ref().unwrap().sample(later).unwrap();
-    assert_eq!(first.pane(1).unwrap().clip, Some([0, 0, 90, 40]));
+    assert_eq!(
+        first.pane(1).unwrap().clip,
+        Some(ExtentRect::from_xywh([0, 0, 90, 40]))
+    );
     SplitTransition::after_paint(
         &mut motion,
         &mut displayed,
@@ -160,14 +162,14 @@ fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
 }
 
 #[test]
-fn unified_card_draws_hairline_dividers_and_keeps_hit_cells() {
+fn card_gutter_keeps_divider_hit_cells_without_drawing_box_characters() {
     let panes = vec![
         (pane(1, 0, 0, 2, 1), frame(2, 1, "A")),
         (pane(2, 3, 0, 2, 1), frame(2, 1, "B")),
     ];
     let composed = compose_frames((5, 1), 1, panes, None, None, true);
     assert_eq!(composed.focus.unwrap().dividers, [2]);
-    assert_eq!(composed.frame.cells[2].text, "│");
+    assert!(composed.frame.cells[2].text.is_empty());
     assert_eq!(composed.frame.cells[3].text, "B");
 }
 
@@ -272,7 +274,7 @@ fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
 #[test]
 fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
     use crate::host::split_motion::SplitAnimation;
-    use laztty_core::{Image, ImageLayer, ImagePlacement, WebviewPlacement};
+    use laztty_terminal_api::{Image, ImageLayer, ImagePlacement, WebviewPlacement};
     use std::sync::Arc;
 
     let body = GridPlacement {
@@ -303,6 +305,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
         row: -1,
         cols: 3,
         rows: 2,
+        ..Default::default()
     });
     retained.images.push(ImagePlacement {
         image: Image {
@@ -504,7 +507,7 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     let fade = composed.split.layers().fading.unwrap();
     assert_eq!(
         (fade.pane, fade.clip, fade.opacity),
-        (bottom.id, [14, 54, 24, 10], 0.5)
+        (bottom.id, [20, 54, 12, 10], 0.5)
     );
     let retiring = composed
         .split
@@ -531,7 +534,7 @@ fn color_frame_selection_with_empty_selection_preserves_shared_cells() {
 
 #[test]
 fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() {
-    use laztty_core::ExtraCursor;
+    use laztty_terminal_api::ExtraCursor;
 
     let extra = |col, row, border| ExtraCursor {
         col,

@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 use super::{PlacementChange, Terminal};
-use crate::{Frame, WebviewPlacement, WebviewState, inline_anchors::InlineTicket};
+use crate::{Frame, InlineTicket, WebviewPlacement, WebviewState};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -14,46 +14,43 @@ pub(crate) use laztty_ghostty::SYNCHRONIZED_OUTPUT_MODE;
 pub(super) struct HeldFrame {
     pub(super) frame: Option<Frame>,
     pub(super) placed: Vec<InlineTicket>,
+    pub(super) interactive: HashMap<InlineTicket, bool>,
     pub(super) changes: Vec<PlacementChange>,
     deadline: Instant,
 }
 
 impl HeldFrame {
-    pub(super) fn state(&self, id: InlineTicket) -> WebviewState {
+    pub(super) fn state(&self, id: InlineTicket, cell: (u32, u32)) -> WebviewState {
         if !self.placed.contains(&id) {
             WebviewState::Unplaced
-        } else if self
-            .frame
-            .as_ref()
-            .is_some_and(|frame| frame.webviews.iter().any(|view| view.id == id.as_str()))
-        {
+        } else if self.frame.as_ref().is_some_and(|frame| {
+            frame.webviews.iter().any(|view| {
+                view.id == id.as_str()
+                    && view.intersects((frame.cols, frame.rows), cell, frame.scroll_fraction)
+            })
+        }) {
             WebviewState::Visible
         } else {
             WebviewState::Hidden
         }
     }
 
-    pub(super) fn placements(
-        &self,
-        registrations: &HashSet<InlineTicket>,
-    ) -> Vec<WebviewPlacement> {
+    pub(super) fn placements(&self, preceding: bool) -> Vec<WebviewPlacement> {
         self.frame.as_ref().map_or_else(Vec::new, |frame| {
             frame
                 .webviews
                 .iter()
                 .filter(|view| {
-                    InlineTicket::parse(view.id.as_bytes())
-                        .is_some_and(|id| registrations.contains(&id))
+                    view.candidate(frame.cols, frame.rows, preceding) && self.contains(view)
                 })
                 .cloned()
                 .collect()
         })
     }
 
-    pub(super) fn filter_placements(frame: &mut Frame, registrations: &HashSet<InlineTicket>) {
-        frame.webviews.retain(|view| {
-            InlineTicket::parse(view.id.as_bytes()).is_some_and(|id| registrations.contains(&id))
-        });
+    // A fresh registration with the same ID cannot inherit a held hit target.
+    pub(super) fn contains(&self, view: &WebviewPlacement) -> bool {
+        self.placed.iter().any(|id| id.as_str() == view.id)
     }
 }
 
@@ -68,16 +65,23 @@ impl Terminal {
                 self.hold = Some(HeldFrame {
                     frame,
                     placed: self.anchors.iter().map(|anchor| anchor.id).collect(),
+                    interactive: self
+                        .anchors
+                        .iter()
+                        .filter_map(|a| Some((a.id, a.layout.interactive?)))
+                        .collect(),
                     changes: Vec::new(),
                     deadline: Instant::now() + HOLD_TIMEOUT,
                 });
             }
         } else if let Some(held) = self.hold.take() {
             self.clear_attached_hold_frames();
-            for change in held.changes {
-                self.changed(change);
-            }
+            self.changed(held.changes);
         }
+    }
+
+    pub(crate) fn held_frame(&self) -> Option<&Frame> {
+        self.hold.as_ref()?.frame.as_ref()
     }
 
     pub(crate) fn hold_deadline(&self) -> Option<Instant> {

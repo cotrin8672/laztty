@@ -2,51 +2,7 @@
 
 use crate::{Cursor, Scroll, TerminalSession};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum CopyMotion {
-    Up,
-    Down,
-    Left,
-    Right,
-    First,
-    Last,
-    FirstOccupied,
-    High,
-    Middle,
-    Low,
-    SemanticLeft,
-    SemanticRight,
-    SemanticLeftEnd,
-    SemanticRightEnd,
-    WordLeft,
-    WordRight,
-    WordLeftEnd,
-    WordRightEnd,
-    Bracket,
-    ParagraphUp,
-    ParagraphDown,
-}
-
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub enum CopyCommand {
-    Start,
-    Close,
-    Motion(CopyMotion),
-    StartOfLine,
-    EndOfContent,
-    NextLine,
-    HistoryTop,
-    HistoryBottom,
-    // Signed half-pages. Two half-pages move one full viewport.
-    Page(i8),
-    CellSelection,
-    LineSelection,
-    BlockSelection,
-    StartJump { forward: bool, before: bool },
-    CancelJump,
-    RepeatJump { reverse: bool },
-    OtherEnd { horizontal: bool },
-}
+pub use laztty_terminal_api::{CopyCommand, CopyMotion};
 
 impl TerminalSession {
     pub fn copy_jump_pending(&self) -> bool {

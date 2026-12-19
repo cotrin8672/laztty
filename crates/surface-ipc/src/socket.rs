@@ -1,6 +1,8 @@
 use super::{
-    ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, ServerEvent, SocketHost, WebviewAsset,
-    security::{UserOnly, random_bytes},
+    LAZTTY_ORZMA_EXT_ENV, LAZTTY_ORZMA_EXT_SOCK_ENV, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV,
+    PlacementReady, ServerEvent, SocketHost, WebviewAsset,
+    ext::{LazttyResult, Request},
+    security::{create_socket_directory, random_bytes},
     server::{self, AnchorReady, Emit, HANDSHAKE, MAX_CLIENTS, Owner},
 };
 use anyhow::{Context, Result};
@@ -20,7 +22,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufRead, BufReader},
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -29,6 +31,7 @@ use url::Url;
 
 const MAX_HELLO: usize = 4 * 1024;
 const MAX_REQUEST: usize = 32 * 1024 * 1024;
+const MAX_PENDING: usize = 32;
 const INCOMING_QUEUE: usize = 8;
 const OUTGOING_QUEUE: usize = 32;
 
@@ -54,6 +57,16 @@ impl SocketClient {
             .send(OutgoingLine {
                 bytes: serde_json::to_vec(&reply)?,
                 close_after,
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn send_result(&self, reply: LazttyResult, result: Result<(), String>) -> Result<()> {
+        self.outgoing
+            .send(OutgoingLine {
+                bytes: reply.encode(result)?,
+                close_after: false,
             })
             .await?;
         Ok(())
@@ -93,7 +106,7 @@ impl Endpoint {
             .join(format!("laztty-{}", HEXLOWER.encode(&random_bytes::<8>()?)));
         let path = directory.join("s.sock");
         uds_windows::from_path(&path).context("temporary directory cannot hold an AF_UNIX path")?;
-        UserOnly::create_socket_directory(&directory).context("create private socket directory")?;
+        create_socket_directory(&directory).context("create private socket directory")?;
         let path = SocketPath(path);
         let listener = UnixListener::bind(&path.0).context("bind Windows AF_UNIX socket")?;
         let (host, token) = SocketHost::new(&path.0, emit)?;
@@ -105,10 +118,18 @@ impl Endpoint {
         })
     }
 
-    pub fn child_env(&self) -> [(String, String); 2] {
+    pub fn child_env(&self) -> [(String, String); 4] {
         [
             (ORZMA_SOCK_ENV.into(), self.path.0.to_string_lossy().into()),
             (ORZMA_TOKEN_ENV.into(), self.token.to_string()),
+            (
+                LAZTTY_ORZMA_EXT_ENV.into(),
+                "offset1,zindex1,viewport1,relative1,update1".into(),
+            ),
+            (
+                LAZTTY_ORZMA_EXT_SOCK_ENV.into(),
+                self.path.0.to_string_lossy().into(),
+            ),
         ]
     }
 
@@ -116,7 +137,7 @@ impl Endpoint {
         &self.host
     }
 
-    async fn accept(
+    pub(super) async fn accept(
         self,
         emit: Emit,
         owners: &AtomicU64,
@@ -144,20 +165,8 @@ impl Endpoint {
     }
 }
 
-pub(super) async fn serve(
-    socket: Option<Endpoint>,
-    emit: Emit,
-    owners: &AtomicU64,
-    stopped: oneshot::Receiver<Shutdown>,
-) {
-    if let Some(socket) = socket
-        && let Err(error) = socket.accept(emit, owners, stopped).await
-    {
-        tracing::warn!("Orzma socket stopped: {error:#}");
-    }
-}
-
 struct Connection {
+    disconnected: watch::Sender<bool>,
     owner: Owner,
     host: SocketHost,
 }
@@ -192,6 +201,7 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.disconnected.send_replace(true);
         self.host.disconnected(self.owner.id);
     }
 }
@@ -219,6 +229,7 @@ async fn serve_client(stream: UnixStream, id: u64, token: Arc<str>, emit: Emit, 
         return;
     }
     let connection = Connection {
+        disconnected: watch::channel(false).0,
         owner: Owner { id, emit },
         host,
     };
@@ -242,23 +253,60 @@ async fn serve_client(stream: UnixStream, id: u64, token: Arc<str>, emit: Emit, 
 
 async fn read_requests(
     reader: &mut (impl AsyncBufRead + Unpin),
-    incoming: mpsc::Sender<ClientMsg>,
+    incoming: mpsc::Sender<Request>,
 ) -> Result<()> {
     loop {
         let bytes = server::line(reader, MAX_REQUEST).await?;
         tokio::task::consume_budget().await;
-        if let Ok(request) = serde_json::from_slice::<ClientMsg>(&bytes) {
+        if let Some(request) = Request::parse(&bytes) {
             incoming.send(request).await?;
         }
     }
 }
 
 async fn process(
-    mut requests: mpsc::Receiver<ClientMsg>,
+    mut requests: mpsc::Receiver<Request>,
     connection: &Connection,
     client: &SocketClient,
 ) -> Result<()> {
-    while let Some(request) = requests.recv().await {
+    let mut results = JoinSet::<Result<()>>::new();
+    loop {
+        // Always reclaim completed senders first, including when the client
+        // continuously supplies more requests.
+        let request = tokio::select! {
+            biased;
+            Some(done)=results.join_next(), if !results.is_empty()=>{ done??; continue; },
+            request=requests.recv()=>match request {Some(r)=>r,None=>return Ok(())},
+        };
+        let request = match request {
+            Request::Legacy(request) => request,
+            Request::Placement(reply, action) => {
+                let error = match action {
+                    Err(error) => error,
+                    Ok(_) if results.len() >= MAX_PENDING => "busy",
+                    Ok(action) => {
+                        let (ready, waiting) = PlacementReady::new(
+                            connection.host.close_signal(),
+                            connection.disconnected.subscribe(),
+                        );
+                        connection.host.placement_request(
+                            connection.owner.id,
+                            &reply.instance,
+                            action,
+                            ready,
+                        )?;
+                        let client = client.clone();
+                        results.spawn(async move {
+                            let result = waiting.wait().await?;
+                            client.send_result(reply, result).await
+                        });
+                        continue;
+                    }
+                };
+                client.send_result(reply, Err(error.into())).await?;
+                continue;
+            }
+        };
         let owner = connection.id();
         let transition = match request {
             ClientMsg::Hello { .. } => continue,
@@ -362,7 +410,6 @@ async fn process(
             .host
             .dispatch_control(transition, connection.owner.id);
     }
-    Ok(())
 }
 
 async fn register(mut page: RegisterKind, connection: &Connection) -> Result<ServerMsg> {
@@ -380,6 +427,11 @@ async fn register(mut page: RegisterKind, connection: &Connection) -> Result<Ser
         }
     } else {
         None
+    };
+    let interactive = match &page {
+        RegisterKind::Dir { interactive, .. }
+        | RegisterKind::Inline { interactive, .. }
+        | RegisterKind::Url { interactive, .. } => *interactive,
     };
     let validated = match ValidatedRegistration::try_from(page) {
         Ok(validated) => validated,
@@ -400,12 +452,17 @@ async fn register(mut page: RegisterKind, connection: &Connection) -> Result<Ser
                 handle: handle.to_string(),
                 instance: instance.clone(),
                 directory,
+                interactive,
                 ready,
             })
             .await?
         {
             Ok(()) => {
-                if !connection.host.registration_ready(output)? {
+                if !connection.host.registration_ready(
+                    output,
+                    handle.to_string(),
+                    connection.owner.id,
+                )? {
                     return Ok(ServerMsg::err("owner_gone"));
                 }
             }

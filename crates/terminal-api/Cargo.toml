@@ -1,0 +1,19 @@
+[package]
+name = "laztty-terminal-api"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+laztty-display.workspace = true
+serde.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+ciborium = "0.2"

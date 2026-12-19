@@ -51,6 +51,10 @@ pub(super) fn divider_delta(
         &mut child_size.1
     };
     let extent = *child_extent;
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "split ratio is clamped to a non-negative fraction of a u16 extent"
+    )]
     let first = ((f32::from(extent) * ratio.get()).round() as u16).clamp(
         u16::from(extent > 1),
         extent.saturating_sub(u16::from(extent > 1)),

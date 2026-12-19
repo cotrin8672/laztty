@@ -4,8 +4,8 @@ use crate::{
     host::{motion::SplitTransition, split_motion::SplitFrame},
     input_state::{Blink, take_due},
 };
-use laztty_core::{Modifiers, MouseButton};
 use laztty_render::Renderer;
+use laztty_terminal_api::{Modifiers, MouseButton};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::POINT;
 use winit::window::{CursorIcon, Window};

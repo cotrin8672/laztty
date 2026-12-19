@@ -3,7 +3,7 @@ use crate::{
     SplitLayers,
     test_support::{HiddenWindow, bgra, blank_frame as empty, pixel, read_pixels},
 };
-use laztty_core::{Frame, Rgb};
+use laztty_display::{Frame, Rgb};
 use windows::core::{Result, w};
 
 mod material;
@@ -76,7 +76,7 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     let (x, y) = (inset, inset + renderer.content_top());
     let x_mid = x + 2 * cw;
     for (opacity, base_alpha, card_alpha) in
-        [(0., 0, 10), (0.5, 128, 133), (1., 255, 255), (0., 0, 10)]
+        [(0., 0, 36), (0.5, 128, 145), (1., 255, 255), (0., 0, 36)]
     {
         renderer.set_background_opacity(opacity);
         assert_eq!(renderer.grid_placement().origin, (x as i32, y as i32));
@@ -86,12 +86,13 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
         let center = at(x_mid, y + ch);
         // Hardware clear conversion can round the half-alpha tie either way.
         assert!(base[3].abs_diff(base_alpha) <= u8::from(opacity == 0.5));
-        assert_eq!(center[3], card_alpha);
+        assert!(center[3].abs_diff(card_alpha) <= 1);
         if opacity < 1. {
             darker_translucent_card(base, center);
             let partial = at(x - 4, y - 3)[3];
+            let outline_alpha = at(x_mid, y - 6)[3];
             assert!(
-                partial > base[3] && partial < center[3],
+                partial > base[3] && partial < outline_alpha,
                 "antialiased corner"
             );
         } else {
@@ -120,7 +121,14 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
             "top edge has the strongest highlight"
         );
         assert_eq!(at(x_mid, y - 4), center, "contour ends in the padding");
-        assert_eq!(edge[3], center[3], "glow preserves Acrylic transparency");
+        if opacity < 1. {
+            assert!(
+                edge[3] > center[3],
+                "src-over glass outline stays crisp at low Acrylic opacity"
+            );
+        } else {
+            assert_eq!(edge[3], 255);
+        }
         assert_eq!(at(x, y), bgra(EXPLICIT), "first cell's corner");
         assert_eq!(at(x + cw - 1, y + ch - 1), bgra(EXPLICIT));
         assert_eq!(at(width - 1, height - 1), bgra(footer), "full-width footer");
@@ -132,13 +140,22 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     let face = pixel(&focused, width, x_mid, y + ch);
     assert!(red_edge[2] > face[2] && red_edge[1] <= face[1]);
     let unfocused = renderer.capture_readback(&frame, false, FrameOverlays::default(), None)?;
-    assert_eq!(pixel(&unfocused, width, x_mid, y - 6), face);
+    let unfocused_edge = pixel(&unfocused, width, x_mid, y - 6);
+    assert!(
+        unfocused_edge[1] > face[1] && unfocused_edge[3] > face[3],
+        "unfocused card keeps a subtle neutral glass outline"
+    );
+    assert!(
+        red_edge[2] > unfocused_edge[2],
+        "active focus outline stays stronger than the neutral unfocused outline"
+    );
 
     frame.default_bg = Rgb { r: 0, g: 0, b: 0 };
     renderer.reconfigure(96, 0., None, 12.)?;
     let pixels = single_pixels(&mut renderer, &frame)?;
     assert_eq!(pixel(&pixels, width, 0, 0), [0; 4]);
-    assert_eq!(pixel(&pixels, width, x_mid, y + ch), [0, 0, 0, 10]);
+    assert!(pixel(&pixels, width, x_mid, y + ch)[3].abs_diff(36) <= 1);
+    assert_eq!(pixel(&pixels, width, x_mid, y + ch)[..3], [0; 3]);
 
     // A clamped grid can have cells larger than the drawable viewport.
     let visible = (cw / 2, ch / 2);
@@ -181,7 +198,7 @@ fn layered_pixels(
 
 #[test]
 #[ignore = "requires a Windows composition device and DX12 readback"]
-fn layered_unified_card_covers_split_panes_at_rest_and_during_split() -> Result<()> {
+fn layered_split_cards_keep_tight_two_dip_gutters_and_dual_outlines() -> Result<()> {
     let window = HiddenWindow::new(w!("split pane card readback"))?;
     let dpi = 144;
     // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
@@ -221,14 +238,22 @@ fn layered_unified_card_covers_split_panes_at_rest_and_during_split() -> Result<
     let left_mid = pixel(&background, width, x + cw, middle);
     let right_top = pixel(&background, width, x + 4 * cw, top);
     let right_mid = pixel(&background, width, x + 4 * cw, middle);
-    assert!(left_top[1] > left_mid[1], "scaled unified top contour");
+    assert!(left_top[1] > left_mid[1], "active card top contour");
     assert!(
         right_top[1] > right_mid[1],
-        "unified contour spans across split panes"
+        "inactive card keeps a subtle glass contour"
+    );
+    assert!(
+        left_top[1] > right_top[1],
+        "active card contour stands out above inactive cards"
     );
     darker_translucent_card(base, left_mid);
     darker_translucent_card(base, right_mid);
-    darker_translucent_card(base, pixel(&background, width, gutter, middle));
+    assert_eq!(
+        pixel(&background, width, gutter, middle),
+        base,
+        "tight 2 DIP interior gutter reveals the Acrylic backdrop"
+    );
     assert_eq!(pixel(&ink, width, x, y), bgra(EXPLICIT));
     assert_eq!(
         pixel(&ink, width, x + cw, middle),
@@ -237,7 +262,7 @@ fn layered_unified_card_covers_split_panes_at_rest_and_during_split() -> Result<
     );
 
     let left_height = 2 * ch + ch / 3;
-    let opening_top = y + left_height + 2;
+    let opening_top = y + left_height + 12;
     let left_clip = [x, y, 2 * cw, left_height];
     let opening_clip = [x, opening_top, 2 * cw, y + 5 * ch - opening_top];
     let right_clip = [x + 3 * cw, y, 2 * cw, 5 * ch];
@@ -279,9 +304,9 @@ fn layered_unified_card_covers_split_panes_at_rest_and_during_split() -> Result<
     );
     assert_eq!(pixel(&ink, width, x + cw, opening_top - 1), [0; 4]);
     darker_translucent_card(base, pixel(&moving, width, x + cw, opening_top + 1));
-    assert_eq!(
+    assert_ne!(
         moving, background,
-        "unified card backdrop stays stable during split"
+        "individual cards animate with the split transition"
     );
     Ok(())
 }

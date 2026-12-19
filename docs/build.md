@@ -10,11 +10,44 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 `uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
+フォームとデモの起動には同じ実行ファイルの `laztty view` と `laztty test` を使う。PowerShell が回答まで待機し、終了コードとリダイレクトした標準出力を取得できるように、コンソール形式でビルドする。対話シェルから通常のウィンドウを開く場合は別プロセスで起動してプロンプトを返す。名前付きの `session new`、`session attach`、`session recover` でウィンドウを開く場合は、表示開始を待って終了コード 0 を返す。起動に失敗した場合は標準エラーに理由を出力し、非ゼロで終了する。Windows 11 24H2 以降では [consoleAllocationPolicy](https://learn.microsoft.com/en-us/windows/console/console-allocation-policy) により、エクスプローラーからの起動時にコンソールを作らない。それ以前の Windows では起動時にコンソールが一瞬表示されることがある。
+
+`cargo test --locked -p laztty --test view_command` は PowerShell 7 とテスト用の Orzma ソケットを使い、直接実行、変数代入、パイプ、ファイル出力での回答と終了コードを調べる。実画面の配置確認には配布用の ConPTY が必要になる。
+
+### 起動中のセッションを保った更新
+
+日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。通常権限でローカルのセッションサーバーを自動起動するときは、この組を `%LOCALAPPDATA%\laztty\runtimes\<laztty.exe の SHA-256>` に固定する。Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
+
+ZIP は更新のたびに別のフォルダーに展開し、新しいフォルダーの `laztty.exe` を起動する。新しいセッションはその版で作られる。`session list` と `session recover --list` では以前の版も探し、既存のセッションの接続や復旧には対応する版のクライアントを起動する。切り戻すときは元のフォルダーの exe を起動する。保存形式の自動変換は行わない。
+
+旧版のサーバーが終了し、互換クライアントや保存済みワークスペースからの参照もなくなると、別の版が一覧や接続先を調べる際にその版のコピーを回収する。昇格時、SSH 共有、ランタイム一覧のない Cargo 開発用 exe は、この版別起動の対象外。
+
+### 分離版の配布検証（準備段階）
+
+通常のビルドと配布はまだ単一 exe。現行の梱包処理は、サーバー exe または分離シグネチャが残るフォルダーを単一 exe 版として再梱包しない。
+
+分離版では、最終処理後の 4 ファイルで [runtime_manifest(source, split=True)](../tools/package_windows.py) を作成する。UTF-8・末尾 LF 込みの原文を `laztty-runtime.json`、その原文に対する 64 バイトの Ed25519 シグネチャを `laztty-runtime.sig` とする。[両 exe 共通の検証処理](../crates/win-ipc/src/package.rs) は、ビルドに固定した公開鍵だけを受け付ける。鍵の移行中は新旧の公開鍵を同時に指定できる。配布用の検証鍵は未設定。テスト鍵を配布に使わない。
+
+世代 ID は ASCII の `laztty-split-v1` と NUL に、`laztty.exe`、`conpty.dll`、`OpenConsole.exe`、`laztty-server.exe` の順で SHA-256 の生の 32 バイト値を連結し、全体を SHA-256 にかけた小文字の 16 進数。これは検索キーであり、起動時は固定したファイルと各役割のハッシュを別に照合する。検証失敗時に単一 exe 用の読み出しへ戻さない。
+
+#### 2 本の起動と検証鍵
+
+単独のクライアント（`--no-default-features --features client --bin laztty`）とサーバー（`--no-default-features --features server-bin --bin laztty-server`）は、別々の Cargo 呼び出しで作る。どちらも起動時にイメージ名と全ファイルを検証する。検証失敗を「旧版」とみなして起動し直すことはない。単一 exe を配布する既定ビルドにはこの切り替えを適用しない。
+
+- **テスト専用**: 両方の debug ビルドに、同じ一時 Ed25519 **公開鍵**を `LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY`（小文字の 16 進数ちょうど 64 桁）で渡す。ビルド時にだけ読み取り、起動後の環境変数や同梱ファイルでは変更できない。テスト鍵は配布用の許可リストと混ぜない。分離版の release ビルドへのテスト鍵の指定はエラー。テスト用の秘密鍵は実行ごとに隔離し、成果物・ログ・リポジトリに含めない。
+- **配布用**: [共通の公開鍵リスト](../crates/laztty/src/session_pipe/build.rs)は空で、分離版の配布は無効。鍵管理を別途承認した後、検証鍵をレビューして追加する。移行時は新旧両方を認識する版を旧鍵で先に公開し、その後に新鍵へ切り替える。旧鍵で検証する保存済み世代を使う間は旧鍵を保持する。漏えい時は移行期間を待たずに失効させ、未検証の旧世代を起動しない。
+
+通常権限のローカル起動では既存のレジストリロックと世代リースを使う。旧版の片付け処理と混ざらないよう、分離版の保存先だけを `runtimes\split-v1-<世代 ID>` とし、パイプと所有者情報には接頭辞を付けない。検証したファイルを保持したままサーバーを一時停止状態で生成して実行イメージを照合し、不一致なら再開しない。シェルの `LAZTTY_EXE` は同じ世代の GUI を指す。ローカルと SSH の双方で相手の役割も検証し、ログオン・整合性・Guest 制限・再開ジョブの親子関係は従来どおり検査する。
+
 ## Windows CI
 
 開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
 
-Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。`dev` と `main` への push でキャッシュを用意し、開発・配布・Windows カバレッジなどのジョブが復元する。ビルド成果物はジョブの設定、Rust の版、固定したネイティブ依存ごとにキャッシュし、ワークスペースの成果物を除いて保存する。ビルド成果物は `dev` への push と自動マージの後に [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI が保存し、PR は保存せずに復元だけ行う。ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
+Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
+
+`dev` への push と自動マージの後は [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI がビルド済み依存を保存する。別の作業ブランチに向けた子 PR も既定の `main` にあるキャッシュを参照できる。このため、週 2 回 `main` の取得物とビルド済み依存を確認し、不足分を補う。手動で補充するときは `Windows Cargo sources`、`Windows build cache` の順で対象ブランチを選んで実行する。PR の効果測定では、実行作成から必須の `check` が完了するまでを測り、再実行の有無と各ジョブのキャッシュ復元結果を併記する。
+
+ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
 
 ### Scoop bucket の更新
 

@@ -1,8 +1,9 @@
 #![cfg(windows)]
 
 use laztty_surface::{
-    CellRect, Navigation, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, ServerEvent, SurfaceServer,
-    WebviewAsset, WebviewCommand, WebviewEvent,
+    CellRect, CellSize, Navigation, ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV, ServerEvent, SurfaceAnchoring,
+    SurfaceMountLayout, SurfaceServer, SurfaceUpdateSpec, WebviewAsset, WebviewCommand,
+    WebviewEvent,
 };
 use serde_json::{Value, json};
 use std::{
@@ -178,8 +179,8 @@ fn registration_mount_unmount_and_remount_use_the_same_instance() {
             }),
         );
         assert!(
-            matches!(fixture.next(), ServerEvent::Mount { owner: id, instance: mounted, rect: bounds }
-            if id == owner && mounted == instance && bounds == rect)
+            matches!(fixture.next(), ServerEvent::Mount { owner: id, instance: mounted, size, layout, ready: None }
+            if id == owner && mounted == instance && size == (CellSize {rows:rect.rows,cols:rect.cols}) && layout==SurfaceMountLayout::at(rect.row,rect.col))
         );
         host.placement_mounted(&instance, rect.rows, rect.cols)
             .unwrap();
@@ -525,6 +526,7 @@ fn inline_mounts_route_page_calls_events_focus_and_navigation_through_orzma() {
         handle,
         instance,
         directory: None,
+        interactive: true,
         ready,
     } = fixture.next()
     else {
@@ -584,6 +586,13 @@ fn inline_mounts_route_page_calls_events_focus_and_navigation_through_orzma() {
     ));
     assert!(host.focus_matches(None));
 
+    host.set_interactive(&instance, false).unwrap();
+    host.command(WebviewCommand::Focus { mount: Some(mount) })
+        .unwrap();
+    send(&mut stream, json!({"op":"focus","instance":instance}));
+    // The next command serves as an ordering barrier. Neither focus path
+    // should produce a focus event before it.
+
     send(
         &mut stream,
         json!({"op":"set_forward_keys","handle":handle,"keys":[{"mods":[],"key":"f2"}]}),
@@ -599,6 +608,17 @@ fn inline_mounts_route_page_calls_events_focus_and_navigation_through_orzma() {
     assert!(
         matches!(fixture.webview(), WebviewEvent::Navigate { mount: id, navigation: Navigation::Reload } if id == mount)
     );
+
+    host.set_interactive(&instance, true).unwrap();
+    send(&mut stream, json!({"op":"focus","instance":instance}));
+    assert_eq!(receive(&mut stream)["focused"], true);
+    assert!(matches!(fixture.webview(),WebviewEvent::FocusChanged{focused:Some(id)} if id==mount));
+    host.set_interactive(&instance, false).unwrap();
+    assert_eq!(receive(&mut stream)["focused"], false);
+    assert!(matches!(
+        fixture.webview(),
+        WebviewEvent::FocusChanged { focused: None }
+    ));
 
     host.command(WebviewCommand::PageEmit {
         mount,
@@ -765,3 +785,6 @@ fn directory_entry_can_be_created_after_registration_and_use_a_non_html_extensio
     };
     assert!(spec.url().ends_with("/later.svg"));
 }
+
+#[path = "socket/extensions.rs"]
+mod extensions;

@@ -8,6 +8,19 @@ fn screen(cols: u16, rows: u16, text: &str) -> Screen {
 }
 
 #[test]
+fn attached_link_hit_uses_the_presented_viewport_and_preceding_row() {
+    let screen = screen(32, 2, "https://example.org/old\r\nsecond\r\nthird");
+    assert!(screen.link_in_viewport(1, 0, false, 0).is_none());
+    assert!(screen.link_in_viewport(1, -1, false, 0).is_none());
+    assert!(screen.link_in_viewport(1, 0, false, 2).is_none());
+    let old = screen.link_in_viewport(1, 0, false, 1).unwrap();
+    let preceding = screen.link_in_viewport(1, -1, true, 0).unwrap();
+    assert_eq!(old.target, "https://example.org/old");
+    assert_eq!(old.target, preceding.target);
+    assert_eq!(old.cells, preceding.cells);
+}
+
+#[test]
 fn native_link_hit_testing_uses_explicit_links_and_wrapped_visible_text() {
     let screen = screen(
         12,
@@ -108,13 +121,16 @@ fn find_link_fetches_each_cell_at_most_once() {
         cells.len() as i64,
         |i| {
             *counts.borrow_mut().entry(i).or_default() += 1;
-            cells.get(i as usize).map(|c| LinkCell {
-                text: c.text.clone(),
-                target: c.target.clone(),
-                hidden: c.hidden,
-                tail: c.tail,
-                spacer: c.spacer,
-            })
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| cells.get(i))
+                .map(|c| LinkCell {
+                    text: c.text.clone(),
+                    target: c.target.clone(),
+                    hidden: c.hidden,
+                    tail: c.tail,
+                    spacer: c.spacer,
+                })
         },
         |_| false,
     )
@@ -163,13 +179,16 @@ fn find_link_caches_wide_cells_and_explicit_osc8_targets() {
         cells.len() as i64,
         |i| {
             *counts.borrow_mut().entry(i).or_default() += 1;
-            cells.get(i as usize).map(|c| LinkCell {
-                text: c.text.clone(),
-                target: c.target.clone(),
-                hidden: c.hidden,
-                tail: c.tail,
-                spacer: c.spacer,
-            })
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| cells.get(i))
+                .map(|c| LinkCell {
+                    text: c.text.clone(),
+                    target: c.target.clone(),
+                    hidden: c.hidden,
+                    tail: c.tail,
+                    spacer: c.spacer,
+                })
         },
         |_| false,
     )
@@ -206,9 +225,9 @@ fn find_link_caches_soft_wrapped_urls_and_out_of_bounds_none_cells() {
         cells.len() as i64,
         |i| {
             *counts.borrow_mut().entry(i).or_default() += 1;
-            (i >= 0)
-                .then(|| cells.get(i as usize))
-                .flatten()
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| cells.get(i))
                 .map(|c| LinkCell {
                     text: c.text.clone(),
                     target: c.target.clone(),

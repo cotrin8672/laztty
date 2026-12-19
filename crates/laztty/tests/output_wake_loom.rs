@@ -8,7 +8,7 @@ use loom::{
     thread,
 };
 
-#[path = "../src/session_server/output_wake.rs"]
+#[path = "../src/output_wake.rs"]
 mod output_wake;
 
 use output_wake::{SessionKey, Wake};

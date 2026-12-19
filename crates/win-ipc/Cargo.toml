@@ -7,17 +7,30 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+data-encoding.workspace = true
+ed25519-dalek = { version = "3.0", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+
 [target.'cfg(windows)'.dependencies]
+laztty-win-argv = { path = "../../vendor/portable-pty/argv" }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros"] }

@@ -1,8 +1,18 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
+mod clipboard;
+mod config;
+mod configured;
+mod consent;
 mod dnd;
+mod events;
+mod history;
 mod keyboard;
+mod modal;
+mod palette;
 mod pointer;
+mod program;
 mod scene;
+mod surfaces;
 mod wheel;
 
 use crate::host::dropped_files::DropHost;
@@ -36,13 +46,28 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_SETTINGCHANGE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Geometry {
     grid: (u16, u16),
     cell_px: (u32, u32),
+}
+
+struct VisualHost {
+    // Field order is drop order: WebView controllers release before the renderer's composition target.
+    configured: configured::Configured,
+    surfaces: surfaces::Surfaces,
+    renderer: Renderer,
+}
+
+impl VisualHost {
+    fn webview_focused(&self) -> bool {
+        self.configured.focused() || self.surfaces.focused()
+    }
 }
 
 pub(crate) struct AttachedWindow {
@@ -52,12 +77,16 @@ pub(crate) struct AttachedWindow {
     presented_split: Option<SplitFrame>,
     queued: Arc<AtomicBool>,
     output_proxy: EventLoopProxy<Wake>,
-    renderer: Renderer,
-    window: Arc<Window>,
+    config: config::Config,
+    modal: modal::ModalState,
+    visual: VisualHost,
+    pub(crate) window: Arc<Window>,
+    pub(crate) stacked_under_taskbar: Option<windows_sys::Win32::Foundation::HWND>,
+    super_pressed: bool,
     client: WindowConnection,
     options: Options,
     scene: Option<Scene>,
-    shortcut: ShortcutState,
+    shortcut: std::rc::Rc<std::cell::RefCell<ShortcutState>>,
     keys: Keyboard,
     ime_gate: std::rc::Rc<LeaderImeGate>,
     pointer: pointer::Pointer,
@@ -68,27 +97,50 @@ pub(crate) struct AttachedWindow {
     title: WindowTitle,
     notice: Option<(String, Instant)>,
     shell_events: VecDeque<PaneEvent>,
-    cursor_color: Option<laztty_core::Rgb>,
+    cursor_color: Option<laztty_terminal_api::Rgb>,
     blink: Blink,
-    focused: bool,
+    pub(crate) focused: bool,
     size: (u32, u32, u32),
     last_resize: Option<Geometry>,
     displayed_layout: Option<u64>,
     retrying_present: bool,
+    software_retry: Option<Instant>,
     wheel: wheel::Wheel,
     zoom: i32,
-    clipboard_reads: crate::clipboard::ReadGate<ClipboardReadPrompt>,
+    clipboard_reads: clipboard::ReadGate<ClipboardReadPrompt>,
+    program_prompt: Option<crate::session_wire::ProgramPrompt>,
+    review_focus: program::ReviewFocus,
 }
 
 impl AttachedWindow {
-    pub(crate) fn progress(&self) -> Option<laztty_core::TerminalProgress> {
+    pub(crate) fn progress(&self) -> Option<laztty_terminal_api::TerminalProgress> {
         self.scene
             .as_ref()
-            .and_then(|scene| scene.active_frame().progress)
+            .and_then(|scene| scene.active_frame()?.progress)
+    }
+
+    pub(crate) fn webview_focused(&self) -> bool {
+        self.visual.webview_focused()
+    }
+
+    fn attachment_foreground(&self) -> bool {
+        // Moving focus to the controller sends WM_KILLFOCUS to the terminal
+        // HWND, even though the same top-level window remains foreground.
+        hwnd(&self.window).is_ok_and(|handle| {
+            // SAFETY: Neither query has preconditions. A non-input desktop
+            // can lack a foreground HWND while the thread has an active one.
+            unsafe {
+                events::attachment_active(
+                    handle,
+                    GetForegroundWindow(),
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(),
+                )
+            }
+        })
     }
 
     pub(crate) fn leader_deadline(&self) -> Option<Instant> {
-        self.shortcut.leader_deadline
+        self.shortcut.borrow().leader_deadline
     }
 
     pub(crate) fn create(
@@ -127,12 +179,22 @@ impl AttachedWindow {
             frame_interval: crate::gui::monitor_interval(&window),
             split_transition: None,
             presented_split: None,
+            stacked_under_taskbar: None,
+            super_pressed: false,
             queued,
             output_proxy: proxy.clone(),
-            renderer,
+            config: config::Config::watch(&options, proxy),
+            modal: Default::default(),
+            visual: VisualHost {
+                configured: Default::default(),
+                surfaces: Default::default(),
+                renderer,
+            },
             window,
             client,
-            shortcut: ShortcutState::new(options.keys.clone()),
+            shortcut: std::rc::Rc::new(std::cell::RefCell::new(ShortcutState::new(
+                options.keys.clone(),
+            ))),
             options,
             scene: None,
             keys: Keyboard::default(),
@@ -152,9 +214,12 @@ impl AttachedWindow {
             last_resize: None,
             displayed_layout: None,
             retrying_present: false,
+            software_retry: None,
             wheel: wheel::Wheel::default(),
             zoom: 0,
             clipboard_reads: Default::default(),
+            program_prompt: None,
+            review_focus: program::ReviewFocus::default(),
         };
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
@@ -164,6 +229,7 @@ impl AttachedWindow {
     }
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
+        let taskbar = events::update_taskbar(&event);
         let ended = match event {
             GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
                 self.client.refresh();
@@ -173,7 +239,7 @@ impl AttachedWindow {
                 if !crate::window_state::apply_setting_change(
                     &mut self.animations_enabled,
                     &mut self.split_transition,
-                    &mut self.renderer,
+                    &mut self.visual.renderer,
                 ) {
                     self.settle_wheel();
                 }
@@ -192,14 +258,43 @@ impl AttachedWindow {
                 self.flush_keyboard(true)?;
                 false
             }
+            GuiEvent::Wake(Wake::ConfigChanged) => {
+                self.config.arm();
+                false
+            }
+            GuiEvent::Wake(Wake::WebAssetsChanged) => {
+                self.visual.configured.arm();
+                false
+            }
+            GuiEvent::Wake(Wake::WebView) => {
+                self.allow_surfaces()?;
+                self.poll_configured()?;
+                self.poll_surfaces()?;
+                if !self.focused
+                    && let Err(error) = self.client.focus(self.attachment_foreground())
+                {
+                    self.show_notice(error.to_string());
+                }
+                false
+            }
             GuiEvent::Wake(Wake::PointerCancelled) => {
-                self.release_pointer();
+                // winit releases capture inside a button-up before dispatching
+                // the release, and can leave that event buffered behind a
+                // RedrawRequested. Check capture only after buffered input has
+                // drained so a normal release clears held buttons first.
+                let _ = self.output_proxy.send_event(Wake::PointerCancelCheck);
+                false
+            }
+            GuiEvent::Wake(Wake::PointerCancelCheck) => {
+                self.cancel_lost_capture()?;
                 false
             }
             GuiEvent::Wake(Wake::Output) => {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.receive_surfaces();
+                    self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
                     self.poll_shell_events();
                 }
@@ -238,6 +333,9 @@ impl AttachedWindow {
             }
             _ => false,
         };
+        if taskbar && !ended {
+            self.sync_taskbar_order();
+        }
         Ok((ended, self.check_timers(Instant::now())))
     }
 
@@ -246,12 +344,12 @@ impl AttachedWindow {
     fn decide_clipboard_reads(&mut self) -> Result<()> {
         let answered = self.clipboard_reads.poll();
         let immediate = self.client.take_clipboard_read().and_then(|prompt| {
-            let eligible = self.window.has_focus() && self.active_pane() == Some(prompt.pane);
+            let eligible = self.window.has_focus() && self.active_terminal() == Some(prompt.pane);
             let queued = self.queued.clone();
             let proxy = self.output_proxy.clone();
             self.clipboard_reads
                 .offer(self.options.clipboard_read, eligible, prompt, || {
-                    crate::clipboard::ask_read(move || {
+                    clipboard::ask(move || {
                         if !queued.swap(true, Ordering::AcqRel) {
                             let _ = proxy.send_event(Wake::Output);
                         }
@@ -260,7 +358,7 @@ impl AttachedWindow {
         });
         for (prompt, allowed) in answered.into_iter().chain(immediate) {
             // The dialog may have taken the focus; the pane must still be shown.
-            let text = if allowed && self.active_pane() == Some(prompt.pane) {
+            let text = if allowed && self.active_terminal() == Some(prompt.pane) {
                 crate::clipboard::get(hwnd(&self.window)?)
             } else {
                 None
@@ -271,6 +369,7 @@ impl AttachedWindow {
     }
 
     fn update_from_server(&mut self) -> Result<bool> {
+        self.receive_link();
         if let Some(text) = self.client.take_clipboard()
             && self.window.has_focus()
         {
@@ -307,26 +406,39 @@ impl AttachedWindow {
         self.wheel_scene_changed(&next);
         self.update_split(&next);
         let former = self.active_pane();
+        let former_terminal = self.active_terminal();
         if let Some(previous) = &self.scene {
             for pane in &previous.panes {
                 if !next.contains(pane.placement.id) {
-                    self.renderer.forget_pane_images(pane.placement.id);
+                    self.file_drag.forget_pane(pane.placement.id);
+                    self.visual.renderer.forget_pane_images(pane.placement.id);
                 }
             }
         }
+        self.sync_surfaces(&next);
         self.scene = Some(next);
-        if former != self.active_pane() {
+        if former.is_none() {
+            self.reload_webview_config(true, false);
+        }
+        if former != self.active_pane() || former_terminal != self.active_terminal() {
+            self.surface_pane_changed();
             self.pointer_focus_changed();
+            self.clipboard_reads.cancel();
+            self.close_history(history::Transition::PaneSwitch);
             if let Ok(handle) = hwnd(&self.window) {
                 self.keys.cancel_composition(handle);
             } else {
                 self.keys.reset_composition();
             }
-            self.shortcut.leader_deadline = None;
+            self.shortcut.borrow_mut().leader_deadline = None;
             self.blink.stop();
             if self.focused {
-                if let Some(former) =
-                    former.filter(|id| self.scene.as_ref().is_some_and(|scene| scene.contains(*id)))
+                if let Some(former) = former
+                    && Some(former) != self.active_pane()
+                    && self
+                        .scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.placements().any(|pane| pane.id == former))
                 {
                     self.input_at(former, Input::Focus(false));
                 }
@@ -347,7 +459,7 @@ impl AttachedWindow {
             let Some(event) = self.shell_events.pop_front() else {
                 return;
             };
-            if self.active_pane() == Some(event.pane_id) {
+            if self.active_terminal() == Some(event.pane_id) {
                 let result = self
                     .options
                     .shell_handlers
@@ -373,27 +485,46 @@ impl AttachedWindow {
             WindowEvent::RedrawRequested => self.paint()?,
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Moved(_) => {
+                self.visual.surfaces.parent_moved();
+                if let Some(view) = self.visual.configured.view()
+                    && let Err(error) = view.parent_moved()
+                {
+                    self.configured_failed(error);
+                }
                 self.frame_interval = crate::gui::monitor_interval(&self.window)
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::Focused(focused) => {
-                self.focused = focused;
-                if let Err(error) = self.client.focus(focused) {
+                // A stale modal blur must neither revoke a queued decision
+                // nor clear local focus and forward a false focus-out to the PTY.
+                let Some(input) = self.focus_event(focused) else {
+                    return Ok(());
+                };
+                // Moving focus to this window's WebView keeps the attachment active.
+                let handoff = !focused && self.attachment_foreground();
+                if let Err(error) = self.client.focus(focused || handoff) {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
+                    self.cancel_program_prompt();
                     self.cancel_wheel();
-                    self.renderer.reset_cursor_animation();
+                    self.visual.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
                     self.release_keys();
                     if let Ok(handle) = hwnd(&self.window) {
                         cancel_ime_composition(handle);
                     }
-                    self.release_pointer();
-                    self.shortcut.leader_deadline = None;
+                    // MoveFocus can take the host's keyboard focus between
+                    // a WebView button down and up, before GotFocus arrives.
+                    // Capture loss and the controller's own LostFocus still
+                    // cancel the drag when it actually leaves the attachment.
+                    if self.visual.surfaces.cancel_pointer_on_host_blur(handoff) {
+                        self.release_pointer();
+                    }
+                    self.shortcut.borrow_mut().leader_deadline = None;
                     self.blink.stop();
                 }
-                self.input(Input::Focus(focused));
+                self.input(input);
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -401,10 +532,14 @@ impl AttachedWindow {
                 is_synthetic,
                 ..
             } => {
+                if events::key_interrupts_wheel(self.copying(), event.state, is_synthetic) {
+                    self.cancel_wheel();
+                }
                 self.keyboard(event, is_synthetic)?;
             }
             WindowEvent::Ime(event) => self.ime(event)?,
             WindowEvent::ModifiersChanged(modifiers) => self.set_modifiers(modifiers.state()),
+            WindowEvent::CursorEntered { .. } => self.enter_pointer(),
             WindowEvent::CursorMoved { position, .. } => self.move_pointer(position),
             WindowEvent::CursorLeft { .. } => self.leave_pointer(),
             WindowEvent::MouseInput { state, button, .. } => self.mouse_button(state, button),
@@ -423,26 +558,27 @@ impl AttachedWindow {
                 &mut self.blink,
                 &mut self.split_transition,
                 &mut self.presented_split,
-                &mut self.renderer,
+                &mut self.visual.renderer,
             );
             return Ok(());
         }
         let dpi = dpi(&self.window);
-        self.renderer
+        self.visual
+            .renderer
             .set_fullscreen_layout(self.window.fullscreen().is_some());
         if self.size != (w, h, dpi) {
-            self.renderer.resize(w, h, dpi)?;
+            self.visual.renderer.resize(w, h, dpi)?;
             self.size = (w, h, dpi);
             self.displayed_layout = None;
         }
-        let cell_px = self.renderer.cell_size();
-        let grid = grid_for_client(&self.renderer, w, h);
+        let cell_px = self.visual.renderer.cell_size();
+        let grid = grid_for_client(&self.visual.renderer, w, h);
         let desired = Geometry { grid, cell_px };
         if self.last_resize != Some(desired) || self.displayed_layout.is_none() {
             self.cancel_wheel();
             self.split_transition = None;
             self.presented_split = None;
-            self.renderer.reset_cursor_animation();
+            self.visual.renderer.reset_cursor_animation();
         }
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
@@ -452,11 +588,16 @@ impl AttachedWindow {
     }
 
     fn body_grid(&self) -> GridPlacement {
-        crate::host::compose::body_grid(&self.renderer, (self.size.0, self.size.1))
+        crate::host::compose::body_grid(&self.visual.renderer, (self.size.0, self.size.1))
     }
 
     fn active_pane(&self) -> Option<u64> {
         self.scene.as_ref().map(|scene| scene.active)
+    }
+
+    fn active_terminal(&self) -> Option<u64> {
+        let scene = self.scene.as_ref()?;
+        scene.contains(scene.active).then_some(scene.active)
     }
 
     /// Sends input for the selected pane. After this window changes the tab or
@@ -473,6 +614,13 @@ impl AttachedWindow {
     }
 
     fn input_to(&mut self, pane: u64, follow_selection: bool, input: Input) {
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| !scene.routes_input(pane, follow_selection, &input))
+        {
+            return;
+        }
         if matches!(
             input,
             Input::Text(_)
@@ -482,7 +630,7 @@ impl AttachedWindow {
                 | Input::Key(..)
                 | Input::Scroll(_)
                 | Input::ScrollByPrompt(_)
-        ) || matches!(&input, Input::Physical { event, .. } if event.action != laztty_core::KeyAction::Release)
+        ) || matches!(&input, Input::Physical { event, .. } if event.action != laztty_terminal_api::KeyAction::Release)
         {
             self.cancel_wheel();
         }
@@ -527,6 +675,12 @@ impl AttachedWindow {
     }
 
     fn check_timers(&mut self, now: Instant) -> Option<Instant> {
+        if crate::input_state::take_due(&mut self.config.deadline, now) {
+            self.reload(false);
+        }
+        if crate::input_state::take_due(&mut self.visual.configured.deadline, now) {
+            self.reload_webview_config(false, true);
+        }
         if self
             .notice
             .as_ref()
@@ -539,13 +693,16 @@ impl AttachedWindow {
         }
         let wheel_deadline = self.wheel_timer(now);
         let hwnd = self.hwnd_for_chrome();
+        if crate::input_state::take_due(&mut self.software_retry, now) {
+            self.window.request_redraw();
+        }
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,
             &mut self.blink,
-            &mut self.shortcut.leader_deadline,
+            &mut self.shortcut.borrow_mut().leader_deadline,
             &mut self.split_transition,
-            &mut self.renderer,
+            &mut self.visual.renderer,
             || hwnd.and_then(crate::chrome::cursor_in_client),
         ) {
             self.window.request_redraw();
@@ -555,13 +712,17 @@ impl AttachedWindow {
             self.frame_interval,
             &self.chrome,
             &self.blink,
-            self.shortcut.leader_deadline,
+            self.shortcut.borrow().leader_deadline,
             self.split_transition.as_ref(),
-            &self.renderer,
+            &self.visual.renderer,
         );
         [
             common,
+            self.config.deadline,
+            self.visual.configured.deadline,
             wheel_deadline,
+            self.software_retry,
+            self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
         ]
         .into_iter()
@@ -578,7 +739,7 @@ impl AttachedWindow {
             self.window.set_title(&format!("laztty — {message}"));
         } else if let Some(scene) = self.scene.as_ref()
             && let Some(title) = self.title.update(
-                &scene.active_frame().title,
+                scene.active_title(),
                 scene.program_status(),
                 scene.ssh_host(),
             )

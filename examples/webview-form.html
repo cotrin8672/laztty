@@ -81,7 +81,7 @@
 
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      window.chrome.webview.postMessage({ text: field.value });
+      window.orzma.emit("submit", { text: field.value });
     });
   </script>
 </body>

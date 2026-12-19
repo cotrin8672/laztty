@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{HiddenWindow, bgra, fixture_frame, pixel, read_pixels};
-use laztty_core::{Cursor, CursorShape, Rgb};
+use laztty_display::{Cursor, CursorShape, Rgb, SmolStr};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::w;
@@ -31,7 +31,7 @@ fn powerline_diagonals_reach_cell_edges_without_leaking() -> Result<()> {
         frame.rows = 1;
         frame.default_bg = Rgb { r: 0, g: 0, b: 0 };
         let mut blank = frame.cells[0].clone();
-        blank.text.clear();
+        blank.text = SmolStr::default();
         blank.bg = frame.default_bg;
         frame.cells = Arc::new(vec![blank; 5]);
         for cell in &mut frame.cells_mut()[..3] {
@@ -94,10 +94,10 @@ fn focused_and_inactive_cursor_pixels() -> Result<()> {
     cells.truncate(3);
     cells[0].text = "日".into();
     cells[0].wide = true;
-    cells[1].text.clear();
+    cells[1].text = SmolStr::default();
     cells[1].wide_spacer = true;
-    cells[2].text.clear();
-    frame.cursor = Some(laztty_core::Cursor {
+    cells[2].text = SmolStr::default();
+    frame.cursor = Some(laztty_display::Cursor {
         col: 0,
         row: 0,
         shape: CursorShape::Block,
@@ -142,7 +142,7 @@ fn split_pane_cursor_pixels() -> Result<()> {
         rgb(71, 50, 25),
     ];
     let mut blank = frame.cells[0].clone();
-    blank.text.clear();
+    blank.text = SmolStr::default();
     blank.default_background = false;
     let mut cells = vec![blank; usize::from(cols) * usize::from(rows)];
     for y in 0..rows {
@@ -286,7 +286,7 @@ fn rune_body_and_status_pixels() -> Result<()> {
     let cells = frame.cells_mut();
     cells.truncate(96);
     let mut blank = cells[0].clone();
-    blank.text.clear();
+    blank.text = SmolStr::default();
     cells.fill(blank.clone());
     cells[0].text = "".into();
     cells[0].fg = Rgb {
@@ -375,7 +375,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
     let cells = frame.cells_mut();
     cells.truncate(4);
     for cell in &mut *cells {
-        cell.text.clear();
+        cell.text = SmolStr::default();
         cell.default_background = true;
         cell.bg = default_bg;
     }
@@ -386,7 +386,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         g: 167,
         b: 225,
     };
-    cells[2].text.push('│');
+    cells[2].text = SmolStr::new("│");
     cells[2].fg = divider_color;
     let background = renderer.readback_texture();
     let foreground = renderer.readback_texture();
@@ -447,7 +447,7 @@ fn layered_default_and_explicit_background_pixels() -> Result<()> {
         }],
         fading: None,
     };
-    frame.cells_mut()[2].text.clear();
+    frame.cells_mut()[2].text = SmolStr::default();
     let background = renderer.readback_texture();
     let foreground = renderer.readback_texture();
     renderer.render_with_cursors(
@@ -511,8 +511,8 @@ fn render_trial() -> Result<()> {
     // Read real GPU-produced BGRA, including the translucent clear and an explicit
     // background with exactly the same RGB as the transparent default.
     let cells = frame.cells_mut();
-    cells[6].text.clear();
-    cells[7].text.clear();
+    cells[6].text = SmolStr::default();
+    cells[7].text = SmolStr::default();
     cells[7].default_background = false;
     cells[8].text = "\u{e0b0}".into();
     renderer.draw_cells(&frame)?;

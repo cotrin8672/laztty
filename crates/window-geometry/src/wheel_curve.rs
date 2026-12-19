@@ -26,7 +26,17 @@ impl WheelCurve {
     /// Start from the presented position. The caller bounds the signed distance
     /// to the available history before constructing the curve.
     pub fn new(distance: f64, previous: Option<&Self>) -> Self {
-        debug_assert!(distance.is_finite() && distance != 0.);
+        if !distance.is_finite() || distance == 0. {
+            return Self {
+                distance: 0.,
+                duration: NOTCH_DURATION,
+                elapsed: NOTCH_DURATION,
+                started: None,
+                sampled_at: None,
+                carried_velocity: None,
+                deadline: None,
+            };
+        }
         let (carried_velocity, deadline) = match previous {
             Some(old) if old.distance * distance > 0. => (
                 old.started.map(|_| old.velocity()).or(old.carried_velocity),

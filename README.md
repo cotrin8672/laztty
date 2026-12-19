@@ -40,16 +40,19 @@ WebView のデモでは HTML フォームに入力し、**Verify** で入力値�
 laztty 内のシェルで、このリポジトリのルートから実行します。コマンドの出力位置に 36 列 × 8 行の HTML フォームが開きます。
 
 ```powershell
-laztty-view --cols 36 --rows 8 .\examples\webview-form.html
+$answer = laztty view --cols 36 --rows 8 .\examples\webview-form.html | ConvertFrom-Json
+$answer.text
 ```
 
-「日本語テキスト」に `日本` と入力して「送信」を押すと、フォームが閉じ、`laztty-view` が標準出力に UTF-8 の JSON を 1 行書きます。フォーカスは同じペインのシェルに戻ります。
+「日本語テキスト」に `日本` と入力して「送信」を押すと、フォームが閉じ、同じペインのシェルにフォーカスが戻ります。`$answer.text` の値は `日本` です。`laztty view` は最初の回答だけを UTF-8 の JSON 1 行で標準出力へ返します。
 
 ```json
 {"text":"日本"}
 ```
 
 開いているフォームは出力行と一緒にスクロールし、履歴を戻すと同じ行に再表示されます。HTML の相対パスはシェルの作業フォルダーが基準です。[フォームのソース](examples/webview-form.html) · [WebView の仕様](docs/protocol.md#laztty-view-のフォーム往復)
+
+旧版のスクリプトでは `laztty-view` を `laztty view` に変更してください。HTML では `window.chrome.webview.postMessage(value)` を `window.orzma.emit("submit", value)` に置き換えます。既定のサイズは 40 列 × 8 行で、1〜400 列、1〜200 行を指定できます。
 
 ### APC とソケットで HTML を配置する
 
@@ -104,6 +107,8 @@ laztty session new dev --ssh devbox
 
 ### GUI を閉じても端末を残す
 
+`laztty` や `laztty -- PROGRAM ARG...` で開いたウィンドウにも、自動でセッション名が付きます。ウィンドウを閉じた後は `laztty session list` で名前を調べ、`laztty session attach NAME` で戻れます。自分で名前を付ける場合は `laztty session new NAME` を使います。
+
 名前付きセッションでは、同じ Windows ログオンの独立した laztty プロセスが mux、ConPTY、端末の画面と履歴を所有します。たとえば `work` で Neovim を使っている途中でウィンドウを閉じても、同じビルドから次のように戻れます。
 
 ```powershell
@@ -127,7 +132,20 @@ laztty session new-tab work -- nvim
 
 [smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。Neovim はペインに `IS_NVIM` を設定します。[キーに関数を割り当てる](guide/docs/config/keys.md#key-functions)と、この値を見て同じキーを Neovim の中と外で使い分けられます。
 
-最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動でセッションは終了します。
+最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動で子プロセスは終了します。
+
+### サーバー停止後に作業場所を戻す
+
+通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーと同じビルドで復旧できます。配布版の更新後も、保存時のランタイムが残っていて検証に成功すれば、そちらに処理を引き継ぎます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。更新後に `recover --list` の理由欄に `different build` と出た場合は、保存時の実行ファイルで復旧してください。保存が不要なら、更新後の実行ファイルでも明示的に破棄できます。
+
+```powershell
+laztty session recover --list
+laztty session recover work
+```
+
+復旧すると、保存したタブと分割に、現在の設定の既定シェルが開きます。非表示のタブは初めて表示したときに起動します。ペイン作成時の作業ディレクトリがなくなっていれば、復旧コマンドを実行した場所を使います。シェルの起動に失敗したペインはクリックで再試行できます。SSH のペインをクリックするとローカルシェルを開きます。SSH 共有セッションは保存しません。
+
+画面履歴、実行中のプロセス、未保存の編集内容は復元されません。対応アプリは [`program_resume`](guide/docs/config/reference.md#program-resume) を有効にすると、OSC 7577 で報告した引数と作業ディレクトリで起動し直せます。既定は無効です。`ask` なら再起動前に内容を確認できます。保存を破棄して同じ名前を使い直す場合だけ、`laztty session recover work --discard` を実行してください。
 
 ### 別の Windows PC から名前付きセッションに接続する
 
@@ -150,7 +168,9 @@ laztty session attach work --via-ssh desktop-home --take-size
 
 手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
 
-名前付きセッションの GUI はキー入力、貼り付け、マウス入力、タブ、ペイン分割に対応します。履歴検索、選択コピー、コマンドパレット、ペイン内 WebView が必要なときは通常起動の `laztty` を使ってください。
+ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
+
+`--via-ssh` でも、接続ごとに実行を許可すると、共有セッション内の Orzma アプリや `laztty view` のフォームを手元の WebView2 で開けます。共有セッションの参加者は同じフォームに回答したり、アプリが公開する RPC をページから呼び出したりできます。セッションの操作を任せられる相手とだけ共有してください。入力途中の内容はウィンドウごとに独立し、切断すると消えます。SSH 経由ではインライン HTML と登録ディレクトリに対応します。[共有範囲と再接続](docs/session-server/surface.md#ssh-で開く)
 
 ## TUI との連携
 
@@ -201,7 +221,7 @@ uv run --script tools/build_windows.py
 .\target\windows-x64\daily\laztty.exe -- powershell.exe
 ```
 
-配布フォルダーには `laztty-view.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
+配布フォルダーには `laztty.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
 
 Night Blue のグリフを再生成するには `uv run --script tools/generate_night_blue_font.py` を実行します。アプリアイコンと背景なしの SVG から内蔵カラーフォントを生成します。
 

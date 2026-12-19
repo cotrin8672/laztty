@@ -1,5 +1,5 @@
 use crate::GridPlacement;
-use laztty_core::{Cursor, CursorShape, ExtraCursor, Frame};
+use laztty_display::{Cursor, CursorShape, ExtraCursor, Frame};
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(40);
@@ -102,55 +102,54 @@ struct Transition {
     end: Instant,
 }
 
-#[derive(Default, Clone, Copy)]
-struct MainMotion {
-    target: Option<MainTarget>,
-    shown: [f32; 2],
-    transition: Option<Transition>,
-    deadline: Option<Instant>,
+trait TrackTarget: Clone {
+    type Transition: Clone;
+    type Shown: Clone + Default + PartialEq;
+
+    fn compatible(old: &Self, target: &Self) -> bool;
+    fn same_positions(old: &Self, target: &Self) -> bool;
+    fn can_transition(old: &Self, target: &Self, shown: &Self::Shown) -> bool;
+    fn start_transition(from: &Self::Shown, end: Instant) -> Self::Transition;
+    fn transition_end(transition: &Self::Transition) -> Instant;
+    fn transition_differs(transition: &Self::Transition, target: &Self) -> bool;
+    fn transition_shown(transition: &Self::Transition, target: &Self, now: Instant) -> Self::Shown;
+    fn settled_shown(&self) -> Self::Shown;
 }
 
-impl MainMotion {
-    fn sample(&self, target: Option<MainTarget>, now: Instant, interval: Duration) -> Self {
-        let Some(target) = target else {
-            return Self::default();
-        };
-        let transition = self
-            .target
-            .filter(|old| old.space == target.space && old.shape == target.shape)
-            .and_then(|old| {
-                if target.position == old.position {
-                    self.transition
-                } else {
-                    // Give the first present a small head start.
-                    let lead = (interval / 4).min(DURATION / 4);
-                    Some(Transition {
-                        from: self.shown,
-                        end: now + DURATION - lead,
-                    })
-                }
-            })
-            .filter(|motion| motion.end > now && motion.from != target.position);
-        let shown = transition.map_or(target.position, |motion| {
-            interpolate(motion.from, target.position, motion.end, now)
-        });
-        Self {
-            target: Some(target),
-            shown,
-            transition,
-            deadline: transition.map(|motion| (now + interval).min(motion.end)),
-        }
+impl TrackTarget for MainTarget {
+    type Transition = Transition;
+    type Shown = [f32; 2];
+
+    fn compatible(old: &Self, target: &Self) -> bool {
+        old.space == target.space && old.shape == target.shape
     }
 
-    fn position(&self) -> Option<[f32; 2]> {
-        self.transition.map(|_| self.shown)
+    fn same_positions(old: &Self, target: &Self) -> bool {
+        old.position == target.position
     }
 
-    fn retry_present(&mut self, now: Instant, interval: Duration) {
-        self.deadline = self
-            .transition
-            .filter(|motion| now < motion.end + interval)
-            .map(|_| now + interval);
+    fn can_transition(_: &Self, _: &Self, _: &Self::Shown) -> bool {
+        true
+    }
+
+    fn start_transition(from: &Self::Shown, end: Instant) -> Self::Transition {
+        Transition { from: *from, end }
+    }
+
+    fn transition_end(transition: &Self::Transition) -> Instant {
+        transition.end
+    }
+
+    fn transition_differs(transition: &Self::Transition, target: &Self) -> bool {
+        transition.from != target.position
+    }
+
+    fn transition_shown(transition: &Self::Transition, target: &Self, now: Instant) -> Self::Shown {
+        interpolate(transition.from, target.position, transition.end, now)
+    }
+
+    fn settled_shown(&self) -> Self::Shown {
+        self.position
     }
 }
 
@@ -160,67 +159,120 @@ struct ExtraTransition {
     end: Instant,
 }
 
-#[derive(Default, Clone)]
-struct ExtraMotion {
-    target: Option<ExtraGroupTarget>,
-    shown: Vec<[f32; 2]>,
-    transition: Option<ExtraTransition>,
+impl TrackTarget for ExtraGroupTarget {
+    type Transition = ExtraTransition;
+    type Shown = Vec<[f32; 2]>;
+
+    fn compatible(old: &Self, target: &Self) -> bool {
+        old.space == target.space
+            && old.items.len() == target.items.len()
+            && old
+                .items
+                .iter()
+                .zip(&target.items)
+                .all(|(a, b)| a.shape == b.shape)
+    }
+
+    fn same_positions(old: &Self, target: &Self) -> bool {
+        same_positions(&old.items, &target.items)
+    }
+
+    fn can_transition(old: &Self, target: &Self, shown: &Self::Shown) -> bool {
+        has_common_delta(&old.items, &target.items) && shown.len() == target.items.len()
+    }
+
+    fn start_transition(from: &Self::Shown, end: Instant) -> Self::Transition {
+        ExtraTransition {
+            from: from.clone(),
+            end,
+        }
+    }
+
+    fn transition_end(transition: &Self::Transition) -> Instant {
+        transition.end
+    }
+
+    fn transition_differs(transition: &Self::Transition, target: &Self) -> bool {
+        transition
+            .from
+            .iter()
+            .zip(&target.items)
+            .any(|(from, to)| *from != to.position)
+    }
+
+    fn transition_shown(transition: &Self::Transition, target: &Self, now: Instant) -> Self::Shown {
+        transition
+            .from
+            .iter()
+            .zip(&target.items)
+            .map(|(&from, to)| interpolate(from, to.position, transition.end, now))
+            .collect()
+    }
+
+    fn settled_shown(&self) -> Self::Shown {
+        self.items.iter().map(|item| item.position).collect()
+    }
+}
+
+struct TrackMotion<T: TrackTarget> {
+    target: Option<T>,
+    shown: T::Shown,
+    transition: Option<T::Transition>,
     deadline: Option<Instant>,
 }
 
-impl ExtraMotion {
-    fn sample(&self, target: Option<ExtraGroupTarget>, now: Instant, interval: Duration) -> Self {
+impl<T: TrackTarget> Default for TrackMotion<T> {
+    fn default() -> Self {
+        Self {
+            target: None,
+            shown: T::Shown::default(),
+            transition: None,
+            deadline: None,
+        }
+    }
+}
+
+impl<T: TrackTarget> Clone for TrackMotion<T> {
+    fn clone(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            shown: self.shown.clone(),
+            transition: self.transition.clone(),
+            deadline: self.deadline,
+        }
+    }
+}
+
+impl<T: TrackTarget> TrackMotion<T> {
+    fn sample(&self, target: Option<T>, now: Instant, interval: Duration) -> Self {
         let Some(target) = target else {
             return Self::default();
         };
         let transition = self
             .target
             .as_ref()
-            .filter(|old| {
-                old.space == target.space
-                    && old.items.len() == target.items.len()
-                    && old
-                        .items
-                        .iter()
-                        .zip(&target.items)
-                        .all(|(a, b)| a.shape == b.shape)
-            })
+            .filter(|old| T::compatible(old, &target))
             .and_then(|old| {
-                if same_positions(&old.items, &target.items) {
+                if T::same_positions(old, &target) {
                     self.transition.clone()
-                } else if has_common_delta(&old.items, &target.items)
-                    && self.shown.len() == target.items.len()
-                {
-                    // Same start lead and easing as the primary cursor.
+                } else if T::can_transition(old, &target, &self.shown) {
+                    // Give the first present a small head start.
                     let lead = (interval / 4).min(DURATION / 4);
-                    Some(ExtraTransition {
-                        from: self.shown.clone(),
-                        end: now + DURATION - lead,
-                    })
+                    Some(T::start_transition(&self.shown, now + DURATION - lead))
                 } else {
                     None
                 }
             })
             .filter(|motion| {
-                motion.end > now
-                    && motion
-                        .from
-                        .iter()
-                        .zip(&target.items)
-                        .any(|(from, to)| *from != to.position)
+                T::transition_end(motion) > now && T::transition_differs(motion, &target)
             });
         let shown = match &transition {
-            Some(motion) => motion
-                .from
-                .iter()
-                .zip(&target.items)
-                .map(|(&from, to)| interpolate(from, to.position, motion.end, now))
-                .collect(),
-            None => target.items.iter().map(|item| item.position).collect(),
+            Some(motion) => T::transition_shown(motion, &target, now),
+            None => target.settled_shown(),
         };
         let deadline = transition
             .as_ref()
-            .map(|motion| (now + interval).min(motion.end));
+            .map(|motion| (now + interval).min(T::transition_end(motion)));
         Self {
             target: Some(target),
             shown,
@@ -229,18 +281,21 @@ impl ExtraMotion {
         }
     }
 
-    fn positions(&self) -> Option<&[[f32; 2]]> {
-        self.transition.as_ref().map(|_| self.shown.as_slice())
+    fn active_shown(&self) -> Option<&T::Shown> {
+        self.transition.as_ref().map(|_| &self.shown)
     }
 
     fn retry_present(&mut self, now: Instant, interval: Duration) {
         self.deadline = self
             .transition
             .as_ref()
-            .filter(|motion| now < motion.end + interval)
+            .filter(|motion| now < T::transition_end(motion) + interval)
             .map(|_| now + interval);
     }
 }
+
+type MainMotion = TrackMotion<MainTarget>;
+type ExtraMotion = TrackMotion<ExtraGroupTarget>;
 
 fn interpolate(from: [f32; 2], to: [f32; 2], end: Instant, now: Instant) -> [f32; 2] {
     let remaining = end.duration_since(now).as_secs_f32() / DURATION.as_secs_f32();
@@ -284,11 +339,11 @@ impl Motion {
     }
 
     pub(crate) fn position(&self) -> Option<[f32; 2]> {
-        self.main.position()
+        self.main.active_shown().copied()
     }
 
     pub(crate) fn extra_positions(&self) -> Option<&[[f32; 2]]> {
-        self.extras.positions()
+        self.extras.active_shown().map(Vec::as_slice)
     }
 
     pub(crate) fn retry_present(&mut self, now: Instant, interval: Duration) {

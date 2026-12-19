@@ -26,6 +26,7 @@ impl Terminal {
     }
 
     pub(crate) fn set_cell_size(&mut self, width: u32, height: u32) {
+        self.cell_size = (width.max(1), height.max(1));
         self.native.set_cell_size(width, height);
     }
 

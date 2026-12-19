@@ -2,18 +2,21 @@ use std::{
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, RawHandle},
     ptr,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
+#[cfg(feature = "server")]
+use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::{
     io::Interest,
-    net::windows::named_pipe::{NamedPipeClient, NamedPipeServer},
-    runtime::{Builder, EnterGuard, Runtime},
+    net::windows::named_pipe::NamedPipeClient,
+    runtime::{EnterGuard, Runtime},
     sync::watch,
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 
 enum End {
     Client(NamedPipeClient),
+    #[cfg(feature = "server")]
     Server(NamedPipeServer),
 }
 
@@ -21,6 +24,7 @@ impl End {
     async fn ready(&self, interest: Interest) -> io::Result<()> {
         match self {
             Self::Client(pipe) => pipe.ready(interest).await?,
+            #[cfg(feature = "server")]
             Self::Server(pipe) => pipe.ready(interest).await?,
         };
         Ok(())
@@ -29,6 +33,7 @@ impl End {
     fn try_read(&self, bytes: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Client(pipe) => pipe.try_read(bytes),
+            #[cfg(feature = "server")]
             Self::Server(pipe) => pipe.try_read(bytes),
         }
     }
@@ -36,22 +41,15 @@ impl End {
     fn try_write(&self, bytes: &[u8]) -> io::Result<usize> {
         match self {
             Self::Client(pipe) => pipe.try_write(bytes),
+            #[cfg(feature = "server")]
             Self::Server(pipe) => pipe.try_write(bytes),
         }
     }
 }
 
 pub(super) fn enter() -> io::Result<(&'static Runtime, EnterGuard<'static>)> {
-    static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
-    match RUNTIME.get_or_init(|| {
-        Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_io()
-            .build()
-    }) {
-        Ok(runtime) => Ok((runtime, runtime.enter())),
-        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-    }
+    let runtime = laztty_win_ipc::shared_runtime()?;
+    Ok((runtime, runtime.enter()))
 }
 
 struct Connection {
@@ -84,10 +82,12 @@ impl Pipe {
         Ok(Self::new(runtime, End::Client(pipe)))
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn from_server(runtime: &'static Runtime, pipe: NamedPipeServer) -> Self {
         Self::new(runtime, End::Server(pipe))
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn accept(&self) -> io::Result<()> {
         let End::Server(pipe) = &self.0.end else {
             return Err(io::Error::other(
@@ -148,6 +148,7 @@ impl AsRawHandle for Pipe {
     fn as_raw_handle(&self) -> RawHandle {
         match &self.0.end {
             End::Client(pipe) => pipe.as_raw_handle(),
+            #[cfg(feature = "server")]
             End::Server(pipe) => pipe.as_raw_handle(),
         }
     }

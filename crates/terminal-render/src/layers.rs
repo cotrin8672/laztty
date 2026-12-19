@@ -6,7 +6,7 @@ use crate::{
     images::PaneImage,
     rune_grid::RuneGrid,
 };
-use laztty_core::{Cell, Cursor, Frame, Rgb};
+use laztty_display::{Cell, Cursor, Frame, Rgb};
 
 pub const DEFAULT_PANE_FOCUS_GLOW: Rgb = Rgb {
     r: 142,

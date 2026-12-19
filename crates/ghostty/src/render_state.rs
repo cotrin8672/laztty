@@ -1,6 +1,6 @@
 use crate::{
     CellWidth, CursorShape, ImagePlacement, RenderColors, Rgb, Style, Terminal,
-    images::RenderImages,
+    images::RenderImages, style::display_rgb,
 };
 use anyhow::Result;
 use libghostty_vt::{
@@ -34,6 +34,13 @@ impl RenderState {
 }
 
 impl Terminal {
+    /// Drop superseded image copies without materializing a viewport.
+    pub fn trim_stale_render_images(&self) {
+        if let Ok(mut render) = self.render.0.try_borrow_mut() {
+            render.images.trim_stale(self);
+        }
+    }
+
     pub fn with_render_snapshot<T>(
         &self,
         request: Option<Overscan>,
@@ -265,12 +272,12 @@ impl RenderCell<'_> {
             .fg_color()
             .ok()
             .flatten()
-            .map_or(fallback, Rgb::from_native)
+            .map_or(fallback, display_rgb)
     }
 
     #[inline]
     pub fn background(&self) -> Option<Rgb> {
-        self.0.bg_color().ok()?.map(Rgb::from_native)
+        self.0.bg_color().ok()?.map(display_rgb)
     }
 
     #[inline]
@@ -324,7 +331,7 @@ impl PackedCell {
                     .map(|index| colors.palette(index.0)),
             ),
             CellContentTag::BgColorRgb => {
-                CellContent::Background(self.0.bg_color_rgb().ok().map(Rgb::from_native))
+                CellContent::Background(self.0.bg_color_rgb().ok().map(display_rgb))
             }
         };
         Some(DecodedCell {

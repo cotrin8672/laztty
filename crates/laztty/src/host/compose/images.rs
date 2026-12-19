@@ -1,7 +1,7 @@
 use super::PanePixels;
-use laztty_core::ImagePlacement;
 use laztty_render::PaneImage;
 use laztty_session::PaneId;
+use laztty_terminal_api::ImagePlacement;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -26,6 +26,7 @@ impl ComposedImages {
         let Some(clip) = pixels.clip else {
             return;
         };
+        let clip = clip.as_array();
         let [left, top, width, height] = clip.map(i64::from);
         let (right, bottom) = (left + width, top + height);
         let previous = self.placements.len();
@@ -64,9 +65,9 @@ impl ComposedImages {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use laztty_core::{Image, ImageLayer};
     use laztty_render::GridPlacement;
     use laztty_session::{PanePlacement, PaneRect};
+    use laztty_terminal_api::{Image, ImageLayer};
     use std::{sync::Arc, time::Duration};
 
     fn image(col: i32, row: i32) -> ImagePlacement {

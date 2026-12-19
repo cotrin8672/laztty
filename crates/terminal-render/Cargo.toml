@@ -11,10 +11,12 @@ workspace = true
 gpu-audit = []
 
 [target.'cfg(windows)'.dependencies]
-laztty-core.workspace = true
+laztty-display.workspace = true
 laztty-geometry.workspace = true
+lru.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff", default-features = false, features = ["embedded-fonts", "png"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314", default-features = false, features = ["embedded-fonts", "png"] }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314", default-features = false }
 wgpu = "=30.0.1"
 pollster = "1"
 qwertty-term-sprite = "=0.4.0"
@@ -26,6 +28,8 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Direct3D11on12",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi_Common",
+    # Rune's jump list uses PROPVARIANT even without the Windows host.
+    "Win32_System_Variant",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

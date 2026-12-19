@@ -39,6 +39,23 @@ fn parse_u8(bytes: &[u8]) -> Option<u8> {
     u8::try_from(parse_u32(bytes)?).ok()
 }
 
+fn parse_palette_or_rgb(space: u32, parts: &[&[u8]]) -> Option<ColorSpec> {
+    match (space, parts) {
+        (5, [index]) => Some(ColorSpec::Palette(parse_u8(index)?)),
+        (2, [r, g, b]) => Some(ColorSpec::Rgb(Rgb {
+            r: parse_u8(r)?,
+            g: parse_u8(g)?,
+            b: parse_u8(b)?,
+        })),
+        (2, [_, r, g, b]) => Some(ColorSpec::Rgb(Rgb {
+            r: parse_u8(r)?,
+            g: parse_u8(g)?,
+            b: parse_u8(b)?,
+        })),
+        _ => None,
+    }
+}
+
 pub(super) fn parse_color_spec<'a>(
     mut groups: impl Iterator<Item = &'a [u8]>,
 ) -> Option<ColorSpec> {
@@ -51,6 +68,7 @@ pub(super) fn parse_color_spec<'a>(
         }
         let parts: Vec<&[u8]> = first.split(|&b| b == b':').collect();
         let space = parse_u32(parts.first().copied()?)?;
+        let rest = &parts[1..];
         match space {
             0 if parts.len() <= 2 && parts.get(1).is_none_or(|p| parse_u32(p) == Some(0)) => {
                 Some(ColorSpec::Default)
@@ -58,44 +76,16 @@ pub(super) fn parse_color_spec<'a>(
             1 if parts.len() == 2 && parse_u32(parts[1]) == Some(0) => {
                 Some(ColorSpec::ReverseVideo)
             }
-            5 if parts.len() == 2 => Some(ColorSpec::Palette(parse_u8(parts[1])?)),
-            2 if parts.len() == 4 => Some(ColorSpec::Rgb(Rgb {
-                r: parse_u8(parts[1])?,
-                g: parse_u8(parts[2])?,
-                b: parse_u8(parts[3])?,
-            })),
-            2 if parts.len() == 5 => Some(ColorSpec::Rgb(Rgb {
-                r: parse_u8(parts[2])?,
-                g: parse_u8(parts[3])?,
-                b: parse_u8(parts[4])?,
-            })),
+            2 | 5 => parse_palette_or_rgb(space, rest),
             _ => None,
         }
     } else {
         let space = parse_u32(first)?;
+        let rest: Vec<&[u8]> = groups.collect();
         match space {
-            0 => groups.next().is_none().then_some(ColorSpec::Default),
-            1 => groups.next().is_none().then_some(ColorSpec::ReverseVideo),
-            5 => {
-                let index = parse_u8(groups.next()?)?;
-                groups.next().is_none().then_some(ColorSpec::Palette(index))
-            }
-            2 => {
-                let rest: Vec<&[u8]> = groups.collect();
-                match rest.as_slice() {
-                    [r, g, b] => Some(ColorSpec::Rgb(Rgb {
-                        r: parse_u8(r)?,
-                        g: parse_u8(g)?,
-                        b: parse_u8(b)?,
-                    })),
-                    [_, r, g, b] => Some(ColorSpec::Rgb(Rgb {
-                        r: parse_u8(r)?,
-                        g: parse_u8(g)?,
-                        b: parse_u8(b)?,
-                    })),
-                    _ => None,
-                }
-            }
+            0 => rest.is_empty().then_some(ColorSpec::Default),
+            1 => rest.is_empty().then_some(ColorSpec::ReverseVideo),
+            2 | 5 => parse_palette_or_rgb(space, &rest),
             _ => None,
         }
     }

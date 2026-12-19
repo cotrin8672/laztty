@@ -1,0 +1,12 @@
+[package]
+name = "laztty-win-argv"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+anyhow = "1"

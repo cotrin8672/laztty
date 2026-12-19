@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use super::{Frame, Screen, TerminalSession, Underline, UnderlineStyle};
+#[cfg(test)]
+use super::Frame;
+use super::{Screen, TerminalSession};
 use linkify::{LinkFinder, LinkKind};
 use std::{
     collections::VecDeque,
@@ -20,32 +22,35 @@ struct LinkCell {
     spacer: bool,
 }
 
-// Terminal output may contain arbitrary OSC 8 targets. Only web addresses
-// are handed to the desktop URL handler.
-fn web_address(s: &str) -> bool {
-    let Some((_, rest)) = s.split_once("://") else {
-        return false;
-    };
-    if rest.starts_with('/')
-        || s.chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '<' | '>'))
-    {
-        return false;
-    }
-    url::Url::parse(s).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
-}
+pub use laztty_terminal_api::web_address;
 
 impl Screen {
+    #[cfg(test)]
     fn link(&self, col: u16, row: i32, include_preceding: bool) -> Option<Link> {
+        self.link_in_viewport(
+            col,
+            row,
+            include_preceding && self.scroll_fraction > 0.0,
+            self.ghostty.scroll_offset() as u32,
+        )
+    }
+
+    fn link_in_viewport(
+        &self,
+        col: u16,
+        row: i32,
+        include_preceding: bool,
+        offset: u32,
+    ) -> Option<Link> {
         let terminal = &self.ghostty;
         let (cols, rows) = terminal.native().grid_size();
         if col >= cols || row < 0 && !include_preceding {
             return None;
         }
-        let screen_row = i64::from(self.pointer_row(row)?);
+        let screen_row = i64::from(self.row_at_scroll_offset(row, offset, include_preceding)?);
         let width = i64::from(cols);
         let viewport = screen_row - i64::from(row);
-        let preceding = i64::from(include_preceding && self.scroll_fraction > 0.0 && viewport > 0);
+        let preceding = i64::from(include_preceding && viewport > 0);
         let visible = (viewport - preceding) * width..(viewport + i64::from(rows)) * width;
         let end = (i64::from(terminal.native().history_rows()) + i64::from(rows)) * width;
         let index = screen_row * width + i64::from(col);
@@ -57,7 +62,7 @@ impl Screen {
             |i| {
                 let cell = terminal.native().text_cell(
                     i.rem_euclid(width) as u16,
-                    i.div_euclid(width) as u32,
+                    u32::try_from(i.div_euclid(width)).ok()?,
                     true,
                 )?;
                 Some(LinkCell {
@@ -68,10 +73,11 @@ impl Screen {
                     hidden: cell.hidden,
                 })
             },
-            |row| terminal.native().row_wrap(row as u32),
+            |row| u32::try_from(row).is_ok_and(|row| terminal.native().row_wrap(row)),
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn link_cells(
         &self,
         frame: &Frame,
@@ -85,6 +91,7 @@ impl Screen {
             .map(|link| link.cells)
     }
 
+    #[cfg(test)]
     fn decorate_link(&self, frame: &mut Frame, col: u16, row: i32) -> bool {
         let Some(cells) = self.link_cells(frame, col, row) else {
             return false;
@@ -94,38 +101,7 @@ impl Screen {
     }
 }
 
-fn underline_link(frame: &mut Frame, cells: RangeInclusive<usize>) {
-    let start = *cells.start();
-    let end = *cells.end();
-    let length = end - start + 1;
-    let preceding_len = frame.preceding.as_ref().map_or(0, |row| row.cells.len());
-    let mut touched = 0;
-    if start < preceding_len
-        && let Some(row) = &mut frame.preceding
-    {
-        for cell in row.cells.iter_mut().skip(start).take(length) {
-            cell.underline.get_or_insert(Underline {
-                style: UnderlineStyle::Single,
-                color: None,
-            });
-            touched += 1;
-        }
-    }
-    if end >= preceding_len && touched < length {
-        let vp_skip = start.saturating_sub(preceding_len);
-        for cell in frame
-            .cells_mut()
-            .iter_mut()
-            .skip(vp_skip)
-            .take(length - touched)
-        {
-            cell.underline.get_or_insert(Underline {
-                style: UnderlineStyle::Single,
-                color: None,
-            });
-        }
-    }
-}
+pub use laztty_terminal_api::underline_link;
 
 fn find_link(
     index: i64,
@@ -169,7 +145,8 @@ fn find_link(
                     self.entries.push_back((self.fetch)(i));
                 }
             }
-            self.entries[(index - self.start) as usize].as_ref()
+            let offset = usize::try_from(index - self.start).ok()?;
+            self.entries.get(offset)?.as_ref()
         }
     }
 
@@ -236,9 +213,9 @@ fn find_link(
         let mut finder = LinkFinder::new();
         finder.kinds(&[LinkKind::Url]);
         let found = finder.links(&text).find(|link| {
-            let pos = (lead - a) as usize;
-            offsets
-                .get(pos)
+            usize::try_from(lead - a)
+                .ok()
+                .and_then(|pos| offsets.get(pos))
                 .is_some_and(|&p| p > link.start() && p <= link.end())
         })?;
         let start = offsets.partition_point(|&p| p <= found.start());
@@ -250,85 +227,29 @@ fn find_link(
         }
         found.as_str().to_owned()
     };
-    Some(Link {
-        target,
-        cells: (a - visible.start).max(0) as usize
-            ..=(b.min(visible.end - 1) - visible.start) as usize,
-    })
+    let cells = usize::try_from((a - visible.start).max(0)).ok()?
+        ..=usize::try_from(b.min(visible.end - 1) - visible.start).ok()?;
+    Some(Link { target, cells })
 }
 
 impl TerminalSession {
-    pub fn link_target(&self, col: u16, row: u16) -> Option<String> {
-        self.link_target_at(col, i32::from(row))
-    }
-
-    pub fn link_target_at(&self, col: u16, row: i32) -> Option<String> {
-        self.worker
-            .query(move |screen| screen.link(col, row, true).map(|link| link.target))
-    }
-
-    pub fn snapshot_at_pointer(&self, col: u16, row: u16) -> (Frame, bool) {
-        self.snapshot_at_pointer_with_overscan(col, i32::from(row), false)
-    }
-
-    pub fn snapshot_at_pointer_with_overscan(
+    /// Resolve a pointer against the requesting view, which may be scrolled
+    /// independently from other attachments.
+    pub fn link_from_frame(
         &self,
         col: u16,
         row: i32,
-        include_preceding: bool,
-    ) -> (Frame, bool) {
-        self.acknowledge_redraw();
-        self.worker
-            .try_query(move |screen| {
-                let mut frame = screen.frame_for_display(include_preceding);
-                let is_link = screen.decorate_link(&mut frame, col, row);
-                (frame, is_link)
-            })
-            .unwrap_or_else(|_| {
-                let mut frame = self.latest_display().frame.clone();
-                if !include_preceding {
-                    frame.omit_preceding();
-                }
-                (frame, false)
-            })
-    }
-
-    /// Decorate the most recent completed frame. A changed pointer is resolved
-    /// on the terminal thread and schedules a redraw when ready.
-    pub fn displayed_frame_at_pointer(
-        &self,
-        col: u16,
-        row: i32,
-        include_preceding: bool,
-    ) -> (Frame, bool) {
-        self.acknowledge_redraw();
-        self.worker.update_hover(&self.shared, Some((col, row)));
-        let display = self.latest_display();
-        let mut frame = display.frame.clone();
-        let mut is_link = false;
-        if (include_preceding || row >= 0)
-            && let Some((position, cells)) = &display.hover
-            && *position == (col, row)
-        {
-            underline_link(&mut frame, cells.clone());
-            is_link = true;
-        }
-        if !include_preceding {
-            frame.omit_preceding();
-        }
-        (frame, is_link)
-    }
-
-    pub fn displayed_pointer_is_link(&self, col: u16, row: i32) -> bool {
-        self.worker.update_hover(&self.shared, Some((col, row)));
-        self.latest_display()
-            .hover
-            .as_ref()
-            .is_some_and(|(position, _)| *position == (col, row))
-    }
-
-    pub fn clear_displayed_pointer(&self) {
-        self.worker.update_hover(&self.shared, None);
+        offset: u32,
+        revision: u64,
+        preceding: bool,
+    ) -> Option<(String, RangeInclusive<usize>)> {
+        self.worker.query(move |screen| {
+            if screen.revision != revision {
+                return None;
+            }
+            let link = screen.link_in_viewport(col, row, preceding, offset)?;
+            Some((link.target, link.cells))
+        })
     }
 }
 

@@ -29,7 +29,7 @@ mod trial;
 
 pub use chrome_shapes::ChromeShape;
 pub use cursor_animation::CursorAnimation;
-pub use gpu_surface::CompositionOverlay;
+pub use gpu_surface::{CompositionOverlay, WebViewLayer};
 pub use images::PaneImage;
 pub use layers::{
     ChromeCells, ChromeLayer, ChromePlacement, DEFAULT_PANE_FOCUS_GLOW, PaneBackground, PaneFade,
@@ -44,7 +44,7 @@ use cursor_animation::Motion;
 use gpu_surface::GpuSurface;
 use images::ImageRenderer;
 use layers::{ChromeSlot, FrameOverlays};
-use laztty_core::{Cell, Rgb};
+use laztty_display::{Cell, Rgb};
 use pane_cards::PaneCards;
 use rune_font::RuneFont;
 use rune_grid::RuneGrid;
@@ -124,7 +124,10 @@ impl Renderer {
         let mut client = RECT::default();
         // SAFETY: Caller guarantees `hwnd` is a valid live window handle; `client` is a valid out-pointer.
         unsafe { GetClientRect(hwnd, &mut client)? };
-        let size = (client.right.max(1) as u32, client.bottom.max(1) as u32);
+        let size = (
+            u32::try_from(client.right.max(1)).unwrap_or(u32::MAX),
+            u32::try_from(client.bottom.max(1)).unwrap_or(u32::MAX),
+        );
         let surface = GpuSurface::new(hwnd, size.0, size.1)?;
         let glyphs = RuneFont::new(dpi, font_family, font_points, false)?;
         let body = Box::new(RuneGrid::new(

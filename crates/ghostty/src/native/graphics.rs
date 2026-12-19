@@ -1,37 +1,6 @@
 use super::NativeTerminal;
-use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct KittyGraphicsOptions {
-    pub image_storage_mib: u16,
-    pub allow_local_media: bool,
-}
-
-impl Default for KittyGraphicsOptions {
-    fn default() -> Self {
-        Self {
-            image_storage_mib: 64,
-            allow_local_media: false,
-        }
-    }
-}
-
-impl KittyGraphicsOptions {
-    pub fn validate(self) -> Result<()> {
-        ensure!(
-            (1..=256).contains(&self.image_storage_mib),
-            "kitty_graphics.image_storage_mib must be between 1 and 256"
-        );
-        Ok(())
-    }
-
-    pub fn for_local_pty(mut self, local: bool) -> Self {
-        self.allow_local_media &= local;
-        self
-    }
-}
+use anyhow::Result;
+pub use laztty_terminal_api::KittyGraphicsOptions;
 
 impl NativeTerminal {
     pub fn set_kitty_graphics_options(&mut self, options: KittyGraphicsOptions) -> Result<()> {

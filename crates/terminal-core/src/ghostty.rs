@@ -5,7 +5,6 @@ mod graphics_conformance;
 mod history;
 mod hold;
 mod images;
-mod inline_forms;
 mod input;
 mod placements;
 #[cfg(test)]
@@ -17,6 +16,7 @@ mod selection;
 #[cfg(test)]
 mod tests;
 mod viewport;
+pub use viewport::{SelectionGesture, SelectionHit};
 
 pub(crate) use history::TextHistory;
 pub(crate) use hold::SYNCHRONIZED_OUTPUT_MODE;
@@ -24,14 +24,12 @@ pub(crate) use laztty_ghostty::{NativeEvent, SemanticPrompt};
 pub(crate) use rows::RowCommand;
 pub(crate) use search_capture::SearchCapture;
 
-use crate::inline_anchors::InlineTicket;
-use crate::webview_placement::{Command, MAX_APC_BYTES};
+use crate::InlineTicket;
+use crate::webview_placement::Command;
 #[cfg(test)]
 use crate::webview_placement::{Extent, WebviewChange, WebviewState};
 use crate::{CursorShape, Scroll, Size, frame::ConfiguredColors};
 use anyhow::Result;
-#[cfg(test)]
-use laztty_ghostty::HISTORY_LINES;
 use laztty_ghostty::Terminal as NativeTerminal;
 use laztty_ghostty::{GridPoint, GridSpace, Pin, SelectionRange};
 use placements::{Anchor, PlacementChange};
@@ -42,9 +40,10 @@ use std::collections::HashSet;
 pub(crate) struct Terminal {
     apc_payload_len: Option<usize>,
     awaiting_st: Option<Command>,
-    inline_forms: inline_forms::InlineAnchors,
     registrations: HashSet<InlineTicket>,
-    /// Back to front, ordered by the most recent successful mount of each instance.
+    cell_size: (u32, u32),
+    next_mount_seq: u64,
+    /// Ordered by the most recent successful mount of each instance.
     anchors: Vec<Anchor>,
     changes: Vec<PlacementChange>,
     delivered: Vec<InlineTicket>,
@@ -70,8 +69,9 @@ impl Terminal {
         let mut terminal = Self {
             apc_payload_len: None,
             awaiting_st: None,
-            inline_forms: Default::default(),
             registrations: HashSet::new(),
+            cell_size: (1, 1),
+            next_mount_seq: 0,
             anchors: Vec::new(),
             changes: Vec::new(),
             delivered: Vec::new(),

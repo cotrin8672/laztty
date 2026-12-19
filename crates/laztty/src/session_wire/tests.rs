@@ -1,6 +1,45 @@
 use super::*;
-use laztty_core::{DndInput, PhysicalKey, TerminalProgress};
+use laztty_terminal_api::{DndInput, PhysicalKey, TerminalProgress};
 use std::path::PathBuf;
+
+mod recovery;
+
+#[test]
+fn host_asset_requests_are_wire_events_not_page_messages() {
+    let url = "orzma://demo/index.html";
+    let forged = serde_json::json!({"kind":"Asset", "request":9, "url":url});
+    assert!(serde_json::from_value::<NativePageEvent>(forged).is_err());
+    let request = PageAction::Protocol(NativePageEvent::Asset {
+        request: 9,
+        url: url.into(),
+    });
+    let encoded = serde_json::to_vec(&request).unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<PageAction>(&encoded).unwrap(),
+        PageAction::Protocol(NativePageEvent::Asset { request: 9, url: actual }) if actual == url
+    ));
+}
+
+#[test]
+fn page_commands_keep_the_origin_on_both_codecs() {
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        let message = Request::Webview(PageRequest {
+            pane: 4,
+            id: 7,
+            generation: 8,
+            action: PageAction::Protocol(NativePageEvent::Emit {
+                event: "submit".into(),
+                payload: "日本語".into(),
+            }),
+        });
+        let mut bytes = Vec::new();
+        write_with(&mut bytes, &message, codec).unwrap();
+        assert!(
+            matches!(read_with::<Request>(&mut bytes.as_slice(),codec).unwrap(),
+          Request::Webview(PageRequest{pane:4,id:7,generation:8,action:PageAction::Protocol(NativePageEvent::Emit{event,payload})}) if event=="submit" && payload=="日本語")
+        );
+    }
+}
 
 #[test]
 fn original_v1_handshakes_do_not_enable_large_views() {
@@ -13,6 +52,7 @@ fn original_v1_handshakes_do_not_enable_large_views() {
         Request::Hello {
             large_views: false,
             binary_wire: false,
+            workspace_recovery: false,
             ..
         }
     ));
@@ -196,7 +236,7 @@ fn follow_selection_is_an_optional_input_field() {
 
 #[test]
 fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
-    use laztty_core::{DndBytes, DndKey, ShellEvent};
+    use laztty_terminal_api::{DndBytes, DndKey, ShellEvent};
 
     let raw_payload = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x42, 0x13];
     let request = Request::Command {
@@ -246,6 +286,8 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
 
     // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
     let reply = Reply::Snapshot(Snapshot {
+        surfaces: Vec::new(),
+        dormant: vec![],
         revision: 4,
         layout_revision: 2,
         grid: (80, 24),
@@ -257,7 +299,7 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
             program: "pwsh".into(),
             program_status: Some("ok".into()),
             progress: Some(TerminalProgress {
-                state: laztty_core::ProgressState::Normal,
+                state: laztty_terminal_api::ProgressState::Normal,
                 percent: Some(50),
             }),
             ssh_host: Some("dev".into()),

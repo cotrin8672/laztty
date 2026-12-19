@@ -1,7 +1,8 @@
 use crate::cell_row::{blank, write_text};
 use crate::config::{Action, KeyMap, LaunchCommand};
-use laztty_core::{Cell, Cursor, CursorShape, Frame, Rgb};
 use laztty_session::Direction;
+use laztty_terminal_api::{Cell, Cursor, CursorShape, Frame, Rgb, SmolStr};
+use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -75,6 +76,30 @@ struct Entry {
     shortcut: String,
 }
 
+struct Layout {
+    left: usize,
+    top: usize,
+    width: usize,
+    height: usize,
+    first: usize,
+}
+
+impl Layout {
+    fn contains(&self, col: u16, row: u16) -> bool {
+        (self.left..self.left + self.width).contains(&usize::from(col))
+            && (self.top..=self.top + self.height).contains(&usize::from(row))
+    }
+
+    fn row<'a>(&self, cells: &'a mut [Cell], cols: usize, line: usize) -> &'a mut [Cell] {
+        let start = (self.top + line) * cols + self.left;
+        if self.left > 0 && cells[start].wide_spacer {
+            cells[start - 1].text = SmolStr::default();
+            cells[start - 1].wide = false;
+        }
+        &mut cells[start..start + self.width]
+    }
+}
+
 impl CommandPalette {
     pub fn new(keys: &KeyMap) -> Self {
         let entries: Vec<_> = COMMANDS
@@ -124,12 +149,11 @@ impl CommandPalette {
                 self.mode = Mode::Filter;
                 return None;
             }
-            let (_, _, _, height, first) = self.layout(grid.0, grid.1, self.filtered.len());
-            let i = SELECTORS.find(c).filter(|i| *i < height)?;
+            let layout = self.layout(grid.0, grid.1);
+            let row = SELECTORS.find(c).filter(|&i| i < layout.height)?;
             return self
-                .filtered
-                .get(first + i)
-                .map(|&idx| self.entries[idx].action.clone());
+                .entry(layout.first + row)
+                .map(|entry| entry.action.clone());
         }
         let mut buf = [0; 4];
         self.type_text(c.encode_utf8(&mut buf));
@@ -199,72 +223,77 @@ impl CommandPalette {
     }
 
     pub fn action(&self) -> Option<Action> {
-        self.filtered
-            .get(self.selected)
-            .map(|&idx| self.entries[idx].action.clone())
+        self.entry(self.selected).map(|entry| entry.action.clone())
     }
 
-    fn layout(&self, cols: u16, rows: u16, count: usize) -> (usize, usize, usize, usize, usize) {
+    fn entry(&self, index: usize) -> Option<&Entry> {
+        self.filtered.get(index).map(|&idx| &self.entries[idx])
+    }
+
+    fn layout(&self, cols: u16, rows: u16) -> Layout {
         let cols = usize::from(cols);
-        let width = if self.is_launcher() {
-            cols
-        } else {
-            cols.min(92)
-        };
-        let top = usize::from(!self.is_launcher() && rows >= 6);
-        let height = count.max(1).min(usize::from(rows).saturating_sub(1 + top));
-        let first = self.selected.saturating_sub(height.saturating_sub(1));
-        ((cols - width) / 2, top, width, height, first)
+        let launcher = self.is_launcher();
+        let width = if launcher { cols } else { cols.min(92) };
+        let top = usize::from(!launcher && rows >= 6);
+        let height = self
+            .filtered
+            .len()
+            .max(1)
+            .min(usize::from(rows).saturating_sub(1 + top));
+        Layout {
+            left: (cols - width) / 2,
+            top,
+            width,
+            height,
+            first: self.selected.saturating_sub(height.saturating_sub(1)),
+        }
     }
 
-    fn command_at(&self, col: u16, row: u16, grid: (u16, u16)) -> Option<Action> {
-        let matches = &self.filtered;
-        let (left, top, width, height, first) = self.layout(grid.0, grid.1, matches.len());
-        let row = usize::from(row);
-        if !(left..left + width).contains(&usize::from(col))
-            || !(top + 1..=top + height).contains(&row)
-        {
-            return None;
+    fn hit(&self, col: u16, row: u16, grid: (u16, u16)) -> (bool, Option<&Action>) {
+        let layout = self.layout(grid.0, grid.1);
+        if !layout.contains(col, row) {
+            return (false, None);
         }
-        matches
-            .get(first + row - top - 1)
-            .map(|&idx| self.entries[idx].action.clone())
+        let action = usize::from(row)
+            .checked_sub(layout.top + 1)
+            .and_then(|offset| self.entry(layout.first + offset))
+            .map(|entry| &entry.action);
+        (true, action)
     }
 
     pub fn press(&mut self, col: u16, row: u16, grid: (u16, u16)) {
-        self.pressed = self.command_at(col, row, grid);
+        self.pressed = self.hit(col, row, grid).1.cloned();
     }
 
     /// The query row and empty results keep the palette open.
     pub fn release(&mut self, col: u16, row: u16, grid: (u16, u16)) -> (bool, Option<Action>) {
-        let (left, top, width, height, _) = self.layout(grid.0, grid.1, self.filtered.len());
-        let outside = !(left..left + width).contains(&usize::from(col))
-            || !(top..=top + height).contains(&usize::from(row));
-        let hit = self.command_at(col, row, grid);
-        let action = self
-            .pressed
-            .take()
-            .filter(|down| Some(down) == hit.as_ref());
-        (outside || action.is_some(), action)
+        let pressed = self.pressed.take();
+        let (inside, hit) = self.hit(col, row, grid);
+        let action = pressed.filter(|down| Some(down) == hit);
+        (!inside || action.is_some(), action)
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
-        let matches = &self.filtered;
-        let (left, top, width, height, first) = self.layout(frame.cols, frame.rows, matches.len());
-        let dark = Rgb {
-            r: 49,
-            g: 49,
-            b: 49,
+    fn entry_label(&self, row: usize, layout: &Layout) -> Cow<'_, str> {
+        let Some(entry) = self.entry(layout.first + row) else {
+            return "No matching commands".into();
         };
-        let light = Rgb {
-            r: 214,
-            g: 214,
-            b: 214,
-        };
-        let cols = usize::from(frame.cols);
-        let launcher = self.is_launcher();
-        let dark = if launcher { frame.default_bg } else { dark };
-        let light = if launcher { frame.default_fg } else { light };
+        match self.mode {
+            Mode::Launcher if let Some(&key) = SELECTORS.as_bytes().get(row) => {
+                format!(" {}. {}", char::from(key), entry.name).into()
+            }
+            Mode::Launcher | Mode::Filter => format!("    {}", entry.name).into(),
+            Mode::Commands => {
+                let label_width = entry.name.width() + entry.shortcut.width() + 3;
+                if entry.shortcut.is_empty() || label_width > layout.width {
+                    return entry.name.as_str().into();
+                }
+                let spaces = " ".repeat(layout.width - label_width + 1);
+                format!("{}{spaces}{}", entry.name, entry.shortcut).into()
+            }
+        }
+    }
+
+    fn prompt(&self, width: usize) -> (String, usize) {
         let prefix = match self.mode {
             Mode::Commands => "> ",
             Mode::Launcher => "Select an item and press Enter=launch  Esc=cancel  /=filter",
@@ -280,78 +309,76 @@ impl CommandPalette {
             suffix = &suffix[glyph.len()..];
             suffix_width = suffix_width.saturating_sub(glyph.width());
         }
-        let prompt = format!("{prefix}{suffix}");
-        let blank = blank(light, dark, launcher);
+        (format!("{prefix}{suffix}"), prefix.len() + suffix_width)
+    }
+
+    pub fn draw(&self, frame: &mut Frame) {
+        if frame.cols == 0 || frame.rows == 0 {
+            return;
+        }
+        let layout = self.layout(frame.cols, frame.rows);
+        let cols = usize::from(frame.cols);
+        let launcher = self.is_launcher();
+        let (fg, bg) = if launcher {
+            (frame.default_fg, frame.default_bg)
+        } else {
+            (
+                Rgb {
+                    r: 214,
+                    g: 214,
+                    b: 214,
+                },
+                Rgb {
+                    r: 49,
+                    g: 49,
+                    b: 49,
+                },
+            )
+        };
+        let normal = blank(fg, bg, launcher);
+        let highlight = blank(bg, fg, false);
         let cells = frame.cells_mut();
         if launcher {
-            cells.fill(blank.clone());
+            cells.fill(normal.clone());
         }
-        for line in 0..=height {
-            let index = first + line.saturating_sub(1);
-            let selected = line > 0 && !matches.is_empty() && index == self.selected;
-            let (fg, bg) = if selected {
-                (dark, light)
-            } else {
-                (light, dark)
-            };
-            let start = (top + line) * cols + left;
-            if left > 0 && cells[start].wide_spacer {
-                cells[start - 1].text.clear();
-                cells[start - 1].wide = false;
-            }
-            let cells = &mut cells[start..start + width];
+
+        let (prompt, cursor_offset) = self.prompt(layout.width);
+        let header = layout.row(cells, cols, 0);
+        if !launcher {
+            header.fill(normal.clone());
+        }
+        write_text(header, &prompt, |_| {});
+
+        for row in 0..layout.height {
+            let selected = !self.filtered.is_empty() && layout.first + row == self.selected;
+            let text = self.entry_label(row, &layout);
+            let row = layout.row(cells, cols, row + 1);
             if !launcher {
-                cells.fill(Cell {
-                    fg,
-                    bg,
-                    ..blank.clone()
+                row.fill(if selected {
+                    highlight.clone()
+                } else {
+                    normal.clone()
                 });
             }
-            let text = if line == 0 {
-                prompt.clone()
-            } else if let Some(&idx) = matches.get(index) {
-                let entry = &self.entries[idx];
-                let label_width = entry.name.width() + entry.shortcut.width() + 3;
-                if launcher {
-                    if self.mode == Mode::Launcher
-                        && let Some(key) = SELECTORS.as_bytes().get(line - 1)
-                    {
-                        format!(" {}. {}", *key as char, entry.name)
-                    } else {
-                        format!("    {}", entry.name)
-                    }
-                } else if !entry.shortcut.is_empty() && label_width <= width {
-                    format!(
-                        "{}{}{}",
-                        entry.name,
-                        " ".repeat(width - label_width + 1),
-                        entry.shortcut
-                    )
-                } else {
-                    entry.name.to_string()
-                }
-            } else {
-                "No matching commands".into()
-            };
-            let offset = usize::from(!launcher && line > 0);
-            write_text(&mut cells[offset..], &text, |span| {
+            write_text(&mut row[usize::from(!launcher)..], &text, |span| {
                 if selected && launcher {
                     for cell in span {
-                        cell.fg = fg;
-                        cell.bg = bg;
+                        cell.fg = highlight.fg;
+                        cell.bg = highlight.bg;
                         cell.default_background = false;
                     }
                 }
             });
         }
+
+        frame.extra_cursors.clear();
         if self.mode == Mode::Launcher {
             frame.input_position = None;
             frame.cursor = None;
-            frame.extra_cursors.clear();
             return;
         }
-        let col = (left + (prefix.len() + suffix_width).min(width - 1)) as u16;
-        let row = top as u16;
+        let col = (layout.left + cursor_offset.min(layout.width - 1)) as u16;
+        let row = layout.top as u16;
         frame.input_position = Some((col, row));
         frame.cursor = Some(Cursor {
             col,
@@ -359,8 +386,10 @@ impl CommandPalette {
             blinking: false,
             shape: CursorShape::Beam,
         });
-        frame.extra_cursors.clear();
-        frame.cursor_bg = light;
-        frame.cursor_border = light;
+        frame.cursor_bg = fg;
+        frame.cursor_border = fg;
     }
 }
+
+#[cfg(test)]
+mod tests;

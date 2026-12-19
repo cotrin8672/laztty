@@ -1,8 +1,8 @@
 use super::{PanePixels, SplitFrame};
-use laztty_core::{Frame, Rgb};
 use laztty_render::{
     PositionedBackground, PositionedDivider, PositionedPane, ScrolledPane, SplitLayers,
 };
+use laztty_terminal_api::{Frame, Rgb};
 
 #[derive(Default)]
 pub(super) struct SplitPaint {
@@ -38,6 +38,7 @@ impl SplitPaint {
         let extra_cursors = std::mem::take(&mut frame.extra_cursors);
         let input_position = frame.input_position.take();
         let Some(clip) = geometry.clip else { return };
+        let clip = clip.as_array();
         let (mut origin, color) = (geometry.origin, frame.default_bg);
         let frame = if let Some(scrolled) = scrolling {
             origin.1 += scrolled.offset as i32 - cell_height as i32;
@@ -74,7 +75,7 @@ impl SplitPaint {
                 continue;
             };
             self.backgrounds.push(PositionedBackground {
-                clip,
+                clip: clip.as_array(),
                 color: background,
                 active: true,
             });

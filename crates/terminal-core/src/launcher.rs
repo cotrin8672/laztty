@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 
+pub use laztty_win_argv::resume_command_line;
+
 /// Resolve against the creator's cwd and PATH. An unresolved bare name passed
 /// to CreateProcess would otherwise fall back to the server's search path.
 pub(super) fn image(program: &str, cwd: &Path, env: &[(String, String)]) -> Result<PathBuf> {

@@ -3,6 +3,7 @@ mod inbox;
 mod messages;
 mod page;
 mod protocol;
+mod ssh;
 mod viewport;
 
 use std::{
@@ -14,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use laztty_render::CompositionOverlay;
-use laztty_surface::{ForwardChord, MountSpec, Navigation, PageOutcome};
+use laztty_surface::{ForwardChord, Navigation, PageOutcome};
 use serde_json::Value;
 use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
@@ -33,13 +34,14 @@ use handlers::{
 };
 #[cfg(test)]
 use inbox::InputFocus;
-use inbox::{Controller, FormInbox, Inbox, Live, Step};
+use inbox::{Controller, Inbox, Live, Step};
 use page::allows_local_page;
 use protocol::{KeyboardFrames, ProtocolPage};
 
+use crate::session_wire::NativePageEvent;
 pub(crate) use inbox::ShortcutResolver;
 pub(crate) use page::{FocusEvent, Page, Placement};
-pub(crate) use protocol::{AssetSource, NativePageEvent};
+pub(crate) use ssh::{SshEnvironment, finish_ssh_shutdown};
 
 enum Source {
     Local(Page),
@@ -58,6 +60,7 @@ pub(crate) struct WebView {
     placement: Option<Placement>,
     ready: bool,
     // COM objects and the visual are released before uninitializing the STA.
+    ssh: Option<Rc<ssh::Attachment>>,
     _apartment: ComApartment,
 }
 
@@ -79,30 +82,23 @@ impl WebView {
         Self::start_source(hwnd, overlay, Source::Local(page), wake, None)
     }
 
-    pub(crate) fn start_form(
+    pub(crate) fn start_session(
         hwnd: windows_sys::Win32::Foundation::HWND,
         overlay: CompositionOverlay,
-        page: Page,
+        surface: &crate::session_wire::Surface,
+        ssh: Option<&SshEnvironment>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        Self::start_source(
-            hwnd,
-            overlay,
-            Source::Local(page),
-            wake,
-            Some(FormInbox::default()),
-        )
+        let page = Rc::new(ProtocolPage::new(surface, ssh.is_some())?);
+        Self::start_source(hwnd, overlay, Source::Protocol(page), wake, ssh)
     }
 
-    pub(crate) fn start_protocol(
-        hwnd: windows_sys::Win32::Foundation::HWND,
-        overlay: CompositionOverlay,
-        spec: &MountSpec,
-        asset: Option<Arc<AssetSource>>,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self> {
-        let page = Rc::new(ProtocolPage::new(spec, asset)?);
-        Self::start_source(hwnd, overlay, Source::Protocol(page), wake, None)
+    pub(crate) fn set_layer(&self, layer: laztty_render::WebViewLayer) -> Result<()> {
+        Ok(self.overlay.set_layer(layer)?)
+    }
+
+    pub(crate) fn place_above(&self, sibling: &Self) -> Result<()> {
+        Ok(self.overlay.place_above(&sibling.overlay)?)
     }
 
     fn start_source(
@@ -110,7 +106,7 @@ impl WebView {
         overlay: CompositionOverlay,
         source: Source,
         wake: impl Fn() + Send + Sync + 'static,
-        form: Option<FormInbox>,
+        ssh: Option<&SshEnvironment>,
     ) -> Result<Self> {
         let apartment = ComApartment::new().context("initialize WebView2 COM apartment")?;
         let (profile_name, entry_url, environment_options) = match &source {
@@ -128,20 +124,14 @@ impl WebView {
                 (
                     "webview-orzma",
                     page.entry().clone(),
-                    Some(ProtocolPage::environment_options()),
+                    Some(ProtocolPage::environment_options(false)),
                 )
             }
         };
-        let profile =
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?)
-                .join("laztty")
-                .join(profile_name);
-        std::fs::create_dir_all(&profile).context("create the WebView2 user data directory")?;
         let webview = Self {
             inbox: Rc::new(Inbox {
                 next: Cell::new(None),
                 focus_events: RefCell::new(Vec::new()),
-                form,
                 shortcuts: RefCell::default(),
                 shortcut_actions: RefCell::default(),
                 shortcut_nonce: format!(
@@ -163,8 +153,18 @@ impl WebView {
             entry_url,
             placement: None,
             ready: false,
+            ssh: ssh.map(SshEnvironment::attachment).transpose()?,
             _apartment: apartment,
         };
+        if let Some(ssh) = &webview.ssh {
+            ssh.subscribe(&webview.inbox);
+            return Ok(webview);
+        }
+        let profile =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?)
+                .join("laztty")
+                .join(profile_name);
+        std::fs::create_dir_all(&profile).context("create the WebView2 user data directory")?;
         let inbox = Rc::downgrade(&webview.inbox);
         let completion = wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
             move |status, environment| {
@@ -190,9 +190,6 @@ impl WebView {
     }
 
     pub(crate) fn poll(&mut self) -> Result<Vec<FocusEvent>> {
-        if let Some(page) = self.protocol() {
-            page.poll_resources();
-        }
         while let Some(step) = self.inbox.next.take() {
             match step {
                 Step::Environment(environment) => {
@@ -237,8 +234,10 @@ impl WebView {
         Ok(self.inbox.focus_events.take())
     }
 
-    pub(crate) fn pop_submission(&self) -> Option<Result<Value>> {
-        self.inbox.form.as_ref()?.submission.take()
+    pub(crate) fn asset_reply(&self, request: u64, mime: String, bytes: Vec<u8>, status: u16) {
+        if let Some(page) = self.protocol() {
+            page.asset_reply(request, mime, bytes, status);
+        }
     }
 
     pub(crate) fn page_ready(&self) -> bool {
@@ -320,11 +319,20 @@ impl WebView {
 
     fn begin_controller(&mut self, environment: ICoreWebView2Environment) -> Result<()> {
         let inbox = Rc::downgrade(&self.inbox);
+        let ssh = self.ssh.clone();
+        let creating = ssh.as_ref().map(ssh::Attachment::creating);
         let completion = wv::CreateCoreWebView2CompositionControllerCompletedHandler::create(
             Box::new(move |status, composition| {
+                let _creating = creating;
                 let controller = status
                     .and_then(|_| composition.ok_or_else(|| E_POINTER.into()))
-                    .and_then(Controller::new);
+                    .and_then(Controller::new)
+                    .and_then(|mut controller| {
+                        if let Some(attachment) = &ssh {
+                            controller.lease = Some(attachment.controller(&controller.base)?);
+                        }
+                        Ok(controller)
+                    });
                 // The controller closes on drop even if the window has already closed.
                 if let Some(inbox) = inbox.upgrade() {
                     inbox.post(Step::Controller(controller));
@@ -334,8 +342,9 @@ impl WebView {
         );
         let environment3: ICoreWebView2Environment3 = environment.cast()?;
         // SAFETY: `environment3`, `self.hwnd`, and `completion` are live on this STA thread.
-        unsafe { environment3.CreateCoreWebView2CompositionController(self.hwnd, &completion) }
-            .context("start the WebView2 composition controller")?;
+        let started =
+            unsafe { environment3.CreateCoreWebView2CompositionController(self.hwnd, &completion) };
+        started.context("start the WebView2 composition controller")?;
         self._environment = Some(environment);
         Ok(())
     }

@@ -1,6 +1,7 @@
-use laztty_core::Frame;
+use laztty_geometry::ExtentRect;
 use laztty_render::GridPlacement;
 use laztty_session::{PaneId, PanePlacement, PaneRect};
+use laztty_terminal_api::Frame;
 use std::sync::Arc;
 
 mod closing;
@@ -11,7 +12,7 @@ pub(crate) mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PanePixels {
     pub origin: (i32, i32),
-    pub clip: Option<[u32; 4]>,
+    pub clip: Option<ExtentRect>,
 }
 
 impl PanePixels {
@@ -50,9 +51,10 @@ impl PanePixels {
     }
 
     pub(crate) fn contains(self, (x, y): (i32, i32)) -> bool {
-        self.clip.is_some_and(|[left, top, width, height]| {
-            (i64::from(left)..i64::from(left) + i64::from(width)).contains(&i64::from(x))
-                && (i64::from(top)..i64::from(top) + i64::from(height)).contains(&i64::from(y))
+        self.clip.is_some_and(|clip| {
+            let (left, top) = (i64::from(clip.x), i64::from(clip.y));
+            (left..left + i64::from(clip.width)).contains(&i64::from(x))
+                && (top..top + i64::from(clip.height)).contains(&i64::from(y))
         })
     }
 }
@@ -86,19 +88,22 @@ impl PixelRect {
         let [left, top] = self.start.map(|v| v.max(0));
         let right = self.end[0].min(i64::from(viewport.0));
         let bottom = self.end[1].min(i64::from(viewport.1));
+        let clip = (right > left && bottom > top)
+            .then(|| {
+                Some(ExtentRect {
+                    x: u32::try_from(left).ok()?,
+                    y: u32::try_from(top).ok()?,
+                    width: u32::try_from(right - left).ok()?,
+                    height: u32::try_from(bottom - top).ok()?,
+                })
+            })
+            .flatten();
         PanePixels {
             origin: (
                 i32::try_from(self.start[0]).unwrap_or(i32::MAX),
                 i32::try_from(self.start[1]).unwrap_or(i32::MAX),
             ),
-            clip: (right > left && bottom > top).then(|| {
-                [
-                    left as u32,
-                    top as u32,
-                    (right - left) as u32,
-                    (bottom - top) as u32,
-                ]
-            }),
+            clip,
         }
     }
 }
@@ -208,6 +213,20 @@ impl SplitAnimation {
         second_from.start[axis] = edge;
         let mut divider_from = first_from;
         divider_from.start[axis] = edge;
+        if cards {
+            // The opening pane grows out of the freed edge and expands around
+            // its center on the perpendicular axis. The retained pane and the
+            // divider still share the same moving edge across the full parent.
+            let opening = if first.id == source.id {
+                &mut second_from
+            } else {
+                &mut first_from
+            };
+            let cross = 1 - axis;
+            let center = opening.start[cross] + (opening.end[cross] - opening.start[cross]) / 2;
+            opening.start[cross] = center;
+            opening.end[cross] = center;
+        }
 
         let mut panes: Vec<_> = prior
             .into_iter()
@@ -339,7 +358,10 @@ impl SplitFrame {
             let mut pixels = divider.from.pixels(self.body.viewport);
             pixels.clip?;
             let cell = [self.cell.0, self.cell.1];
-            let extent = |axis| (divider.from.end[axis] - divider.from.start[axis]) as u32;
+            let extent = |axis: usize| -> u32 {
+                u32::try_from(divider.from.end[axis].abs_diff(divider.from.start[axis]))
+                    .unwrap_or(0)
+            };
             let axis = divider.axis;
             let offset = (i64::from(extent(axis)) - i64::from(cell[axis])) / 2;
             let mut origin = [pixels.origin.0, pixels.origin.1];
@@ -369,7 +391,7 @@ impl SplitFrame {
             }
             Some(DividerPixels {
                 pixels,
-                stroke_clip: stroke.pixels(self.body.viewport).clip?,
+                stroke_clip: stroke.pixels(self.body.viewport).clip?.as_array(),
                 vertical: axis == 0,
             })
         })
