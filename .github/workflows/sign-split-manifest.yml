@@ -1,0 +1,60 @@
+name: Approve split runtime signature
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full reviewed main commit built on the restricted Windows builder
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of the exact UTF-8 runtime manifest, including final LF
+        required: true
+        type: string
+      manifest_b64:
+        description: Base64 of the runtime manifest (public hashes only; never a key or ZIP)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+  MANIFEST_B64: ${{ inputs.manifest_b64 }}
+
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Validate source, pins, and manifest for the reviewer
+        run: /usr/bin/python3 tools/sign_split_manifest.py request
+
+  sign:
+    name: Sign ${{ inputs.manifest_sha256 }} from ${{ inputs.source_sha }}
+    needs: request
+    runs-on: ubuntu-24.04
+    environment: laztty-release-signing
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the main-only environment and its human approval on this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 tools/sign_split_manifest.py approval
+      - name: Sign exact reviewed bytes using the system cryptography library
+        env:
+          LAZTTY_MANIFEST_SEED_B64: ${{ secrets.LAZTTY_MANIFEST_SEED_B64 }}
+        run: /usr/bin/python3 tools/sign_split_manifest.py sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: detached-runtime-signature
+          path: laztty-runtime.sig
+          if-no-files-found: error
+          retention-days: 3
