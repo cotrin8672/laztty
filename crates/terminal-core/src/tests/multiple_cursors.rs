@@ -367,3 +367,59 @@ fn verify_neovim_clear_and_set(mode: FrameMode) {
     write.send(b"\x1b[>0 q".to_vec()).unwrap();
     assert!(next_extras().is_empty(), "{mode:?}");
 }
+
+#[test]
+fn bare_full_clear_batches_but_targeted_clear_is_immediate() {
+    use crate::multiple_cursors::MultipleCursors;
+    let grid = (3, 2);
+    let primary = (1, 0);
+    let mut cursors = MultipleCursors::default();
+    cursors.set_test_clear_time(Some(Instant::now()));
+    cursors.apply(b"1", grid, primary);
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100;1:1:2 q".as_slice())
+    );
+    assert!(cursors.apply(b"100;", grid, primary).is_none());
+    assert!(cursors.apply(b"101;0", grid, primary).is_none());
+
+    cursors.apply(b"0;4", grid, primary);
+    assert!(cursors.clear_is_held());
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100 q".as_slice())
+    );
+    cursors.apply(b"2;bogus;2:2:3", grid, primary);
+    assert!(!cursors.clear_is_held());
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100;2:2:3 q".as_slice())
+    );
+
+    // Full-screen coordinates followed by another group are not the
+    // special deferred-clear command, even if that group is invalid.
+    cursors.apply(b"0;4;", grid, primary);
+    assert!(!cursors.clear_is_held());
+    assert_eq!(
+        cursors.apply(b"100", grid, primary).as_deref(),
+        Some(b"\x1b[>100 q".as_slice())
+    );
+}
+
+#[test]
+fn saturated_rectangle_does_not_drop_a_later_update_to_an_existing_cursor() {
+    use crate::multiple_cursors::{MAX_EXTRA_CURSORS, MultipleCursors};
+    let columns = u16::try_from(MAX_EXTRA_CURSORS + 1).unwrap();
+    let grid = (columns, 1);
+    let mut cursors = MultipleCursors::default();
+    cursors.apply(b"1;4", grid, (0, 0));
+    let update = format!("2;4:1:{columns}:1:{columns};2:1:1");
+    cursors.apply(update.as_bytes(), grid, (0, 0));
+    let reply = cursors.apply(b"100", grid, (0, 0)).unwrap();
+    assert!(reply.starts_with(b"\x1b[>100;2:1:1;1:1:2;"));
+    assert_eq!(
+        reply.iter().filter(|&&b| b == b';').count(),
+        MAX_EXTRA_CURSORS
+    );
+    assert!(reply.ends_with(format!(";1:1:{MAX_EXTRA_CURSORS} q").as_bytes()));
+}

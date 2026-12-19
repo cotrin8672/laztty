@@ -3,12 +3,15 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import package_windows
+import windows_rollout_preflight as rollout
 from distribution_desktop.bundle import (
     RUNTIME, SERVER_IMAGE, SIGNATURE, SPLIT_FORMAT, extract, verify_generation_manifest,
     verify_runtime_manifest,
@@ -135,7 +138,6 @@ class PackageWindowsTests(unittest.TestCase):
             "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip",
         )
         self.assertIn("laztty.exe", manifest["bin"])
-        self.assertNotIn("laztty-view.exe", manifest["bin"])
 
     def test_split_runtime_bytes_match_the_signed_rust_fixture(self):
         with TemporaryDirectory() as tmp:
@@ -163,6 +165,18 @@ class PackageWindowsTests(unittest.TestCase):
                     package_windows.package_release(
                         root, root / "out", version="test", download_base="https://example.invalid")
                 self.assertFalse((root / "out").exists())
+
+    def test_release_requires_staged_runtime_notices(self):
+        for name in ("ConPTY-LICENSE.txt", "Ghostty-VT-LICENSE.txt", "Orzma-LICENSE.txt"):
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                source = Path(tmp) / "dist"
+                output = Path(tmp) / "out"
+                populate_distribution(source)
+                (source / name).unlink(missing_ok=True)
+                with self.assertRaisesRegex(ValueError, f"missing distribution file {name}"):
+                    package_windows.package_release(source, output, version="1.0.0",
+                                                    download_base="https://example.invalid")
+                self.assertFalse(output.exists())
 
     def test_package_release_renders_from_canonical_manifest(self):
         with TemporaryDirectory() as tmp:
@@ -198,8 +212,23 @@ class PackageWindowsTests(unittest.TestCase):
                 "https://example.invalid/releases/download/v0.4.0/laztty-windows-x64.zip",
             )
             self.assertEqual(rendered["architecture"]["64bit"]["hash"], digest)
-            for key in ("description", "homepage", "license", "bin", "shortcuts", "checkver", "autoupdate"):
+            self.assertEqual(rendered["bin"], ["laztty.exe"])
+            for key in ("description", "homepage", "license", "shortcuts", "checkver", "autoupdate"):
                 self.assertEqual(rendered[key], canonical[key])
+
+    def test_previous_two_shim_bucket_does_not_require_or_advertise_retired_viewer(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "dist"
+            populate_distribution(source)
+            public = json.loads(package_windows.DEFAULT_MANIFEST.read_bytes())
+            public.update(version="0.4.0", bin=["laztty.exe", "laztty-view.exe"])
+            bucket = root / "public.json"
+            bucket.write_text(json.dumps(public), encoding="utf-8")
+            _, rendered = package_windows.package_release(source, root / "out", version="0.5.0",
+                download_base="https://example.invalid/v0.5.0", manifest_template=bucket)
+            self.assertEqual(json.loads(rendered.read_bytes())["bin"], ["laztty.exe"])
+            self.assertEqual(json.loads(bucket.read_bytes()), public)
 
     def test_package_release_rejects_missing_manifest_bin(self):
         with TemporaryDirectory() as tmp:
@@ -215,6 +244,46 @@ class PackageWindowsTests(unittest.TestCase):
                     version="0.4.0",
                     download_base="https://example.invalid/releases/download/v0.4.0",
                 )
+
+
+class NativeRolloutPreflightTests(unittest.TestCase):
+    def test_requires_unambiguous_medium_token_without_admin_membership(self):
+        def row(sid):
+            return f'"test label","test type","{sid}","test, attributes"'.encode()
+
+        medium = row("S-1-16-8192")
+        high = row("S-1-16-12288")
+        administrators = row("S-1-5-32-544")
+        shell32 = Mock(IsUserAnAdmin=lambda: False)
+        with patch.object(rollout.ctypes, "windll", Mock(shell32=shell32), create=True), \
+                patch.object(rollout, "windows_in_job", return_value=False), \
+                patch.object(rollout.subprocess, "check_output", return_value=medium) as whoami:
+            rollout.check_native_runner()
+            whoami.assert_called_once_with(["whoami.exe", "/groups", "/fo", "csv", "/nh"])
+            for groups in (b"", high, medium + b"\n" + high, medium + b"\n" + administrators):
+                with self.subTest(groups=groups), self.assertRaisesRegex(RuntimeError, "Medium integrity"):
+                    whoami.return_value = groups
+                    rollout.check_native_runner()
+
+    def test_optimized_python_cannot_start_native_coverage(self):
+        result = subprocess.run(
+            [sys.executable, "-O", "-c", "from windows_rollout_preflight import require_assertions; require_assertions()"],
+            cwd=Path(__file__).resolve().parent, capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires enabled Python assertions", result.stderr)
+
+    def test_pinned_zip_checks_actual_bytes(self):
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "test.zip"
+            archive.write_bytes(b"pinned fixture")
+            expected = hashlib.sha256(b"pinned fixture").hexdigest().upper()
+            self.assertEqual(rollout.verified_archive(archive, expected), archive.resolve())
+            with self.assertRaisesRegex(ValueError, "exact SHA-256"):
+                rollout.verified_archive(archive, expected[:12])
+            archive.write_bytes(b"different bytes")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                rollout.verified_archive(archive, expected)
 
 
 if __name__ == "__main__":

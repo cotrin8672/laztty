@@ -6,18 +6,19 @@
 
 import argparse
 import ctypes
-from ctypes import wintypes
 import json
+from hashlib import sha256 as byte_digest
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from build_windows import ROOT, binary_arch, stage_distribution
+from build_windows import ROOT, stage_distribution
 from distribution_desktop.bundle import RUNTIME, SERVER_IMAGE, SIGNATURE, sha256, verify_generation_manifest
-from package_windows import DEFAULT_MANIFEST, RUNTIME_MANIFEST, render_manifest, runtime_manifest
+from package_windows import DEFAULT_MANIFEST, RUNTIME_MANIFEST, encode_runtime_manifest, pe_machine, render_manifest
+from windows_split_build import ROLES, TARGET, split_artifact, split_options
 
 FIXTURE_KEY = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY"
 ARCHIVE = "laztty-windows-x64.zip"
@@ -26,20 +27,16 @@ PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE)
 
 
 def cargo_argv(binary, feature, image_version):
-    return ["cargo", "rustc", "--locked", "--target", "x86_64-pc-windows-msvc", "-p", "laztty",
-            "--no-default-features", "--features", feature, "--bin", binary,
+    if ROLES[feature][0] != binary:
+        raise ValueError(f"{feature}: wrong binary target")
+    return ["cargo", "rustc", *split_options(feature), "--target", TARGET, "--bin", binary,
             "--message-format=json-render-diagnostics", "--", "-C", f"link-arg=/VERSION:{image_version}"]
 
 
 def cargo_image(binary, feature, image_version, env):
     result = subprocess.run(cargo_argv(binary, feature, image_version), cwd=ROOT, env=env,
                             text=True, encoding="utf-8", stdout=subprocess.PIPE, check=True)
-    builds = [json.loads(line) for line in result.stdout.splitlines()]
-    paths = [Path(build["executable"]) for build in builds
-             if build.get("executable") and build.get("target", {}).get("name") == binary]
-    if len(paths) != 1 or paths[0].name != binary + ".exe":
-        raise RuntimeError(f"Expected one debug image for {binary}")
-    return paths[0].read_bytes()
+    return split_artifact(result.stdout, feature, debug_assertions=True).read_bytes()
 
 
 def build_environment(key):
@@ -58,8 +55,6 @@ def build_environment(key):
 
 def fixture_manifest(archive):
     template = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))
-    if template.get("bin") != ["laztty.exe"]:
-        raise RuntimeError("The public Scoop shim must remain laztty.exe only")
     manifest = render_manifest(template, version="0.0.0-ci", archive_name=archive.name,
                                download_base="https://fixture.invalid", digest=sha256(archive))
     for release_field in ("checkver", "autoupdate"):
@@ -67,20 +62,43 @@ def fixture_manifest(archive):
     return manifest
 
 
+def pack_image(package, path, name):
+    # Hash the actual byte stream that goes into the ZIP, not a second read of the stage.
+    entry = ZipInfo.from_file(path, name)
+    entry.compress_type = ZIP_DEFLATED
+    digest = byte_digest()
+    with path.open("rb") as image, package.open(entry, "w") as zipped:
+        for block in iter(lambda: image.read(1024 * 1024), b""):
+            digest.update(block)
+            zipped.write(block)
+    return {"sha256": digest.hexdigest()}
+
+
 def package_fixture(source, dest, signing_key):
     """Write one ZIP. The caller owns the ephemeral key; there is no signing CLI."""
     for name in IMAGES:
-        if binary_arch((source / name).read_bytes()) != "x64":
-            raise RuntimeError(f"{name} must be a Windows x64 image")
-    body = runtime_manifest(source, split=True).encode("utf-8")
+        with (source / name).open("rb") as image:
+            try:
+                machine = pe_machine(image)
+            except ValueError as error:
+                raise RuntimeError(f"{name} must be a Windows x64 image") from error
+            if machine != 0x8664:
+                raise RuntimeError(f"{name} must be a Windows x64 image")
+    hashes = {name: sha256(source / name) for name in IMAGES}
+    body = encode_runtime_manifest(hashes, split=True).encode("utf-8")
     (source / RUNTIME_MANIFEST).write_bytes(body)
     (source / SIGNATURE).write_bytes(signing_key.sign(body))
     archive = dest / ARCHIVE
+    binaries = {}
     with ZipFile(archive, "x", compression=ZIP_DEFLATED) as package:
         for path in sorted(source.rglob("*")):
-            if path.is_file():
-                package.write(path, path.relative_to(source))
-    binaries = {name: {"sha256": sha256(source / name)} for name in IMAGES}
+            if not path.is_file():
+                continue
+            name = path.relative_to(source).as_posix()
+            if name in hashes:
+                binaries[name] = pack_image(package, path, name)
+            else:
+                package.write(path, name)
     identity = verify_generation_manifest(source, binaries)
     (dest / "laztty.json").write_text(json.dumps(fixture_manifest(archive), indent=2) + "\n", encoding="utf-8")
     return archive, identity
@@ -92,7 +110,7 @@ def build_fixture(dest, signing_key, image_version, env):
     server = cargo_image("laztty-server", "server-bin", image_version, env)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        stage_distribution(client, "x64", stage)
+        stage_distribution(client, "x64", stage, write_runtime_manifest=False)
         (stage / SERVER_IMAGE).write_bytes(server)
         return package_fixture(stage, dest, signing_key)
 
@@ -115,30 +133,15 @@ def scoop_smoke(archive):
     verify_installed(archive, scoop / "apps/laztty/current", scoop / "shims")
 
 
-def windows_in_job():
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
-    in_job = wintypes.BOOL()
-    if not kernel.IsProcessInJob(kernel.GetCurrentProcess(), None, ctypes.byref(in_job)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return bool(in_job.value)
-
-
-def check_native_runner():
-    if ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Native rollout requires an isolated, non-elevated Windows desktop")
-    # Deliberately require a clean non-job environment. An inner job may permit
-    # breakaway while an ancestor still forbids it; no alternate launch path.
-    if windows_in_job():
-        raise RuntimeError("Native rollout requires an isolated desktop outside a Windows Job Object")
-
-
-def run_native(legacy, a, b):
+def run_native(legacy, a, b, legacy_sha256):
     harness = ROOT / "tools/check_session_generations_windows.py"
-    for previous, candidate in ((legacy, a), (a, b)):
+    a_sha256 = sha256(a)
+    for previous, previous_sha, candidate, candidate_sha in (
+        (legacy, legacy_sha256, a, a_sha256), (a, a_sha256, b, sha256(b)),
+    ):
         subprocess.run([sys.executable, str(harness), "--previous-zip", str(previous),
-                        "--zip", str(candidate)], cwd=ROOT, check=True)
+                        "--previous-sha256", previous_sha, "--zip", str(candidate),
+                        "--sha256", candidate_sha], cwd=ROOT, check=True)
 
 
 def main():
@@ -160,16 +163,20 @@ def main():
         if args.legacy_zip is not None or not args.expect_source or not args.expect_tree:
             parser.error("managed connect requires --expect-source and --expect-tree, without --legacy-zip")
         from split_managed_smoke import check_runner, verify_managed_pair, verify_source
+        from windows_rollout_preflight import windows_in_job
 
         check_runner(windows_in_job, ctypes.windll.shell32.IsUserAnAdmin)
         verify_source(ROOT, args.expect_source, args.expect_tree)
     elif args.expect_source is not None or args.expect_tree is not None:
         parser.error("source pins are for --check-managed-connect only")
     if args.legacy_zip is not None:
-        args.legacy_zip = args.legacy_zip.resolve(strict=True)
-        if sha256(args.legacy_zip) != args.legacy_sha256.lower():
-            parser.error("previous ZIP does not match --legacy-sha256")
+        from windows_rollout_preflight import check_native_runner, verified_archive
+
         check_native_runner()
+        try:
+            args.legacy_zip = verified_archive(args.legacy_zip, args.legacy_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -188,7 +195,7 @@ def main():
     if args.check_scoop:
         scoop_smoke(b)
     if args.legacy_zip is not None:
-        run_native(args.legacy_zip, a, b)
+        run_native(args.legacy_zip, a, b, args.legacy_sha256)
     report = {"fixture_only": True, "archives": {path.parent.name: {"sha256": sha256(path), "runtime": ident}
                                                for path, ident in ((a, first), (b, second))},
               "scoop_shim_checked": args.check_scoop,

@@ -28,13 +28,14 @@ from distribution_desktop.bundle import (
 )
 from package_windows import RUNTIME_MANIFEST, runtime_manifest
 from win32_harness import find_window, wait_until
+from windows_rollout_preflight import check_native_runner, require_assertions, verified_archive
 
 
 SHELL = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
 
 
-def archived_generation(archive, directory):
-    record = {"path": str(archive), "sha256": sha256(archive)}
+def archived_generation(archive, directory, expected=None):
+    record = {"path": str(archive), "sha256": expected.lower() if expected else sha256(archive)}
     binaries = extract(archive, directory, allow_split=True)
     if (directory / "laztty-view.exe").exists():
         raise RuntimeError(f"Unexpected historical viewer executable in {archive}")
@@ -42,11 +43,11 @@ def archived_generation(archive, directory):
     return binaries, record
 
 
-def generations(root, archive, previous=None):
+def generations(root, archive, previous=None, *, previous_sha256=None, sha256_pin=None):
     original, upgraded = root / "original", root / "upgrade"
     if previous is not None:
-        old_binaries, old_archive = archived_generation(previous, original)
-        new_binaries, new_archive = archived_generation(archive, upgraded)
+        old_binaries, old_archive = archived_generation(previous, original, previous_sha256)
+        new_binaries, new_archive = archived_generation(archive, upgraded, sha256_pin)
     else:
         old_binaries, old_archive = archived_generation(archive, original)
         if SERVER_IMAGE in old_binaries:
@@ -271,12 +272,28 @@ def main():
     parser.add_argument("--zip", type=Path, required=True)
     parser.add_argument("--previous-zip", type=Path,
                         help="previous release ZIP; use both ZIPs without rewriting their binaries")
+    parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
+    parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
     args = parser.parse_args()
-    if ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
+    require_assertions()
+    if args.previous_zip is not None:
+        if args.previous_sha256 is None or args.sha256 is None:
+            parser.error("--previous-zip requires both --previous-sha256 and --sha256")
+        check_native_runner()
+        try:
+            args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
+            args.zip = verified_archive(args.zip, args.sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    else:
+        if args.previous_sha256 is not None or args.sha256 is not None:
+            parser.error("SHA-256 pins require --previous-zip")
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
     with TemporaryDirectory(prefix="laztty-generation-") as tmp, private_desktop() as (desktop, _):
         root = Path(tmp).resolve()
-        a, b = generations(root, args.zip, args.previous_zip)
+        a, b = generations(root, args.zip, args.previous_zip,
+                           previous_sha256=args.previous_sha256, sha256_pin=args.sha256)
         commands = Commands(root, desktop)
         try:
             scenario(commands, a, b)

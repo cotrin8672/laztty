@@ -13,9 +13,10 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from build_split_fixture_windows import (
-    IMAGES, PAIR_FILES, cargo_argv, check_native_runner, package_fixture, verify_installed,
+    IMAGES, PAIR_FILES, cargo_argv, package_fixture, run_native, verify_installed,
 )
 from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
+from windows_rollout_preflight import check_native_runner
 
 
 def pe_placeholder(image):
@@ -69,6 +70,17 @@ class SplitFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Scoop install does not match"):
             verify_installed(archive, self.root / "installed", shims)
 
+    def test_archive_verifier_checks_the_bytes_written_after_signing(self):
+        def sign(body):
+            # A freshly staged image must still match the signature after ZIP creation.
+            with (self.stage / "laztty-server.exe").open("ab") as stream:
+                stream.write(b"changed before ZIP")
+            return self.key.sign(body)
+
+        with self.assertRaisesRegex(RuntimeError, "manifest does not describe"):
+            package_fixture(self.stage, self.dest, Mock(sign=sign))
+        self.assertFalse((self.dest / "laztty.json").exists())
+
     def test_same_binary_for_both_roles_cannot_be_signed(self):
         (self.stage / "laztty-server.exe").write_bytes((self.stage / "laztty.exe").read_bytes())
         with self.assertRaisesRegex(ValueError, "different images"):
@@ -99,6 +111,19 @@ class SplitFixtureTest(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "outside a Windows Job Object"):
             check_native_runner()
         self.assertEqual(len(kernel.mock_calls), 2)
+
+    def test_native_pair_calls_pin_both_exact_zip_inputs(self):
+        a = self.root / "a.zip"
+        b = self.root / "b.zip"
+        for file in (a, b):
+            file.write_bytes(file.name.encode())
+        with patch("build_split_fixture_windows.subprocess.run") as launcher:
+            run_native(self.root / "old.zip", a, b, "1" * 64)
+        first, second = (call.args[0] for call in launcher.call_args_list)
+        self.assertEqual(first[first.index("--previous-sha256") + 1], "1" * 64)
+        self.assertEqual(first[first.index("--sha256") + 1], second[second.index("--previous-sha256") + 1])
+        self.assertNotEqual(second[second.index("--sha256") + 1], first[first.index("--sha256") + 1])
+
 
     def test_debug_build_has_isolated_roles_and_link_versions(self):
         client = cargo_argv("laztty", "client", "8.1")

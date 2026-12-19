@@ -19,6 +19,10 @@ on:
         type: choice
         default: windows
         options: [windows, quality, runtime]
+      scoop_050:
+        description: Test public Scoop 0.4.0 to the staged monolithic 0.5.0 (Windows suite)
+        type: boolean
+        default: false
       quality_check:
         description: Check to select when suite is quality
         type: choice
@@ -414,6 +418,15 @@ jobs:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
 
+  scoop-rollout:
+    needs: distribution
+    if: |
+      (github.event_name == 'pull_request' && (github.event.pull_request.number == 212 ||
+         (github.base_ref == 'main' && contains(github.event.pull_request.title, '0.5.0')))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.suite == 'windows' && inputs.scoop_050) ||
+      (github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0')
+    uses: ./.github/workflows/public-scoop-rollout-windows.yml
+
   desktop:
     name: Desktop E2E (${{ matrix.shard }})
     needs: [distribution, desktop-plan]
@@ -522,7 +535,7 @@ jobs:
 
   check:
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
+    needs: [debug, distribution, quality, runtime, desktop-plan, desktop, scoop-rollout]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -560,6 +573,7 @@ jobs:
         env:
           DEBUG_RESULT: ${{ needs.debug.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
+          SCOOP_RESULT: ${{ needs.scoop-rollout.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           QUALITY_PASSED: ${{ needs.quality.outputs.passed }}
@@ -573,6 +587,7 @@ jobs:
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
           test "$DEBUG_RESULT" = success
           test "$DISTRIBUTION_RESULT" = success
+          case "$SCOOP_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$ABI_REQUIRED" in
             true) test "$ABI_RESULT" = success ;;
             false) ;;
@@ -607,7 +622,16 @@ jobs:
         with:
           name: windows-x64
           path: package
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.ref == 'refs/tags/v0.5.0'
+        with:
+          path: release-source
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - name: Publish tested ZIP and manifest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          notes=(--generate-notes)
+          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then notes=(--notes-file release-source/docs/releases/0.5.0.md); fi
+          gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag "${notes[@]}"

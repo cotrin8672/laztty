@@ -1,3 +1,4 @@
+mod cell_roundtrip;
 mod delta;
 
 use super::*;
