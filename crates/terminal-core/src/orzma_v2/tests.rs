@@ -81,12 +81,12 @@ fn newest_by_number_does_not_depend_on_placement_recency() {
 }
 
 #[test]
-fn feature_query_neither_accepts_virtual_content_nor_interrupts_transfer() {
+fn virtual_feature_query_does_not_interrupt_transfer() {
     let (mut state, mut grid) = (State::default(), Mock::default());
     assert_eq!(issue(&mut state, &mut grid, b"Oa=t,i=5,m=1;PGI+"), None);
     assert_eq!(
         issue(&mut state, &mut grid, b"Oa=q,i=7,e=T,U=1,q=2").unwrap(),
-        b"\x1b_Oi=7,e=T;OK\x1b\\"
+        b"\x1b_Oi=7,e=T,U=1;OK\x1b\\"
     );
     assert!(grid.drawn.is_empty());
     assert!(state.content.is_empty());
@@ -125,4 +125,28 @@ fn pane_budget_preserves_a_regular_large_html_document() {
         state.document(*grid.drawn.first().unwrap()).unwrap().text(),
         html
     );
+}
+
+#[test]
+fn virtual_placement_has_no_visible_bulk_delete_target() {
+    let (mut state, mut grid) = (State::default(), Mock::default());
+    assert_eq!(
+        issue(&mut state, &mut grid, b"Oa=T,i=8,p=3,U=1,r=1,c=1;b2xk").unwrap(),
+        b"\x1b_Oi=8,p=3;OK\x1b\\",
+    );
+    let id = Id::new(8).unwrap();
+    let p = Id::new(3).unwrap();
+    let (key, cfg) = state.virtual_targets(id, Some(p)).next().unwrap();
+    assert_eq!(cfg.anchor, wire::Anchor::Virtual);
+    assert_eq!(
+        state
+            .virtual_targets(id, Some(Id::new(11).unwrap()))
+            .count(),
+        0
+    );
+    issue(&mut state, &mut grid, b"Oa=d,d=A");
+    assert!(state.document(key).is_some());
+    issue(&mut state, &mut grid, b"Oa=d,d=I,i=8,p=3");
+    assert!(state.document(key).is_none());
+    assert!(state.content.is_empty());
 }

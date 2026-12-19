@@ -9,6 +9,7 @@ use crate::{
     webview_placement::{Extent, MAX_APC_BYTES},
 };
 use std::{
+    num::NonZeroU32,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -48,6 +49,7 @@ impl Terminal {
             return;
         }
         let retiring = self.apc_tickets.drain().collect::<Vec<_>>();
+        self.apc_virtuals.clear();
         self.retire_apc_anchors(&retiring);
         self.awaiting_v2 = None;
         self.apc_payload_len = None;
@@ -73,10 +75,33 @@ impl Terminal {
         let granted = self.apc_v2.as_ref()?;
         let ticket_id = InlineTicket::parse(ticket.as_bytes())?;
         let key = parse_ticket(&ticket_id, granted.namespace)?;
-        self.apc_tickets
-            .contains(&ticket_id)
+        (self.apc_tickets.contains(&ticket_id) || self.apc_virtuals.contains_key(&ticket_id))
             .then(|| granted.state.document(key))
             .flatten()
+    }
+
+    pub(super) fn apc_virtual_active(&self) -> bool {
+        self.apc_v2.is_some() && !self.apc_virtuals.is_empty()
+    }
+
+    pub(super) fn apc_virtual_target(
+        &self,
+        content: NonZeroU32,
+        name: Option<NonZeroU32>,
+    ) -> Option<(InlineTicket, Placement)> {
+        let granted = self.apc_v2.as_ref()?;
+        let screen = self.native.alternate();
+        granted
+            .state
+            .virtual_targets(content, name)
+            .find_map(|(serial, config)| {
+                let id = ticket(granted.namespace, serial);
+                (self.apc_virtuals.get(&id) == Some(&screen)).then_some((id, config))
+            })
+    }
+
+    pub(super) fn is_apc_virtual(&self, id: &str) -> bool {
+        InlineTicket::parse(id.as_bytes()).is_some_and(|id| self.apc_virtuals.contains_key(&id))
     }
 
     pub(super) fn dispatch_v2(&mut self, data: Vec<u8>) {
@@ -123,6 +148,14 @@ impl Terminal {
             granted.state.cancel_transfer();
         }
         let namespace = granted.namespace;
+        if !self.native.alternate() {
+            self.apc_virtuals.retain(|ticket, alternate| {
+                if *alternate && let Some(key) = parse_ticket(ticket, namespace) {
+                    granted.state.forget_placement(key);
+                }
+                !*alternate
+            });
+        }
         self.apc_tickets.retain(|ticket| {
             let keep = self.anchors.iter().any(|anchor| anchor.id == *ticket);
             if !keep && let Some(key) = parse_ticket(ticket, namespace) {
@@ -150,12 +183,25 @@ impl Grid for Projection<'_> {
         if self.terminal.registrations.contains(&id) {
             return Err(Code::Busy);
         }
+        if placement.anchor == Anchor::Virtual {
+            if self.terminal.has_apc_children(id) {
+                return Err(Code::Invalid);
+            }
+            if self.terminal.apc_tickets.remove(&id) {
+                self.terminal.retire_apc_anchors(&[id]);
+            }
+            self.terminal
+                .apc_virtuals
+                .insert(id, self.terminal.native.alternate());
+            return Ok(());
+        }
         if self.terminal.relocates_apc_parent(id) {
             return Err(Code::Invalid);
         }
         let (col, row) = self.terminal.native.cursor_position();
         let anchor = match placement.anchor {
             Anchor::Cursor { .. } => AnchorKind::Active { col, row },
+            Anchor::Virtual => unreachable!("handled before choosing a grid anchor"),
             Anchor::Viewport => AnchorKind::Viewport { col, row },
             Anchor::Relative { x, y, .. } => AnchorKind::Relative(RelativeTo {
                 parent: ticket(self.namespace, parent.ok_or(Code::NotFound)?),
@@ -185,6 +231,7 @@ impl Grid for Projection<'_> {
                 _ => Code::Invalid,
             });
         }
+        self.terminal.apc_virtuals.remove(&id);
         if matches!(placement.anchor, Anchor::Cursor { advance: true }) {
             let movement = format!("\x1b[{}C\x1b[{}B", size.cols, size.rows);
             self.terminal.vt_write(movement.as_bytes());
@@ -210,6 +257,7 @@ impl Grid for Projection<'_> {
     fn remove(&mut self, key: u64) {
         let id = ticket(self.namespace, key);
         self.terminal.apc_tickets.remove(&id);
+        self.terminal.apc_virtuals.remove(&id);
         self.terminal.retire_apc_anchors(&[id]);
     }
 }
@@ -376,5 +424,67 @@ mod tests {
                 .iter()
                 .all(|position| terminal.apc_document(&position.id).is_none())
         );
+    }
+
+    #[derive(serde::Deserialize)]
+    struct VirtualCase {
+        label: String,
+        stream: String,
+        origins: Vec<(i32, i32)>,
+    }
+
+    #[test]
+    fn standard_virtual_apc_fixture_survives_every_pty_read_boundary() {
+        let fixtures: Vec<VirtualCase> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/orzma-apc-v2-virtual.json"
+        ))
+        .unwrap();
+        for test in fixtures {
+            let bytes = test.stream.as_bytes();
+            for split in 0..=bytes.len() {
+                let mut screen = crate::Screen::new(Size::new(12, 6).unwrap()).unwrap();
+                assert!(screen.ghostty.enable_apc_v2());
+                for chunk in [&bytes[..split], &bytes[split..]] {
+                    screen.ghostty.write(chunk);
+                }
+                let frame = screen.ghostty.frame(&screen).unwrap();
+                let actual: Vec<_> = frame
+                    .webviews
+                    .iter()
+                    .map(|view| (view.col, view.row))
+                    .collect();
+                assert_eq!(actual, test.origins, "{} at byte {split}", test.label);
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_replacement_keeps_its_ticket_but_cannot_orphan_children() {
+        let mut terminal = Terminal::new(Size::new(30, 10).unwrap()).unwrap();
+        projected_parent_and_child(&mut terminal);
+        let family = terminal.placements();
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=p,i=8,p=3,U=1,r=1,c=2\x1b\\",
+            b"\x1b_Oi=8,p=3;EINVAL\x1b\\",
+        );
+        assert_eq!(terminal.placements(), family);
+
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=12,p=1,U=1,r=1,c=2;dmlydHVhbA==\x1b\\",
+            b"\x1b_Oi=12,p=1;OK\x1b\\",
+        );
+        let id = NonZeroU32::new(12).unwrap();
+        let name = NonZeroU32::new(1);
+        let (ticket, _) = terminal.apc_virtual_target(id, name).unwrap();
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=p,i=12,p=1,U=1,r=2,c=3\x1b\\",
+            b"\x1b_Oi=12,p=1;OK\x1b\\",
+        );
+        let (same, placement) = terminal.apc_virtual_target(id, name).unwrap();
+        assert_eq!((same, placement.cols, placement.rows), (ticket, 3, 2));
+        assert_eq!(terminal.placements(), family);
     }
 }
