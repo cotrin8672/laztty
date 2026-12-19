@@ -47,8 +47,10 @@ fn jump_trail_draws_only_inside_the_active_pane_and_never_in_place_of_the_caret(
     let pixels = gpu.render(&cells, cols, GridCursors { trail, ..cursors })?;
     let width = (u32::from(cols) * cw) as usize;
     let differences: Vec<_> = pixels
-        .chunks_exact(4)
-        .zip(baseline.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(baseline.as_chunks::<4>().0)
         .enumerate()
         .filter(|(_, (a, b))| a != b)
         .map(|(i, _)| (i % width, i / width))
