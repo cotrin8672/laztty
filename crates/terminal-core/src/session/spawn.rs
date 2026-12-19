@@ -98,6 +98,16 @@ impl ChildEnvironment<'_> {
     }
 }
 
+fn configure_offline_orzma(screen: &mut Screen, enabled: bool) -> Result<()> {
+    if enabled {
+        ensure!(
+            screen.ghostty.enable_apc_v2(),
+            "initialize offline Orzma APC"
+        );
+    }
+    Ok(())
+}
+
 impl TerminalSession {
     pub fn spawn(
         argv: Vec<String>,
@@ -211,12 +221,7 @@ impl TerminalSession {
         let (worker, shared) = worker::start(
             move || {
                 let mut screen = Screen::new(size)?;
-                if hooks.offline_orzma_apc {
-                    ensure!(
-                        screen.ghostty.enable_apc_v2(),
-                        "initialize offline Orzma APC"
-                    );
-                }
+                configure_offline_orzma(&mut screen, hooks.offline_orzma_apc)?;
                 #[cfg(windows)]
                 screen.ghostty.set_text_sizing(text_sizing);
                 if hooks.kitty_graphics != KittyGraphicsOptions::default() {
