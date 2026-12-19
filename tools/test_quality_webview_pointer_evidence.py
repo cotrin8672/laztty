@@ -1,6 +1,7 @@
 """Verify recorded pointer failures cannot become successful gestures."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from ci_quality_checks import desktop_required, required_jobs
 from distribution_desktop.pointer_evidence import (
-    enable_native_pointer_log, verify_click, verify_placement_hits,
+    enable_native_pointer_log, use_hosted_cursor_alignment, verify_click, verify_placement_hits,
 )
 
 
@@ -38,6 +39,43 @@ class PointerEvidence(unittest.TestCase):
     def click(self, expected=EXPECTED):
         verify_click(self.window, self.browser, self.bef, self.record,
                      "restored-webview", self.HOST, expected)
+
+    def test_cursor_alignment_requires_explicit_opt_in_and_hosted_actions(self):
+        examples = (
+            ({}, False),
+            ({"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}, False),
+            ({"RUNNER_ENVIRONMENT": "github-hosted"}, False),
+            ({"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, True),
+        )
+        for env, expected in examples:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                self.assertIs(use_hosted_cursor_alignment(True), expected)
+                self.assertFalse(use_hosted_cursor_alignment(False))
+
+    def test_click_after_explicit_native_leave_does_not_turn_no_forwarding_into_success(self):
+        self.browser.state.return_value = self.state([self.CLIPPED], [self.old_press])
+        post = Mock(return_value=(512, 675, 513, 514))
+
+        def time_out(predicate, _description):
+            self.assertIsNone(predicate())
+            raise TimeoutError("missing WebView click after explicit native leave")
+
+        self.window.until.side_effect = time_out
+        with self.assertRaisesRegex(TimeoutError, "explicit native leave"):
+            verify_click(self.window, self.browser, self.bef, self.record,
+                         "fractional-webview", self.HOST, self.EXPECTED, click=post)
+        post.assert_called_once_with(self.HOST)
+        self.window.click.assert_not_called()
+        self.assertEqual(self.record["fractional-webview"]["win32_messages"], (512, 675, 513, 514))
+        self.assertEqual(self.record["fractional-webview"]["events"], [])
+
+    def test_alignment_error_is_not_retried_as_a_regular_click(self):
+        post = Mock(side_effect=RuntimeError("window ownership check failed"))
+        with self.assertRaisesRegex(RuntimeError, "ownership"):
+            verify_click(self.window, self.browser, self.bef, self.record,
+                         "fractional-webview", self.HOST, self.EXPECTED, click=post)
+        self.window.click.assert_not_called()
+        self.window.until.assert_not_called()
 
     def test_native_success_keeps_the_current_window_events(self):
         self.browser.state.return_value = self.state(

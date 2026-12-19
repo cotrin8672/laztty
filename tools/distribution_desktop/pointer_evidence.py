@@ -1,6 +1,7 @@
 """Narrow pointer evidence shared by the Windows WebView test fixtures."""
 
 from datetime import UTC, datetime
+import os
 import time
 
 POINTER_TRACE = """(() => {
@@ -32,7 +33,12 @@ def enable_native_pointer_log(env, log, base_filter="warn"):
                RUST_LOG=f"{base_filter},laztty::webview_input=debug")
 
 
-def verify_click(window, browser, before, results, name, point, expected):
+def use_hosted_cursor_alignment(enabled):
+    return (enabled and os.getenv("GITHUB_ACTIONS") == "true"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted")
+
+
+def verify_click(window, browser, before, results, name, point, expected, *, click=None):
     """Keep the last observed state without changing which gestures pass."""
     prior = before["pointerEvents"]
     sequence = prior[-1]["sequence"] if prior else 0
@@ -40,7 +46,7 @@ def verify_click(window, browser, before, results, name, point, expected):
     probe = {"host_px": point, "expected_dom_css_px": expected, "events": [],
              "pointer_events": [], "started_utc": now_utc()}
     results[name] = probe
-    probe["win32_messages"] = window.click(point)
+    probe["win32_messages"] = (window.click if click is None else click)(point)
 
     def observed():
         state = browser.state()

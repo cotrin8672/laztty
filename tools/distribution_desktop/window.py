@@ -1,5 +1,6 @@
 """Launch, drive and capture the owned window on a separate Windows desktop."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes as ct
 import msvcrt
@@ -15,7 +16,7 @@ import winreg
 from PIL import Image, ImageChops
 import psutil
 
-from distribution_desktop.pointer_evidence import enable_native_pointer_log
+from distribution_desktop.pointer_evidence import enable_native_pointer_log, use_hosted_cursor_alignment
 from win32_harness import ProbeTimeout, timeout_scale
 
 
@@ -105,6 +106,7 @@ select_object = api(gdi32, "SelectObject", wt.HANDLE, wt.HDC, wt.HANDLE)
 delete_object = api(gdi32, "DeleteObject", wt.BOOL, wt.HANDLE)
 
 DESKTOP_RIGHTS = 0x00C7  # Excludes DESKTOP_SWITCHDESKTOP.
+DESKTOP_SWITCHDESKTOP = 0x100
 WAIT_TIMEOUT = 258
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
@@ -402,6 +404,70 @@ class PrivateWindow:
         for message in messages:
             check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
+
+    @contextmanager
+    def aligned_click(self, enabled):
+        if not use_hosted_cursor_alignment(enabled):
+            yield self.click
+            return
+        self.require_owner()
+        original_name = input_desktop_name()
+        if not self.desktop_name.startswith("laztty_verification_") or self.desktop_name == original_name:
+            raise RuntimeError("Expected this test's initially inactive desktop")
+        switch = api(user32, "SwitchDesktop", wt.BOOL, wt.HANDLE)
+        open_desktop = api(user32, "OpenDesktopW", wt.HANDLE, wt.LPCWSTR, wt.DWORD, wt.BOOL, wt.DWORD)
+        set_cursor = api(user32, "SetCursorPos", wt.BOOL, ct.c_int, ct.c_int)
+        get_cursor = api(user32, "GetCursorPos", wt.BOOL, ct.POINTER(wt.POINT))
+        from_point = api(user32, "WindowFromPoint", wt.HWND, wt.POINT)
+        root = api(user32, "GetAncestor", wt.HWND, wt.HWND, wt.UINT)
+        previous = wt.POINT()
+        check(get_cursor(ct.byref(previous)))
+        original = check(open_input_desktop(0, False, DESKTOP_SWITCHDESKTOP))
+        target = None
+        active = False
+        try:
+            target = check(open_desktop(self.desktop_name, 0, False, DESKTOP_SWITCHDESKTOP))
+            check(switch(target))
+            active = True
+            self.focus_terminal()
+
+            def align_and_post(point):
+                check(set_thread_desktop(self.desktop))
+                check(set_thread_dpi(ct.c_void_p(-4)))
+                self.require_owner()
+                screen, cursor = wt.POINT(*point), wt.POINT()
+                check(client_to_screen(self.hwnd, ct.byref(screen)))
+                if input_desktop_name() != self.desktop_name or root(from_point(screen), 2) != self.hwnd:
+                    raise RuntimeError("Cursor alignment target is not the owned window on the test input desktop")
+                check(set_cursor(screen.x, screen.y))
+                check(get_cursor(ct.byref(cursor)))
+                if (cursor.x, cursor.y) != (screen.x, screen.y) or root(from_point(cursor), 2) != self.hwnd:
+                    raise RuntimeError("Windows cursor did not reach the owned WebView test point")
+                # Keep the original native button path. A fake move on a
+                # non-input desktop can let WM_MOUSELEAVE beat the press.
+                print(f"Aligned hosted cursor to owned window at {point}", flush=True)
+                return self.click(point)
+
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                yield lambda point: worker.submit(align_and_post, point).result()
+        finally:
+            try:
+                if active:
+                    check(switch(original))
+                    if input_desktop_name() != original_name:
+                        raise RuntimeError("The original Windows input desktop was not restored")
+                    check(set_cursor(previous.x, previous.y))
+                    restored = wt.POINT()
+                    check(get_cursor(ct.byref(restored)))
+                    if (restored.x, restored.y) != (previous.x, previous.y):
+                        raise RuntimeError("The original Windows cursor position was not restored")
+                    print("Restored hosted input desktop and cursor", flush=True)
+            finally:
+                try:
+                    if target is not None:
+                        check(close_desktop(target))
+                finally:
+                    check(close_desktop(original))
 
     def key(self, vk):
         self.require_owner()
