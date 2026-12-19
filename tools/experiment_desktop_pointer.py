@@ -53,6 +53,8 @@ class Experiment(probe.Motion):
         window = self.window
         window.require_owner()
         switch = win.api(win.user32, "SwitchDesktop", wt.BOOL, wt.HANDLE)
+        open_desktop = win.api(win.user32, "OpenDesktopW", wt.HANDLE, wt.LPCWSTR,
+                               wt.DWORD, wt.BOOL, wt.DWORD)
         foreground = win.api(win.user32, "GetForegroundWindow", wt.HWND)
         set_cursor = win.api(win.user32, "SetCursorPos", wt.BOOL, ct.c_int, ct.c_int)
         from_point = win.api(win.user32, "WindowFromPoint", wt.HWND, wt.POINT)
@@ -61,8 +63,12 @@ class Experiment(probe.Motion):
                              ct.POINTER(Input), ct.c_int)
         original_name = win.input_desktop_name()
         original = win.check(win.open_input_desktop(0, False, SWITCH_DESKTOP))
+        target = None
+        switched = False
         try:
-            win.check(switch(window.desktop))
+            target = win.check(open_desktop(window.desktop_name, 0, False, SWITCH_DESKTOP))
+            win.check(switch(target))
+            switched = True
             assert win.input_desktop_name() == window.desktop_name != original_name
             window.focus_terminal()
 
@@ -88,9 +94,12 @@ class Experiment(probe.Motion):
                 return super().click(browser, name, offset)
         finally:
             try:
-                win.check(switch(original))
-                assert win.input_desktop_name() == original_name
+                if switched:
+                    win.check(switch(original))
+                    assert win.input_desktop_name() == original_name
             finally:
+                if target is not None:
+                    win.close_desktop(target)
                 win.close_desktop(original)
 
 
