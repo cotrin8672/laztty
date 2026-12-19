@@ -1,0 +1,31 @@
+name: Scoop release manifest checks
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tools -p test_check_scoop_release.py
+      # Live upstream availability is not a PR correctness gate.
+      - name: Check current published release without updating the bucket
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        shell: pwsh
+        run: |
+          Copy-Item bucket/laztty.json "$env:RUNNER_TEMP/laztty.json"
+          python tools/check_scoop_release.py "$env:RUNNER_TEMP/laztty.json" "$env:GITHUB_REPOSITORY" "$env:RUNNER_TEMP/published"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash bucket/laztty.json).Hash -ne (Get-FileHash "$env:RUNNER_TEMP/laztty.json").Hash) {
+            throw 'Committed manifest does not describe the current archive'
+          }

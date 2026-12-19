@@ -55,8 +55,6 @@ def build_environment(key):
 
 def fixture_manifest(archive):
     template = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))
-    if template.get("bin") != ["laztty.exe"]:
-        raise RuntimeError("The public Scoop shim must remain laztty.exe only")
     manifest = render_manifest(template, version="0.0.0-ci", archive_name=archive.name,
                                download_base="https://fixture.invalid", digest=sha256(archive))
     for release_field in ("checkver", "autoupdate"):

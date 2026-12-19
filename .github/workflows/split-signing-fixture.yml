@@ -6,6 +6,8 @@ on:
       - '.github/workflows/split-signing-fixture.yml'
       - 'tools/*sign_split_manifest.py'
       - 'tools/check_ci_signature_windows.py'
+      - 'tools/check_scoop_release.py'
+      - 'tools/release_version.py'
       - 'tools/stage_split_release.py'
 
 permissions:
