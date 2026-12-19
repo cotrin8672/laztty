@@ -155,31 +155,20 @@ pub(super) fn append_cards(
         let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| v * color_weight);
         // Positive `w` selects the brighter active focus border; negative `w`
         // renders a subtle neutral 1px glass outline on inactive/unfocused cards.
-        let glow = if pane.active {
-            card_style.glow.map_or(
-                [
-                    INACTIVE_OUTLINE[0],
-                    INACTIVE_OUTLINE[1],
-                    INACTIVE_OUTLINE[2],
-                    -dpi_scale,
-                ],
-                |c| {
-                    [
-                        f32::from(c.r) / 255.,
-                        f32::from(c.g) / 255.,
-                        f32::from(c.b) / 255.,
-                        dpi_scale,
-                    ]
-                },
-            )
-        } else {
+        let neutral = [
+            INACTIVE_OUTLINE[0],
+            INACTIVE_OUTLINE[1],
+            INACTIVE_OUTLINE[2],
+            -dpi_scale,
+        ];
+        let glow = card_style.glow.filter(|_| pane.active).map_or(neutral, |c| {
             [
-                INACTIVE_OUTLINE[0],
-                INACTIVE_OUTLINE[1],
-                INACTIVE_OUTLINE[2],
-                -dpi_scale,
+                f32::from(c.r) / 255.,
+                f32::from(c.g) / 255.,
+                f32::from(c.b) / 255.,
+                dpi_scale,
             ]
-        };
+        });
         cards.push(Card {
             quad: [
                 2. * bounds[0] / width as f32 - 1.,
