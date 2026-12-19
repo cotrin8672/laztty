@@ -19,7 +19,7 @@ end
 
 for _, kind in ipairs({
   'ShowLauncher', 'SpawnTab', 'SpawnWindow', 'ActivateCommandPalette', 'ActivateCopyMode',
-  'PopKeyTable', 'ReleaseWebViewFocus', 'ReloadConfiguration', 'DisableDefaultAssignment',
+  'PopKeyTable', 'ReleaseWebViewFocus', 'AllowOrzmaApc', 'RevokeOrzmaApc', 'ReloadConfiguration', 'DisableDefaultAssignment',
   'MinimizeWindow', 'ToggleMaximizeWindow', 'CopyOrInterrupt', 'IncreaseFontSize',
   'DecreaseFontSize', 'ResetFontSize', 'ToggleFullScreen', 'ToggleBackdrop',
 }) do

@@ -86,6 +86,30 @@ fn decimal(value: &[u8]) -> Option<u16> {
 }
 
 impl TerminalSession {
+    /// A host-only operation. PTY bytes and child environment cannot grant access.
+    pub fn set_apc_v2_allowed(&self, allowed: bool) -> bool {
+        if self.exited() {
+            return false;
+        }
+        self.worker.update(true, move |screen| {
+            if allowed {
+                let granted = screen.ghostty.enable_apc_v2();
+                (granted, granted)
+            } else {
+                screen.ghostty.disable_apc_v2();
+                (true, true)
+            }
+        })
+    }
+
+    pub fn apc_document(&self, id: &str) -> Option<std::sync::Arc<crate::ApcDocument>> {
+        let id = InlineTicket::parse(id.as_bytes())?;
+        self.worker
+            .try_query(move |screen| screen.ghostty.apc_document(id.as_str()))
+            .ok()
+            .flatten()
+    }
+
     /// Register a host-issued instance for this pane's PTY and control socket.
     pub fn register_webview(&self, id: &str) -> bool {
         let Some(id) = InlineTicket::parse(id.as_bytes()) else {

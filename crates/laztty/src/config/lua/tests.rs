@@ -153,11 +153,11 @@ fn keymap_factories_match_both_spellings_and_decode_every_action() {
                     count = count + 1
                 end
             end
-            assert(count == 39)
+            assert(count == 41)
             return {key_tables={resize={}}}
         "#;
     let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
-    assert_eq!(cfg.keys.len(), 39);
+    assert_eq!(cfg.keys.len(), 41);
 }
 
 #[test]

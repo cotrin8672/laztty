@@ -81,6 +81,7 @@ impl Sockets {
                 id: m.id,
                 instance: m.instance.clone(),
                 spec: m.spec.clone(),
+                apc_offline: false,
                 interactive: placement.map_or(m.interactive, |p| {
                     m.spec.interactive() && p.interactive.unwrap_or(true)
                 }),

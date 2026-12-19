@@ -283,6 +283,9 @@ impl Server {
         );
         if scope == Scope::Logon && access == Access::Owner {
             features.push(wire::FEATURE_LOCAL_PASTE.into());
+            if surface::apc_development_enabled() {
+                features.push(wire::FEATURE_ORZMA_APC.into());
+            }
         }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());

@@ -263,6 +263,8 @@ pub enum Action {
     ActivateKeyTable(KeyTableActivation),
     PopKeyTable,
     ReleaseWebViewFocus,
+    AllowOrzmaApc,
+    RevokeOrzmaApc,
     CloseCurrentPane(bool),
     ReloadConfiguration,
     DisableDefaultAssignment,

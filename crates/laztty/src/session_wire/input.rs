@@ -12,6 +12,11 @@ use std::path::PathBuf;
 pub enum Command {
     /// Explicit paste from the local Windows logon, only in a focused view.
     PasteClipboard,
+    /// A separately consented, local owner-only offline page capability.
+    SetOrzmaApc {
+        pane: u64,
+        allowed: bool,
+    },
     Reload(Box<super::Reload>),
     Resize {
         grid: (u16, u16),
@@ -115,6 +120,7 @@ impl Command {
                     input: Input::Mouse { .. },
                     ..
                 } | Self::CancelPreparation(_)
+                    | Self::SetOrzmaApc { .. }
                     | Self::CopyOutput { .. }
                     | Self::History {
                         action: super::HistoryAction::Select(_),

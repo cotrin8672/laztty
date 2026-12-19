@@ -44,6 +44,8 @@ pub struct Surface {
     #[serde(with = "spec")]
     pub spec: MountSpec,
     pub interactive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apc_offline: bool,
     pub url: Option<String>,
     #[serde(with = "chords")]
     pub keys: Vec<ForwardChord>,
