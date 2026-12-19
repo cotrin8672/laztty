@@ -1,4 +1,4 @@
-name: Disposable validation of PR 220
+name: Disposable PR 220 exit comparison
 on: workflow_dispatch
 permissions:
   contents: read
@@ -11,44 +11,40 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [1, 2, 3, restoration]
+        mode: [aligned, unaligned]
+        trial: [1, 2, 3]
     env:
-      TRIAL: ${{ matrix.trial }}
+      INPUT_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-x64
           path: target/pointer-package
-          run-id: '50435318890'
+          run-id: '50438893138'
           github-token: ${{ github.token }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.15'
-      - name: Reuse the exact-release ZIP and test sources from PR 220
+      - name: Compare the same standard PR 220 distribution on fresh Windows runners
         shell: pwsh
         run: |
           git diff --exit-code 125293347d62b8cd552cbeffefc81b695703a06c HEAD -- tools/check_distribution_desktop.py tools/distribution_desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $archive = 'target/pointer-package/laztty-windows-x64.zip'
-          if ((Get-FileHash -LiteralPath $archive).Hash -ine '8884fb3d4d00a3c0af5417544953f279e68a1afc9cd7bf52229696cf6de676a0') {
+          if ((Get-FileHash -LiteralPath $archive).Hash -ine 'fc1e0794c663f4f30cbf9bd9ef7fc9d60e81577109de7fb2a04c852bae1439ef') {
             throw 'Unexpected release ZIP'
           }
           python -m pip install uv==0.12.19
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:TRIAL -eq 'restoration') {
-            $probe = 'tools/experiment_fractional_restoration.py'
-          } else {
-            $probe = 'tools/check_distribution_desktop.py'
-          }
-          uv run --python 3.13 --script $probe $archive --manifest target/pointer-package/laztty.json --output target/pointer-validation --configure-hosted-runner
+          uv run --python 3.13 --script tools/experiment_fractional_close.py "$env:INPUT_MODE" $archive --manifest target/pointer-package/laztty.json --output target/pointer-validation --configure-hosted-runner
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: pointer-validation-${{ matrix.trial }}
+          name: pointer-close-${{ matrix.mode }}-${{ matrix.trial }}
           path: target/pointer-validation
           if-no-files-found: error
