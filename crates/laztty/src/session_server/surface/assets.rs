@@ -199,6 +199,10 @@ impl AssetPool {
     }
 }
 
+fn url_path_for_apc(path: &Path, svg: bool) -> bool {
+    path == Path::new(if svg { "index.svg" } else { "index.html" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,8 +381,4 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
-}
-
-fn url_path_for_apc(path: &Path, svg: bool) -> bool {
-    path == Path::new(if svg { "index.svg" } else { "index.html" })
 }
