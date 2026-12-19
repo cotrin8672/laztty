@@ -31,7 +31,7 @@ class ScoopTest(unittest.TestCase):
 
     def test_cutover_and_idempotence(self):
         old, new = self.manifests(["laztty.exe", "laztty-server.exe",
-                                   "laztty-runtime.json", "laztty-runtime.sig"], "1.0.0",
+                                   "laztty-runtime.json", "laztty-runtime.sig"], "0.6.0",
                                   ["laztty.exe", "laztty-view.exe"], ["laztty.exe"])
         result = reconcile(old, new, self.zip, "o/r")
         self.assertEqual(result, new)
@@ -47,7 +47,7 @@ class ScoopTest(unittest.TestCase):
             reconcile(old, new, self.zip, "o/r")
 
     def test_bad_digest_and_incomplete_split_rejected(self):
-        old, new = self.manifests(["laztty.exe", "laztty-server.exe"], "1.0.0",
+        old, new = self.manifests(["laztty.exe", "laztty-server.exe"], "0.6.0",
                                   ["laztty.exe"], ["laztty.exe"])
         with self.assertRaisesRegex(ValueError, "split ZIP"):
             reconcile(old, new, self.zip, "o/r")
@@ -55,8 +55,8 @@ class ScoopTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ZIP bytes"):
             reconcile(old, new, self.zip, "o/r")
 
-    def test_monolithic_v1_and_later_are_rejected(self):
-        for version in ("1.0.0", "2.0.0"):
+    def test_monolithic_packages_in_split_era_are_rejected(self):
+        for version in ("0.6.0", "0.10.1", "1.0.0", "2.0.0"):
             with self.subTest(version=version):
                 old, new = self.manifests(["laztty.exe"], version, ["laztty.exe"], ["laztty.exe"])
                 with self.assertRaisesRegex(ValueError, "expected a split ZIP"):
@@ -68,5 +68,26 @@ class ScoopTest(unittest.TestCase):
         self.assertEqual(reconcile(old, new, self.zip, "o/r"), old)
         old, new = self.manifests(files + ["laztty-runtime.sig"], "0.4.1",
                                   ["laztty.exe"], ["laztty.exe"])
-        with self.assertRaisesRegex(ValueError, "expected a split ZIP"):
+        with self.assertRaisesRegex(ValueError, "orphan split signature"):
+            reconcile(old, new, self.zip, "o/r")
+
+    def test_05_removes_only_the_viewer_shim(self):
+        bins = ["laztty.exe"]
+        names = bins + ["laztty-runtime.json"]
+        old, new = self.manifests(names, "0.5.0", bins + ["laztty-view.exe"], bins)
+        self.assertEqual(reconcile(old, new, self.zip, "o/r"), new)
+        old, new = self.manifests(names + ["laztty-view.exe"], "0.5.1", bins, bins + ["laztty-view.exe"])
+        with self.assertRaisesRegex(ValueError, "one application"):
+            reconcile(old, new, self.zip, "o/r")
+
+    def test_split_zip_before_cutover_is_rejected(self):
+        files = ["laztty.exe", "laztty-server.exe", "laztty-runtime.json", "laztty-runtime.sig"]
+        old, new = self.manifests(files, "0.5.2", ["laztty.exe"], ["laztty.exe"])
+        with self.assertRaisesRegex(ValueError, "monolithic ZIP"):
+            reconcile(old, new, self.zip, "o/r")
+
+    def test_prerelease_never_advances_the_stable_bucket(self):
+        files = ["laztty.exe", "laztty-server.exe", "laztty-runtime.json", "laztty-runtime.sig"]
+        old, new = self.manifests(files, "0.6.0-rc1", ["laztty.exe"], ["laztty.exe"])
+        with self.assertRaisesRegex(ValueError, "stable release"):
             reconcile(old, new, self.zip, "o/r")

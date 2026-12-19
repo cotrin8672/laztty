@@ -1,17 +1,17 @@
 """Verify published assets before updating the Scoop manifest's launchers."""
 import hashlib
 import json
-import re
 import sys
 from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+from release_version import release_layout
+
 
 def reconcile(local, published, archive, repository):
     version = local["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("expected a stable release version")
+    layout = release_layout(version, stable_only=True)
     base = f"https://github.com/{repository}/releases/download/v{version}/"
     expected_url = base + "laztty-windows-x64.zip"
     expected = local["architecture"]["64bit"]
@@ -32,8 +32,12 @@ def reconcile(local, published, archive, repository):
     launchers = ["laztty.exe"]
     has_server = "laztty-server.exe" in names
     has_signature = "laztty-runtime.sig" in names
-    if not has_server and (has_signature or int(version.split(".")[0]) >= 1):
-        raise ValueError("expected a split ZIP for this release")
+    if (layout == "split") != has_server:
+        raise ValueError(f"expected a {layout} ZIP for this release")
+    if not has_server and has_signature:
+        raise ValueError("orphan split signature in monolithic ZIP")
+    if version.startswith("0.5.") and "laztty-view.exe" in names:
+        raise ValueError("0.5 ships one application executable")
     if has_server:
         if ("laztty-view.exe" in names or not
             {"laztty-runtime.json", "laztty-runtime.sig"}.issubset(names)):
@@ -48,8 +52,7 @@ def reconcile(local, published, archive, repository):
 def main(path, repository, asset_dir):
     local = json.loads(path.read_text(encoding="utf-8"))
     version = local["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("expected a stable release version")
+    release_layout(version, stable_only=True)  # Validate before any network request.
     base = f"https://github.com/{repository}/releases/download/v{version}/"
     asset_dir.mkdir(parents=True, exist_ok=True)
     archive = asset_dir / "laztty-windows-x64.zip"
