@@ -9,6 +9,7 @@ use crate::{
     webview_placement::{Extent, MAX_APC_BYTES},
 };
 use std::{
+    num::NonZeroU32,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -48,6 +49,7 @@ impl Terminal {
             return;
         }
         let retiring = self.apc_tickets.drain().collect::<Vec<_>>();
+        self.apc_virtuals.clear();
         self.retire_apc_anchors(&retiring);
         self.awaiting_v2 = None;
         self.apc_payload_len = None;
@@ -73,10 +75,33 @@ impl Terminal {
         let granted = self.apc_v2.as_ref()?;
         let ticket_id = InlineTicket::parse(ticket.as_bytes())?;
         let key = parse_ticket(&ticket_id, granted.namespace)?;
-        self.apc_tickets
-            .contains(&ticket_id)
+        (self.apc_tickets.contains(&ticket_id) || self.apc_virtuals.contains_key(&ticket_id))
             .then(|| granted.state.document(key))
             .flatten()
+    }
+
+    pub(super) fn apc_virtual_active(&self) -> bool {
+        self.apc_v2.is_some() && !self.apc_virtuals.is_empty()
+    }
+
+    pub(super) fn apc_virtual_target(
+        &self,
+        content: NonZeroU32,
+        name: Option<NonZeroU32>,
+    ) -> Option<(InlineTicket, Placement)> {
+        let granted = self.apc_v2.as_ref()?;
+        let screen = self.native.alternate();
+        granted
+            .state
+            .virtual_targets(content, name)
+            .find_map(|(serial, config)| {
+                let id = ticket(granted.namespace, serial);
+                (self.apc_virtuals.get(&id) == Some(&screen)).then_some((id, config))
+            })
+    }
+
+    pub(super) fn is_apc_virtual(&self, id: &str) -> bool {
+        InlineTicket::parse(id.as_bytes()).is_some_and(|id| self.apc_virtuals.contains_key(&id))
     }
 
     pub(super) fn dispatch_v2(&mut self, data: Vec<u8>) {
@@ -123,6 +148,14 @@ impl Terminal {
             granted.state.cancel_transfer();
         }
         let namespace = granted.namespace;
+        if !self.native.alternate() {
+            self.apc_virtuals.retain(|ticket, alternate| {
+                if *alternate && let Some(key) = parse_ticket(ticket, namespace) {
+                    granted.state.forget_placement(key);
+                }
+                !*alternate
+            });
+        }
         self.apc_tickets.retain(|ticket| {
             let keep = self.anchors.iter().any(|anchor| anchor.id == *ticket);
             if !keep && let Some(key) = parse_ticket(ticket, namespace) {
@@ -153,12 +186,25 @@ impl Grid for Projection<'_> {
         parent: Option<u64>,
     ) -> Result<(), Code> {
         let id = ticket(self.namespace, key);
-        if self.terminal.registrations.contains(&id) || self.terminal.apc_tickets.contains(&id) {
+        if self.terminal.registrations.contains(&id)
+            || self.terminal.apc_tickets.contains(&id)
+            || self.terminal.apc_virtuals.contains_key(&id)
+        {
             return Err(Code::Busy);
+        }
+        if placement.anchor == Anchor::Virtual {
+            self.terminal
+                .apc_virtuals
+                .insert(id, self.terminal.native.alternate());
+            if let Some(old) = replace {
+                self.remove(old);
+            }
+            return Ok(());
         }
         let (col, row) = self.terminal.native.cursor_position();
         let anchor = match placement.anchor {
             Anchor::Cursor { .. } => AnchorKind::Active { col, row },
+            Anchor::Virtual => unreachable!("handled before choosing a grid anchor"),
             Anchor::Viewport => AnchorKind::Viewport { col, row },
             Anchor::Relative { x, y, .. } => AnchorKind::Relative(RelativeTo {
                 parent: ticket(self.namespace, parent.ok_or(Code::NotFound)?),
@@ -214,6 +260,7 @@ impl Grid for Projection<'_> {
     fn remove(&mut self, key: u64) {
         let id = ticket(self.namespace, key);
         self.terminal.apc_tickets.remove(&id);
+        self.terminal.apc_virtuals.remove(&id);
         self.terminal.retire_apc_anchors(&[id]);
     }
 }
@@ -291,5 +338,36 @@ mod tests {
         terminal.write(b"\x1b_Om=0;eDwvYj4=\x1b\\");
         assert!(terminal.placements().is_empty());
         assert!(pty_replies(&mut terminal).is_empty());
+    }
+    #[derive(serde::Deserialize)]
+    struct VirtualCase {
+        label: String,
+        stream: String,
+        origins: Vec<(i32, i32)>,
+    }
+
+    #[test]
+    fn standard_virtual_apc_fixture_survives_every_pty_read_boundary() {
+        let fixtures: Vec<VirtualCase> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/orzma-apc-v2-virtual.json"
+        ))
+        .unwrap();
+        for test in fixtures {
+            let bytes = test.stream.as_bytes();
+            for split in 0..=bytes.len() {
+                let mut screen = crate::Screen::new(Size::new(12, 6).unwrap()).unwrap();
+                assert!(screen.ghostty.enable_apc_v2());
+                for chunk in [&bytes[..split], &bytes[split..]] {
+                    screen.ghostty.write(chunk);
+                }
+                let frame = screen.ghostty.frame(&screen).unwrap();
+                let actual: Vec<_> = frame
+                    .webviews
+                    .iter()
+                    .map(|view| (view.col, view.row))
+                    .collect();
+                assert_eq!(actual, test.origins, "{} at byte {split}", test.label);
+            }
+        }
     }
 }

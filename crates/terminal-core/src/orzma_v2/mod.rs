@@ -1,4 +1,5 @@
 //! Session-local state for explicit host grants; no legacy registrations or PTY event uplink.
+pub(crate) mod placeholder;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -157,6 +158,19 @@ impl State {
         }
     }
 
+    pub(crate) fn virtual_targets(
+        &self,
+        content: Id,
+        name: Option<Id>,
+    ) -> impl Iterator<Item = (Serial, Placement)> + '_ {
+        self.draws.iter().filter_map(move |(&serial, draw)| {
+            (draw.content == content
+                && matches!(draw.placement.anchor, wire::Anchor::Virtual)
+                && name.is_none_or(|requested| draw.placement.id == Some(requested)))
+            .then_some((serial, draw.placement))
+        })
+    }
+
     pub(crate) fn document(&self, key: u64) -> Option<Arc<Document>> {
         let draw = self.draws.get(&key)?;
         Some(self.content.get(&draw.content)?.document.clone())
@@ -306,7 +320,7 @@ impl State {
                             .placement
                             .is_none_or(|p| draw.placement.id == Some(p))
                 } else {
-                    grid.visible(key)
+                    !matches!(draw.placement.anchor, wire::Anchor::Virtual) && grid.visible(key)
                 };
                 affected.then_some((key, draw.content))
             })
@@ -435,6 +449,9 @@ fn query_reply(query: wire::Query, data: &[u8]) -> Option<Vec<u8>> {
     let mut fields = format!("i={id}");
     if matches!(action, b't' | b'T' | b'p' | b'd') {
         fields.push_str(&format!(",e={}", char::from(action)));
+        if query.virtual_placement && matches!(action, b'T' | b'p') {
+            fields.push_str(",U=1");
+        }
         if query.stationary && matches!(action, b'T' | b'p') {
             fields.push_str(",C=1");
         }

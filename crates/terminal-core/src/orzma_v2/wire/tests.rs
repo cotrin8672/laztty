@@ -15,6 +15,7 @@ fn accepts_typed_query_and_rotation_free_relative_position() {
                     id: id(55),
                     action: Some(b'T'),
                     stationary: false,
+                    virtual_placement: true,
                     compressed: false
                 },
                 b""
@@ -55,8 +56,20 @@ fn keeps_namespace_actions_and_range_unambiguous() {
         assert_eq!(parse(bytes).unwrap_err().code, Code::Invalid, "{bytes:?}");
     }
     assert_eq!(parse(b"Oa=e,i=1;QXJ0").unwrap_err().code, Code::Unsupported);
+    let Frame {
+        operation: Operation::Place(_, place),
+        ..
+    } = parse(b"Oa=p,i=1,r=1,c=297,U=1").unwrap()
+    else {
+        panic!("expected virtual placement")
+    };
+    assert_eq!(place.anchor, Anchor::Virtual);
     assert_eq!(
-        parse(b"Oa=p,i=1,r=1,c=1,U=1").unwrap_err().code,
+        parse(b"Oa=p,i=1,r=1,c=298,U=1").unwrap_err().code,
+        Code::Invalid
+    );
+    assert_eq!(
+        parse(b"Oa=p,i=1,r=1,c=1,U=1,X=1").unwrap_err().code,
         Code::Unsupported
     );
     assert_eq!(

@@ -180,7 +180,10 @@ impl Terminal {
     }
 
     pub(crate) fn register(&mut self, id: InlineTicket) -> bool {
-        if self.registrations.contains(&id) || self.apc_tickets.contains(&id) {
+        if self.registrations.contains(&id)
+            || self.apc_tickets.contains(&id)
+            || self.apc_virtuals.contains_key(&id)
+        {
             return false;
         }
         if self.registrations.is_empty()
