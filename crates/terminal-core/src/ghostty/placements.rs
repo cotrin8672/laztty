@@ -99,8 +99,8 @@ impl Terminal {
                 data = &data[1..];
                 continue;
             }
-            let alternate = self.native.alternate();
-            let maximum = if self.apc_v2.is_some() {
+            let alternate = self.apc_v2.as_ref().map(|_| self.native.alternate());
+            let maximum = if alternate.is_some() {
                 crate::orzma_v2::wire::MAX_APC
             } else {
                 MAX_APC_BYTES
@@ -147,8 +147,10 @@ impl Terminal {
             self.check_alternate_tail();
             data = &data[step.consumed.len()..];
             self.reconcile();
-            let reset = self.collect_apc_vt_events();
-            self.update_apc_anchors(reset || alternate != self.native.alternate());
+            if let Some(alternate) = alternate {
+                let reset = self.collect_apc_vt_events();
+                self.update_apc_anchors(reset || alternate != self.native.alternate());
+            }
         }
     }
 

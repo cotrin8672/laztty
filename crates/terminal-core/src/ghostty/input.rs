@@ -11,8 +11,12 @@ impl Terminal {
     }
 
     pub(crate) fn take_events(&mut self) -> Vec<NativeEvent> {
+        let native = self.native.take_events();
+        if self.apc_events.is_empty() {
+            return native;
+        }
         let mut events = std::mem::take(&mut self.apc_events);
-        events.extend(self.native.take_events());
+        events.extend(native);
         events
     }
 

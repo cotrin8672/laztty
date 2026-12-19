@@ -97,6 +97,8 @@ impl ProtocolPage {
         let registered = Url::parse(spec.url()).context("parse the Orzma page URL")?;
         let site = Site::for_registration(&registered, spec.handle().as_str(), ssh)?;
         if surface.apc_offline {
+            // Legacy SSH WebView consent is not consent for the new APC profile.
+            ensure!(!ssh, "offline APC is not available to SSH attachments");
             ensure!(
                 matches!(site, Site::Registered(_))
                     && surface.url.is_none()
