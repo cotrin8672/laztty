@@ -474,10 +474,16 @@ impl AttachedWindow {
                     return Ok(());
                 };
                 let allowed = matches!(action, Action::AllowOrzmaApc);
-                if allowed && !self.confirm_dialog(
-                    "Allow Orzma APC in this pane? Any program output in this pane can create offline, interactive pages. Only allow this in a pane whose output you trust.",
-                )? {
-                    return Ok(());
+                if allowed {
+                    if !self.confirm_dialog(
+                        "Allow Orzma APC in this pane? Any program output in this pane can create offline, interactive pages. Only allow this in a pane whose output you trust.",
+                    )? {
+                        return Ok(());
+                    }
+                    // A native modal can leave a stale blur queued. Measure
+                    // the restored terminal window, then let the writer send
+                    // the new focus epoch before the grant command.
+                    self.client.refresh_focus(self.attachment_foreground())?;
                 }
                 return self.client.send(Command::SetOrzmaApc { pane, allowed });
             }

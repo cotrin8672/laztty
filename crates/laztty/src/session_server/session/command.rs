@@ -59,7 +59,8 @@ impl Live {
                     .set_apc_grant(id, pane, terminal, allowed);
                 tracing::debug!(
                     target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
-                    pane, allowed, accepted = grant.is_ok(), "Orzma APC owner decision"
+                    pane, allowed, accepted = grant.is_ok(), error = ?grant.as_ref().err(),
+                    "Orzma APC owner decision"
                 );
                 grant?;
                 self.launch.notify_ready();

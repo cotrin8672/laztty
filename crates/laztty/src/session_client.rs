@@ -1052,11 +1052,20 @@ impl WindowConnection {
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
+        self.track_focus(focused, false)
+    }
+
+    /// Reassert native focus before an owner command following a modal dialog.
+    pub(super) fn refresh_focus(&self, focused: bool) -> Result<()> {
+        self.track_focus(focused, true)
+    }
+
+    fn track_focus(&self, focused: bool, refresh: bool) -> Result<()> {
         // The current focus guards received clipboard writes immediately. The
         // writer sends this same state when it reaches the next poll or input.
         let mut state = lock_or_recover(&self.window.state);
         let (was_focused, epoch) = state.focus;
-        if was_focused != focused {
+        if refresh || was_focused != focused {
             state.focus = (focused, epoch.wrapping_add(1));
         }
         ensure!(!self.window.disconnect.closed(), "session disconnected");

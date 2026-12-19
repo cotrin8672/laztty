@@ -153,25 +153,28 @@ def probe(window, case, output, report, *, hosted):
             raise RuntimeError("Unexpected WebView pixels without consent")
 
     absent(send(0, "ungranted"))
-    consent(window, allow=False)
-    absent(send(1, "declined"))
-    consent(window, allow=True)
-    send(2, "granted")
-    try:
-        page = window.until(lambda: bounds(window.capture(), PAGE), "approved Orzma HTML page", timeout=20)
-    except RuntimeError:
-        window.capture().save(output / "last-page-frame.png")
-        raise
-    window.capture().save(output / "approved-page.png")
-    point = ((page[0] + page[2]) // 2, (page[1] + page[3]) // 2)
+    # Consent requires a genuinely foreground attachment. On the hosted
+    # runner, keep the same owned private input desktop for the full gesture
+    # through its PTY reply, just as for the subsequent native page click.
     with window.aligned_click(hosted) as click:
+        consent(window, allow=False)
+        absent(send(1, "declined"))
+        consent(window, allow=True)
+        send(2, "granted")
+        try:
+            page = window.until(lambda: bounds(window.capture(), PAGE), "approved Orzma HTML page", timeout=20)
+        except RuntimeError:
+            window.capture().save(output / "last-page-frame.png")
+            raise
+        window.capture().save(output / "approved-page.png")
+        point = ((page[0] + page[2]) // 2, (page[1] + page[3]) // 2)
         click(point)
         window.until(lambda: bounds(window.capture(), CLICKED), "offline JavaScript click result")
-    window.capture().save(output / "clicked.png")
-    window.focus_terminal()
-    window.key(0x76)  # F7 is the test-only revoke key.
-    window.until(lambda: not bounds(window.capture(), CLICKED), "revoked page removed")
-    absent(send(3, "revoked"))
+        window.capture().save(output / "clicked.png")
+        window.focus_terminal()
+        window.key(0x76)  # F7 is the test-only revoke key.
+        window.until(lambda: not bounds(window.capture(), CLICKED), "revoked page removed")
+        absent(send(3, "revoked"))
     report.update(ungranted=True, declined=True, approved=True, page_click=True, revoked=True)
 
 
