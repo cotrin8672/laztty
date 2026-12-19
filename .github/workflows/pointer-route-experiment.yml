@@ -16,7 +16,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        experiment: [control, leave, device]
+        include:
+          - {experiment: control, sample: 1}
+          - {experiment: leave, sample: 1}
+          - {experiment: align, sample: 1}
+          - {experiment: align, sample: 2}
+          - {experiment: align, sample: 3}
+          - {experiment: align, sample: 4}
+          - {experiment: align, sample: 5}
     env:
       EXPERIMENT: ${{ matrix.experiment }}
     steps:
@@ -47,6 +54,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: pointer-proof-${{ matrix.experiment }}
+          name: pointer-proof-${{ matrix.experiment }}-${{ matrix.sample }}
           path: target/pointer-proof
           if-no-files-found: error
