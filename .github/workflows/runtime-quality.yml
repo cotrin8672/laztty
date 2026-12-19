@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/ghostty-vt
         id: ghostty
@@ -88,7 +89,27 @@ jobs:
             fi
           done
           echo 'passed=true' >> "$GITHUB_OUTPUT"
+      - name: Select synchronization models on PRs
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        id: loom-paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          # With a missing base, shallow merge queue history, or diff failure,
+          # leave skip unset and run the models.
+          if [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]] &&
+             git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null &&
+             git diff --quiet "$BASE_SHA" HEAD -- \
+               Cargo.toml Cargo.lock .cargo .github/workflows/{windows,runtime-quality}.yml \
+               crates/{laztty,terminal-core}/Cargo.toml ':(glob)crates/laztty/tests/*_loom.rs' \
+               crates/laztty/src/{lib.rs,output_wake.rs,persistence/writer{.rs,/}} \
+               crates/laztty/src/{session_server.rs,session_server/{view{.rs,/},window{.rs,/},session{.rs,/},registry.rs,shutdown.rs}} \
+               crates/terminal-core/src/{lib.rs,redraw.rs,frame.rs,worker{.rs,/},session{.rs,/}}; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Model the session server wake
+        if: steps.loom-paths.outputs.skip != 'true'
         run: cargo +stable test --locked -p laztty --no-default-features --test '*_loom'
       - name: Prepare cargo-fuzz
         if: ${{ !inputs.corpus_only }}
