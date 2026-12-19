@@ -89,8 +89,7 @@ jobs:
           done
           echo 'passed=true' >> "$GITHUB_OUTPUT"
       - name: Model the session server wake
-        if: ${{ !inputs.corpus_only }}
-        run: cargo +stable test --locked -p laztty --test output_wake_loom
+        run: cargo +stable test --locked -p laztty --no-default-features --test '*_loom'
       - name: Prepare cargo-fuzz
         if: ${{ !inputs.corpus_only }}
         run: |
