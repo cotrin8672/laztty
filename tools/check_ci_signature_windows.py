@@ -29,8 +29,8 @@ def main():
         signature = root / release.RUNTIME_SIGNATURE
         approved = checked_body(b64encode(body), sha256(body).hexdigest())
         signature.write_bytes(sign(approved, b64encode(key.private_bytes_raw()), pins))
-        digest = release.assemble(stage, signature, candidate, "1.0.0", pins)
-        release.verify(candidate, "1.0.0", digest, pins)
+        digest = release.assemble(stage, signature, candidate, "0.6.0", pins)
+        release.verify(candidate, "0.6.0", digest, pins)
         scoop_smoke(candidate / release.ARCHIVE)
         print("Fixture signature, split ZIP, pinned-key verification and installed Scoop shim passed.")
 
