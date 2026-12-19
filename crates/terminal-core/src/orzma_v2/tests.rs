@@ -110,3 +110,28 @@ fn feature_query_neither_accepts_virtual_content_nor_interrupts_transfer() {
     assert!(!state.content[&Id::new(5).unwrap()].document.svg);
     state.cancel_transfer();
 }
+
+#[test]
+fn pane_budget_preserves_a_regular_large_html_document() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let (mut state, mut grid) = (State::default(), Mock::default());
+    let html = format!("<p>{}</p>", "x".repeat(128 * 1024));
+    let encoded = STANDARD.encode(&html);
+    let mut chunks = encoded.as_bytes().chunks(wire::MAX_CHUNK).peekable();
+    let mut frame = b"Oa=t,i=18,m=1;".to_vec();
+    frame.extend_from_slice(chunks.next().unwrap());
+    assert_eq!(issue(&mut state, &mut grid, &frame), None);
+    while let Some(chunk) = chunks.next() {
+        let more = chunks.peek().is_some();
+        let mut frame = if more { b"Om=1;" } else { b"Om=0;" }.to_vec();
+        frame.extend_from_slice(chunk);
+        let expected = (!more).then(|| b"\x1b_Oi=18;OK\x1b\\".to_vec());
+        assert_eq!(issue(&mut state, &mut grid, &frame), expected);
+    }
+    issue(&mut state, &mut grid, b"Oa=p,i=18,r=1,c=1");
+    assert_eq!(
+        state.document(*grid.drawn.first().unwrap()).unwrap().text(),
+        html
+    );
+}
