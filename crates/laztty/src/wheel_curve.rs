@@ -1,4 +1,3 @@
-pub(crate) use laztty_geometry::WheelCurve;
 use laztty_terminal_api::{Key, Modes, Modifiers, MouseEvent};
 use winit::event::MouseScrollDelta;
 
@@ -75,36 +74,6 @@ pub(crate) fn wheel_ticks(remainder: &mut f64, rows: f64) -> i32 {
     let ticks = remainder.trunc() as i32;
     *remainder -= f64::from(ticks);
     ticks
-}
-
-pub(crate) fn clamp_scroll_delta(
-    offset: usize,
-    fraction: f64,
-    pending: f64,
-    history_rows: u32,
-    rows: f64,
-) -> f64 {
-    if !rows.is_finite() {
-        return 0.;
-    }
-    let end = f64::from(history_rows);
-    let current = (offset as f64 + fraction + pending).clamp(0., end);
-    rows.clamp(-current, end - current)
-}
-
-pub(crate) fn retarget_wheel_curve(
-    previous: Option<&WheelCurve>,
-    rows: f64,
-    accumulate: bool,
-    clamp: impl FnOnce(f64) -> f64,
-) -> Option<WheelCurve> {
-    let rows = if accumulate {
-        WheelCurve::requested_distance(rows, previous)
-    } else {
-        rows
-    };
-    let distance = clamp(rows);
-    (distance.is_finite() && distance != 0.).then(|| WheelCurve::new(distance, previous))
 }
 
 pub(crate) fn classify_wheel_step(
@@ -205,30 +174,6 @@ mod tests {
             Modifiers::default(),
             false
         ));
-    }
-
-    #[test]
-    fn clamp_scroll_delta_bounds_viewport_and_pending_fractions() {
-        assert_eq!(clamp_scroll_delta(0, 0., 0., 10, -3.), 0.);
-        assert_eq!(clamp_scroll_delta(2, 0.5, 0., 10, -5.), -2.5);
-        assert_eq!(clamp_scroll_delta(8, 0.25, 0.75, 10, 5.), 1.);
-        assert_eq!(clamp_scroll_delta(10, 0., 0., 10, 3.), 0.);
-        assert_eq!(clamp_scroll_delta(5, 0., 0., 10, f64::NAN), 0.);
-        assert_eq!(clamp_scroll_delta(5, 0., 0., 10, f64::INFINITY), 0.);
-    }
-
-    #[test]
-    fn retarget_wheel_curve_accumulates_when_enabled_and_skips_zero_distance() {
-        assert!(retarget_wheel_curve(None, 3., true, |_| 0.).is_none());
-        assert!(retarget_wheel_curve(None, 3., true, |_| f64::NAN).is_none());
-        let first = retarget_wheel_curve(None, 3., true, |d| d).unwrap();
-        assert_eq!(first.remaining(), 3.);
-        let accumulated = retarget_wheel_curve(Some(&first), 3., true, |d| d).unwrap();
-        assert_eq!(accumulated.remaining(), 6.);
-        let reversed = retarget_wheel_curve(Some(&accumulated), -2., true, |d| d).unwrap();
-        assert_eq!(reversed.remaining(), -2.);
-        let same_dir_unaccumulated = retarget_wheel_curve(Some(&first), 3., false, |d| d).unwrap();
-        assert_eq!(same_dir_unaccumulated.remaining(), 3.);
     }
 
     #[test]
