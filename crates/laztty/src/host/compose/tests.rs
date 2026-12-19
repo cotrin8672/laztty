@@ -407,6 +407,7 @@ fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
         compose_color: None,
         cursor_color: None,
         animate: true,
+        jump_trail: true,
         copy_mode: true,
         pin_copy_cursor: false,
         frame_interval: Duration::from_millis(16),
@@ -420,6 +421,7 @@ fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
     frame.scroll_offset = 42;
     frame.scroll_fraction = 0.5;
     let animation = cursor.animation(placement.id, &frame, true).unwrap();
+    assert!(!animation.jump_trail);
     assert_eq!(animation.cursor.map(|c| (c.col, c.row)), Some((1, 0)));
 
     cursor.copy_mode = false;
@@ -591,6 +593,7 @@ fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() 
         compose_color: None,
         cursor_color: None,
         animate: true,
+        jump_trail: true,
         copy_mode: false,
         pin_copy_cursor: false,
         frame_interval: Duration::from_millis(16),

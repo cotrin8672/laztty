@@ -58,6 +58,7 @@ pub struct Config {
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: Option<u32>,
+    pub cursor_jump_trail: bool,
     pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     #[serde(skip)]
     pub(crate) shell_handlers: ShellHandlers,

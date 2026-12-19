@@ -10,6 +10,68 @@ use laztty_display::{Cursor, CursorShape, Rgb, Underline, UnderlineStyle};
 use std::time::{Duration, Instant};
 
 #[test]
+fn jump_trail_draws_only_inside_the_active_pane_and_never_in_place_of_the_caret() -> TestResult {
+    let font = RuneFont::new(96, Some("Consolas"), 11., true)?;
+    let mut gpu = Offscreen::with_adapter(font, true)?;
+    let (cw, ch) = gpu.font.cell_size();
+    let cols = 10;
+    let cells = vec![cell(""); usize::from(cols) * 2];
+    let active = GridCursor {
+        cursor: Cursor {
+            col: 6,
+            row: 1,
+            shape: CursorShape::Block,
+            blinking: false,
+        },
+        foreground: BG,
+        background: FG,
+        border: FG,
+        focused: true,
+    };
+    let focus = PaneFocus {
+        active: [5, 0, 5, 2],
+        dividers: vec![],
+        backgrounds: vec![],
+    };
+    let cursors = GridCursors {
+        active: Some(active),
+        active_position: Some([(6 * cw) as f32, ch as f32]),
+        pane: Some(GridPane { focus: &focus }),
+        ..Default::default()
+    };
+    let baseline = gpu.render(&cells, cols, cursors)?;
+    let trail = Some(crate::cursor_animation::Trail {
+        offset: [-3. * cw as f32, 0.],
+        strength: 1.,
+    });
+    let pixels = gpu.render(&cells, cols, GridCursors { trail, ..cursors })?;
+    let width = (u32::from(cols) * cw) as usize;
+    let differences: Vec<_> = pixels
+        .chunks_exact(4)
+        .zip(baseline.chunks_exact(4))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| (i % width, i / width))
+        .collect();
+    assert!(!differences.is_empty(), "did not paint any trail pixels");
+    assert!(
+        differences
+            .iter()
+            .all(|&(x, y)| (5 * cw as usize..6 * cw as usize).contains(&x) && y >= ch as usize),
+        "trail changed the destination block or crossed the pane boundary"
+    );
+    let hidden = GridCursors {
+        active: None,
+        ..cursors
+    };
+    assert_eq!(
+        gpu.render(&cells, cols, hidden)?,
+        gpu.render(&cells, cols, GridCursors { trail, ..hidden })?
+    );
+    Ok(())
+}
+
+#[test]
 fn animated_cursor_pixels() -> TestResult {
     let font = RuneFont::new(96, Some("Consolas"), 11., true)?;
     let mut gpu = Offscreen::with_adapter(font, true)?;
@@ -43,6 +105,7 @@ fn animated_cursor_pixels() -> TestResult {
                 pane: 1,
                 cursor: Some(cursor),
                 extra_cursors: Vec::new(),
+                jump_trail: false,
                 frame_interval,
             },
             &terminal,

@@ -15,6 +15,7 @@
   "initial_rows": 25,
   "default_cursor_style": "BlinkingBlock",
   "cursor_blink_rate": 500,
+  "cursor_jump_trail": false,
   "report_unmodified_auxiliary_buttons": false,
   "colors": {
     "foreground": "#ffffff",

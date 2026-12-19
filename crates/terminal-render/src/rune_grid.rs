@@ -32,6 +32,7 @@ pub(crate) struct GridCursor {
 pub(crate) struct GridCursors<'a> {
     pub active: Option<GridCursor>,
     pub active_position: Option<[f32; 2]>,
+    pub trail: Option<crate::cursor_animation::Trail>,
     pub extra: &'a [ExtraCursor],
     pub extra_positions: &'a [[f32; 2]],
     pub extra_focused: bool,
@@ -53,6 +54,7 @@ impl<'a> GridCursors<'a> {
                 focused,
             }),
             active_position: None,
+            trail: None,
             extra: &frame.extra_cursors,
             extra_positions: &[],
             extra_focused: focused,

@@ -213,6 +213,7 @@ impl Renderer {
             placement,
             GridCursors {
                 active_position: overlays.cursor_position,
+                trail: overlays.cursor_trail,
                 extra_positions: overlays.extra_positions,
                 inactive: overlays.inactive,
                 pane: self.pane_focus.as_ref().map(|focus| GridPane { focus }),

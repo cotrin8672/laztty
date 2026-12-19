@@ -116,6 +116,7 @@ return {
 | --- | --- | --- | --- |
 | `default_cursor_style` | `'BlinkingBlock'` / `'SteadyBlock'` / `'BlinkingBar'` / `'SteadyBar'` / `'BlinkingUnderline'` / `'SteadyUnderline'` | `'BlinkingBlock'`（組み込み: `'BlinkingBlock'`） | セッション作成・復旧時と共有設定の再読み込み時 |
 | `cursor_blink_rate` | 1 以上の整数（ミリ秒、`0` 不可） | `500`（組み込み: `500`） | 各ウィンドウの起動・再読み込み時 |
+| `cursor_jump_trail` | 真偽値 | `false` | 各ウィンドウの起動・再読み込み時 |
 | `colors` | `Colors` テーブル（下の全 12 項目を参照） | 各項目未設定（組み込み: ダーク配色） | 下の `colors` 表を参照 |
 
 ### `colors` の全 12 項目 { #colors-fields }

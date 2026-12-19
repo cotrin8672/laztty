@@ -102,6 +102,7 @@
 ---@field initial_rows? integer # 初期行数 (1〜32767、ファイル内省略時は 30)
 ---@field default_cursor_style? laztty.CursorStyle # カーソルの初期形状（既定は 'BlinkingBlock'）
 ---@field cursor_blink_rate? integer # カーソル点滅の間隔 (1 以上の整数 ms、既定は 500)
+---@field cursor_jump_trail? boolean # 長距離のカーソル移動で即座に着地し、短い残像を表示する（既定は false）
 ---@field kitty_graphics? laztty.KittyGraphicsOptions # Kitty Graphics のローカル転送許可と保存上限
 
 ---@class (exact) laztty.Actions
