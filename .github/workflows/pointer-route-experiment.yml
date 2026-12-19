@@ -1,0 +1,59 @@
+name: Hosted pointer route experiment
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pointer-route-experiment.yml'
+      - 'tools/experiment_desktop_pointer.py'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pointer-route:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {experiment: control, sample: 1}
+          - {experiment: leave, sample: 1}
+          - {experiment: align, sample: 1}
+          - {experiment: align, sample: 2}
+          - {experiment: align, sample: 3}
+          - {experiment: align, sample: 4}
+          - {experiment: align, sample: 5}
+    env:
+      EXPERIMENT: ${{ matrix.experiment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: target/pointer-package
+          run-id: '50435318890'
+          github-token: ${{ github.token }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.15'
+      - name: Run the experiment on the exact failed-candidate binary
+        shell: pwsh
+        run: |
+          $archive = 'target/pointer-package/laztty-windows-x64.zip'
+          $hash = (Get-FileHash -LiteralPath $archive).Hash
+          if ($hash -ine '8884fb3d4d00a3c0af5417544953f279e68a1afc9cd7bf52229696cf6de676a0') {
+            throw 'Expected the exact package tested in promotion PR #218'
+          }
+          python -m pip install uv==0.12.19
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --python 3.13 --script tools/experiment_desktop_pointer.py "$env:EXPERIMENT" $archive --manifest target/pointer-package/laztty.json --output target/pointer-proof --configure-hosted-runner
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pointer-proof-${{ matrix.experiment }}-${{ matrix.sample }}
+          path: target/pointer-proof
+          if-no-files-found: error
