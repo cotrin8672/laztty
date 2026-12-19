@@ -67,6 +67,8 @@ def runtime_manifest(source: Path, *, split: bool = False) -> str:
 def render_manifest(template: dict, *, version: str, download_base: str, archive_name: str, digest: str) -> dict:
     manifest = json.loads(json.dumps(template))
     manifest["version"] = version
+    # The public bucket describes the PREVIOUS release until this ZIP is published.
+    manifest["bin"] = ["laztty.exe"]
     arch = manifest.setdefault("architecture", {}).setdefault("64bit", {})
     arch["url"] = f"{download_base.rstrip('/')}/{archive_name}"
     arch["hash"] = digest
@@ -85,11 +87,7 @@ def package_release(
     if any(p.name.lower() in (SPLIT_SERVER, RUNTIME_SIGNATURE) for p in source.iterdir()):
         raise ValueError("split runtime requires signed packaging")
     template = json.loads(manifest_template.read_text(encoding="utf-8"))
-    required = list(REQUIRED_FILES)
-    for binary in template.get("bin", []):
-        if isinstance(binary, str) and binary not in required:
-            required.append(binary)
-    for name in required:
+    for name in REQUIRED_FILES:
         if not (source / name).is_file():
             raise ValueError(f"missing distribution file {name}")
     for name in X64_BINARIES:
