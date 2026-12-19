@@ -161,14 +161,17 @@ pub(super) fn append_cards(
             INACTIVE_OUTLINE[2],
             -dpi_scale,
         ];
-        let glow = card_style.glow.filter(|_| pane.active).map_or(neutral, |c| {
-            [
-                f32::from(c.r) / 255.,
-                f32::from(c.g) / 255.,
-                f32::from(c.b) / 255.,
-                dpi_scale,
-            ]
-        });
+        let glow = card_style
+            .glow
+            .filter(|_| pane.active)
+            .map_or(neutral, |c| {
+                [
+                    f32::from(c.r) / 255.,
+                    f32::from(c.g) / 255.,
+                    f32::from(c.b) / 255.,
+                    dpi_scale,
+                ]
+            });
         cards.push(Card {
             quad: [
                 2. * bounds[0] / width as f32 - 1.,
