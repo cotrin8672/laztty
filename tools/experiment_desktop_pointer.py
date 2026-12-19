@@ -3,6 +3,7 @@
 # dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8"]
 # ///
 """One-off pointer diagnostics on the hosted Windows runner, using an unmodified release ZIP."""
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
 from ctypes import wintypes as wt
 from datetime import datetime
@@ -72,14 +73,17 @@ class Experiment(probe.Motion):
             assert win.input_desktop_name() == window.desktop_name != original_name
             window.focus_terminal()
 
-            def device(point):
+            def device_pointer(point):
+                win.check(win.set_thread_desktop(window.desktop))
+                win.check(win.set_thread_dpi(ct.c_void_p(-4)))
                 window.require_owner()
                 screen = wt.POINT(*point)
                 win.check(win.client_to_screen(window.hwnd, ct.byref(screen)))
                 assert win.input_desktop_name() == window.desktop_name
-                assert foreground() == window.hwnd, "owned window is not foreground"
+                active = foreground()
                 assert root_window(from_point(screen), 2) == window.hwnd, "click is not on the owned window"
                 win.check(set_cursor(screen.x, screen.y))
+                assert root_window(from_point(screen), 2) == window.hwnd
                 # The real input stream supplies the button events, not an HWND message queue.
                 payload = (Input * 2)(Input(0, MouseInput(0, 0, 0, MOUSEEVENTF_DOWN, 0, 0)),
                                       Input(0, MouseInput(0, 0, 0, MOUSEEVENTF_UP, 0, 0)))
@@ -88,10 +92,15 @@ class Experiment(probe.Motion):
                 self.report["actual_input_device"] = {
                     "api": "SetCursorPos + SendInput", "screen_point": [screen.x, screen.y],
                     "private_desktop_became_input_desktop": True,
+                    "foreground_was_owned": bool(active and root_window(active, 2) == window.hwnd),
                 }
                 return ()
-            with patch.object(window, "click", device):
-                return super().click(browser, name, offset)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                def device(point):
+                    return executor.submit(device_pointer, point).result()
+
+                with patch.object(window, "click", device):
+                    return super().click(browser, name, offset)
         finally:
             try:
                 if switched:
