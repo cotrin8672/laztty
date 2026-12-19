@@ -11,7 +11,9 @@ impl Terminal {
     }
 
     pub(crate) fn take_events(&mut self) -> Vec<NativeEvent> {
-        self.native.take_events()
+        let mut events = std::mem::take(&mut self.apc_events);
+        events.extend(self.native.take_events());
+        events
     }
 
     pub(crate) fn mouse_bytes(

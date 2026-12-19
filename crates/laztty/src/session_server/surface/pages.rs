@@ -125,6 +125,33 @@ impl Slot {
         }));
         true
     }
+    pub(super) fn bind_offline(
+        &mut self,
+        subscriber: &Arc<Connection>,
+        request: &crate::session_wire::PageRequest,
+    ) -> bool {
+        if self
+            .generation
+            .is_some_and(|generation| request.generation <= generation)
+        {
+            return self.generation == Some(request.generation) && self.route.is_some();
+        }
+        self.generation = Some(request.generation);
+        self.route = Some(Arc::new(Route {
+            connection: subscriber.clone(),
+            pane: request.pane,
+            id: request.id,
+            generation: request.generation,
+        }));
+        true
+    }
+
+    pub(super) fn close_offline(&mut self, generation: u64) {
+        if self.generation == Some(generation) {
+            self.route = None;
+        }
+    }
+
     pub(super) fn close(&mut self, socket: &SocketHost, mount: MountId) {
         self.route = None;
         self.ready = false;

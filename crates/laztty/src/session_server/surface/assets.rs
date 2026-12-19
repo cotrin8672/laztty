@@ -17,6 +17,7 @@ const MAX_ASSET_WORK: usize = 256;
 pub(super) enum AssetSource {
     Directory(Dir),
     Inline(Arc<Vec<u8>>),
+    Apc(Arc<laztty_core::ApcDocument>),
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -49,6 +50,10 @@ impl AssetSource {
     ) -> std::result::Result<(String, Vec<u8>), u16> {
         let url = Url::parse(url).map_err(|_| 400u16)?;
         if !matches_registration(&url, handle) {
+            return Err(403);
+        }
+        if matches!(self, Self::Apc(document) if url.as_str() != super::apc::document_url(handle, document.svg()))
+        {
             return Err(403);
         }
         let asset = self.open(url.path(), false).map_err(|e| e.status_code())?;
@@ -84,6 +89,18 @@ impl AssetSource {
                 body: (!head).then(|| Body::Inline(html.clone())),
             }),
             Self::Inline(_) => Err(AssetError::Missing),
+            Self::Apc(document) if url_path_for_apc(path.as_path(), document.svg()) => Ok(Asset {
+                content_type: if document.svg() {
+                    "image/svg+xml; charset=utf-8".into()
+                } else {
+                    "text/html; charset=utf-8".into()
+                },
+                length: document.text().len() as u64,
+                #[cfg(feature = "client")]
+                ssh: false,
+                body: (!head).then(|| Body::Inline(Arc::new(document.text().as_bytes().to_vec()))),
+            }),
+            Self::Apc(_) => Err(AssetError::Missing),
             Self::Directory(directory) => {
                 // Open relative to the retained directory handle so symlinks and
                 // junctions cannot substitute a file outside the registration.
@@ -211,6 +228,33 @@ mod tests {
     }
 
     #[test]
+    fn apc_serves_only_the_exact_registered_document() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for (svg, text, mime) in [
+            (false, "<p>offline</p>", "text/html; charset=utf-8"),
+            (true, "<svg/>", "image/svg+xml; charset=utf-8"),
+        ] {
+            let source = AssetSource::Apc(Arc::new(
+                laztty_core::ApcDocument::new(text.into(), svg).unwrap(),
+            ));
+            let document = super::super::apc::document_url(id, svg);
+            assert_eq!(
+                source.read_asset(&document, id),
+                Ok((mime.into(), text.as_bytes().to_vec()))
+            );
+            for url in [
+                format!("{document}?other"),
+                format!("{document}#other"),
+                format!("orzma://{id}/other.html"),
+                "https://example.invalid/index.html".into(),
+            ] {
+                assert_eq!(source.read_asset(&url, id), Err(403), "{url}");
+            }
+            assert_eq!(source.read_asset(&document, "different"), Err(403));
+        }
+    }
+
+    #[test]
     fn inline_is_memory_only_and_directory_uses_mime() -> anyhow::Result<()> {
         let bytes = Arc::new(b"<p>inline".to_vec());
         let assets = AssetSource::Inline(bytes.clone());
@@ -333,4 +377,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+}
+
+fn url_path_for_apc(path: &Path, svg: bool) -> bool {
+    path == Path::new(if svg { "index.svg" } else { "index.html" })
 }

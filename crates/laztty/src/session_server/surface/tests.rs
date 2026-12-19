@@ -38,13 +38,27 @@ fn guest_webview_opt_in_does_not_grant_desktop_access() {
 }
 
 #[test]
+fn apc_projection_is_separate_from_legacy_subscription() {
+    let mut surfaces = Surfaces::default();
+    surfaces.subscribe(1, Arc::new(|_, _| true), false);
+    surfaces.subscribe(2, Arc::new(|_, _| true), true);
+    assert!(!surfaces.apc.contains_key(&1));
+    assert!(surfaces.apc.contains_key(&2));
+    surfaces.subscribe(2, Arc::new(|_, _| true), false);
+    assert!(surfaces.apc.is_empty());
+    surfaces.subscribe(2, Arc::new(|_, _| true), true);
+    surfaces.detach(2);
+    assert!(surfaces.apc.is_empty());
+}
+
+#[test]
 fn last_foreground_subscriber_wins_until_blur_or_detach() {
     let mut s = Surfaces::default();
-    s.subscribe(1, Arc::new(|_, _| true));
+    s.subscribe(1, Arc::new(|_, _| true), false);
     s.focus(1, true, 1);
     s.focus(2, true, 3);
     assert_eq!(s.target(), Some(1));
-    s.subscribe(2, Arc::new(|_, _| true));
+    s.subscribe(2, Arc::new(|_, _| true), false);
     assert!(!s.focus(2, false, 2));
     assert_eq!(s.target(), Some(2));
     s.focus(1, false, 2);
@@ -82,7 +96,7 @@ fn subscribe(
     terminal: &TerminalSession,
 ) -> (Surface, mpsc::Receiver<WindowPush>) {
     let (tx, rx) = mpsc::channel();
-    state.subscribe(id, Arc::new(move |push, _| tx.send(push).is_ok()));
+    state.subscribe(id, Arc::new(move |push, _| tx.send(push).is_ok()), false);
     let (frame, history) = terminal.frame_with_history(false);
     let pane = PanePlacement {
         id: 1,
@@ -94,7 +108,7 @@ fn subscribe(
         },
     };
     let mut snapshot = [(pane, frame, history)];
-    let pages = state.snapshot(id, &mut snapshot, (8, 16));
+    let pages = state.snapshot(id, &mut snapshot, (8, 16), None);
     assert_eq!(pages.len(), 1);
     assert_eq!(snapshot[0].1.webviews[0].id, pages[0].instance);
     (pages.into_iter().next().unwrap(), rx)
@@ -152,7 +166,7 @@ fn headless_registration_survives_gui_churn_and_rpc_numbers_are_document_local()
         },
     };
     let mut denied = [(pane, frame, history)];
-    assert!(state.snapshot(3, &mut denied, (8, 16)).is_empty());
+    assert!(state.snapshot(3, &mut denied, (8, 16), None).is_empty());
     assert!(denied[0].1.webviews.is_empty());
 
     let (a, first) = subscribe(&mut state, 1, &terminal);

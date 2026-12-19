@@ -31,7 +31,17 @@ impl ProtocolPage {
             let args = args.ok_or(E_POINTER)?;
             // SAFETY: `args` is a live COM event-args pointer on this STA.
             let uri = read_string(|value| unsafe { args.Uri(value) })?;
-            if !Url::parse(&uri).is_ok_and(|url| page.site.allows(&url)) {
+            let allowed = if page.offline {
+                super::allow_offline_navigation(
+                    &page.url,
+                    &page.offline_navigation_started,
+                    top_document,
+                    &uri,
+                )
+            } else {
+                Url::parse(&uri).is_ok_and(|url| page.site.allows(&url))
+            };
+            if !allowed {
                 // SAFETY: `args` is a live COM event-args pointer on this STA.
                 unsafe { args.SetCancel(true)? };
             } else if top_document {

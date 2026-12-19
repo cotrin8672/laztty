@@ -78,9 +78,18 @@ impl PlacementChange {
 impl Terminal {
     pub(super) fn write_vt(&mut self, mut data: &[u8]) {
         while let Some(&first) = data.first() {
-            if self.registrations.is_empty() {
+            if self.registrations.is_empty() && self.apc_v2.is_none() {
                 self.vt_write(data);
                 return;
+            }
+            if let Some(command) = self.awaiting_v2.take()
+                && first == b'\\'
+            {
+                self.vt_write(&data[..1]);
+                self.dispatch_v2(command);
+                self.update_apc_anchors(false);
+                data = &data[1..];
+                continue;
             }
             if let Some(command) = self.awaiting_st.take()
                 && first == b'\\'
@@ -90,6 +99,12 @@ impl Terminal {
                 data = &data[1..];
                 continue;
             }
+            let alternate = self.native.alternate();
+            let maximum = if self.apc_v2.is_some() {
+                crate::orzma_v2::wire::MAX_APC
+            } else {
+                MAX_APC_BYTES
+            };
             let limit = self.alternate_tail_write_limit(data);
             let step = match self.native.write_until_apc(&data[..limit], false) {
                 Ok(step) => step,
@@ -109,7 +124,7 @@ impl Terminal {
             };
             if let Some(length) = &mut self.apc_payload_len {
                 *length = length.saturating_add(step.payload.len());
-                if *length > MAX_APC_BYTES
+                if *length > maximum
                     || !step.payload.iter().all(|byte| (0x20..=0x7e).contains(byte))
                 {
                     self.apc_payload_len = None;
@@ -120,6 +135,11 @@ impl Terminal {
                 ApcBoundary::End(content) => {
                     if self.apc_payload_len.take().is_some() {
                         self.awaiting_st = content.as_deref().and_then(Command::parse);
+                        if self.apc_v2.is_some() {
+                            self.awaiting_v2 = content.filter(|body| {
+                                body.starts_with(b"Oa=") || body.starts_with(b"Om=")
+                            });
+                        }
                     }
                 }
                 ApcBoundary::OscEnd { .. } | ApcBoundary::None => {}
@@ -127,6 +147,8 @@ impl Terminal {
             self.check_alternate_tail();
             data = &data[step.consumed.len()..];
             self.reconcile();
+            let reset = self.collect_apc_vt_events();
+            self.update_apc_anchors(reset || alternate != self.native.alternate());
         }
     }
 
@@ -151,10 +173,13 @@ impl Terminal {
     }
 
     pub(crate) fn register(&mut self, id: InlineTicket) -> bool {
-        if self.registrations.contains(&id) {
+        if self.registrations.contains(&id) || self.apc_tickets.contains(&id) {
             return false;
         }
-        if self.registrations.is_empty() && !self.native.set_apc_limit(MAX_APC_BYTES) {
+        if self.registrations.is_empty()
+            && self.apc_v2.is_none()
+            && !self.native.set_apc_limit(MAX_APC_BYTES)
+        {
             return false;
         }
         self.registrations.insert(id)
@@ -182,7 +207,7 @@ impl Terminal {
         extent: Extent,
         layout: SurfaceLayout,
     ) -> Result<(), WebviewError> {
-        if !self.registrations.contains(&id) {
+        if !self.registrations.contains(&id) && !self.apc_tickets.contains(&id) {
             return Err(WebviewError::UnknownInstance);
         }
         let previous = self.anchors.iter().find(|anchor| anchor.id == id);
@@ -311,7 +336,7 @@ impl Terminal {
 
     pub(crate) fn unmount(&mut self, id: Option<InlineTicket>) -> bool {
         if let Some(id) = id {
-            if !self.anchors.iter().any(|a| a.id == id) {
+            if self.apc_tickets.contains(&id) || !self.anchors.iter().any(|a| a.id == id) {
                 return false;
             }
             self.retire_anchors(&[id], Retirement::Unmount(Some(id)));
@@ -319,10 +344,26 @@ impl Terminal {
             if self.anchors.is_empty() {
                 return false;
             }
-            let all: Vec<_> = self.anchors.iter().map(|a| a.id).collect();
+            let all: Vec<_> = self
+                .anchors
+                .iter()
+                .map(|a| a.id)
+                .filter(|id| !self.apc_tickets.contains(id))
+                .collect();
+            if all.is_empty() {
+                return false;
+            }
             self.retire_anchors(&all, Retirement::Unmount(None));
         }
         true
+    }
+
+    pub(super) fn retire_apc_anchors(&mut self, ids: &[InlineTicket]) {
+        if let Some(held) = &mut self.hold {
+            held.placed.retain(|id| !ids.contains(id));
+            held.interactive.retain(|id, _| !ids.contains(id));
+        }
+        self.retire_anchors(ids, Retirement::Remove);
     }
 
     pub(super) fn evict_anchors(&mut self, ids: &[InlineTicket]) {
@@ -383,7 +424,9 @@ impl Terminal {
             self.clear_selection();
             self.apc_payload_len = None;
             self.awaiting_st = None;
-            self.native.set_apc_limit(0);
+            if self.apc_v2.is_none() {
+                self.native.set_apc_limit(0);
+            }
         }
         true
     }

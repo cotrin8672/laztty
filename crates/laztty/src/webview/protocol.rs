@@ -74,6 +74,8 @@ impl Site {
 pub(super) struct ProtocolPage {
     site: Site,
     ssh: bool,
+    offline: bool,
+    offline_navigation_started: Cell<bool>,
     url: Url,
     bridged: bool,
     preload: Vec<String>,
@@ -94,6 +96,16 @@ impl ProtocolPage {
         let spec = &surface.spec;
         let registered = Url::parse(spec.url()).context("parse the Orzma page URL")?;
         let site = Site::for_registration(&registered, spec.handle().as_str(), ssh)?;
+        if surface.apc_offline {
+            ensure!(
+                matches!(site, Site::Registered(_))
+                    && surface.url.is_none()
+                    && !spec.bridged()
+                    && spec.preload().is_empty()
+                    && surface.keys.is_empty(),
+                "offline APC requires an unbridged registered entry"
+            );
+        }
         let url = match surface.url.as_deref() {
             None => registered,
             Some(latest) => Url::parse(latest).context("parse the latest Orzma page URL")?,
@@ -104,6 +116,8 @@ impl ProtocolPage {
         Ok(Self {
             site,
             ssh,
+            offline: surface.apc_offline,
+            offline_navigation_started: Cell::default(),
             url,
             bridged: spec.bridged(),
             preload: spec.preload().to_vec(),
@@ -122,6 +136,10 @@ impl ProtocolPage {
             navigation_id: Cell::default(),
             error_page: Cell::default(),
         })
+    }
+
+    pub(super) fn offline(&self) -> bool {
+        self.offline
     }
 
     pub(super) fn entry(&self) -> &Url {
@@ -194,8 +212,8 @@ impl ProtocolPage {
         let resource = self.resource_handler(environment.clone(), Rc::downgrade(inbox));
         let mut token = 0;
         // The protected keyboard callback also runs on pages without the Orzma bridge.
-        configure_page_settings(view, true)?;
-        if self.ssh {
+        configure_page_settings(view, !self.offline)?;
+        if self.ssh || self.offline {
             super::ssh::restrict(view)?;
         }
         // SAFETY: `view` and all event handlers are live COM objects on this STA.
@@ -211,7 +229,11 @@ impl ProtocolPage {
             }
             view.add_NavigationCompleted(&completion, &mut token)?;
             view.add_WebResourceRequested(&resource, &mut token)?;
-            let scheme = HSTRING::from(if self.ssh { "*" } else { "orzma://*" });
+            let scheme = HSTRING::from(if self.ssh || self.offline {
+                "*"
+            } else {
+                "orzma://*"
+            });
             if let Ok(view22) = view.cast::<ICoreWebView2_22>() {
                 view22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                     &scheme,
@@ -219,12 +241,17 @@ impl ProtocolPage {
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
                 )?;
             } else {
-                if self.ssh {
+                if self.ssh || self.offline {
                     return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
                 }
                 view.AddWebResourceRequestedFilter(&scheme, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
             }
-            view.add_WebMessageReceived(&self.message_handler(Rc::downgrade(inbox)), &mut token)?;
+            if !self.offline {
+                view.add_WebMessageReceived(
+                    &self.message_handler(Rc::downgrade(inbox)),
+                    &mut token,
+                )?;
+            }
             if self.bridged && matches!(self.site, Site::Remote) {
                 view.add_SourceChanged(&self.source_handler(Rc::downgrade(inbox)), &mut token)?;
             }
@@ -313,6 +340,7 @@ impl ProtocolPage {
     }
 
     pub(super) fn navigate(&self, view: &ICoreWebView2, navigation: &Navigation) -> Result<()> {
+        ensure!(!self.offline, "offline APC navigation is disabled");
         match navigation {
             Navigation::To(url) => {
                 let url = Url::parse(url)?;
@@ -357,3 +385,40 @@ fn post_message(view: &ICoreWebView2, channel: &str, frame: Value) -> windows::c
 
 #[cfg(test)]
 mod tests;
+
+// Offline navigation is single-use and only the host-selected top document
+// may use it. In particular a later completion does not reopen this latch.
+fn allow_offline_navigation(entry: &Url, started: &Cell<bool>, top: bool, uri: &str) -> bool {
+    top && uri == entry.as_str() && !started.replace(true)
+}
+
+#[cfg(test)]
+#[test]
+fn offline_navigation_is_single_use_and_exact() {
+    let entry = Url::parse("orzma://test/index.html").unwrap();
+    let started = Cell::default();
+    assert!(!allow_offline_navigation(
+        &entry,
+        &started,
+        false,
+        entry.as_str()
+    ));
+    assert!(!allow_offline_navigation(
+        &entry,
+        &started,
+        true,
+        "orzma://test/other.html"
+    ));
+    assert!(allow_offline_navigation(
+        &entry,
+        &started,
+        true,
+        entry.as_str()
+    ));
+    assert!(!allow_offline_navigation(
+        &entry,
+        &started,
+        true,
+        entry.as_str()
+    ));
+}

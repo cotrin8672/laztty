@@ -305,7 +305,9 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        live.launch.surfaces.subscribe(id, push);
+        // No older peer may receive a surface it would launch with the
+        // legacy WebView profile. Enable only after offline negotiation.
+        live.launch.surfaces.subscribe(id, push, false);
         view.changed();
         live.launch.notify_ready();
         Ok(())
@@ -927,10 +929,10 @@ impl Live {
             }
             panes.push((placement, frame, history));
         }
-        let surfaces = self
-            .launch
-            .surfaces
-            .snapshot(id, &mut panes, view.preferred.cell_px);
+        let surfaces =
+            self.launch
+                .surfaces
+                .snapshot(id, &mut panes, view.preferred.cell_px, Some(&self.mux));
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,

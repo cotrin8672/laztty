@@ -1,5 +1,6 @@
 //! The pane owns registrations and terminal placements. Each subscribed
 //! attachment hosts its own pages and receives only its own RPC results.
+mod apc;
 mod assets;
 mod keys;
 mod pages;
@@ -27,6 +28,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Surfaces {
     panes: BTreeMap<PaneId, Pane>,
+    apc: BTreeMap<u64, apc::View>,
     subscribers: BTreeMap<u64, Arc<Connection>>,
     // WindowFocus can precede an SSH guest's opt-in.
     epochs: BTreeMap<u64, u64>,
@@ -73,7 +75,12 @@ impl Surfaces {
         self.panes.remove(&id);
     }
 
-    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink) {
+    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink, apc_offline: bool) {
+        if apc_offline {
+            self.apc.entry(id).or_default();
+        } else {
+            self.apc.remove(&id);
+        }
         self.subscribers
             .entry(id)
             .or_insert_with(|| Arc::new(Connection::new(push)));
@@ -89,6 +96,7 @@ impl Surfaces {
         self.epochs.remove(&id);
         self.foreground.retain(|&view| view != id);
         self.subscribers.remove(&id);
+        self.apc.remove(&id);
         for pane in self.panes.values_mut() {
             pane.detach(id);
         }
@@ -121,6 +129,7 @@ impl Surfaces {
         view: u64,
         panes: &mut [(PanePlacement, Frame, FrameHistory)],
         cell: (u32, u32),
+        mux: Option<&SessionMux>,
     ) -> Vec<Surface> {
         if !self.subscribers.contains_key(&view) {
             for (_, frame, _) in panes {
@@ -129,8 +138,21 @@ impl Surfaces {
             return Vec::new();
         }
         let mut output = Vec::new();
+        let mut apc = self.apc.get_mut(&view);
+        if let Some(apc) = &mut apc
+            && let Some(mux) = mux
+        {
+            apc.begin_snapshot(mux);
+        }
         for (placement, frame, _) in panes.iter_mut() {
+            let terminal = mux.and_then(|mux| mux.terminal(placement.id));
             frame.webviews.retain(|p| {
+                if let Some(apc) = &mut apc
+                    && let Some(terminal) = terminal
+                    && apc.project(terminal, placement.id, p, &mut output)
+                {
+                    return true;
+                }
                 self.panes
                     .get(&placement.id)
                     .is_some_and(|state| state.sockets.mounted(&p.id))
@@ -152,6 +174,11 @@ impl Surfaces {
             .subscribers
             .get(&view)
             .context("WebView delivery disabled")?;
+        if let Some(apc) = self.apc.get_mut(&view)
+            && apc.request(subscriber, &request, mux)
+        {
+            return Ok(());
+        }
         let foreground = self.target() == Some(view);
         let Some(pane) = self.panes.get_mut(&request.pane) else {
             return Ok(());
