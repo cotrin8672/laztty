@@ -26,6 +26,7 @@ runs:
       shell: pwsh
       run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
     - uses: ./.github/actions/windows-cargo-sources
+      id: sources
     # Every Windows job links the same verified libghostty-vt build through pkg-config.
     - uses: ./.github/actions/ghostty-vt
       id: ghostty
@@ -37,8 +38,9 @@ runs:
       env:
         BUILD_SCOPE: ${{ inputs.build-cache-scope || github.job }}
         GHOSTTY_BUILD: ${{ steps.ghostty.outputs.fingerprint }}
-        CARGO_LOCK: ${{ hashFiles('Cargo.lock') }}
-        CARGO_MANIFESTS: ${{ hashFiles('**/Cargo.toml', '.cargo/config', '.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml') }}
+        EXTERNAL_LOCK: ${{ steps.sources.outputs.dependencies }}
+        LEGACY_LOCK: ${{ hashFiles('Cargo.lock') }}
+        BUILD_CONFIG: ${{ hashFiles('vendor/**', '.cargo/config', '.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml') }}
         PARTIAL_LOCK: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       run: |
         $compiler = rustc +stable --version --verbose
@@ -47,17 +49,19 @@ runs:
         if (-not $env:GHOSTTY_BUILD) { throw 'Missing the libghostty-vt build fingerprint.' }
         # libghostty-vt-sys bundles the static archive into its rlib.
         $toolPrefix = "windows-cargo-build-v3-$env:RUNNER_ARCH-$env:BUILD_SCOPE-$rustRevision-$env:GHOSTTY_BUILD-"
-        $buildPrefix = "$toolPrefix$env:CARGO_LOCK-"
+        $buildPrefix = "$toolPrefix$env:EXTERNAL_LOCK-"
         # A profile change needs a new exact key. Cargo can still reuse compatible
         # dependencies from a prefix hit and rebuild the ones whose settings changed.
-        $key = "$buildPrefix$env:CARGO_MANIFESTS"
+        $graph = python tools/windows_cargo_cache_key.py build
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $key = "$buildPrefix$graph-$env:BUILD_CONFIG"
         if ($env:CARGO_PROFILE_DEV_DEBUG) {
           $key += "-$env:CARGO_PROFILE_DEV_DEBUG-$env:CARGO_INCREMENTAL"
         }
         "key=$key" >> $env:GITHUB_OUTPUT
         # PRs and merge queue runs can restore unchanged dependency .rlibs from earlier lockfiles,
         # while branch pushes keep exact lockfile matching so default-branch caches never accumulate stale deps.
-        $restore = if ($env:PARTIAL_LOCK -eq 'true') { "$buildPrefix`n$toolPrefix" } else { $buildPrefix }
+        $restore = if ($env:PARTIAL_LOCK -eq 'true') { "$buildPrefix`n$toolPrefix" } else { "$buildPrefix`n$toolPrefix$env:LEGACY_LOCK-" }
         "prefix<<PREFIXES`n$restore`nPREFIXES" >> $env:GITHUB_OUTPUT
     - uses: ./.github/actions/windows-cargo-build-cache
       id: build-cache

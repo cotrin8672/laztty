@@ -12,7 +12,7 @@ CHECKS = {"mutation", "geometry", "kani", "extended-mutations", "coverage", "hos
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
-WINDOWS_ACTIONS = rf"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
+WINDOWS_ACTIONS = rf"^tools/windows_cargo_cache_key\.py$|^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
 CARGO_INPUTS = r"(^|/)Cargo\.(lock|toml)$"
 RUST_CONFIGURATION = r"^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?)$"
 CACHE_WARM_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{NATIVE_GHOSTTY}"
