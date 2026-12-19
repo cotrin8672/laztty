@@ -43,29 +43,6 @@ impl Live {
                 fallback_paths,
             } => self.drop_input(id, location.tab, pane, input, &fallback_paths)?,
             Command::PasteClipboard => self.paste_clipboard(id, source.unwrap_or(location.pane))?,
-            Command::SetOrzmaApc { pane, allowed } => {
-                ensure!(
-                    source.is_none() && self.views[&id].access == Access::Owner,
-                    "offline APC requires an owner window"
-                );
-                ensure!(
-                    pane == location.pane && self.mux.is_local_program(pane),
-                    "offline APC requires the selected local pane"
-                );
-                let terminal = self.mux.terminal(pane).context("pane has ended")?;
-                let grant = self
-                    .launch
-                    .surfaces
-                    .set_apc_grant(id, pane, terminal, allowed);
-                tracing::debug!(
-                    target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
-                    pane, allowed, accepted = grant.is_ok(), error = ?grant.as_ref().err(),
-                    "Orzma APC owner decision"
-                );
-                grant?;
-                self.launch.notify_ready();
-            }
-
             Command::Input {
                 pane,
                 input,

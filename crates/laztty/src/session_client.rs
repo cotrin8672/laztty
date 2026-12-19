@@ -270,9 +270,6 @@ impl SessionClient {
         let local = self.attached_session()?;
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let adjust_pane = self.supports_adjust_pane();
-        let orzma_apc = !remote
-            && self.local_pipe
-            && self.features.iter().any(|f| f == wire::FEATURE_ORZMA_APC);
         let history = self.features.iter().any(|f| f == wire::FEATURE_HISTORY);
         let local_paste = self.features.iter().any(|f| f == wire::FEATURE_LOCAL_PASTE);
         let program_resume = self.supports_program_resume();
@@ -320,7 +317,6 @@ impl SessionClient {
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
             adjust_pane,
-            orzma_apc,
             history,
             local_paste,
             _lifetime: lifetime,
@@ -882,7 +878,6 @@ pub struct WindowConnection {
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
     adjust_pane: bool,
-    orzma_apc: bool,
     pub history: bool,
     pub local_paste: bool,
     _lifetime: ConnectionLifetime,
@@ -932,10 +927,6 @@ fn changes_selection(request: &Request) -> bool {
 impl WindowConnection {
     pub fn is_remote(&self) -> bool {
         self.remote
-    }
-
-    pub(super) fn supports_orzma_apc(&self) -> bool {
-        self.orzma_apc
     }
 
     /// Only an explicit decision in the local window starts SSH page delivery.
@@ -1052,20 +1043,11 @@ impl WindowConnection {
     }
 
     pub fn focus(&self, focused: bool) -> Result<()> {
-        self.track_focus(focused, false)
-    }
-
-    /// Reassert native focus before an owner command following a modal dialog.
-    pub(super) fn refresh_focus(&self, focused: bool) -> Result<()> {
-        self.track_focus(focused, true)
-    }
-
-    fn track_focus(&self, focused: bool, refresh: bool) -> Result<()> {
         // The current focus guards received clipboard writes immediately. The
         // writer sends this same state when it reaches the next poll or input.
         let mut state = lock_or_recover(&self.window.state);
         let (was_focused, epoch) = state.focus;
-        if refresh || was_focused != focused {
+        if was_focused != focused {
             state.focus = (focused, epoch.wrapping_add(1));
         }
         ensure!(!self.window.disconnect.closed(), "session disconnected");
@@ -1073,9 +1055,6 @@ impl WindowConnection {
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
-        if matches!(&command, Command::SetOrzmaApc { .. }) {
-            ensure!(self.orzma_apc, "Orzma APC is not available in this session");
-        }
         let layout = if command.needs_layout() {
             self.displayed_layout.get()
         } else {

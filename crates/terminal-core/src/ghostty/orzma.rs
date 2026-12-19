@@ -1,4 +1,4 @@
-//! An explicit host grant is the only way to connect bytes to the v2 state.
+//! Host-configured Orzma v2 display. Child output cannot enable this state.
 use super::{NativeEvent, Terminal};
 use crate::{
     AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, WebviewError,
@@ -16,7 +16,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) struct Granted {
+pub(super) struct OfflineApc {
     namespace: u64,
     state: State,
 }
@@ -36,7 +36,7 @@ impl Terminal {
         }
         static NAMESPACE: AtomicU64 = AtomicU64::new(1);
         let namespace = NAMESPACE.fetch_add(1, Ordering::Relaxed);
-        self.apc_v2 = Some(Granted {
+        self.apc_v2 = Some(OfflineApc {
             namespace,
             state: State::default(),
         });
@@ -51,7 +51,7 @@ impl Terminal {
         self.retire_apc_anchors(&retiring);
         self.awaiting_v2 = None;
         self.apc_payload_len = None;
-        // The pending PTY events precede this trusted host operation and stay ordered.
+        // EOF retires the v2 routes without draining earlier PTY events out of order.
         self.native.set_apc_limit(if self.registrations.is_empty() {
             0
         } else {
@@ -64,41 +64,41 @@ impl Terminal {
     }
 
     pub(crate) fn expire_apc_transfer(&mut self, now: Instant) {
-        if let Some(granted) = self.apc_v2.as_mut() {
-            granted.state.expire_transfer(now);
+        if let Some(apc) = self.apc_v2.as_mut() {
+            apc.state.expire_transfer(now);
         }
     }
 
     pub(crate) fn apc_document(&self, ticket: &str) -> Option<Arc<Document>> {
-        let granted = self.apc_v2.as_ref()?;
+        let apc = self.apc_v2.as_ref()?;
         let ticket_id = InlineTicket::parse(ticket.as_bytes())?;
-        let key = parse_ticket(&ticket_id, granted.namespace)?;
+        let key = parse_ticket(&ticket_id, apc.namespace)?;
         self.apc_tickets
             .contains(&ticket_id)
-            .then(|| granted.state.document(key))
+            .then(|| apc.state.document(key))
             .flatten()
     }
 
     pub(super) fn dispatch_v2(&mut self, data: Vec<u8>) {
-        let Some(mut granted) = self.apc_v2.take() else {
+        let Some(mut apc) = self.apc_v2.take() else {
             return;
         };
-        let namespace = granted.namespace;
+        let namespace = apc.namespace;
         let mut grid = Projection {
             terminal: self,
             namespace,
         };
         let before = grid.terminal.native.alternate();
-        if let Some(reply) = granted.state.dispatch(&mut grid, &data, Instant::now()) {
+        if let Some(reply) = apc.state.dispatch(&mut grid, &data, Instant::now()) {
             grid.terminal
                 .apc_events
                 .extend(grid.terminal.native.take_events());
             grid.terminal.apc_events.push(NativeEvent::PtyWrite(reply));
         }
         if grid.terminal.native.alternate() != before {
-            granted.state.cancel_transfer();
+            apc.state.cancel_transfer();
         }
-        self.apc_v2 = Some(granted);
+        self.apc_v2 = Some(apc);
     }
 
     pub(super) fn collect_apc_vt_events(&mut self) -> bool {
@@ -116,17 +116,17 @@ impl Terminal {
     /// Reconcile anchor evictions, and abort unfinished uploads when the
     /// screen changes or VT is reset; a stale continuation never crosses it.
     pub(crate) fn update_apc_anchors(&mut self, reset: bool) {
-        let Some(granted) = self.apc_v2.as_mut() else {
+        let Some(apc) = self.apc_v2.as_mut() else {
             return;
         };
         if reset {
-            granted.state.cancel_transfer();
+            apc.state.cancel_transfer();
         }
-        let namespace = granted.namespace;
+        let namespace = apc.namespace;
         self.apc_tickets.retain(|ticket| {
             let keep = self.anchors.iter().any(|anchor| anchor.id == *ticket);
             if !keep && let Some(key) = parse_ticket(ticket, namespace) {
-                granted.state.forget_placement(key);
+                apc.state.forget_placement(key);
             }
             keep
         });
@@ -258,7 +258,8 @@ mod tests {
         terminal.write(b"\x1b_Ounmount\x1b\\");
         assert_eq!(terminal.placements().len(), 1);
         assert!(terminal.apc_document(&id).is_some());
-        terminal.disable_apc_v2();
+        terminal.write(b"\x1b_Oa=d,d=I,i=8\x1b\\");
+        assert_eq!(pty_replies(&mut terminal), [b"\x1b_Oi=8;OK\x1b\\".to_vec()]);
         assert!(terminal.apc_document(&id).is_none());
         assert!(terminal.placements().is_empty());
     }

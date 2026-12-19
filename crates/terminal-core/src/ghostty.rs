@@ -43,7 +43,7 @@ pub(crate) struct Terminal {
     awaiting_st: Option<Command>,
     registrations: HashSet<InlineTicket>,
     apc_tickets: HashSet<InlineTicket>,
-    apc_v2: Option<orzma::Granted>,
+    apc_v2: Option<orzma::OfflineApc>,
     awaiting_v2: Option<Vec<u8>>,
     apc_events: Vec<NativeEvent>,
     cell_size: (u32, u32),

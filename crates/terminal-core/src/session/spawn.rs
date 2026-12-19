@@ -131,6 +131,7 @@ impl TerminalSession {
                 clipboard: None,
                 kitty_graphics: KittyGraphicsOptions::default(),
                 frame_mode: crate::FrameMode::Cache,
+                offline_orzma_apc: false,
             },
         )
     }
@@ -210,6 +211,12 @@ impl TerminalSession {
         let (worker, shared) = worker::start(
             move || {
                 let mut screen = Screen::new(size)?;
+                if hooks.offline_orzma_apc {
+                    ensure!(
+                        screen.ghostty.enable_apc_v2(),
+                        "initialize offline Orzma APC"
+                    );
+                }
                 #[cfg(windows)]
                 screen.ghostty.set_text_sizing(text_sizing);
                 if hooks.kitty_graphics != KittyGraphicsOptions::default() {

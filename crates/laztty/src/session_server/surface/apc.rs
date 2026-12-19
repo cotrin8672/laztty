@@ -22,6 +22,10 @@ struct Page {
 }
 
 impl View {
+    pub(super) fn remove_pane(&mut self, pane: u64) {
+        self.pages.retain(|(id, _), _| *id != pane);
+    }
+
     pub(super) fn begin_snapshot(&mut self, mut has_document: impl FnMut(u64, &str) -> bool) {
         self.pages.retain(|(pane, instance), page| {
             page.visible = false;

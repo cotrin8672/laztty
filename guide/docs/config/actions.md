@@ -70,15 +70,6 @@
 | `disable_default_assignment()` / `DisableDefaultAssignment` | なし | 同じキー（`keys` 内または同じ `key_tables` 内）で先に登録された割り当てを取り除く互換アクション |
 | `reload_configuration()` / `ReloadConfiguration` | なし | 設定ファイルを強制再読み込みする（設定に変更がなくても WebView を再読み込み） |
 
-## Orzma APC（試験機能）
-
-| アクション（snake_case / PascalCase） | 引数・範囲 | 動作 |
-| --- | --- | --- |
-| `allow_orzma_apc()` / `AllowOrzmaApc` | なし | 対応するローカルセッションの選択中ペインで、確認してから Orzma APC を許可する。そのペイン内の任意のプログラム出力がオフラインの操作可能なページを作成できる |
-| `revoke_orzma_apc()` / `RevokeOrzmaApc` | なし | 選択中ペインの Orzma APC の許可を取り消す |
-
-既定のキー割り当てはありません。未対応・リモートのセッションでは利用できません。
-
 ## 外観・ウィンドウ・フォーカス（9 種） { #appearance-window }
 
 | アクション（snake_case / PascalCase） | 引数・範囲 | 動作 |

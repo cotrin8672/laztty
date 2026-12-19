@@ -1,4 +1,4 @@
-//! Session-local state for explicit host grants; no legacy registrations or PTY event uplink.
+//! Terminal-owned state; no legacy registrations or PTY event uplink.
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -102,7 +102,7 @@ pub(crate) trait Grid {
     fn remove(&mut self, key: Serial);
 }
 
-/// Constructed only for a pane with an explicit host authorization.
+/// Constructed only in a terminal with offline APC enabled by its host.
 #[derive(Default)]
 pub(crate) struct State {
     upload: Upload,

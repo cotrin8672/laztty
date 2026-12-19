@@ -596,9 +596,6 @@ fn explicit_target_queries_and_resizes_work_on_non_active_tabs() {
 
     // SSH host lookup by explicit PaneId works regardless of active tab.
     assert_eq!(mux.ssh_host(right), Some(&ssh));
-    assert!(mux.is_local_program(top_left));
-    assert!(!mux.is_local_program(right));
-    assert!(!mux.is_local_program(PaneId::MAX));
     assert_eq!(mux.ssh_host(top_left), None);
     assert_eq!(mux.active_ssh_host(), None);
 

@@ -843,10 +843,6 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
     for focused in [true, false, true, true] {
         window.focus(focused).unwrap();
     }
-    // A modal's confirmation refreshes foreground even if the
-    // queued boolean has already returned to its previous value.
-    window.refresh_focus(true).unwrap();
-
     write_reply(
         &mut server,
         &WindowReply {
@@ -873,7 +869,7 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
         wire::read(&mut server).unwrap(),
         Request::WindowFocus {
             focused: true,
-            epoch: 4,
+            epoch: 3,
             clipboard_transfer: true,
         }
     ));

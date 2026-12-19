@@ -374,7 +374,7 @@ jobs:
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Exercise owner-approved offline Orzma APC on a private desktop
+      - name: Exercise offline Orzma APC without a dialog on a private desktop
         id: apc
         shell: pwsh
         run: |
