@@ -207,7 +207,13 @@ return {{
             with closing(Wire(endpoint(build), {server})) as wire:
                 if "orzma-apc-offline-v2" not in wire.handshake(build)["features"]:
                     raise RuntimeError("The owner test server does not advertise the development APC capability")
-            window = PrivateWindow(binary, case, output / "client.log", None, desktop_name=desktop)
+            # WebView2 gives this environment override precedence over the
+            # unique profile requested by each offline page. Keep LOCALAPPDATA
+            # private, but let the application create and verify those profiles.
+            window = PrivateWindow(
+                binary, case, output / "client.log", None, desktop_name=desktop,
+                webview_profile_override=False,
+            )
             try:
                 window.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
                 pane_input.require_children(server, [json.loads((case / "ready").read_bytes())])

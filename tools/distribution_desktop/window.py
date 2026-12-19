@@ -294,25 +294,28 @@ def capture_client(hwnd):
         delete_dc(dc)
 
 
-def private_environment(case, port):
+def private_environment(case, port, *, webview_profile_override=True):
     inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
     env = {key: value for key, value in os.environ.items()
            if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-    env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+    env["LOCALAPPDATA"] = str(case)
+    if webview_profile_override:
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(case / "profile")
     if port is not None:
         env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
     return env
 
 
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None, input_trace=None):
+    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None,
+                 input_trace=None, webview_profile_override=True):
         self.process = ProcessInfo()
         self.hwnd = None
         # CreateDesktopW opens another handle when the server already owns this desktop.
         self.desktop_name = desktop_name or f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            env = private_environment(case, port)
+            env = private_environment(case, port, webview_profile_override=webview_profile_override)
             if input_trace is not None:
                 enable_native_pointer_log(env, input_trace)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
