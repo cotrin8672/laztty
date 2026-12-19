@@ -6,7 +6,7 @@ use crate::webview_placement::{Command, Extent, MAX_APC_BYTES, WebviewChange};
 use crate::{
     AnchorKind, InlineTicket, RelativeTo, Size, SurfaceLayout, SurfaceUpdate, WebviewError,
 };
-use laztty_ghostty::{ApcBoundary, ApcWriteError, GridSpace, Pin};
+use laztty_ghostty::{ApcBoundary, ApcWrite, ApcWriteError, GridSpace, Pin};
 
 pub(super) const MAX_PLACEMENTS: usize = 12;
 pub(super) const MAX_PENDING_CHANGES: usize = 4096;
@@ -82,20 +82,7 @@ impl Terminal {
                 self.vt_write(data);
                 return;
             }
-            if let Some(command) = self.awaiting_v2.take()
-                && first == b'\\'
-            {
-                self.vt_write(&data[..1]);
-                self.dispatch_v2(command);
-                self.update_apc_anchors(false);
-                data = &data[1..];
-                continue;
-            }
-            if let Some(command) = self.awaiting_st.take()
-                && first == b'\\'
-            {
-                self.vt_write(&data[..1]);
-                self.dispatch(command);
+            if self.finish_awaited_apc(first) {
                 data = &data[1..];
                 continue;
             }
@@ -122,35 +109,53 @@ impl Terminal {
                     continue;
                 }
             };
-            if let Some(length) = &mut self.apc_payload_len {
-                *length = length.saturating_add(step.payload.len());
-                if *length > maximum
-                    || !step.payload.iter().all(|byte| (0x20..=0x7e).contains(byte))
-                {
-                    self.apc_payload_len = None;
-                }
-            }
-            match step.boundary {
-                ApcBoundary::Start => self.apc_payload_len = Some(0),
-                ApcBoundary::End(content) => {
-                    if self.apc_payload_len.take().is_some() {
-                        self.awaiting_st = content.as_deref().and_then(Command::parse);
-                        if self.apc_v2.is_some() {
-                            self.awaiting_v2 = content.filter(|body| {
-                                body.starts_with(b"Oa=") || body.starts_with(b"Om=")
-                            });
-                        }
-                    }
-                }
-                ApcBoundary::OscEnd { .. } | ApcBoundary::None => {}
-            }
-            self.check_alternate_tail();
             data = &data[step.consumed.len()..];
+            self.observe_apc(step, maximum);
+            self.check_alternate_tail();
             self.reconcile();
             if let Some(alternate) = alternate {
                 let reset = self.collect_apc_vt_events();
                 self.update_apc_anchors(reset || alternate != self.native.alternate());
             }
+        }
+    }
+
+    fn finish_awaited_apc(&mut self, first: u8) -> bool {
+        let v2 = self.awaiting_v2.take();
+        let legacy = self.awaiting_st.take();
+        if first != b'\\' {
+            return false;
+        }
+        if let Some(command) = v2 {
+            self.vt_write(&[first]);
+            self.dispatch_v2(command);
+            self.update_apc_anchors(false);
+        } else if let Some(command) = legacy {
+            self.vt_write(&[first]);
+            self.dispatch(command);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn observe_apc(&mut self, step: ApcWrite<'_>, maximum: usize) {
+        if let Some(length) = &mut self.apc_payload_len {
+            *length = length.saturating_add(step.payload.len());
+            if *length > maximum || !step.payload.iter().all(|byte| (0x20..=0x7e).contains(byte)) {
+                self.apc_payload_len = None;
+            }
+        }
+        match step.boundary {
+            ApcBoundary::Start => self.apc_payload_len = Some(0),
+            ApcBoundary::End(content) if self.apc_payload_len.take().is_some() => {
+                self.awaiting_st = content.as_deref().and_then(Command::parse);
+                if self.apc_v2.is_some() {
+                    self.awaiting_v2 =
+                        content.filter(|body| body.starts_with(b"Oa=") || body.starts_with(b"Om="));
+                }
+            }
+            ApcBoundary::End(_) | ApcBoundary::OscEnd { .. } | ApcBoundary::None => {}
         }
     }
 

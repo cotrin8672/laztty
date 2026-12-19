@@ -14,6 +14,12 @@ use crate::session_wire::{PageRequest, Surface};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
 use laztty_session::{PaneId, PanePlacement};
+
+// Positive opt-in in the host's development process, never a PTY/child environment grant.
+pub(super) fn apc_development_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("LAZTTY_DEV_ORZMA_APC").is_some_and(|value| value == "1")
+}
 use laztty_surface::{ServerEvent, SurfaceServer};
 use pages::Connection;
 use std::{
@@ -29,6 +35,7 @@ use std::{
 pub(super) struct Surfaces {
     panes: BTreeMap<PaneId, Pane>,
     apc: BTreeMap<u64, apc::View>,
+    apc_grants: BTreeMap<PaneId, u64>,
     subscribers: BTreeMap<u64, Arc<Connection>>,
     // WindowFocus can precede an SSH guest's opt-in.
     epochs: BTreeMap<u64, u64>,
@@ -73,6 +80,7 @@ struct Pane {
 impl Surfaces {
     pub fn remove(&mut self, id: PaneId) {
         self.panes.remove(&id);
+        self.apc_grants.remove(&id);
     }
 
     pub fn subscribe(&mut self, id: u64, push: super::window::PushSink, apc_offline: bool) {
@@ -100,6 +108,51 @@ impl Surfaces {
         for pane in self.panes.values_mut() {
             pane.detach(id);
         }
+    }
+
+    pub fn set_apc_grant(
+        &mut self,
+        owner: u64,
+        pane: PaneId,
+        terminal: &TerminalSession,
+        allowed: bool,
+    ) -> Result<()> {
+        ensure!(
+            self.apc.contains_key(&owner),
+            "offline APC is not available in this window"
+        );
+        ensure!(
+            self.apc_grants
+                .get(&pane)
+                .is_none_or(|grantee| *grantee == owner),
+            "offline APC was granted from another window"
+        );
+        if allowed {
+            ensure!(
+                self.target() == Some(owner),
+                "offline APC requires the foreground window"
+            );
+            ensure!(
+                terminal.set_apc_v2_allowed(true),
+                "offline APC terminal is unavailable"
+            );
+            self.apc_grants.insert(pane, owner);
+        } else if self.apc_grants.remove(&pane).is_some() {
+            terminal.set_apc_v2_allowed(false);
+        }
+        Ok(())
+    }
+
+    pub fn revoke_apc_owner(&mut self, owner: u64, mux: &SessionMux) {
+        self.apc_grants.retain(|pane, grantee| {
+            if *grantee != owner {
+                return true;
+            }
+            if let Some(terminal) = mux.terminal(*pane) {
+                terminal.set_apc_v2_allowed(false);
+            }
+            false
+        });
     }
 
     pub fn focus(&mut self, id: u64, focused: bool, epoch: u64) -> bool {
@@ -147,7 +200,8 @@ impl Surfaces {
         for (placement, frame, _) in panes.iter_mut() {
             let terminal = mux.and_then(|mux| mux.terminal(placement.id));
             frame.webviews.retain(|p| {
-                if let Some(apc) = &mut apc
+                if self.apc_grants.get(&placement.id) == Some(&view)
+                    && let Some(apc) = &mut apc
                     && let Some(terminal) = terminal
                     && apc.project(terminal, placement.id, p, &mut output)
                 {
@@ -174,7 +228,8 @@ impl Surfaces {
             .subscribers
             .get(&view)
             .context("WebView delivery disabled")?;
-        if let Some(apc) = self.apc.get_mut(&view)
+        if self.apc_grants.get(&request.pane) == Some(&view)
+            && let Some(apc) = self.apc.get_mut(&view)
             && apc.request(subscriber, &request, mux)
         {
             return Ok(());

@@ -21,6 +21,13 @@ fn guest_webview_opt_in_does_not_grant_desktop_access() {
     assert!(guest_can_request(&Request::EnableWebviews));
     assert!(!guest_can_request(&Request::Command {
         layout: Some(1),
+        command: Command::SetOrzmaApc {
+            pane: 2,
+            allowed: true
+        },
+    }));
+    assert!(!guest_can_request(&Request::Command {
+        layout: Some(1),
         command: Command::PasteClipboard
     }));
     assert!(!guest_can_request(&Request::PaneCommand {
@@ -49,6 +56,33 @@ fn apc_projection_is_separate_from_legacy_subscription() {
     surfaces.subscribe(2, Arc::new(|_, _| true), true);
     surfaces.detach(2);
     assert!(surfaces.apc.is_empty());
+}
+
+#[test]
+fn apc_grant_requires_the_current_capable_owner_and_can_be_revoked() {
+    let terminal = TerminalSession::spawn(
+        vec!["cmd.exe".into(), "/d".into(), "/q".into()],
+        80,
+        24,
+        || {},
+    )
+    .unwrap();
+    let mut state = Surfaces::default();
+    state.subscribe(1, Arc::new(|_, _| true), true);
+    state.subscribe(2, Arc::new(|_, _| true), true);
+    state.subscribe(3, Arc::new(|_, _| true), false);
+    assert!(state.set_apc_grant(1, 17, &terminal, true).is_err());
+    state.focus(3, true, 1);
+    assert!(state.set_apc_grant(3, 17, &terminal, true).is_err());
+    state.focus(1, true, 1);
+    state.set_apc_grant(1, 17, &terminal, true).unwrap();
+    assert_eq!(state.apc_grants.get(&17), Some(&1));
+    assert!(!state.apc_grants.contains_key(&18));
+    state.focus(2, true, 1);
+    assert!(state.set_apc_grant(2, 17, &terminal, false).is_err());
+    assert!(state.set_apc_grant(2, 17, &terminal, true).is_err());
+    state.set_apc_grant(1, 17, &terminal, false).unwrap();
+    assert!(state.apc_grants.is_empty());
 }
 
 #[test]

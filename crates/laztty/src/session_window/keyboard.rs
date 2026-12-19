@@ -465,6 +465,22 @@ impl AttachedWindow {
                 self.reload(true);
                 return Ok(());
             }
+            Action::AllowOrzmaApc | Action::RevokeOrzmaApc => {
+                if !self.client.supports_orzma_apc() {
+                    self.show_notice("Orzma APC is not available in this session");
+                    return Ok(());
+                }
+                let Some(pane) = self.active_terminal() else {
+                    return Ok(());
+                };
+                let allowed = matches!(action, Action::AllowOrzmaApc);
+                if allowed && !self.confirm_dialog(
+                    "Allow Orzma APC in this pane? Any program output in this pane can create offline, interactive pages. Only allow this in a pane whose output you trust.",
+                )? {
+                    return Ok(());
+                }
+                return self.client.send(Command::SetOrzmaApc { pane, allowed });
+            }
             Action::ReleaseWebViewFocus => {
                 self.restore_terminal_focus();
                 return Ok(());

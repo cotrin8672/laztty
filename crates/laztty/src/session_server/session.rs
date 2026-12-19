@@ -275,6 +275,7 @@ impl Session {
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
         live.clipboard.detach(id);
+        live.launch.surfaces.revoke_apc_owner(id, &live.mux);
         live.launch.surfaces.detach(id);
         live.launch.notify_ready();
         live.programs.detach(id);
@@ -305,9 +306,8 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        // No older peer may receive a surface it would launch with the
-        // legacy WebView profile. Enable only after offline negotiation.
-        live.launch.surfaces.subscribe(id, push, false);
+        let apc = view.access == Access::Owner && super::surface::apc_development_enabled();
+        live.launch.surfaces.subscribe(id, push, apc);
         view.changed();
         live.launch.notify_ready();
         Ok(())
