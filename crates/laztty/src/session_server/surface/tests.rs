@@ -88,7 +88,7 @@ fn apc_grant_requires_the_current_capable_owner_and_can_be_revoked() {
 #[test]
 fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
     const PANE: u64 = 17;
-    const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
+    const INSTANCE: &str = "00000000000000010000000000000002";
     const HTML: &str = "<p>offline document</p>";
     let document = Arc::new(laztty_core::ApcDocument::new(HTML.into(), false).unwrap());
     let lookup = |pane: u64, instance: &str| {
@@ -127,6 +127,9 @@ fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
         url: url.into(),
     };
     let url = surface.spec.url();
+    assert_eq!(url, format!("orzma://apc-{INSTANCE}/index.html"));
+    assert!(url::Url::parse(&format!("https://{INSTANCE}/index.html")).is_err());
+    assert!(url::Url::parse(&format!("https://apc-{INSTANCE}/index.html")).is_ok());
     assert!(!view.request(&subscriber, &request(PANE + 1, 4, asset(1, url)), lookup));
     for (number, target, expected) in [(2, url.to_owned(), 200), (3, format!("{url}?other"), 403)] {
         assert!(view.request(

@@ -56,9 +56,11 @@ impl View {
             });
         page.visible = true;
         let interactive = placement.interactive.unwrap_or(true);
+        let handle = document_handle(&placement.id);
+        let url = document_url(&handle, document.svg());
         let spec = MountSpec::new(
-            placement.id.as_str().into(),
-            document_url(&placement.id, document.svg()),
+            handle.into(),
+            url,
             PlacementSize {
                 rows: placement.rows,
                 cols: placement.cols,
@@ -102,8 +104,12 @@ impl View {
                     && page.slot.bind_offline(subscriber, request)
                 {
                     let source = Arc::new(AssetSource::Apc(document));
-                    page.slot
-                        .asset(Some(&source), instance, *asset, url.clone());
+                    page.slot.asset(
+                        Some(&source),
+                        &document_handle(instance),
+                        *asset,
+                        url.clone(),
+                    );
                 }
             }
             // Native focus transitions stay inside the attachment, and no
@@ -114,7 +120,13 @@ impl View {
     }
 }
 
-pub(super) fn document_url(instance: &str, svg: bool) -> String {
+fn document_handle(instance: &str) -> String {
+    // Authority-form WebView2 URLs parse an all-numeric host as an IPv4
+    // number. Low-valued 32-digit placement tickets need a DNS-label prefix.
+    format!("apc-{instance}")
+}
+
+pub(super) fn document_url(handle: &str, svg: bool) -> String {
     let extension = if svg { "svg" } else { "html" };
-    format!("orzma://{instance}/index.{extension}")
+    format!("orzma://{handle}/index.{extension}")
 }
