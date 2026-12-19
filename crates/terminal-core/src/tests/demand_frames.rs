@@ -207,6 +207,7 @@ fn launcher_chooses_frame_mode_independently_of_its_child_environment() {
                 clipboard: None,
                 kitty_graphics: Default::default(),
                 frame_mode: mode,
+                offline_orzma_apc: false,
             },
         )
         .unwrap();

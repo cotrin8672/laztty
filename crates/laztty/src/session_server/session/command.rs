@@ -1,5 +1,5 @@
 use super::{Access, Command, Geometry, Live, Reply, tab_order};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use laztty_session::{Direction, PaneId, TabId};
 
 impl Live {
@@ -43,22 +43,6 @@ impl Live {
                 fallback_paths,
             } => self.drop_input(id, location.tab, pane, input, &fallback_paths)?,
             Command::PasteClipboard => self.paste_clipboard(id, source.unwrap_or(location.pane))?,
-            Command::SetOrzmaApc { pane, allowed } => {
-                ensure!(
-                    source.is_none() && self.views[&id].access == Access::Owner,
-                    "offline APC requires an owner window"
-                );
-                ensure!(
-                    pane == location.pane && self.mux.is_local_program(pane),
-                    "offline APC requires the selected local pane"
-                );
-                let terminal = self.mux.terminal(pane).context("pane has ended")?;
-                self.launch
-                    .surfaces
-                    .set_apc_grant(id, pane, terminal, allowed)?;
-                self.launch.notify_ready();
-            }
-
             Command::Input {
                 pane,
                 input,
