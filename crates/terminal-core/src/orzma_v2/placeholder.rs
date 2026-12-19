@@ -115,3 +115,6 @@ impl Shape {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod kani_proofs_tests;

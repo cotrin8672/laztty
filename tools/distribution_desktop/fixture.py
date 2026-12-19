@@ -66,9 +66,10 @@ class Console:
 
     def send(self, text):
         written = wt.DWORD()
-        check(self.write(self.stdout, text, len(text), ct.byref(written), None))
-        if written.value != len(text):
-            raise RuntimeError(f"ConPTY wrote {written.value} of {len(text)} characters")
+        units = len(text.encode("utf-16-le")) // 2
+        check(self.write(self.stdout, text, units, ct.byref(written), None))
+        if written.value != units:
+            raise RuntimeError(f"ConPTY wrote {written.value} of {units} UTF-16 units")
 
 
 def connect_control():

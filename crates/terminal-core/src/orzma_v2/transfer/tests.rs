@@ -111,14 +111,15 @@ fn compressed_document_requires_complete_single_stream_and_valid_unicode() {
 
 #[test]
 fn transfer_and_expansion_have_exact_independent_limits() {
-    let too_large = compress(&vec![b'a'; MAX_DOCUMENT + 1]);
+    const DOCUMENT_LIMIT: usize = 4 * 1024 * 1024;
+    let too_large = compress(&vec![b'a'; DOCUMENT_LIMIT + 1]);
     assert_eq!(document(Format::Html, true, too_large), Err(Code::Full));
-    let exactly = compress(&vec![b'a'; MAX_DOCUMENT]);
+    let exactly = compress(&vec![b'a'; DOCUMENT_LIMIT]);
     assert_eq!(
         document(Format::Html, true, exactly).unwrap().len(),
-        MAX_DOCUMENT
+        DOCUMENT_LIMIT
     );
-    let mut bytes = vec![b'a'; MAX_DOCUMENT - 1];
+    let mut bytes = vec![b'a'; DOCUMENT_LIMIT - 1];
     assert_eq!(
         append(&mut bytes, false, STANDARD.encode(b"z").as_bytes()),
         Ok(())
@@ -127,7 +128,7 @@ fn transfer_and_expansion_have_exact_independent_limits() {
         append(&mut bytes, false, STANDARD.encode(b"!").as_bytes()),
         Err(Code::Full)
     );
-    assert_eq!(bytes.len(), MAX_DOCUMENT);
+    assert_eq!(bytes.len(), DOCUMENT_LIMIT);
 }
 
 #[test]
@@ -155,4 +156,12 @@ fn accepts_base64_for_a_compressed_document() {
             .text,
         text
     );
+}
+
+#[test]
+fn inflate_must_consume_input_or_produce_output_on_each_unfinished_step() {
+    assert!(stalled(5, 5, 0));
+    assert!(!stalled(5, 6, 0));
+    assert!(!stalled(5, 5, 1));
+    assert!(!stalled(5, 6, 1));
 }

@@ -48,3 +48,63 @@ fn partial_edge_is_allowed_but_inner_holes_and_duplicate_origins_are_not() {
     shape.add((7, 1), start);
     assert_eq!(shape.rectangle(10, 5, false, (2, 2)), None);
 }
+
+#[test]
+fn kitty_coordinate_indices_match_reference_points() {
+    // https://github.com/kovidgoyal/kitty/blob/master/gen/rowcolumn-diacritics.txt
+    let examples = [
+        (0, 0x0305),
+        (1, 0x030d),
+        (31, 0x0484),
+        (63, 0x0658),
+        (127, 0x082c),
+        (191, 0x1de1),
+        (254, 0xa8e4),
+        (255, 0xa8e5),
+        (256, 0xa8e6),
+        (296, 0x1d244),
+    ];
+    assert_eq!(diacritics::CODEPOINTS.len(), 297);
+    for (i, point) in examples {
+        assert_eq!(diacritics::CODEPOINTS[i], point);
+        assert_eq!(
+            index(char::from_u32(point).unwrap()),
+            Ok(u16::try_from(i).unwrap())
+        );
+    }
+}
+
+#[test]
+fn marker_rejects_either_unrepresentable_color_and_extra_marks() {
+    let invalid = 1 << 24;
+    for colors in [
+        Colors {
+            foreground: invalid,
+            ..C
+        },
+        Colors {
+            underline: invalid,
+            ..C
+        },
+    ] {
+        assert_eq!(Marker::decode("\u{10eeef}\u{0305}", colors, None), None);
+    }
+    assert_eq!(
+        Marker::decode("\u{10eeef}\u{0305}\u{0305}\u{0305}\u{0305}", C, None),
+        None,
+    );
+    let limit = Colors {
+        foreground: 0xff_ffff,
+        underline: 0xff_ffff,
+    };
+    let marker = Marker::decode("\u{10eeef}\u{0305}", limit, None).unwrap();
+    assert_eq!(marker.content.get(), 0xff_ffff);
+    assert_eq!(marker.placement.unwrap().get(), 0xff_ffff);
+}
+
+#[test]
+fn left_inheritance_does_not_cross_the_last_kitty_column() {
+    let last = Marker::decode("\u{10eeef}\u{0305}\u{1d244}", C, None).unwrap();
+    assert_eq!((last.row, last.col), (0, 296));
+    assert_eq!(Marker::decode("\u{10eeef}", C, Some(last)), None);
+}

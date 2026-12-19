@@ -456,6 +456,85 @@ mod tests {
     }
 
     #[test]
+    fn idle_worker_expires_orzma_and_eof_retires_a_pending_upload() {
+        let (out_tx, out_rx) = unbounded::<Vec<u8>>();
+        let (reply_tx, reply_rx) = mpsc::channel::<Vec<u8>>();
+        let (notify_tx, notify_rx) = mpsc::channel();
+        let (worker, shared) = start(
+            || {
+                let mut screen = Screen::new(Size::new(20, 4)?)?;
+                assert!(screen.ghostty.enable_apc_v2());
+                Ok(screen)
+            },
+            Box::new(move |_| {
+                let _ = notify_tx.send(());
+            }),
+            out_rx,
+            reply_tx,
+            FrameMode::OnDemand,
+        )
+        .unwrap();
+
+        let deadline = worker
+            .try_query(|screen| {
+                // Shorten the wait via the clock input, not the ten-second deadline policy.
+                let started = Instant::now() - Duration::from_millis(9_750);
+                screen
+                    .ghostty
+                    .dispatch_v2_at(b"Oa=T,i=5,c=2,r=1,m=1;PGI+".to_vec(), started);
+                screen.ghostty.apc_transfer_deadline().unwrap()
+            })
+            .unwrap();
+        thread::sleep(
+            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(350),
+        );
+        // This is the first command after the idle timer. It observes the state before
+        // this command itself can trigger the post-select maintenance in the worker.
+        assert_eq!(
+            worker
+                .try_query(|screen| screen.ghostty.apc_transfer_deadline())
+                .unwrap(),
+            None
+        );
+
+        out_tx
+            .send(b"\x1b_Oa=T,i=5,c=2,r=1,m=1;PGI+\x1b\\\x1b_Oa=q,i=6,e=T\x1b\\".to_vec())
+            .unwrap();
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            b"\x1b_Oi=6,e=T;OK\x1b\\"
+        );
+        assert!(
+            worker
+                .try_query(|screen| screen.ghostty.apc_transfer_deadline())
+                .unwrap()
+                .is_some()
+        );
+        drop(out_tx);
+        let limit = Instant::now() + Duration::from_secs(3);
+        while !shared.ended.load(Ordering::Acquire) {
+            notify_rx
+                .recv_timeout(limit.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+        assert_eq!(
+            worker
+                .try_query(|screen| screen.ghostty.apc_transfer_deadline())
+                .unwrap(),
+            None
+        );
+        let ignored = worker
+            .try_query(|screen| {
+                screen
+                    .ghostty
+                    .write(b"\x1b_Om=0;eDwvYj4=\x1b\\\x1b_Oa=q,i=6,e=T\x1b\\");
+                screen.take_replies().is_empty()
+            })
+            .unwrap();
+        assert!(ignored);
+    }
+
+    #[test]
     fn publish_recovers_from_poisoned_display() {
         let (_out_tx, out_rx) = unbounded::<Vec<u8>>();
         let (reply_tx, _reply_rx) = mpsc::channel::<Vec<u8>>();

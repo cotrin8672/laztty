@@ -143,6 +143,8 @@ jobs:
       - run: cargo install --locked --version 0.68.0 kani-verifier
       - run: cargo kani setup
       - run: cargo metadata --locked --format-version 1 > /dev/null && cargo kani -p laztty-geometry
+      - name: Prove Orzma Unicode placeholder invariants
+        run: cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing
 
   mutation:
     name: Scroll and APC mutations
@@ -382,7 +384,7 @@ jobs:
           cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
             --output-path target/quality/host-coverage/pre-orzma-apc-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted
+          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted --unicode
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate Windows workspace coverage reports
         if: ${{ !cancelled() && (success() || steps.apc.outcome == 'failure') }}

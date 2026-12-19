@@ -51,6 +51,8 @@ pub use kitty_drop::{
 pub use launcher::resume_command_line;
 pub use laztty_display::SmolStr;
 pub use laztty_ghostty::KittyGraphicsOptions;
+#[cfg(feature = "apc-fuzzing")]
+pub use orzma_v2::fuzz_support::{fuzz_orzma_deflate, fuzz_orzma_wire};
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
 pub use selection::SelectionKind;

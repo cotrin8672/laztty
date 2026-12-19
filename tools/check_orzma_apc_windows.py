@@ -28,7 +28,7 @@ from distribution_desktop.window import (
 
 PAGE = (20, 173, 147)
 CLICKED = (180, 52, 213)
-MARKERS = ((38, 140, 231), (171, 202, 43))
+MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52), (37, 207, 219), (214, 163, 53))
 ENTRY = Path(__file__).resolve()
 
 
@@ -54,7 +54,17 @@ def raw_replies():
     return through_dsr
 
 
-def child(case, preview):
+def marker_cells():
+    mark, zero, one = "\U0010eeef", "\u0305", "\u030d"
+    base = f"{fixture.ESC}[38;5;4;58;5;1m"
+
+    def row(index, diacritic):
+        return fixture.cup(index, 4) + base + mark + diacritic + zero + mark * 3
+
+    return row(2, zero) + row(3, one) + f"{fixture.ESC}[0m"
+
+
+def child(case, mode):
     try:
         console = fixture.Console()
         read = raw_replies()
@@ -66,7 +76,8 @@ def child(case, preview):
 document.body.style.backgroundColor = 'rgb(180,52,213)';
 });</script>"""
         encoded = base64.b64encode(view).decode("ascii")
-        for phase, marker in enumerate(MARKERS[:2 if preview else 1]):
+        count = {"disabled": 1, "enabled": 2, "unicode": 5}[mode]
+        for phase, marker in enumerate(MARKERS[:count]):
             while not (case / f"send-{phase}").is_file():
                 time.sleep(0.02)
             if phase == 0:
@@ -74,8 +85,17 @@ document.body.style.backgroundColor = 'rgb(180,52,213)';
                     f"{fixture.ESC}_Oa=q,i=700,e=T{fixture.ST}"
                     f"{fixture.ESC}_Oa=T,i=3,p=1,c=22,r=7,C=1,t=d;{encoded}{fixture.ST}"
                 )
-            else:
+            elif phase == 1:
                 commands = f"{fixture.ESC}_Oa=d,d=I,i=3{fixture.ST}"
+            elif phase == 2:
+                commands = (
+                    f"{fixture.ESC}_Oa=q,i=700,e=T,U=1{fixture.ST}"
+                    f"{fixture.ESC}_Oa=T,i=4,p=1,c=4,r=2,U=1,t=d;{encoded}{fixture.ST}"
+                )
+            elif phase == 3:
+                commands = marker_cells()
+            else:
+                commands = f"{fixture.ESC}_Oa=d,d=I,i=4{fixture.ST}"
             console.send(fixture.cup(3, 3) + commands + fixture.mark(0, 0, marker, 4) + f"{fixture.ESC}[6n")
             replies = re.findall(r"\x1b_O([^\x1b]*)\x1b\\", read())
             note = case / f"reply-{phase}.tmp"
@@ -108,7 +128,7 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma preview unexpectedly opened a dialog")
 
 
-def probe(window, case, output, report, *, hosted, preview):
+def probe(window, case, output, report, *, hosted, preview, unicode):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
 
@@ -160,6 +180,21 @@ def probe(window, case, output, report, *, hosted, preview):
     window.until(lambda: not private_webviews(case), "deleted page browser profile closed")
     report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
 
+    if unicode:
+        registered = send(2, "virtual-template", ["i=700,e=T,U=1;OK", "i=4,p=1;OK"])
+        if bounds(registered, PAGE) or private_webviews(case):
+            raise RuntimeError("A virtual Orzma template rendered before its marker cells arrived")
+        send(3, "unicode-markers", [])
+        window.until(page_pixels, "Unicode-marker Orzma HTML page", timeout=20)
+        window.capture().save(output / "unicode-page.png")
+        if not private_webviews(case):
+            raise RuntimeError("Unicode-marker page did not use a private browser profile")
+        send(4, "unicode-deleted", ["i=4;OK"])
+        window.until(lambda: not bounds(window.capture(), PAGE), "Unicode-marker page removed")
+        window.until(lambda: not private_webviews(case), "Unicode-marker page browser closed")
+        require_no_modal(window)
+        report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
+
 
 def run(args, output, case, report, *, preview):
     data = args.binary.read_bytes()
@@ -169,9 +204,9 @@ def run(args, output, case, report, *, preview):
     binaries = {name: {"path": str(binary.parent / name), "sha256": bundle.sha256(binary.parent / name)}
                 for name in bundle.RUNTIME}
     build = binaries[binary.name]["sha256"]
+    mode = ("unicode" if args.unicode else "enabled") if preview else "disabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
-                       for arg in (sys.executable, str(ENTRY), "--fixture", str(case),
-                                   "enabled" if preview else "disabled"))
+                       for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
     (case / "laztty.lua").write_text(f"""return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12,
@@ -198,7 +233,8 @@ def run(args, output, case, report, *, preview):
                 window.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
                 pane_input.require_children(server, [json.loads((case / "ready").read_bytes())])
                 report["runtime"] = bundle.loaded_runtime(server, binaries, localappdata=case)
-                probe(window, case, output, report, hosted=args.hosted, preview=preview)
+                probe(window, case, output, report,
+                      hosted=args.hosted, preview=preview, unicode=args.unicode)
             finally:
                 children = child_processes(window.pid)
                 report["gui_exit"] = window.close()
@@ -209,13 +245,15 @@ def run(args, output, case, report, *, preview):
 
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--fixture":
-        child(Path(sys.argv[2]), sys.argv[3] == "enabled")
+        child(Path(sys.argv[2]), sys.argv[3])
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--hosted", action="store_true",
                         help="use the existing hosted-only native cursor alignment")
+    parser.add_argument("--unicode", action="store_true",
+                        help="also verify virtual placement using a 4-by-2 block of Unicode markers")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
