@@ -441,7 +441,9 @@ fn appearance_recipe_uses_the_terminal_config() {
         (laztty_terminal_api::CursorShape::Beam, true)
     );
     assert_eq!(cfg.cursor_blink_rate, Some(500));
-    assert!(!cfg.cursor_jump_trail);
+    assert!(cfg.cursor_jump_trail);
+    let bare = super::super::evaluate(Path::new("laztty.lua"), "return {}").unwrap();
+    assert!(!bare.cursor_jump_trail);
     let palette = cfg.colors.palette().unwrap();
     let color = |hex| Some(super::super::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));
