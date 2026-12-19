@@ -1,4 +1,7 @@
 //! Terminal-owned state; no legacy registrations or PTY event uplink.
+#[cfg(feature = "apc-fuzzing")]
+#[path = "test_support/fuzz.rs"]
+pub(crate) mod fuzz_support;
 pub(crate) mod placeholder;
 #[cfg(test)]
 mod tests;

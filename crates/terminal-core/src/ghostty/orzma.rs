@@ -104,6 +104,9 @@ impl Terminal {
     }
 
     pub(super) fn dispatch_v2(&mut self, data: Vec<u8>) {
+        self.dispatch_v2_at(data, Instant::now());
+    }
+    pub(crate) fn dispatch_v2_at(&mut self, data: Vec<u8>, now: Instant) {
         let Some(mut apc) = self.apc_v2.take() else {
             return;
         };
@@ -113,7 +116,7 @@ impl Terminal {
             namespace,
         };
         let before = grid.terminal.native.alternate();
-        if let Some(reply) = apc.state.dispatch(&mut grid, &data, Instant::now()) {
+        if let Some(reply) = apc.state.dispatch(&mut grid, &data, now) {
             grid.terminal
                 .apc_events
                 .extend(grid.terminal.native.take_events());
@@ -424,6 +427,102 @@ mod tests {
                 .iter()
                 .all(|position| terminal.apc_document(&position.id).is_none())
         );
+    }
+
+    const PARTIAL: &[u8] = b"\x1b_Oa=T,i=5,c=2,r=1,m=1;PGI+\x1b\\";
+    const FINISH: &[u8] = b"\x1b_Om=0;eDwvYj4=\x1b\\";
+
+    #[test]
+    fn transfer_expires_exactly_at_terminal_deadline() {
+        let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
+        assert!(terminal.enable_apc_v2());
+        terminal.write(PARTIAL);
+        let deadline = terminal.apc_transfer_deadline().unwrap();
+        terminal.expire_apc_transfer(deadline - std::time::Duration::from_nanos(1));
+        assert_eq!(terminal.apc_transfer_deadline(), Some(deadline));
+        terminal.expire_apc_transfer(deadline);
+        assert_eq!(terminal.apc_transfer_deadline(), None);
+        terminal.write(FINISH);
+        assert!(terminal.placements().is_empty());
+        assert!(pty_replies(&mut terminal).is_empty());
+        terminal.write(PARTIAL);
+        send_apc(&mut terminal, FINISH, b"\x1b_Oi=5;OK\x1b\\");
+        assert_eq!(terminal.placements().len(), 1);
+    }
+
+    #[test]
+    fn vt_reset_aborts_an_upload_without_disabling_new_transfers() {
+        let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
+        assert!(terminal.enable_apc_v2());
+        terminal.write(PARTIAL);
+        assert!(terminal.apc_transfer_deadline().is_some());
+        terminal.write(b"\x1bc");
+        assert_eq!(terminal.apc_transfer_deadline(), None);
+        terminal.write(FINISH);
+        assert!(pty_replies(&mut terminal).is_empty());
+        assert!(terminal.placements().is_empty());
+        terminal.write(PARTIAL);
+        send_apc(&mut terminal, FINISH, b"\x1b_Oi=5;OK\x1b\\");
+    }
+
+    #[test]
+    fn projections_report_native_errors_without_leaving_a_draw() {
+        let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
+        assert!(terminal.enable_apc_v2());
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=8,p=1,U=1,c=2,r=1;YQ==\x1b\\",
+            b"\x1b_Oi=8,p=1;OK\x1b\\",
+        );
+        // State finds the parent by name, but a virtual parent has no native anchor.
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=9,p=1,P=8,Q=1,c=2,r=1;YQ==\x1b\\",
+            b"\x1b_Oi=9,p=1;ENOENT\x1b\\",
+        );
+        assert!(terminal.placements().is_empty());
+        assert!(terminal.apc_tickets.is_empty());
+
+        let limit = super::super::MAX_PLACEMENTS;
+        for id in 20..20 + limit {
+            let request = format!("\x1b_Oa=T,i={id},c=2,r=1,C=1;YQ==\x1b\\");
+            send_apc(
+                &mut terminal,
+                request.as_bytes(),
+                format!("\x1b_Oi={id};OK\x1b\\").as_bytes(),
+            );
+        }
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=90,c=2,r=1,C=1;YQ==\x1b\\",
+            b"\x1b_Oi=90;ENOSPC\x1b\\",
+        );
+        assert_eq!(terminal.apc_tickets.len(), limit);
+        assert_eq!(terminal.placements().len(), limit);
+    }
+
+    #[test]
+    fn delete_visible_does_not_touch_a_placement_in_scrollback() {
+        let mut terminal = Terminal::new(Size::new(20, 4).unwrap()).unwrap();
+        assert!(terminal.enable_apc_v2());
+        send_apc(
+            &mut terminal,
+            b"\x1b[1;1H\x1b_Oa=T,i=8,c=2,r=1,C=1;b2xk\x1b\\",
+            b"\x1b_Oi=8;OK\x1b\\",
+        );
+        let old = terminal.placements().pop().unwrap().id;
+        terminal.write(b"\x1b[4;1H\r\n\r\n\r\n\r\n\r\n");
+        send_apc(
+            &mut terminal,
+            b"\x1b_Oa=T,i=9,c=2,r=1,C=1;bmV3\x1b\\",
+            b"\x1b_Oi=9;OK\x1b\\",
+        );
+        let new = terminal.placements().pop().unwrap().id;
+        assert_ne!(new, old);
+        terminal.write(b"\x1b_Oa=d,d=a\x1b\\");
+        assert!(pty_replies(&mut terminal).is_empty());
+        assert!(terminal.apc_document(&new).is_none());
+        assert_eq!(terminal.apc_document(&old).unwrap().text(), "old");
     }
 
     #[derive(serde::Deserialize)]

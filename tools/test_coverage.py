@@ -162,6 +162,28 @@ class ChangedCoverage(unittest.TestCase):
                     (root / path).write_text(body)
                     self.assertEqual(status(measured), "unmeasured")
 
+    def test_literal_table_has_no_code_but_function_initializers_still_need_lcov(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "crates/core/src/nested/table.rs"
+            (root / path).parent.mkdir(parents=True)
+            table = "//! Coordinate examples.\n" + (
+                "pub(super) const TABLE: [u32; 3] = [0x305,\n0x30d, 781,];\n"
+            )
+            (root / path).write_text(table)
+            region = {path: {2, 3}}
+            measured = {"crates/core/src/lib.rs": {1: True}}
+            self.assertEqual(changed.summarize(region, measured, root)["status"],
+                             "no_executable_lines")
+            self.assertEqual(changed.summarize(region, {}, root)["status"], "unmeasured")
+            for body in (table + "fn runtime() {}", table.replace("781", "generate()"),
+                         table.replace("781", "const { generate() }"),
+                         table.replace("781", "{ initialize(); 781 }"),
+                         "#[custom_macro]\n" + table):
+                with self.subTest(body=body):
+                    (root / path).write_text(body)
+                    self.assertEqual(changed.summarize(region, measured, root)["status"], "unmeasured")
+
     def test_wire_facade_literal_constants_do_not_need_lcov_but_runtime_still_does(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

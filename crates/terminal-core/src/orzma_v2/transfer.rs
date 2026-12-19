@@ -191,11 +191,15 @@ fn inflate(data: &[u8]) -> Result<Vec<u8>, Code> {
         if status == Status::StreamEnd {
             return (next == data.len()).then_some(result).ok_or(Code::Invalid);
         }
-        if next == offset && written == 0 {
+        if stalled(offset, next, written) {
             return Err(Code::Invalid);
         }
         offset = next;
     }
+}
+
+fn stalled(offset: usize, next: usize, written: usize) -> bool {
+    next == offset && written == 0
 }
 
 #[cfg(test)]

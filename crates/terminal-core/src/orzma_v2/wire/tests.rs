@@ -118,3 +118,28 @@ fn cursor_movement_is_default_for_normal_placement_only() {
         assert_eq!(placed.anchor, wanted);
     }
 }
+
+#[test]
+fn virtual_id_matches_the_placeholder_underline_color_width() {
+    let valid = b"Oa=p,i=6,p=16777215,U=1,c=1,r=2";
+    let requested = parse(valid).unwrap().operation;
+    let Operation::Place(_, placement) = requested else {
+        panic!("expected placement")
+    };
+    assert_eq!(placement.id.unwrap().get(), 0xff_ffff);
+    let invalid = b"Oa=p,i=6,p=16777216,U=1,c=1,r=2";
+    assert_eq!(parse(invalid).unwrap_err().code, Code::Invalid);
+}
+
+#[test]
+fn capability_queries_require_a_single_ascii_action_letter() {
+    for bad in [
+        b"Oa=q,i=55,e=5".as_slice(),
+        b"Oa=q,i=55,e=TT",
+        "Oa=q,i=55,e=é".as_bytes(),
+    ] {
+        let reject = parse(bad).unwrap_err();
+        assert_eq!(reject.code, Code::Invalid);
+        assert_eq!(reject.reference, Some(Ref::Id(id(55))));
+    }
+}

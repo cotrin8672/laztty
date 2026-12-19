@@ -115,6 +115,17 @@ jobs:
           cp fuzz/corpus/apc_stream/* "$corpus/"
           CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing,apc-stream apc_stream "$corpus" -- \
             -runs=2000 -max_len=32 -seed=1 -max_total_time=30 -timeout=10 2>&1 | tee "$RUNNER_TEMP/apc-stream-fuzz.log"
+      - name: Fuzz Orzma APC control headers and compressed documents
+        id: orzma_fuzz
+        if: ${{ !inputs.corpus_only }}
+        shell: bash
+        run: |
+          for target in orzma_wire orzma_deflate; do
+            corpus=$(mktemp -d)
+            cp "fuzz/corpus/$target/"* "$corpus/"
+            CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing,terminal-streams "$target" "$corpus" -- \
+              -runs=4000 -max_len=4096 -seed=1 -max_total_time=30 -timeout=10 2>&1 | tee "$RUNNER_TEMP/$target-fuzz.log"
+          done
       - name: Vary OSC 7577 read boundaries alongside normal terminal output
         id: resume_fuzz
         if: ${{ !inputs.corpus_only }}
@@ -134,17 +145,21 @@ jobs:
           CARGO_NET_OFFLINE=true cargo "+$RUNTIME_NIGHTLY" fuzz run --features fuzzing,session pane_navigation "$corpus" -- \
             -runs=5000 -max_len=32 -seed=1 -max_total_time=30 -timeout=10 2>&1 | tee "$RUNNER_TEMP/pane-navigation-fuzz.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && (steps.grid_fuzz.outcome == 'failure' || steps.apc_fuzz.outcome == 'failure' || steps.resume_fuzz.outcome == 'failure' || steps.navigation_fuzz.outcome == 'failure')
+        if: failure() && (steps.grid_fuzz.outcome == 'failure' || steps.apc_fuzz.outcome == 'failure' || steps.orzma_fuzz.outcome == 'failure' || steps.resume_fuzz.outcome == 'failure' || steps.navigation_fuzz.outcome == 'failure')
         with:
           name: fuzz-failure
           path: |
             fuzz/artifacts/grid_placement/
             fuzz/artifacts/apc_stream/
+            fuzz/artifacts/orzma_wire/
+            fuzz/artifacts/orzma_deflate/
             fuzz/artifacts/resume_stream/
             fuzz/artifacts/pane_navigation/
             ${{ runner.temp }}/pane-navigation-fuzz.log
             ${{ runner.temp }}/grid-placement-fuzz.log
             ${{ runner.temp }}/apc-stream-fuzz.log
+            ${{ runner.temp }}/orzma_wire-fuzz.log
+            ${{ runner.temp }}/orzma_deflate-fuzz.log
             ${{ runner.temp }}/resume-stream-fuzz.log
           retention-days: 7
 

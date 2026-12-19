@@ -14,8 +14,20 @@ pub(super) struct Observation {
     pub(super) replies: Vec<Vec<u8>>,
 }
 
+#[cfg(test)]
 pub(super) fn observe(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> Observation {
+    capture(output, cuts, false)
+}
+
+pub(super) fn capture(
+    output: &[u8],
+    cuts: impl IntoIterator<Item = usize>,
+    preview: bool,
+) -> Observation {
     let mut screen = Screen::new(Size::new(COLS, 6).unwrap()).unwrap();
+    if preview {
+        assert!(screen.ghostty.enable_apc_v2());
+    }
     // Existing placements make each type of unmount observable.
     for (instance, col) in [(INSTANCE, 0), (OTHER, 2)] {
         let id = InlineTicket::parse(instance.as_bytes()).unwrap();
