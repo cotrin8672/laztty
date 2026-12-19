@@ -5,21 +5,30 @@ uses a private POSIX terminal and a fixed widget; it does not start WebView2
 or send page events. The "reply" is a fixed, correlated reply from the *test
 driver*, not a claim that a remote laztty authenticates an application.
 
-| Path | APC query / registration out | Query reply back | Placeholder, combining marks, palette 42 / underline 7 | Status |
-| --- | --- | --- | --- | --- |
-| POSIX direct PTY | both observed | observed | all observed | Verified in the Linux fixture |
-| OpenSSH 10.0p2 loopback, no remote PTY (`-T`) | both observed | observed | all observed | Verified byte transport, **not** an interactive terminal test |
-| OpenSSH 10.0p2 loopback, interactive PTY (`-tt`) | not measured | not measured | not measured | OpenSSH authenticated, but this unprivileged runner could not allocate a usable logged-in remote PTY |
-| tmux 3.5a, default/off | not measured | not measured | not measured | The isolated runner denied the tmux socket before the child ran |
-| tmux 3.5a, explicit passthrough/on | not measured | not measured | not measured | Same runner restriction; no bypass attempted |
-| OpenSSH interactive PTY + tmux | not measured | not measured | not measured | Remote PTY did not start |
-| Windows distribution / ConPTY / WebView2 | not measured by this driver | not measured | not measured | Separate real-binary and real-window validation required |
+The [GitHub-hosted Ubuntu 24.04 run](https://github.com/cotrin8672/laztty/actions/runs/50527859661) measured OpenSSH 9.6p1 and tmux 3.4. All seven child processes completed.
 
-The direct and `-T` rows observed the same sequence in both directions. The
-native Linux Ghostty conformance suite independently checks that the marker
-cells actually project the expected Orzma rectangle. A green transport row
-does not by itself validate a GUI, grant permission to render, or grant
-the terminal program access to local assets or user input.
+| Path | APC query / registration out | Synthetic query reply back | Marker + combining marks | Foreground / underline |
+| --- | --- | --- | --- | --- |
+| Direct POSIX PTY | both observed | observed | preserved | 42 / 7 |
+| OpenSSH, no remote PTY (`-T`) | both observed | observed | preserved | 42 / 7 |
+| OpenSSH, interactive PTY (`-tt`) | both observed | observed | preserved | 42 / 7 |
+| tmux, passthrough off | neither observed | not observed | preserved | 42 / not observed |
+| tmux, passthrough on | both observed | observed | preserved | 42 / not observed |
+| Interactive OpenSSH + tmux, passthrough off | neither observed | not observed | preserved | 42 / not observed |
+| Interactive OpenSSH + tmux, passthrough on | both observed | observed | preserved | 42 / not observed |
+
+No DCS wrapper remained in the observed output. Both tmux settings used the
+same DCS-wrapped APC bytes. Enabling passthrough restored APC and the reply in
+this fixture, but did not preserve underline color. That color carries the
+placement ID used by the probe's marker encoding, so these results do not
+establish end-to-end virtual placement through tmux.
+
+The native Linux Ghostty conformance suite independently checks that the
+marker cells project the expected Orzma rectangle. A
+[separate Windows smoke test](https://github.com/cotrin8672/laztty/actions/runs/50520472746)
+confirmed that a virtual placement displayed and disappeared on delete with
+packaged ConPTY and WebView2. That was a local Windows preview test, not a GUI
+test over SSH or tmux.
 
 ## GitHub-hosted transport check
 
@@ -35,7 +44,6 @@ and the foreground/underline indices 42 and 7. For tmux, both passthrough
 settings must complete the fixture; the report records success or loss of each
 APC, the reply, any retained DCS wrapper, and the two color indices separately.
 A completed tmux row is not a promise that its APC, reply or style survived.
-The results table above is not changed until an actual hosted run is available.
 
 ## Reproduce on a permitted Linux runner
 
@@ -45,7 +53,7 @@ python3 tools/orzma_transport_probe.py --mode tmux
 python3 tools/orzma_transport_probe.py --mode tmux-passthrough
 ```
 
-The tmux cases need tmux 3.5a or compatible and a permitted UNIX socket. Each uses
+The tmux cases need tmux with `allow-passthrough` support and a permitted UNIX socket. Each uses
 a private one-shot server, with no user config loaded, and deletes it afterward.
 One case sets `allow-passthrough off` and the other sets it to `on`. Both send
 the same DCS-wrapped APC, so only the tmux option changes. Results distinguish a
