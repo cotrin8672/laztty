@@ -36,13 +36,14 @@ use laztty_ghostty::{GridPoint, GridSpace, Pin, SelectionRange};
 use placements::{Anchor, PlacementChange};
 #[cfg(test)]
 use placements::{MAX_PENDING_CHANGES, MAX_PLACEMENTS};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Terminal {
     apc_payload_len: Option<usize>,
     awaiting_st: Option<Command>,
     registrations: HashSet<InlineTicket>,
     apc_tickets: HashSet<InlineTicket>,
+    apc_virtuals: HashMap<InlineTicket, bool>,
     apc_v2: Option<orzma::OfflineApc>,
     awaiting_v2: Option<Vec<u8>>,
     apc_events: Vec<NativeEvent>,
@@ -76,6 +77,7 @@ impl Terminal {
             awaiting_st: None,
             registrations: HashSet::new(),
             apc_tickets: HashSet::new(),
+            apc_virtuals: HashMap::new(),
             apc_v2: None,
             awaiting_v2: None,
             apc_events: Vec::new(),

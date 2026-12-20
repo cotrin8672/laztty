@@ -30,7 +30,7 @@ WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
     r"^tools/distribution_desktop/|"
     r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
-    r"check_ssh_webview_windows|ssh_webview_evidence|check_shared_webview_windows|check_session_server_windows|"
+    r"check_ssh_webview_windows|ssh_webview_evidence|check_shared_webview_windows|check_session_server_windows|check_orzma_apc_windows|"
     r"check_kitty_keyboard_windows|check_resize_windows|win32_harness|package_windows|"
     r"check_changed_coverage|quality_coverage_(?:trace|runner)|quality_complexity|e2e_retry|webview_bootstrap_trace)\.py$"
 )
@@ -84,7 +84,7 @@ def required_jobs(check, event, paths):
         raise ValueError(f"unknown quality check {check!r}")
 
     jobs = ["mutation", "geometry"]
-    if matches(r"^crates/window-geometry/|^\.github/workflows/quality\.yml$", paths):
+    if matches(r"^crates/(window-geometry/|terminal-core/(kani/|src/orzma_v2/placeholder))|^\.github/workflows/quality\.yml$", paths):
         jobs.append("kani")
     coverage_paths = None if paths is None else [
         path for path in paths if not path.endswith((".md", ".rst", ".adoc"))

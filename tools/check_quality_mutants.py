@@ -427,20 +427,34 @@ def explore(args):
         raise SystemExit("No mutation candidates in exploration files")
 
 
-ORZMA_PATH = "crates/terminal-core/src/orzma_v2"
+ORZMA_PATHS = (
+    "crates/terminal-core/src/orzma_v2",
+    "crates/terminal-core/src/ghostty/orzma.rs",
+)
+ORZMA_GATE_INPUTS = {
+    ".github/workflows/extended-mutations.yml",
+    "tools/check_quality_mutants.py",
+    "tools/orzma_mutant_equivalents.json",
+    "tools/test_quality_mutants.py",
+}
+
+
+def orzma_target(path):
+    return path.startswith(ORZMA_PATHS[0] + "/") or path == ORZMA_PATHS[1]
 
 
 def orzma_mode(paths):
-    # A stacked PR may add only tests: its direct base already contains the
-    # whole implementation, so a production diff would silently test nothing.
-    gate = {"tools/check_quality_mutants.py", "tools/test_quality_mutants.py",
-            "tools/orzma_mutant_equivalents.json", ".github/workflows/extended-mutations.yml"}
-    files = [p for p in paths if p.startswith(ORZMA_PATH + "/")]
-    if any(p in gate or p == "crates/terminal-core/src/ghostty/orzma.rs" for p in paths):
+    # A gate change must recheck the whole scope and its allowlist, even
+    # when it ships together with a production change.
+    if ORZMA_GATE_INPUTS.intersection(paths):
         return "full"
-    if any("/tests/" in p or p.endswith(("tests.rs", "_tests.rs")) for p in files):
-        return "full"
-    return "diff" if files else "none"
+    targets = [path for path in paths if orzma_target(path)]
+    test_targets = [path for path in targets if "/tests/" in path or "/test_support/" in path
+                    or path.endswith(("/tests.rs", "_tests.rs"))]
+    if len(targets) > len(test_targets):
+        return "diff"
+    # A stacked test-only PR would otherwise have no mutable changed lines.
+    return "full" if test_targets or "crates/terminal-core/src/ghostty/tests.rs" in paths else "none"
 
 
 def orzma_identity(candidate, root):
@@ -487,7 +501,7 @@ def orzma_diff(base, shard, in_place):
                                        cwd=ROOT, input=b"").decode().strip()
     with diff.open("wb") as stream:
         subprocess.run(["git", "diff", "--no-renames", "--no-color", "--no-ext-diff",
-                        base, "HEAD", "--", ORZMA_PATH, ":(exclude,glob)**/tests/**",
+                        base, "HEAD", "--", *ORZMA_PATHS, ":(exclude,glob)**/tests/**",
                         ":(exclude,glob)**/tests.rs", ":(exclude,glob)**/*_tests.rs",
                         ":(exclude,glob)**/test_support/**"],
                        cwd=ROOT, stdout=stream, check=True)
@@ -511,7 +525,7 @@ def orzma_diff(base, shard, in_place):
             raise SystemExit("Unexpected empty full Orzma mutation shard")
         print("No mutable Orzma lines in this diff/shard.")
         return
-    if any(not c["file"].startswith(ORZMA_PATH + "/") for c in candidates):
+    if any(not orzma_target(c["file"]) for c in candidates):
         raise SystemExit("Orzma mutation discovery escaped its changed file scope")
     inventory = require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"], ())
     outcomes = run_mutants(command, output, label, len(candidates), in_place,

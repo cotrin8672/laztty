@@ -32,6 +32,10 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 同じジョブで `python tools/check_quality_mutants.py diff --base <SHA> --limit 6` を実行し、コア・Ghostty・セッション・幾何計算の変更行に重なる変異を最大 6 件調べる。週次・手動の全検査では `explore --limit 30` で追加対象のファイルを広く調べる。探索範囲の生存は警告とし、固定範囲の集計には混ぜない。選択結果とログは `changed-lines-<SHA>` 成果物を参照する。
 
+Orzma v2 は通常の 6 件の探索とは別に、`orzma_v2/` と `ghostty/orzma.rs` の製品コード変更行を全件検査する。テストだけを変える PR や、変異検査の設定を変える PR では、同じ範囲の製品コード全体を再検査する。CI は 4 台に分け、ローカルでは `python tools/check_quality_mutants.py orzma-diff --base <比較元SHA>` で通し、必要なら `--shard 0/4` のように分担できる。cargo-mutants 27.1.0 と cargo-nextest 0.9.152 を使う。基準版はコアの全単体テストを通す。変異版は実際のテスト失敗をログで確認し、タイムアウトは捕捉に含めない。生存を許すのは [同等と説明できる変異](../tools/orzma_mutant_equivalents.json) に完全一致した場合だけ。
+
+Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing`。ID と座標表は全値、表示矩形は小さなグリッドですべてのパターンを検証する。Windows の画面側は `python tools/check_orzma_apc_windows.py <laztty.exe> <出力先> --unicode` で、登録だけでは表示されず、マーカー後に描画され、削除で消えることを確認する。
+
 `cargo-mutants` はまず変更していない状態でテストを通し、実装に変異を1件ずつ入れて同じテストを繰り返す。例えば `cargo mutants --list -p laztty-core -f crates/terminal-core/src/fractional_scroll.rs --re '\bscroll_position\b'` で対象を列挙できる。ローカルでテストしたい1件を選ぶか、下記の CI でまとめて実行する。
 
 結果は `caught`、`missed`、`timeout`、`unviable` ごとに読む。生き残った変異は、利用者から区別できる入力があれば回帰テストにする。等価なら成立する条件を記録する。ビルドやテストのタイムアウトにはログと無変異時の所要時間を使う。別 crate の変異をホストのテストで調べる場合、同じ SHA の無変異ホストでも対象テストを実行する。[cargo-mutants の判定](https://mutants.rs/using-results.html)

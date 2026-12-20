@@ -59,6 +59,7 @@ pub(super) enum Format {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Anchor {
+    Virtual,
     Cursor {
         advance: bool,
     },
@@ -94,6 +95,7 @@ pub(super) struct Query {
     pub(super) id: NonZeroU32,
     pub(super) action: Option<u8>,
     pub(super) stationary: bool,
+    pub(super) virtual_placement: bool,
     pub(super) compressed: bool,
 }
 
@@ -221,7 +223,7 @@ fn query<'a>(fields: &mut Fields<'_>, data: &'a [u8]) -> Result<Operation<'a>, C
         }
         _ => return Err(Code::Invalid),
     };
-    let _requested_virtual = flag(fields, "U")?;
+    let virtual_placement = flag(fields, "U")?.unwrap_or(false);
     let stationary = flag(fields, "C")?.unwrap_or(false);
     let compressed = compression(fields)?;
     medium(fields)?;
@@ -230,6 +232,7 @@ fn query<'a>(fields: &mut Fields<'_>, data: &'a [u8]) -> Result<Operation<'a>, C
             id,
             action,
             stationary,
+            virtual_placement,
             compressed,
         },
         data,
@@ -284,22 +287,39 @@ fn compression(fields: &mut Fields<'_>) -> Result<bool, Code> {
 
 fn placement(fields: &mut Fields<'_>) -> Result<Placement, Code> {
     let id = optional_number::<u32>(fields, "p")?.and_then(NonZeroU32::new);
-    let cols = dimension(fields, "c", 400)?;
+    let virtual_placement = flag(fields, "U")?.unwrap_or(false);
+    let max_cols = if virtual_placement {
+        super::placeholder::MAX_VIRTUAL_COLS
+    } else {
+        400
+    };
+    let cols = dimension(fields, "c", max_cols)?;
     let rows = dimension(fields, "r", 200)?;
-    if flag(fields, "U")?.unwrap_or(false) {
-        return Err(Code::Unsupported); // No virtual placement until PR2.
-    }
     let x = optional_number(fields, "X")?.unwrap_or(0);
     let y = optional_number(fields, "Y")?.unwrap_or(0);
     let z = signed(fields, "z")?.unwrap_or(-1);
     if z >= 0 {
         return Err(Code::Denied);
     }
+    let anchor = if virtual_placement {
+        if id.is_some_and(|id| id.get() > 0xff_ffff) {
+            return Err(Code::Invalid);
+        }
+        // Virtual views use the exact placeholder-cell rectangle as their
+        // clip and hit region, so an extra pixel transform is not supported.
+        if x != 0 || y != 0 {
+            return Err(Code::Unsupported);
+        }
+        let _cursor = flag(fields, "C")?;
+        Anchor::Virtual
+    } else {
+        anchor(fields)?
+    };
     Ok(Placement {
         id,
         cols,
         rows,
-        anchor: anchor(fields)?,
+        anchor,
         offset: (x, y),
         z,
     })

@@ -141,22 +141,32 @@ def ranges(numbers):
 
 # Only accept complete files of explicitly non-executable declarations.
 # Unknown attributes (notably proc macros), inline modules, and initializers
-# other than direct integer/string literals stay fail-closed.
+# other than direct integer/string literals and literal integer arrays stay fail-closed.
+INTEGER = r"(?:0[xX][0-9A-Fa-f_]+|[0-9][0-9_]*)"
+INTEGER_ARRAY = rf"\[\s*u(?:8|16|32|64|128|size)\s*;\s*[0-9]+\s*\]\s*=\s*\[\s*(?:{INTEGER}\s*(?:,\s*{INTEGER}\s*)*,?\s*)?\]"
 SAFETY_LINT = re.compile(r"^#!\[forbid\(unsafe_code\)\]\s*")
 DECLARATION_ITEM = re.compile(
     r'(?:#\[cfg\((?:\w+|any\(test,\s*feature\s*=\s*"[\w-]+"\))\)\]\s*)*'
     r"(?:pub(?:\((?:crate|super|self)\))?\s+)?"
     r"(?:mod\s+\w+|use\s+[\w:{*][\w:,*{}\s]*|"
-    r'const\s+\w+\s*:\s*(?:u32\s*=\s*[0-9]+|&str\s*=\s*"[\w-]*"))'
+    r'const\s+\w+\s*:\s*(?:u32\s*=\s*[0-9]+|&str\s*=\s*"[\w-]*"|'
+    + INTEGER_ARRAY + r"))"
 )
+# The semicolon in an array type is not the terminator of an item. Match
+# whole declarations and reject any unrecognized interleaving, not just
+# the fragments the regex was able to recognize.
+DECLARATION_WITH_END = re.compile(r"\s*(?:" + DECLARATION_ITEM.pattern + r")\s*;")
 
 
 def declarations_only(source):
     if not source.is_file() or source.is_symlink():
         return False
     code = re.sub(r"//[^\n]*", "", source.read_text(encoding="utf-8")).strip()
-    items = SAFETY_LINT.sub("", code, count=1).split(";")
-    return len(items) > 1 and not items[-1] and all(DECLARATION_ITEM.fullmatch(item.strip()) for item in items[:-1])
+    code = SAFETY_LINT.sub("", code, count=1)
+    end = 0
+    while item := DECLARATION_WITH_END.match(code, end):
+        end = item.end()
+    return end > 0 and end == len(code)
 
 
 def summarize(changes, coverage, root=Path(".")):
