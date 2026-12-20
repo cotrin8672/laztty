@@ -6,6 +6,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,11 +16,11 @@ from tempfile import TemporaryDirectory
 import time
 from unittest.mock import patch
 
-from check_kitty_keyboard_windows import post
+from check_kitty_keyboard_windows import post, private_desktop
 from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
-from check_session_server_windows import USER, for_json, isolated_check
+from check_session_server_windows import USER, for_json, isolated_check, show_color
 from distribution_desktop.fixture import Console
-from distribution_desktop.pane_input import gui, session_server
+from distribution_desktop.pane_input import session_server
 from distribution_desktop.window import PrivateWindow, bounds, pack_point
 from win32_harness import wait_until
 
@@ -203,10 +204,31 @@ def drag_split(test, client, name, pane):
     test.record("drag in SSH GUI resized the host pane", before=before, after=after)
 
 
+@contextmanager
+def session_window(test, desktop, label, arguments, *, foreground=True):
+    assert desktop.startswith("laztty_verification_")
+
+    def on_owned_desktop(action):
+        with private_desktop(desktop):
+            return action()
+
+    # Reuse the normal session-window open/close check (including its graceful
+    # shutdown wait). Keep any desktop association off the pointer controller.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        client = worker.submit(on_owned_desktop, lambda: test.open(
+            label, arguments, test.cwd, desktop=desktop, foreground=foreground,
+        )).result()
+        try:
+            yield client
+        finally:
+            worker.submit(on_owned_desktop, lambda: test.detach(client)).result()
+
+
 def new_session(test, desktop, name, proof_dir):
-    lua(test.cwd / "laztty.lua", argv(proof_dir, "host"), "#25374b")
-    with gui(test.binary, test.cwd, test.output, desktop, f"new-{name}",
-             "session", "new", name, *SHARED, "--cwd", str(test.cwd)):
+    lua(test.profile, argv(proof_dir, "host"), "#25374b")
+    with session_window(test, desktop, f"new-{name}", [
+        "session", "new", name, *SHARED, "--config-file", test.profile, "--cwd", test.cwd,
+    ]):
         child_proof(proof_dir, "host")
         panes = cli_json(test, "panes", name, *SHARED)
         assert len(panes) == 1 and cli_json(test, "panes", name, *REMOTE) == panes, panes
@@ -270,18 +292,13 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         hover_link(test, remote)
         # The local window observes the host palette but cannot override an
         # older SSH view. The host shell remains independent of both colors.
-        with gui(test.binary, test.cwd, test.output, desktop, "local-observer",
-                 "session", "attach", name, *SHARED) as observer:
+        with session_window(test, desktop, "local-observer", [
+            "session", "attach", name, *SHARED, "--config-file", test.profile,
+        ], foreground=False) as observer:
             lua(profile, ["not-the-host-default.exe"], "#395879")
             remote.focus_terminal()
             remote.key(0x78)  # F9: ReloadConfiguration
-
-            def received_palette():
-                frame = observer.capture()
-                return any(count >= 20 and pixel == PALETTE
-                           for count, pixel in frame.getcolors(frame.width * frame.height))
-
-            wait_until(received_palette, 8, "SSH reload reached the shared palette")
+            show_color(observer, PALETTE, "SSH reload reached the shared palette")
             test.record("oldest SSH attachment reloaded the host palette")
 
         command = cli_json(test, "split", name, *REMOTE, "--pane-id", str(pane), "--right")
