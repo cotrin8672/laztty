@@ -322,11 +322,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Integration tests already build the normal binary with the workspace test dependencies.
           if (!(Test-Path -LiteralPath $env:COVERAGE_EXE -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
-      - name: Stage the pinned ConPTY for native APC tests
-        shell: pwsh
-        env:
-          PYTHONPATH: tools
-        run: python -c "from pathlib import Path; from build_windows import stage_conpty; import os; stage_conpty(Path(os.environ['COVERAGE_EXE']).parent / 'deps', 'x64')"
       - name: Run instrumented workspace tests
         shell: pwsh
         env:

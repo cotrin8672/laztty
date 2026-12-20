@@ -62,8 +62,9 @@ class DesktopShardsTest(unittest.TestCase):
                 mode = None
                 if tool == "tools/check_orzma_apc_windows.py":
                     self.assertEqual(command[2], Path("laztty.exe"))
-                    self.assertIn("--hosted", command)
+                    self.assertNotIn("--hosted", command)
                     self.assertIn("--unicode", command)
+                    self.assertEqual(command[command.index("--bridge-fixture") + 1], Path("probe.exe"))
                 calls.append((tool, mode))
                 return
             for index, option in enumerate(command):
@@ -77,7 +78,8 @@ class DesktopShardsTest(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch("check_session_e2e.subprocess.run", record):
             for shard in shards:
-                run_suite(Path("laztty.exe"), Path(tmp) / (shard or "all"), {}, StringIO(), cases, shard)
+                run_suite(Path("laztty.exe"), Path(tmp) / (shard or "all"), {}, StringIO(), cases, shard,
+                          bridge_fixture=Path("probe.exe"))
         return calls
 
     def test_shards_cover_full_suite_once_even_with_an_uneven_case_count(self):

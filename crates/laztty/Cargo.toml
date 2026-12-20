@@ -55,6 +55,7 @@ embed-resource = { version = "3.0.12", optional = true }
 loom = "0.7.2"
 
 [target.'cfg(windows)'.dev-dependencies]
+laztty-core = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 laztty-wire = { workspace = true, features = ["test-support"] }
 windows = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Shell_Common"] }
