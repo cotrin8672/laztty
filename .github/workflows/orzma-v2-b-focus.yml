@@ -1,0 +1,55 @@
+name: Orzma B native focus verification
+on:
+  push:
+    branches: [codex/orzma-v2-b-focus]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  native-focus:
+    name: Packaged ConPTY and owned desktop focus
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          run-id: '50614594250'
+          github-token: ${{ github.token }}
+          path: target/b-focus-package
+      - name: Verify the previously built package and prepare test tools
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires the GitHub-hosted private desktop' }
+          $archives = @(Get-ChildItem target/b-focus-package -Recurse -Filter laztty-windows-x64.zip)
+          if ($archives.Count -ne 1) { throw 'Expected exactly one B distribution ZIP' }
+          $archive = $archives[0]
+          $manifest = Get-Content -Raw (Join-Path $archive.Directory.FullName 'laztty.json') | ConvertFrom-Json
+          if ((Get-FileHash $archive.FullName).Hash -ne $manifest.architecture.'64bit'.hash) { throw 'B archive SHA-256 mismatch' }
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath target/b-focus-bin
+          $runtime = Get-Content -Raw target/b-focus-bin/laztty-runtime.json | ConvertFrom-Json
+          foreach ($name in @('laztty.exe','OpenConsole.exe','conpty.dll')) {
+            if ((Get-FileHash (Join-Path 'target/b-focus-bin' $name)).Hash -ne $runtime.$name) { throw "B runtime SHA-256 mismatch for $name" }
+          }
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc +stable --edition=2024 tools/distribution_desktop/orzma_ssh_fixture.rs -o target/b-focus-ssh.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m venv target/b-focus-venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & target/b-focus-venv/Scripts/python.exe -m pip install psutil==7.2.2 'pillow>=11.2'
+          exit $LASTEXITCODE
+      - name: Verify actual packaged APC and native focus under both attachments
+        shell: pwsh
+        run: |
+          & target/b-focus-venv/Scripts/python.exe tools/check_orzma_apc_windows.py target/b-focus-bin/laztty.exe target/b-focus-evidence --hosted --unicode --bridge-fixture target/b-focus-ssh.exe
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: b-native-focus-evidence
+          path: target/b-focus-evidence/
+          if-no-files-found: warn
+          retention-days: 14
