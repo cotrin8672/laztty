@@ -5,6 +5,7 @@ mod input;
 mod launch;
 use crate::{persistence, session_wire::NAMED_PANE_ENV};
 mod recovery;
+mod registry;
 mod resume;
 mod session;
 mod shell_job;
@@ -603,15 +604,7 @@ impl Server {
                 session.prepare_recovery()?;
             }
             session.save_initial()?;
-            {
-                let mut sessions = lock_or_recover(&self.sessions);
-                // Once durable, even a session started during a query must be
-                // discoverable on cancellation. A late publication stays dirty.
-                if self.frozen.load(Ordering::Acquire) {
-                    session.freeze();
-                }
-                sessions.insert(key.name.clone(), Slot::Running(session.clone()));
-            }
+            self.publish(&key, &session);
             if recovered {
                 session.start_visible();
             }

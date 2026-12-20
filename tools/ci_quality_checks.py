@@ -12,7 +12,7 @@ CHECKS = {"mutation", "geometry", "kani", "extended-mutations", "coverage", "hos
 
 # Builds the libghostty-vt archive that Linux and Windows jobs link.
 NATIVE_GHOSTTY = r"^\.github/actions/ghostty-vt/"
-WINDOWS_ACTIONS = rf"^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
+WINDOWS_ACTIONS = rf"^tools/windows_cargo_cache_key\.py$|^\.github/actions/(windows-build|windows-cargo-build-cache|windows-cargo-sources)/|{NATIVE_GHOSTTY}"
 CARGO_INPUTS = r"(^|/)Cargo\.(lock|toml)$"
 RUST_CONFIGURATION = r"^(\.cargo/config(\.toml)?|rust-toolchain(\.toml)?)$"
 CACHE_WARM_INPUTS = rf"{CARGO_INPUTS}|{RUST_CONFIGURATION}|{NATIVE_GHOSTTY}"
@@ -32,7 +32,7 @@ WINDOWS_COVERAGE = (
     r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
     r"check_ssh_webview_windows|ssh_webview_evidence|check_shared_webview_windows|check_session_server_windows|"
     r"check_kitty_keyboard_windows|check_resize_windows|win32_harness|package_windows|"
-    r"check_changed_coverage|quality_coverage_trace|quality_complexity|e2e_retry|webview_bootstrap_trace)\.py$"
+    r"check_changed_coverage|quality_coverage_(?:trace|runner)|quality_complexity|e2e_retry|webview_bootstrap_trace)\.py$"
 )
 MIRI_INPUTS = (
     r"^crates/(ghostty|terminal-api|terminal-core|terminal-display)/(src/.*\.rs|build\.rs|Cargo\.toml)$|^Cargo\.(toml|lock)$|"
