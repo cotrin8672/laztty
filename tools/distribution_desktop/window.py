@@ -408,8 +408,10 @@ class PrivateWindow:
         return messages
 
     @contextmanager
-    def aligned_click(self, enabled):
+    def aligned_click(self, enabled, *, after=None):
         if not use_hosted_cursor_alignment(enabled):
+            if after is not None:
+                raise RuntimeError("A hosted click callback requires the isolated input desktop")
             yield self.click
             return
         self.require_owner()
@@ -448,7 +450,12 @@ class PrivateWindow:
                 # Keep the original native button path. A fake move on a
                 # non-input desktop can let WM_MOUSELEAVE beat the press.
                 print(f"Aligned hosted cursor to owned window at {point}", flush=True)
-                return self.click(point)
+                messages = self.click(point)
+                if after is not None:
+                    # Focus belongs to this desktop and can be queried only
+                    # by the worker attached to it, not from the caller.
+                    after()
+                return messages
 
             with ThreadPoolExecutor(max_workers=1) as worker:
                 yield lambda point: worker.submit(align_and_post, point).result()
