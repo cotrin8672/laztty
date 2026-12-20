@@ -42,7 +42,7 @@ def relay(binary, output, fixture_url):
 
     def record(stream, **event):
         with (output / f"{stream}.jsonl").open("a", encoding="utf-8") as log:
-            log.write(json.dumps({"monotonic_ns": time.monotonic_ns(), **event}) + "\n")
+            log.write(json.dumps({"monotonic_ns": time.monotonic_ns(), "utc_ns": time.time_ns(), **event}) + "\n")
 
     # Only the actual staged laztty bridge connects to the authenticated pipe.
     # Forward the fixture's bytes unchanged; do not persist raw terminal data.
@@ -106,6 +106,8 @@ def evidence(output):
     result = {}
     for stream in ("request", "response"):
         path = output / f"{stream}.jsonl"
-        result[stream] = ([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-                          if path.exists() else [])
+        data = path.read_text(encoding="utf-8") if path.exists() else ""
+        # The native hover probe can read while the test bridge appends.
+        result[stream] = [json.loads(line) for line in data.splitlines(keepends=True)
+                          if line.endswith(chr(10))]
     return result

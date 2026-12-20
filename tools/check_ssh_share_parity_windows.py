@@ -161,7 +161,7 @@ def host_link(test, server_pid, name, pane):
                     link=result)
 
 
-def hover_link(test, client):
+def hover_link(test, client, trace):
     def ink():
         # The first terminal row can be covered by the window chrome. The
         # fixture's sixth-row link must be found in the terminal body instead.
@@ -174,15 +174,31 @@ def hover_link(test, client):
     point = ((left + right) // 2, (top + bottom) // 2)
     test.record("SSH link glyph located in terminal body", point=point)
 
-    def hover(aligned):
-        assert aligned == point
-        post(client.hwnd, 0x0200, 0, pack_point(*aligned))  # WM_MOUSEMOVE only
+    neutral = (point[0], top - max(16, bottom - top + 8))
+    assert neutral[1] >= 40, neutral
+    before = link_trace.evidence(trace)
 
-    with client.aligned_pointer(True, hover) as move:
+    def neutral_reply():
+        now = link_trace.evidence(trace)
+        requests = [item["point"] for item in now["request"][len(before["request"]):]
+                    if "point" in item and item["point"]["row"] != LINK_ROW]
+        return next((item for item in now["response"][len(before["response"]):]
+                     if item.get("point") in requests and not item.get("fixture_url")), None)
+
+    # Use real cursor changes on the owned CI desktop. Let the normal pointer
+    # events resolve the preceding blank cell before moving onto the link.
+    # A real mouse leave is still delivered and may clear the hover normally.
+    with client.aligned_pointer(True, lambda _: None) as move:
+        move(neutral)
+        try:
+            blank = wait_until(neutral_reply, 5, "SSH GUI response for the adjacent plain cell")
+            test.record("SSH GUI resolved the adjacent plain cell", point=blank["point"])
+        except ProbeTimeout:
+            test.record("no plain-cell reply observed before moving onto the link", position=neutral)
         move(point)
         wait_until(
             lambda: (rect := ink()) and rect[3] > bottom,
-            12, "SSH link underline",
+            12, "SSH link underline after entering from a plain cell",
         )
     test.record("remote OSC 8 hover reached the local link renderer; no browser launch",
                 point=point, glyph_bounds=(left, top, right, bottom))
@@ -312,7 +328,7 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
     try:
         host_link(test, server_pid, name, pane)
         try:
-            hover_link(test, remote)
+            hover_link(test, remote, trace)
         except ProbeTimeout as error:
             # An image assertion may fail after input restoration. Still test
             # settings and the divider; do not defer any ownership/input error.
