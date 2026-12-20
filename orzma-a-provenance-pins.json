@@ -1,0 +1,34 @@
+{
+  "before": {
+    "slot": "before",
+    "job": 156146777166,
+    "run": 50604533111,
+    "id": 17357437521,
+    "sha": "b26abd18a64a613d095504e1c467f753c18b5dc2",
+    "synthetic": "1e60dd3ad73c5dce0662b768d15319f9301fe211",
+    "zip_sha": "972f2cbadb416019ac90af40df19e32b5f7e70f345598b5d3d15a88d60945f31",
+    "exe": "e8dff2c6201c80a39e68c768234d3f5c04f129d39d0907d3e620d7824a55038f",
+    "conpty": "e971856f89748dc3b458125e9afdd79b5e9574a7c937676116d3cbbd3b71f492",
+    "console": "b17e48b07ef153b420f0a6e178bacd31fb4c3390e21ae746586213fc0719a775",
+    "entries": [
+      "laztty-windows-x64.zip",
+      "laztty.json"
+    ]
+  },
+  "after": {
+    "slot": "after",
+    "job": 156163933672,
+    "run": 50609926171,
+    "id": 17359817159,
+    "sha": "94232ff1abc425bd77a0fd58a3d157f3a6baa7c9",
+    "synthetic": "a74f0f5d56ca4d2e4eae49ed85c3775782b4ea25",
+    "zip_sha": "e275ddcf70e2deca6024be4148b2544091e6d9b14e742587c9aa20c737d78b03",
+    "exe": "bfc4c00e58e5a7b23184e531bd55e77da4d72eaff0db64b8eae15dc62e9dacdb",
+    "conpty": "e971856f89748dc3b458125e9afdd79b5e9574a7c937676116d3cbbd3b71f492",
+    "console": "b17e48b07ef153b420f0a6e178bacd31fb4c3390e21ae746586213fc0719a775",
+    "entries": [
+      "laztty-windows-x64.zip",
+      "laztty.json"
+    ]
+  }
+}

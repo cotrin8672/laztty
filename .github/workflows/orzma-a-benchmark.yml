@@ -1,0 +1,69 @@
+name: Orzma A paired Windows benchmark (verified CI bundles)
+on:
+  push:
+    branches: [codex/bench-orzma-v2-share-artifacts]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    name: Paired local ConPTY benchmark (pinned independent release ZIPs)
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Download pinned before release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '17357437521'
+          run-id: '50604533111'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/orzma-a-evidence/before-artifact
+      - name: Download pinned after release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '17359817159'
+          run-id: '50609926171'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/orzma-a-evidence/after-artifact
+      - name: Verify distinct PE hashes and identical ConPTY, then stage release inputs
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'orzma-a-evidence'
+          python orzma-a-stage-ci.py $evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify real candidate Orzma rendering before any timing
+        shell: pwsh
+        run: |
+          python -m pip install 'pillow>=11.2' psutil==7.2.2 'mss>=10'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip show pillow psutil mss > (Join-Path $env:RUNNER_TEMP 'orzma-a-evidence/packages.txt')
+          $evidence = Join-Path $env:RUNNER_TEMP 'orzma-a-evidence'
+          python tools/check_orzma_apc_windows.py (Join-Path $evidence 'after/laztty.exe') (Join-Path $evidence 'release-smoke') --hosted --unicode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run interleaved before/after on this disposable desktop
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'orzma-a-evidence'
+          python orzma-a-benchmark.py --before (Join-Path $evidence 'before/laztty.exe') --after (Join-Path $evidence 'after/laztty.exe') --output (Join-Path $evidence 'paired')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: orzma-a-paired-windows
+          path: |
+            ${{ runner.temp }}/orzma-a-evidence/provenance.json
+            ${{ runner.temp }}/orzma-a-evidence/packages.txt
+            ${{ runner.temp }}/orzma-a-evidence/release-smoke/
+            ${{ runner.temp }}/orzma-a-evidence/paired/
+          if-no-files-found: error
+          retention-days: 14
