@@ -9,7 +9,7 @@ mod socket;
 #[cfg(test)]
 mod tests;
 
-use super::{Access, Scope, SessionMux, Wake, clipboard, view::View};
+use super::{SessionMux, Wake, clipboard, view::View};
 use crate::session_wire::{PageRequest, Surface};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
@@ -18,7 +18,7 @@ use laztty_session::{PaneId, PanePlacement};
 use laztty_surface::{ServerEvent, SurfaceServer};
 use pages::Connection;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -26,15 +26,12 @@ use std::{
     },
 };
 
-pub(super) fn apc_enabled(scope: Scope) -> bool {
-    scope == Scope::Logon
-}
-
 #[derive(Default)]
 pub(super) struct Surfaces {
     panes: BTreeMap<PaneId, Pane>,
     apc: BTreeMap<u64, apc::View>,
-    offline_apc: bool,
+    // Only v1 socket pages require SSH guest consent. APC is always offline.
+    legacy: BTreeSet<u64>,
     subscribers: BTreeMap<u64, Arc<Connection>>,
     // WindowFocus can precede an SSH guest's opt-in.
     epochs: BTreeMap<u64, u64>,
@@ -77,13 +74,6 @@ struct Pane {
 }
 
 impl Surfaces {
-    pub fn new(offline_apc: bool) -> Self {
-        Self {
-            offline_apc,
-            ..Self::default()
-        }
-    }
-
     pub fn remove(&mut self, id: PaneId) {
         self.panes.remove(&id);
         for view in self.apc.values_mut() {
@@ -91,11 +81,10 @@ impl Surfaces {
         }
     }
 
-    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink, access: Access) {
-        if self.offline_apc && access == Access::Owner {
-            self.apc.entry(id).or_default();
-        } else {
-            self.apc.remove(&id);
+    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink, legacy: bool) {
+        self.apc.entry(id).or_default();
+        if legacy {
+            self.legacy.insert(id);
         }
         self.subscribers
             .entry(id)
@@ -112,6 +101,7 @@ impl Surfaces {
         self.epochs.remove(&id);
         self.foreground.retain(|&view| view != id);
         self.subscribers.remove(&id);
+        self.legacy.remove(&id);
         self.apc.remove(&id);
         for pane in self.panes.values_mut() {
             pane.detach(id);
@@ -134,8 +124,18 @@ impl Surfaces {
         self.foreground
             .iter()
             .rev()
-            .find(|id| self.subscribers.contains_key(id))
+            .find(|id| self.legacy.contains(id))
             .copied()
+    }
+
+    pub fn legacy_offer(&self, view: u64, panes: &[(PanePlacement, Frame, FrameHistory)]) -> bool {
+        self.subscribers.contains_key(&view)
+            && !self.legacy.contains(&view)
+            && panes.iter().any(|(placement, frame, _)| {
+                self.panes
+                    .get(&placement.id)
+                    .is_some_and(|pane| frame.webviews.iter().any(|p| pane.sockets.mounted(&p.id)))
+            })
     }
 
     // Metadata lives for the whole mount. Only Frame.webviews determines
@@ -154,6 +154,7 @@ impl Surfaces {
             return Vec::new();
         }
         let mut output = Vec::new();
+        let legacy = self.legacy.contains(&view);
         let mut apc = self.apc.get_mut(&view);
         if let Some(apc) = &mut apc
             && let Some(mux) = mux
@@ -174,17 +175,21 @@ impl Surfaces {
                 {
                     return true;
                 }
-                self.panes
-                    .get(&placement.id)
-                    .is_some_and(|state| state.sockets.mounted(&p.id))
+                legacy
+                    && self
+                        .panes
+                        .get(&placement.id)
+                        .is_some_and(|state| state.sockets.mounted(&p.id))
             });
         }
-        for (&id, state) in &mut self.panes {
-            let frame = panes.iter().find(|(p, _, _)| p.id == id).map(|(_, f, _)| f);
-            if let Some(socket) = state.listener.socket_host() {
-                state
-                    .sockets
-                    .snapshot(view, id, frame, cell, socket, &mut output);
+        if legacy {
+            for (&id, state) in &mut self.panes {
+                let frame = panes.iter().find(|(p, _, _)| p.id == id).map(|(_, f, _)| f);
+                if let Some(socket) = state.listener.socket_host() {
+                    state
+                        .sockets
+                        .snapshot(view, id, frame, cell, socket, &mut output);
+                }
             }
         }
         output
@@ -203,6 +208,7 @@ impl Surfaces {
         {
             return Ok(());
         }
+        ensure!(self.legacy.contains(&view), "WebView delivery disabled");
         let foreground = self.target() == Some(view);
         let Some(pane) = self.panes.get_mut(&request.pane) else {
             return Ok(());

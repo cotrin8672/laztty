@@ -78,6 +78,7 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
             if access == Access::Guest {
                 let snapshot = receive(false);
                 assert!(snapshot.surfaces.is_empty());
+                assert!(snapshot.legacy_webview_offer);
                 let frame = snapshot
                     .panes
                     .into_iter()
@@ -105,6 +106,7 @@ fn owner_receives_placement_and_guest_must_opt_in_before_it_is_delivered() {
             }
             let visible = |wait_for_consent| {
                 let snapshot = receive(wait_for_consent);
+                assert!(!snapshot.legacy_webview_offer);
                 let [surface] = snapshot.surfaces.as_slice() else {
                     panic!("expected one WebView for {access:?}");
                 };

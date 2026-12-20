@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 pub struct Snapshot<Surface, TabSummary, PaneEvent> {
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<Surface>,
+    /// A legacy v1 placement is visible but not shared until the guest consents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_webview_offer: bool,
     pub revision: u64,
     pub layout_revision: u64,
     pub grid: (u16, u16),
@@ -97,7 +100,10 @@ mod tests {
                      \x66active\x01\x63tab\x00\x64tabs\x01\x66labels\x81\x61x\x65panes\x80";
         let view: View = serde_json::from_slice(json).unwrap();
         assert!(
-            view.surfaces.is_empty() && view.dormant.is_empty() && view.shell_events.is_empty()
+            view.surfaces.is_empty()
+                && !view.legacy_webview_offer
+                && view.dormant.is_empty()
+                && view.shell_events.is_empty()
         );
         assert!(view.scroll_ack.is_none());
         let mut encoded = Vec::new();

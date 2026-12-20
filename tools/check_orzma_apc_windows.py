@@ -2,16 +2,22 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil==7.2.2"]
 # ///
-"""Verify offline Orzma on a local owner session, and that an SSH-shared session has no APC view."""
+"""Exercise native Orzma on Logon and from the SSH-share GUI through a private loopback bridge.
+
+The fixture's ssh.exe starts only this sibling Laztty image's existing bridge.
+It does not use a network, installed SSH configuration, or user keys.
+"""
 
 import argparse
 import base64
+from contextlib import ExitStack
 import ctypes as ct
 from ctypes import wintypes as wt
 from hashlib import sha256
 import json
 import re
 import secrets
+import subprocess
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -28,8 +34,20 @@ from distribution_desktop.window import (
 
 PAGE = (20, 173, 147)
 CLICKED = (180, 52, 213)
-MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52), (37, 207, 219), (214, 163, 53))
+MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52),
+           (37, 207, 219), (214, 163, 53), (205, 122, 183))
 ENTRY = Path(__file__).resolve()
+BRIDGE_FIXTURE = r"""
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    assert!(args.ends_with(&["--".into(), "fixture.invalid".into(),
+            "cmd.exe /d /c laztty.exe __session-bridge".into()]));
+    let exe = std::env::current_exe().unwrap().with_file_name("laztty.exe");
+    let mut child = std::process::Command::new(&exe).arg("__session-bridge").spawn().unwrap();
+    std::fs::write(exe.with_file_name("orzma-bridge-started"), b"started").unwrap();
+    std::process::exit(child.wait().unwrap().code().unwrap_or(1));
+}
+"""
 
 
 def raw_replies():
@@ -76,7 +94,7 @@ def child(case, mode):
 document.body.style.backgroundColor = 'rgb(180,52,213)';
 });</script>"""
         encoded = base64.b64encode(view).decode("ascii")
-        count = {"blocked": 1, "enabled": 2, "unicode": 5}[mode]
+        count = {"enabled": 3, "unicode": 6}[mode]
         for phase, marker in enumerate(MARKERS[:count]):
             while not (case / f"send-{phase}").is_file():
                 time.sleep(0.02)
@@ -86,13 +104,16 @@ document.body.style.backgroundColor = 'rgb(180,52,213)';
                     f"{fixture.ESC}_Oa=T,i=3,p=1,c=22,r=7,C=1,t=d;{encoded}{fixture.ST}"
                 )
             elif phase == 1:
-                commands = f"{fixture.ESC}_Oa=d,d=I,i=3{fixture.ST}"
+                commands = (fixture.cup(10, 12)
+                            + f"{fixture.ESC}_Oa=p,i=3,p=1,c=12,r=3,C=1{fixture.ST}")
             elif phase == 2:
+                commands = f"{fixture.ESC}_Oa=d,d=I,i=3{fixture.ST}"
+            elif phase == 3:
                 commands = (
                     f"{fixture.ESC}_Oa=q,i=700,e=T,U=1{fixture.ST}"
                     f"{fixture.ESC}_Oa=T,i=4,p=1,c=4,r=2,U=1,t=d;{encoded}{fixture.ST}"
                 )
-            elif phase == 3:
+            elif phase == 4:
                 commands = marker_cells()
             else:
                 commands = f"{fixture.ESC}_Oa=d,d=I,i=4{fixture.ST}"
@@ -128,71 +149,79 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(window, case, output, report, *, hosted, ssh_share, unicode):
+def probe(windows, case, output, report, *, hosted, unicode):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
+        frames = {}
+        for label, window in windows.items():
+            def rendered():
+                require_no_modal(window)
+                error = case / "child-error.txt"
+                if error.is_file():
+                    raise RuntimeError(error.read_text(encoding="utf-8"))
+                frame = window.capture()
+                return frame if bounds(frame, MARKERS[phase]) and (case / f"reply-{phase}").is_file() else None
 
-        def rendered():
-            require_no_modal(window)
-            error = case / "child-error.txt"
-            if error.is_file():
-                raise RuntimeError(error.read_text(encoding="utf-8"))
-            frame = window.capture()
-            return frame if bounds(frame, MARKERS[phase]) and (case / f"reply-{phase}").is_file() else None
-
-        frame = window.until(rendered, f"{name}: ordinary terminal output after APC")
-        frame.save(output / f"{name}.png")
+            frame = window.until(rendered, f"{label} {name}: terminal output after APC")
+            frame.save(output / f"{label}-{name}.png")
+            frames[label] = frame
         replies = json.loads((case / f"reply-{phase}").read_bytes())
         report.setdefault("pty_replies", {})[name] = replies
         if replies != expected:
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
-        return frame
+        return frames
 
-    if ssh_share:
-        frame = send(0, "ssh-share-blocked", [])
-        if any(bounds(frame, color) for color in (PAGE, CLICKED)) or private_webviews(case):
-            raise RuntimeError("Offline Orzma created a WebView in an SSH-shared session")
-        report["apc_blocked"] = True
-        return
+    def shown(name, color):
+        locations = {}
+        for label, window in windows.items():
+            def page_pixels():
+                require_no_modal(window)
+                return bounds(window.capture(), color)
+
+            locations[label] = window.until(page_pixels, f"{label} {name}", timeout=20)
+            window.capture().save(output / f"{label}-{name}.png")
+        if any(location != locations["owner"] for location in locations.values()):
+            raise RuntimeError(f"{name}: attachments projected different locations: {locations}")
+        if not private_webviews(case):
+            raise RuntimeError(f"{name}: rendered page did not use a private browser profile")
+        report.setdefault("placements", {})[name] = locations
+        return locations
+
+    def removed(name, color):
+        for label, window in windows.items():
+            window.until(lambda: not bounds(window.capture(), color), f"{label} {name}")
+            require_no_modal(window)
+        windows["owner"].until(lambda: not private_webviews(case), f"{name}: private browser closed")
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
+    mounted = shown("page", PAGE)
+    send(1, "placed-again", ["i=3,p=1;OK"])
+    moved = shown("moved", PAGE)
+    if mounted["owner"] == moved["owner"]:
+        raise RuntimeError("a=p did not move or resize the presentation")
 
-    def page_pixels():
-        require_no_modal(window)
-        return bounds(window.capture(), PAGE)
-
-    try:
-        page = window.until(page_pixels, "offline Orzma HTML page without a dialog", timeout=20)
-    except RuntimeError:
-        window.capture().save(output / "last-page-frame.png")
-        raise
-    window.capture().save(output / "page.png")
-    if not private_webviews(case):
-        raise RuntimeError("Rendered offline page did not use a private browser profile")
-    point = ((page[0] + page[2]) // 2, (page[1] + page[3]) // 2)
-    with window.aligned_click(hosted) as click:
-        click(point)
-        window.until(lambda: bounds(window.capture(), CLICKED), "offline JavaScript click result")
-        window.capture().save(output / "clicked.png")
-        send(1, "deleted", ["i=3;OK"])
-        window.until(lambda: not bounds(window.capture(), CLICKED), "deleted page removed")
-    require_no_modal(window)
-    window.until(lambda: not private_webviews(case), "deleted page browser profile closed")
+    for label, window in windows.items():
+        left, top, right, bottom = moved[label]
+        with window.aligned_click(hosted) as click:
+            click(((left + right) // 2, (top + bottom) // 2))
+            window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
+            window.capture().save(output / f"{label}-clicked.png")
+        if label == "owner" and "ssh_guest" in windows:
+            require_no_modal(windows["ssh_guest"])
+            if not bounds(windows["ssh_guest"].capture(), PAGE):
+                raise RuntimeError("The owner's in-page click changed the guest's private WebView")
+    send(2, "deleted", ["i=3;OK"])
+    removed("deleted page removed", CLICKED)
     report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
 
     if unicode:
-        registered = send(2, "virtual-template", ["i=700,e=T,U=1;OK", "i=4,p=1;OK"])
-        if bounds(registered, PAGE) or private_webviews(case):
+        registered = send(3, "virtual-template", ["i=700,e=T,U=1;OK", "i=4,p=1;OK"])
+        if any(bounds(frame, PAGE) for frame in registered.values()) or private_webviews(case):
             raise RuntimeError("A virtual Orzma template rendered before its marker cells arrived")
-        send(3, "unicode-markers", [])
-        window.until(page_pixels, "Unicode-marker Orzma HTML page", timeout=20)
-        window.capture().save(output / "unicode-page.png")
-        if not private_webviews(case):
-            raise RuntimeError("Unicode-marker page did not use a private browser profile")
-        send(4, "unicode-deleted", ["i=4;OK"])
-        window.until(lambda: not bounds(window.capture(), PAGE), "Unicode-marker page removed")
-        window.until(lambda: not private_webviews(case), "Unicode-marker page browser closed")
-        require_no_modal(window)
+        send(4, "unicode-markers", [])
+        shown("unicode-page", PAGE)
+        send(5, "unicode-deleted", ["i=4;OK"])
+        removed("Unicode-marker page removed", PAGE)
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
 
 
@@ -207,7 +236,10 @@ def run(args, output, case, report, *, ssh_share):
                 for name in bundle.RUNTIME}
     build = binaries[binary.name]["sha256"]
     report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)
-    mode = "blocked" if ssh_share else "unicode" if args.unicode else "enabled"
+    if ssh_share:
+        subprocess.run(["rustc", "--edition=2024", "-", "-o", str(binary.with_name("ssh.exe"))],
+                       input=BRIDGE_FIXTURE, text=True, check=True, cwd=case)
+    mode = "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
     (case / "laztty.lua").write_text(f"""return {{
@@ -216,32 +248,46 @@ def run(args, output, case, report, *, ssh_share):
 }}
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
-    # This only changes this test driver's inherited environment; no registry
-    # settings, user profiles, or globally enabled WebView debugging.
-    with patch.dict("os.environ", {"RUST_LOG": "warn,laztty::webview_bootstrap=debug"}):
+    # Nothing leaves this fixture's process environment or private desktop.
+    env = {"RUST_LOG": "warn,laztty::webview_bootstrap=debug"}
+    if ssh_share:
+        env["PATH"] = str(binary.parent) + ";" + os.environ["PATH"]
+    with patch.dict("os.environ", env):
         name = "orzma-apc-share" if ssh_share else None
-        arguments = ("session", "new", name, "--ssh-share") if name else ()
+        owner_args = ("session", "new", name, "--ssh-share") if name else ()
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
                                        name=name, ssh_share=ssh_share) as (server, desktop):
-            # WebView2 gives this environment override precedence over the
-            # unique profile requested by each offline page. Keep LOCALAPPDATA
-            # private, but let the application create and verify those profiles.
-            window = PrivateWindow(
-                binary, case, output / "client.log", None, arguments=arguments,
-                desktop_name=desktop, webview_profile_override=False,
-            )
-            try:
-                window.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
+            def open_window(label, arguments):
+                window = PrivateWindow(
+                    binary, case, output / f"{label}-client.log", None, arguments=arguments,
+                    desktop_name=desktop, webview_profile_override=False,
+                )
+
+                def close():
+                    children = child_processes(window.pid)
+                    report.setdefault("gui_exits", {})[label] = window.close()
+                    reap(children)
+                    if report["gui_exits"][label] != 0:
+                        raise RuntimeError(f"{label} GUI exited with {report['gui_exits'][label]}")
+
+                fixtures.callback(close)
+                return window
+
+            with ExitStack() as fixtures:
+                owner = open_window("owner", owner_args)
+                owner.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
                 pane_input.require_children(server, [json.loads((case / "ready").read_bytes())])
                 report["runtime"] = bundle.loaded_runtime(server, binaries, localappdata=case)
-                probe(window, case, output, report,
-                      hosted=args.hosted, ssh_share=ssh_share, unicode=args.unicode)
-            finally:
-                children = child_processes(window.pid)
-                report["gui_exit"] = window.close()
-                reap(children)
-    if report["gui_exit"] != 0:
-        raise RuntimeError(f"Laztty exited with {report['gui_exit']}")
+                windows = {"owner": owner}
+                if name:
+                    windows["ssh_guest"] = open_window(
+                        "ssh_guest", ("session", "attach", name, "--via-ssh", "fixture.invalid")
+                    )
+                    windows["ssh_guest"].until(
+                        binary.with_name("orzma-bridge-started").is_file, "fixture-local SSH bridge"
+                    )
+                    report["transport"] = "loopback via SSH client and laztty __session-bridge"
+                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
 
 
 def main():
@@ -261,7 +307,7 @@ def main():
     report = {"passed": False, "windows_build": sys.getwindowsversion().build}
     original = input_desktop_name()
     try:
-        for name, ssh_share in (("ssh_share", True), ("logon_owner", False)):
+        for name, ssh_share in (("logon_owner", False), ("ssh_share", True)):
             details = report[name] = {}
             folder = output / name
             folder.mkdir()

@@ -91,7 +91,6 @@ struct Live {
 pub(super) struct Services {
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
-    pub offline_apc: bool,
 }
 
 impl Session {
@@ -126,7 +125,6 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
-            services.offline_apc,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -303,11 +301,18 @@ impl Session {
         }
     }
 
-    pub fn subscribe_webviews(&self, id: u64, push: super::window::PushSink) -> Result<()> {
+    pub fn subscribe_webviews(
+        &self,
+        id: u64,
+        push: super::window::PushSink,
+        legacy_consent: bool,
+    ) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        live.launch.surfaces.subscribe(id, push, view.access);
+        live.launch
+            .surfaces
+            .subscribe(id, push, view.access == Access::Owner || legacy_consent);
         view.changed();
         live.launch.notify_ready();
         Ok(())
@@ -929,6 +934,7 @@ impl Live {
             }
             panes.push((placement, frame, history));
         }
+        let legacy_webview_offer = self.launch.surfaces.legacy_offer(id, &panes);
         let surfaces =
             self.launch
                 .surfaces
@@ -965,6 +971,7 @@ impl Live {
                 scroll_ack: view.scroll_ack,
                 shell_events: std::mem::take(&mut view.shell_events),
                 surfaces,
+                legacy_webview_offer,
             }),
             None,
         ))
@@ -1040,6 +1047,7 @@ struct Capture {
     scroll_ack: Option<ScrollAck>,
     shell_events: Vec<PaneEvent>,
     surfaces: Vec<crate::session_wire::Surface>,
+    legacy_webview_offer: bool,
 }
 
 impl Capture {
@@ -1113,6 +1121,7 @@ impl Capture {
                 scroll_ack: self.scroll_ack,
                 shell_events: self.shell_events,
                 surfaces: self.surfaces,
+                legacy_webview_offer: self.legacy_webview_offer,
             },
             sent_assets,
         ))
@@ -1248,6 +1257,7 @@ mod tests {
             scroll_ack: None,
             shell_events: Vec::new(),
             surfaces: Vec::new(),
+            legacy_webview_offer: false,
         };
         let (snapshot, _) = capture.encode(None, None, false).unwrap();
         assert_eq!(snapshot.panes[0].frame.cell_count(), 6);
@@ -1275,6 +1285,7 @@ mod tests {
             scroll_ack: None,
             shell_events: vec![],
             surfaces: vec![],
+            legacy_webview_offer: false,
         };
 
         for (revision, after, layout, tab, offer_deltas, expected) in [

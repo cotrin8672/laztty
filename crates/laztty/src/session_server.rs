@@ -594,7 +594,6 @@ impl Server {
                 session::Services {
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
-                    offline_apc: surface::apc_enabled(self.scope),
                 },
                 layout,
                 writer,

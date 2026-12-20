@@ -445,6 +445,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
         ));
         let snapshot = Snapshot {
             surfaces: Vec::new(),
+            legacy_webview_offer: false,
             dormant: vec![],
             revision,
             layout_revision: revision,
@@ -628,6 +629,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
         surfaces: Vec::new(),
+        legacy_webview_offer: false,
         dormant: vec![],
         revision,
         layout_revision: 1,
@@ -1000,6 +1002,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         assert_eq!(wf1.image_byte_count(), 32 * 32 * 4);
         let snap1 = Snapshot {
             surfaces: Vec::new(),
+            legacy_webview_offer: false,
             dormant: vec![],
             revision: 10,
             layout_revision: 1,
@@ -1055,6 +1058,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         assert_eq!(wf2.image_byte_count(), 0);
         let snap2 = Snapshot {
             surfaces: Vec::new(),
+            legacy_webview_offer: false,
             dormant: vec![],
             revision: 11,
             layout_revision: 1,

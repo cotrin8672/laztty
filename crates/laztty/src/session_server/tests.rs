@@ -532,7 +532,13 @@ fn pty_probe_child() {
         }
         write!(
             output,
-            "\x1b[4;4H\x1b_Oa=T,i=41,p=2,c=4,r=2,C=1,q=2;PHA+T0s8L3A+\x1b\\"
+            concat!(
+                "\x1b[4;4H\x1b_Oa=T,i=41,p=2,c=4,r=2,C=1,q=2;PHA+T0s8L3A+\x1b\\",
+                "\x1b[11;11H\x1b_Oa=p,i=41,p=3,c=6,r=2,C=1,q=2\x1b\\",
+                "\x1b_Oa=T,i=42,p=7,c=2,r=1,U=1,q=2;PHA+T0s8L3A+\x1b\\",
+                "\x1b[16;6H\x1b[38;5;42;58;5;7m\u{10eeef}\u{0305}\u{0305}\u{10eeef}\x1b[0m",
+                "\x1b[18;1H"
+            )
         )
         .unwrap();
     }

@@ -53,6 +53,10 @@ pub(super) struct Surfaces {
 }
 
 impl Surfaces {
+    pub(super) fn should_offer_legacy(&self, scene: &Scene, remote: bool) -> bool {
+        remote && scene.legacy_webview_offer && !self.asked
+    }
+
     pub fn cancel_pointer_on_host_blur(&self, handoff: bool) -> bool {
         !handoff && !self.captured()
     }
@@ -83,12 +87,16 @@ impl Surfaces {
 impl AttachedWindow {
     pub(super) fn allow_surfaces(&mut self) -> Result<()> {
         if self.displayed_layout.is_none()
-            || !self.client.is_remote()
-            || std::mem::replace(&mut self.visual.surfaces.asked, true)
+            || !self.scene.as_ref().is_some_and(|scene| {
+                self.visual
+                    .surfaces
+                    .should_offer_legacy(scene, self.client.is_remote())
+            })
         {
             return Ok(());
         }
-        // The owner must be visible before opening its modal consent dialog.
+        self.visual.surfaces.asked = true;
+        // Only a visible v1 placement offers legacy consent. APC needs no dialog.
         if self.window.is_visible() == Some(false) {
             self.window.set_visible(true);
         }
@@ -103,9 +111,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn sync_surfaces(&mut self, next: &Scene) {
-        if self.client.is_remote() && self.visual.surfaces.ssh.is_none() {
-            return;
-        }
+        let legacy_allowed = !self.client.is_remote() || self.visual.surfaces.ssh.is_some();
         let mounted: HashSet<_> = next.surfaces.iter().map(|s| (s.pane, s.id)).collect();
         let removed: Vec<_> = self
             .visual
@@ -124,7 +130,8 @@ impl AttachedWindow {
             .retain(|id| mounted.contains(id));
         for surface in &next.surfaces {
             let id = (surface.pane, surface.id);
-            if self.visual.surfaces.pages.contains_key(&id)
+            if (!surface.apc_offline && !legacy_allowed)
+                || self.visual.surfaces.pages.contains_key(&id)
                 || self.visual.surfaces.failed.contains(&id)
                 || !next.pane(surface.pane).is_some_and(|pane| {
                     pane.frame.webviews.iter().any(|w| w.id == surface.instance)
@@ -145,6 +152,7 @@ impl AttachedWindow {
             hwnd(&self.window)?,
             overlay,
             surface,
+            self.client.is_remote(),
             self.visual.surfaces.ssh.as_ref(),
             move || {
                 let _ = proxy.send_event(Wake::WebView);

@@ -287,6 +287,7 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
     // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
     let reply = Reply::Snapshot(Snapshot {
         surfaces: Vec::new(),
+        legacy_webview_offer: false,
         dormant: vec![],
         revision: 4,
         layout_revision: 2,

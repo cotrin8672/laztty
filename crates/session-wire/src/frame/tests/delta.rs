@@ -80,6 +80,7 @@ fn view(revision: u64, frames: Vec<WireFrame>) -> Snapshot {
         .collect();
     Snapshot {
         surfaces: vec![],
+        legacy_webview_offer: false,
         revision,
         layout_revision: 31,
         grid: (x, height),

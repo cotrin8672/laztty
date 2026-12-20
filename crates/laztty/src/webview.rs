@@ -87,10 +87,11 @@ impl WebView {
         hwnd: windows_sys::Win32::Foundation::HWND,
         overlay: CompositionOverlay,
         surface: &crate::session_wire::Surface,
+        remote: bool,
         ssh: Option<&SshEnvironment>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        let page = Rc::new(ProtocolPage::new(surface, ssh.is_some())?);
+        let page = Rc::new(ProtocolPage::new(surface, remote)?);
         Self::start_source(hwnd, overlay, Source::Protocol(page), wake, ssh)
     }
 

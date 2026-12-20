@@ -79,6 +79,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
     use crate::session_wire::{PaneFrame, Reply, Snapshot, read, write_legacy_view};
     let reply = Reply::Snapshot(Snapshot {
         surfaces: Vec::new(),
+        legacy_webview_offer: false,
         dormant: vec![],
         revision: 1,
         layout_revision: 1,

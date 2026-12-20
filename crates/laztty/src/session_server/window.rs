@@ -64,11 +64,10 @@ fn subscribe(
         return Ok(None);
     }
     let sink = push_sink(pipe, writer, codec)?;
-    if access == Access::Guest {
-        return Ok(Some(sink));
-    }
-    attachment.session.subscribe_webviews(attachment.id, sink)?;
-    Ok(None)
+    attachment
+        .session
+        .subscribe_webviews(attachment.id, Arc::clone(&sink), false)?;
+    Ok((access == Access::Guest).then_some(sink))
 }
 
 impl Server {
@@ -226,7 +225,9 @@ impl Server {
             let reply = match request {
                 Request::EnableWebviews => {
                     let sink = push.take().context("unexpected WebView subscription")?;
-                    attachment.session.subscribe_webviews(attachment.id, sink)?;
+                    attachment
+                        .session
+                        .subscribe_webviews(attachment.id, sink, true)?;
                     continue;
                 }
                 Request::Webview(request) => attachment
