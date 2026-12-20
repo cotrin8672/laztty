@@ -431,6 +431,30 @@ ORZMA_PATHS = (
     "crates/terminal-core/src/orzma_v2",
     "crates/terminal-core/src/ghostty/orzma.rs",
 )
+ORZMA_GATE_INPUTS = {
+    ".github/workflows/extended-mutations.yml",
+    "tools/check_quality_mutants.py",
+    "tools/orzma_mutant_equivalents.json",
+    "tools/test_quality_mutants.py",
+}
+
+
+def orzma_target(path):
+    return path.startswith(ORZMA_PATHS[0] + "/") or path == ORZMA_PATHS[1]
+
+
+def orzma_mode(paths):
+    # A gate change must recheck the whole scope and its allowlist, even
+    # when it ships together with a production change.
+    if ORZMA_GATE_INPUTS.intersection(paths):
+        return "full"
+    targets = [path for path in paths if orzma_target(path)]
+    test_targets = [path for path in targets if "/tests/" in path or "/test_support/" in path
+                    or path.endswith(("/tests.rs", "_tests.rs"))]
+    if len(targets) > len(test_targets):
+        return "diff"
+    # A stacked test-only PR would otherwise have no mutable changed lines.
+    return "full" if test_targets or "crates/terminal-core/src/ghostty/tests.rs" in paths else "none"
 
 
 def orzma_identity(candidate, root):
@@ -468,6 +492,13 @@ def orzma_diff(base, shard, in_place):
     output = ROOT / "target" / "quality" / "orzma-change-mutation" / (shard or "all").replace("/", "-")
     output.mkdir(parents=True, exist_ok=True)
     diff = output / "changed.diff"
+    paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", base, "HEAD"],
+                                    cwd=ROOT, text=True).splitlines()
+    full = orzma_mode(paths) == "full"
+    if full:
+        # Empty tree means all implementation lines; never diff just new tests.
+        base = subprocess.check_output(["git", "hash-object", "-t", "tree", "--stdin"],
+                                       cwd=ROOT, input=b"").decode().strip()
     with diff.open("wb") as stream:
         subprocess.run(["git", "diff", "--no-renames", "--no-color", "--no-ext-diff",
                         base, "HEAD", "--", *ORZMA_PATHS, ":(exclude,glob)**/tests/**",
@@ -479,17 +510,23 @@ def orzma_diff(base, shard, in_place):
         return
     command = ["cargo", "mutants", "--package", "laztty-core", "--cargo-arg=--locked",
                "--in-diff", str(diff)]
+    equivalents = json.loads((ROOT / "tools/orzma_mutant_equivalents.json").read_text(encoding="utf-8"))
+    if full:
+        identities = {orzma_identity(m, ROOT) for m in list_mutants(command)}
+        for entry in equivalents:
+            if tuple(entry[k] for k in ("path", "function", "source", "offset", "replacement")) not in identities:
+                raise SystemExit(f"Stale Orzma equivalent: {entry['source']}")
     if shard:
         command.extend(["--shard", shard, "--sharding", "round-robin"])
     candidates = list_mutants(command)
     (output / "selection.json").write_text(json.dumps(candidates, indent=2) + "\n", encoding="utf-8")
     if not candidates:
+        if full:
+            raise SystemExit("Unexpected empty full Orzma mutation shard")
         print("No mutable Orzma lines in this diff/shard.")
         return
-    if any(not (candidate["file"].startswith(ORZMA_PATHS[0] + "/")
-                or candidate["file"] == ORZMA_PATHS[1]) for candidate in candidates):
+    if any(not orzma_target(c["file"]) for c in candidates):
         raise SystemExit("Orzma mutation discovery escaped its changed file scope")
-    equivalents = json.loads((ROOT / "tools/orzma_mutant_equivalents.json").read_text(encoding="utf-8"))
     inventory = require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"], ())
     outcomes = run_mutants(command, output, label, len(candidates), in_place,
                            nextest_tests=inventory, nextest_binary="laztty-core")

@@ -10,12 +10,27 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from check_quality_mutants import (
-    SCOPES, list_mutants, main, require_orzma_mutants, run_mutants,
+    SCOPES, list_mutants, main, orzma_mode, require_orzma_mutants, run_mutants,
     verify_nextest_outcomes, windows_diff,
 )
 
 
 class MutationDiscovery(unittest.TestCase):
+    def test_orzma_production_changes_cover_both_scopes_without_widening_mixed_prs(self):
+        for path in ("orzma_v2/wire.rs", "ghostty/orzma.rs"):
+            target = "crates/terminal-core/src/" + path
+            self.assertEqual(orzma_mode([target]), "diff")
+            self.assertEqual(orzma_mode([target, "crates/terminal-core/src/ghostty/tests.rs"]), "diff")
+            self.assertEqual(orzma_mode([target, "tools/orzma_mutant_equivalents.json"]), "full")
+
+    def test_stacked_orzma_tests_and_gate_changes_run_the_whole_scope(self):
+        prefix = "crates/terminal-core/src/orzma_v2/"
+        for path in ("tools/orzma_mutant_equivalents.json", prefix + "transfer/tests.rs",
+                     prefix + "tests/model.rs", prefix + "test_support/fuzz.rs",
+                     "crates/terminal-core/src/ghostty/tests.rs"):
+            self.assertEqual(orzma_mode([path]), "full", path)
+        self.assertEqual(orzma_mode(["docs/quality.md"]), "none")
+
     def test_program_resume_requires_all_four_sentinels_with_one_baseline(self):
         selected = [{"file": source, "function": {"function_name": name}}
                     for _, source, names, _ in SCOPES["program-resume"] for name in names]

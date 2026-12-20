@@ -4,6 +4,10 @@ inputs:
   populate:
     description: Fetch and save the current lockfile's dependencies when the cache is missing.
     default: 'false'
+outputs:
+  dependencies:
+    description: Identity of the external downloads in Cargo.lock.
+    value: ${{ steps.cargo-home.outputs.dependencies }}
 runs:
   using: composite
   steps:
@@ -11,6 +15,9 @@ runs:
       id: cargo-home
       shell: pwsh
       run: |
+        $dependencies = python tools/windows_cargo_cache_key.py sources
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "dependencies=$dependencies" >> $env:GITHUB_OUTPUT
         $cargoHome = $env:CARGO_HOME
         if (-not $cargoHome) {
           $cargoHome = Join-Path $env:USERPROFILE '.cargo'
@@ -28,7 +35,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.cargo-home.outputs.paths }}
-        key: windows-cargo-sources-v1-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        key: windows-cargo-sources-v1-${{ runner.arch }}-${{ steps.cargo-home.outputs.dependencies }}
         restore-keys: windows-cargo-sources-v1-${{ runner.arch }}-
         lookup-only: ${{ inputs.populate }}
     - name: Fetch Windows workspace dependencies
