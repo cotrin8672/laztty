@@ -1,0 +1,69 @@
+name: Orzma A paired Windows benchmark
+on:
+  push:
+    branches: [codex/bench-orzma-v2-share-a]
+permissions:
+  contents: read
+jobs:
+  paired:
+    name: Paired local ConPTY benchmark (unsigned release)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      BEFORE: b26abd18a64a613d095504e1c467f753c18b5dc2
+      AFTER: 982d84f643dff14bb98922e93b96bb0a7885074a
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: distribution
+      - name: Build the two exact unsigned release trees
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'orzma-a-evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $before = Join-Path $env:RUNNER_TEMP 'orzma-a-before'
+          $after = Join-Path $env:RUNNER_TEMP 'orzma-a-after'
+          git worktree add --detach $before $env:BEFORE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git worktree add --detach $after $env:AFTER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $a = Get-FileHash (Join-Path $before 'tools/bench_windows.py')
+          $b = Get-FileHash (Join-Path $after 'tools/bench_windows.py')
+          if ($a.Hash -ne $b.Hash) { throw 'The benchmark workload differs across commits' }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors
+          $os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber
+          $rust = rustc +stable --version --verbose
+          @{before=$env:BEFORE;after=$env:AFTER;cpu=$cpu;os=$os;rust=$rust;runner_image=$env:ImageVersion;workload_sha256=$a.Hash;profile='unsigned combined Cargo release, shared dependency cache and separate deployed output directories'} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evidence 'provenance.json')
+          Get-Content (Join-Path $evidence 'provenance.json')
+          python (Join-Path $before 'tools/build_windows.py') --output-dir (Join-Path $env:RUNNER_TEMP 'orzma-a-release-before')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python (Join-Path $after 'tools/build_windows.py') --output-dir (Join-Path $env:RUNNER_TEMP 'orzma-a-release-after')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run interleaved before/after on this disposable desktop
+        shell: pwsh
+        run: |
+          python -m pip install 'pillow>=11.2' psutil==7.2.2 'mss>=10'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip show pillow psutil mss > (Join-Path $env:RUNNER_TEMP 'orzma-a-evidence/packages.txt')
+          python orzma-a-benchmark.py --before (Join-Path $env:RUNNER_TEMP 'orzma-a-release-before/laztty.exe') --after (Join-Path $env:RUNNER_TEMP 'orzma-a-release-after/laztty.exe') --output (Join-Path $env:RUNNER_TEMP 'orzma-a-evidence/paired')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check equivalent Logon and SSH-share rendering on the release executable
+        shell: pwsh
+        run: |
+          python tools/check_orzma_apc_windows.py (Join-Path $env:RUNNER_TEMP 'orzma-a-release-after/laztty.exe') (Join-Path $env:RUNNER_TEMP 'orzma-a-evidence/release-smoke') --hosted --unicode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: orzma-a-paired-windows
+          path: ${{ runner.temp }}/orzma-a-evidence/
+          if-no-files-found: error
+          retention-days: 14
