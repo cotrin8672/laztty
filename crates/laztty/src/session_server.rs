@@ -284,6 +284,9 @@ impl Server {
         );
         if scope == Scope::Logon && access == Access::Owner {
             features.push(wire::FEATURE_LOCAL_PASTE.into());
+            if surface::apc_development_enabled(scope) {
+                features.push(wire::FEATURE_ORZMA_APC.into());
+            }
         }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
@@ -594,6 +597,7 @@ impl Server {
                 session::Services {
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
+                    offline_apc: surface::apc_development_enabled(self.scope),
                 },
                 layout,
                 writer,

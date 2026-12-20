@@ -285,6 +285,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         Clipboard::default(),
         DndOutbox::default(),
         Arc::new(policy),
+        false,
     )
     .unwrap();
     context.watch_shell_events(crate::session_wire::ShellEventFilter {

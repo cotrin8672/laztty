@@ -1,5 +1,6 @@
 //! The pane owns registrations and terminal placements. Each subscribed
 //! attachment hosts its own pages and receives only its own RPC results.
+mod apc;
 mod assets;
 mod keys;
 mod pages;
@@ -8,11 +9,12 @@ mod socket;
 #[cfg(test)]
 mod tests;
 
-use super::{SessionMux, Wake, clipboard, view::View};
+use super::{Access, Scope, SessionMux, Wake, clipboard, view::View};
 use crate::session_wire::{PageRequest, Surface};
 use anyhow::{Context, Result, ensure};
 use laztty_core::{Frame, FrameHistory, TerminalSession};
 use laztty_session::{PaneId, PanePlacement};
+
 use laztty_surface::{ServerEvent, SurfaceServer};
 use pages::Connection;
 use std::{
@@ -24,9 +26,18 @@ use std::{
     },
 };
 
+// Positive opt-in in the host's development process, never a PTY/child environment grant.
+pub(super) fn apc_development_enabled(scope: Scope) -> bool {
+    scope == Scope::Logon
+        && cfg!(debug_assertions)
+        && std::env::var_os("LAZTTY_DEV_ORZMA_APC").is_some_and(|value| value == "1")
+}
+
 #[derive(Default)]
 pub(super) struct Surfaces {
     panes: BTreeMap<PaneId, Pane>,
+    apc: BTreeMap<u64, apc::View>,
+    offline_apc: bool,
     subscribers: BTreeMap<u64, Arc<Connection>>,
     // WindowFocus can precede an SSH guest's opt-in.
     epochs: BTreeMap<u64, u64>,
@@ -69,11 +80,26 @@ struct Pane {
 }
 
 impl Surfaces {
-    pub fn remove(&mut self, id: PaneId) {
-        self.panes.remove(&id);
+    pub fn new(offline_apc: bool) -> Self {
+        Self {
+            offline_apc,
+            ..Self::default()
+        }
     }
 
-    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink) {
+    pub fn remove(&mut self, id: PaneId) {
+        self.panes.remove(&id);
+        for view in self.apc.values_mut() {
+            view.remove_pane(id);
+        }
+    }
+
+    pub fn subscribe(&mut self, id: u64, push: super::window::PushSink, access: Access) {
+        if self.offline_apc && access == Access::Owner {
+            self.apc.entry(id).or_default();
+        } else {
+            self.apc.remove(&id);
+        }
         self.subscribers
             .entry(id)
             .or_insert_with(|| Arc::new(Connection::new(push)));
@@ -89,6 +115,7 @@ impl Surfaces {
         self.epochs.remove(&id);
         self.foreground.retain(|&view| view != id);
         self.subscribers.remove(&id);
+        self.apc.remove(&id);
         for pane in self.panes.values_mut() {
             pane.detach(id);
         }
@@ -121,6 +148,7 @@ impl Surfaces {
         view: u64,
         panes: &mut [(PanePlacement, Frame, FrameHistory)],
         cell: (u32, u32),
+        mux: Option<&SessionMux>,
     ) -> Vec<Surface> {
         if !self.subscribers.contains_key(&view) {
             for (_, frame, _) in panes {
@@ -129,8 +157,26 @@ impl Surfaces {
             return Vec::new();
         }
         let mut output = Vec::new();
+        let mut apc = self.apc.get_mut(&view);
+        if let Some(apc) = &mut apc
+            && let Some(mux) = mux
+        {
+            apc.begin_snapshot(|pane, instance| {
+                mux.terminal(pane)
+                    .and_then(|terminal| terminal.apc_document(instance))
+                    .is_some()
+            });
+        }
         for (placement, frame, _) in panes.iter_mut() {
+            let terminal = mux.and_then(|mux| mux.terminal(placement.id));
             frame.webviews.retain(|p| {
+                if let Some(apc) = &mut apc
+                    && let Some(document) =
+                        terminal.and_then(|terminal| terminal.apc_document(&p.id))
+                    && apc.project(placement.id, p, &document, &mut output)
+                {
+                    return true;
+                }
                 self.panes
                     .get(&placement.id)
                     .is_some_and(|state| state.sockets.mounted(&p.id))
@@ -152,6 +198,14 @@ impl Surfaces {
             .subscribers
             .get(&view)
             .context("WebView delivery disabled")?;
+        if let Some(apc) = self.apc.get_mut(&view)
+            && apc.request(subscriber, &request, |pane, instance| {
+                mux.terminal(pane)
+                    .and_then(|terminal| terminal.apc_document(instance))
+            })
+        {
+            return Ok(());
+        }
         let foreground = self.target() == Some(view);
         let Some(pane) = self.panes.get_mut(&request.pane) else {
             return Ok(());

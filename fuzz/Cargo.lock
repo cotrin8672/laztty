@@ -475,6 +475,7 @@ dependencies = [
  "anyhow",
  "base64",
  "crossbeam-channel",
+ "flate2",
  "laztty-display",
  "laztty-ghostty",
  "laztty-terminal-api",

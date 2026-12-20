@@ -338,7 +338,7 @@ fn extended_graphemes_use_terminal_columns_across_pty_reads() {
         assert_eq!(frame.cells[1].wide_spacer, width == 2, "{grapheme:?}");
         assert_eq!(frame.cells[width].text, "X", "{grapheme:?}");
         assert_eq!(
-            rx.recv().unwrap(),
+            rx.try_recv().expect("synchronous DSR reply missing"),
             format!("\x1b[1;{}R", width + 2).as_bytes()
         );
     }

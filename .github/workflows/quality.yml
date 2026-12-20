@@ -377,7 +377,18 @@ jobs:
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise offline Orzma APC without a dialog on a private desktop
+        id: apc
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
+            --output-path target/quality/host-coverage/pre-orzma-apc-summary.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate Windows workspace coverage reports
+        if: ${{ !cancelled() && (success() || steps.apc.outcome == 'failure') }}
         id: report
         shell: pwsh
         env:

@@ -283,6 +283,7 @@ impl Owner {
             let deadline = [
                 (self.dirty && !clear_held).then_some(self.next_repaint),
                 self.screen.ghostty.hold_deadline(),
+                self.screen.ghostty.apc_transfer_deadline(),
                 cursors.clear_wakeup(),
                 self.next_image.filter(|_| !clear_held),
             ]
@@ -309,6 +310,7 @@ impl Owner {
                     }
                     Err(_) => {
                         self.screen.clipboard_reads.reset();
+                        self.screen.ghostty.disable_apc_v2();
                         self.screen.ghostty.release_render_hold();
                         self.screen.multiple_cursors.commit_pending_clear();
                         self.flush_effects();
@@ -323,6 +325,7 @@ impl Owner {
                 }
             }
             let now = Instant::now();
+            self.screen.ghostty.expire_apc_transfer(now);
             let recent_input = self.shared.input_revision.load(Ordering::Acquire);
             if recent_input != input_revision {
                 input_revision = recent_input;

@@ -91,6 +91,7 @@ struct Live {
 pub(super) struct Services {
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
+    pub offline_apc: bool,
 }
 
 impl Session {
@@ -125,6 +126,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.offline_apc,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -305,7 +307,7 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        live.launch.surfaces.subscribe(id, push);
+        live.launch.surfaces.subscribe(id, push, view.access);
         view.changed();
         live.launch.notify_ready();
         Ok(())
@@ -927,10 +929,10 @@ impl Live {
             }
             panes.push((placement, frame, history));
         }
-        let surfaces = self
-            .launch
-            .surfaces
-            .snapshot(id, &mut panes, view.preferred.cell_px);
+        let surfaces =
+            self.launch
+                .surfaces
+                .snapshot(id, &mut panes, view.preferred.cell_px, Some(&self.mux));
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,

@@ -33,13 +33,16 @@ impl ProtocolPage {
         url: String,
         inbox: &Inbox,
     ) -> Result<()> {
-        let reject = |status| respond(&args, environment, status, None);
+        let reject = |status| respond(&args, environment, status, None, self.offline);
         let head = match method {
             "GET" => false,
             "HEAD" => true,
             _ => return reject((405, "Method Not Allowed")),
         };
         if !Url::parse(&url).is_ok_and(|uri| uri.scheme() == "orzma" && self.site.allows(&uri)) {
+            return reject((403, "Forbidden"));
+        }
+        if self.offline && url != self.url.as_str() {
             return reject((403, "Forbidden"));
         }
         let bytes = url.len();
@@ -83,8 +86,15 @@ impl ProtocolPage {
                 &pending.environment,
                 (200, "OK"),
                 Some(asset),
+                self.offline,
             ),
-            Err(status) => respond(&pending.args, &pending.environment, status, None),
+            Err(status) => respond(
+                &pending.args,
+                &pending.environment,
+                status,
+                None,
+                self.offline,
+            ),
         };
         if let Err(error) = result {
             tracing::warn!("respond to WebView2 asset request: {error}");
@@ -149,8 +159,11 @@ fn respond(
     environment: &ICoreWebView2Environment,
     (status, reason): (i32, &str),
     asset: Option<Asset>,
+    offline: bool,
 ) -> Result<()> {
-    let policy = if asset.as_ref().is_some_and(|a| a.ssh) {
+    let policy = if offline {
+        "\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'\r\nX-DNS-Prefetch-Control: off"
+    } else if asset.as_ref().is_some_and(|a| a.ssh) {
         "\r\nContent-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'\r\nX-DNS-Prefetch-Control: off"
     } else {
         ""

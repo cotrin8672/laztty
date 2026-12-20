@@ -843,7 +843,6 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
     for focused in [true, false, true, true] {
         window.focus(focused).unwrap();
     }
-
     write_reply(
         &mut server,
         &WindowReply {

@@ -29,6 +29,7 @@ pub(in crate::session_server::session) fn paused() -> Session {
         launch,
         crate::session_server::session::Services {
             clipboard: Default::default(),
+            offline_apc: false,
             resume: crate::session_server::resume::Policy::with_elevation(
                 crate::session_pipe::Scope::Logon,
                 false,
