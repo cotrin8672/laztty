@@ -30,7 +30,7 @@ from build_windows import binary_arch, install, stage_conpty
 from distribution_desktop import bundle, fixture, pane_input
 from distribution_desktop.window import (
     PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
-    input_desktop_name, kernel32, owner, private_webviews, reap, set_thread_dpi, user32, window_class,
+    input_desktop_name, kernel32, owner, private_webviews, reap, set_thread_dpi, window_class,
 )
 
 PAGE = (20, 173, 147)
@@ -201,16 +201,9 @@ def probe(windows, case, output, report, *, hosted, unicode):
     if mounted["owner"] == moved["owner"]:
         raise RuntimeError("a=p did not move or resize the presentation")
 
-    raise_window = api(user32, "SetWindowPos", wt.BOOL, wt.HWND, wt.HWND, ct.c_int,
-                       ct.c_int, ct.c_int, ct.c_int, wt.UINT)
     for label, window in windows.items():
         left, top, right, bottom = moved[label]
         with window.aligned_click(hosted) as click:
-            if len(windows) > 1:
-                # Both clients can open at identical screen coordinates. Expose
-                # the exact owner before WindowFromPoint validates the click.
-                window.require_owner()
-                check(raise_window(window.hwnd, None, 0, 0, 0, 0, 0x0013))
             click(((left + right) // 2, (top + bottom) // 2))
             window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
             window.capture().save(output / f"{label}-clicked.png")
@@ -266,9 +259,11 @@ def run(args, output, case, report, *, ssh_share):
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
                                        name=name, ssh_share=ssh_share) as (server, desktop):
             def open_window(label, arguments):
+                # One GUI per private input desktop, matching independent
+                # clients and keeping overlapping windows out of hit testing.
                 window = PrivateWindow(
                     binary, case, output / f"{label}-client.log", None, arguments=arguments,
-                    desktop_name=desktop, webview_profile_override=False,
+                    desktop_name=desktop if label == "owner" else None, webview_profile_override=False,
                 )
 
                 def close():
