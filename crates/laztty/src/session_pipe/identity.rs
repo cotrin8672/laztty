@@ -70,10 +70,7 @@ impl Identity {
                     role,
                     super::build::pins(),
                 )?;
-                ensure!(
-                    generation.is_none_or(|expected| runtime.manifest().generation() == expected),
-                    "wrong control generation"
-                );
+                require_control_generation(generation, runtime.manifest().generation())?;
             }
             PeerImage::Legacy(build) => {
                 let image = process
@@ -146,6 +143,14 @@ impl Identity {
         sddl.push_str(&format!("S:(ML;;NWNR;;;{})", self.integrity));
         SecurityDescriptor::from_sddl(&sddl).context("create the session pipe security descriptor")
     }
+}
+
+fn require_control_generation(requested: Option<&str>, authenticated: &str) -> Result<()> {
+    ensure!(
+        requested.is_none_or(|expected| authenticated == expected),
+        "wrong control generation"
+    );
+    Ok(())
 }
 
 /// Digest of a peer executable, reused while its identity, length and
@@ -366,6 +371,18 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "control requires the same local logon");
         Ok(())
+    }
+
+    #[test]
+    fn signed_control_rejects_a_different_requested_generation() {
+        let authenticated = "a".repeat(64);
+        let requested = format!("{}b", "a".repeat(63));
+        assert!(require_control_generation(Some(&authenticated), &authenticated).is_ok());
+        let error = require_control_generation(Some(&requested), &authenticated).unwrap_err();
+        assert_eq!(error.to_string(), "wrong control generation");
+        // The accepting server authenticates the caller's image but does not
+        // require the caller to be built from its own generation.
+        assert!(require_control_generation(None, &authenticated).is_ok());
     }
 
     #[test]
