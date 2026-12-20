@@ -5,6 +5,7 @@
 """Drive a private Windows SSH-share session through the real app/bridge and a local SSH test double."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import time
 from uuid import uuid4
 
 from check_kitty_keyboard_windows import post, private_desktop
-from check_session_protocol_windows import Wire, endpoint
+from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
 from check_session_server_windows import USER, for_json, isolated_check, show_color, start_managed_server
 from distribution_desktop.fixture import Console
 from distribution_desktop.window import PrivateWindow, bounds, pack_point
@@ -98,23 +99,53 @@ def child_proof(folder, label):
 
 
 def host_link(test, server_pid, name, pane):
-    build = test.report["sha256"]
-    wire = Wire(endpoint(build, ssh_share=True), {server_pid})
-    try:
-        wire.handshake(build)
-        wire.ok({"Attach": {"name": name}})
-        wire.ok("StartWindow")
-        poll = {"Poll": {"after": None}}
-        snapshot = wire.exchange(poll)["view"]["Snapshot"]
-        frame = next(item for item in snapshot["panes"] if item["id"] == pane)
-        point = {"pane": pane, "col": 2, "row": 0, "offset": 0,
-                 "revision": frame["screen_revision"], "preceding": False}
-        wire.send({"LinkAt": point})
-        reply = wire.exchange(poll)
-        assert reply.get("link") == {"point": point, "link": [LINK_URL, {"start": 0, "end": 5}]}, reply.get("link")
-        test.record("host returned the exact OSC 8 URL and six-cell extent", link=reply["link"])
-    finally:
-        wire.close()
+    # The shared pipe authenticates Laztty's executable, not this Python process.
+    # Ask the packaged bridge to connect normally and verify its server reply.
+    with (test.output / "host-link-bridge-stderr.txt").open("wb") as errors, subprocess.Popen(
+        [test.binary, "__session-bridge"], cwd=test.root, env=test.env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as bridge, ThreadPoolExecutor(max_workers=1) as worker:
+        def send(request):
+            body = json.dumps(request, separators=(",", ":")).encode()
+            bridge.stdin.write(HEADER.pack(len(body)) + body)
+            bridge.stdin.flush()
+
+        def exchange(request):
+            send(request)
+            header = bridge.stdout.read(HEADER.size)
+            assert len(header) == HEADER.size, "bridge closed before returning a header"
+            size, = HEADER.unpack(header)
+            assert 0 < size <= MAX_MESSAGE, size
+            body = bridge.stdout.read(size)
+            assert len(body) == size, "bridge closed before returning a body"
+            return json.loads(body)
+
+        def probe():
+            build = test.report["sha256"]
+            hello = exchange({"Hello": {"version": VERSION, "build": build}}).get("Hello", {})
+            assert hello.get("build") == build and hello.get("server_pid") == server_pid, hello
+            assert exchange({"Attach": {"name": name}}) == "Ok"
+            assert exchange("StartWindow") == "Ok"
+            poll = {"Poll": {"after": None}}
+            snapshot = exchange(poll)["view"]["Snapshot"]
+            frame = next(item for item in snapshot["panes"] if item["id"] == pane)
+            point = {"pane": pane, "col": 2, "row": 0, "offset": 0,
+                     "revision": frame["screen_revision"], "preceding": False}
+            send({"LinkAt": point})
+            result = exchange(poll).get("link")
+            assert result == {"point": point, "link": [LINK_URL, {"start": 0, "end": 5}]}, result
+            return result
+
+        try:
+            result = worker.submit(probe).result(timeout=15)
+            bridge.stdin.close()
+            assert bridge.wait(5) == 0, bridge.returncode
+        finally:
+            if bridge.poll() is None:
+                bridge.terminate()
+        test.record("verified SSH bridge returned the exact OSC 8 URL and six-cell extent",
+                    link=result)
 
 
 def hover_link(test, client):
