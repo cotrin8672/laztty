@@ -26,9 +26,16 @@ separately. A line containing both test and production code counts as
 production. The Rust grammar and binding are pinned. An unparseable source
 file fails the count rather than silently reducing it. This is a structural
 count, not an inventory of symbols linked into a specific executable.
-Update the test-feature list if the repository adds a test-only feature.
-Use this same tool on both sides, rather than mixing its counts with an
-older one-off audit.
+The test-feature list is explicit, not derived from feature names: a new
+feature counts as potentially production until it is audited and added to
+`TEST_FEATURES`. In a PR that changes a crate's `[features]`, check which
+builds use the feature; update the list and its focused fixture together
+if it exists only for tests. Features used by the distribution belong in
+the product count even if their names contain “test”. Use this same tool
+on both sides, rather than mixing its counts with an older one-off audit.
+
+The dedicated Measurement tools workflow runs these tests and counts
+the checked-out merge candidate on Linux. It is separate from the product checks.
 
 Report the **TOTAL** product delta as well as the test delta. Name what
 actually stopped being duplicated. If a file was just moved, report the
