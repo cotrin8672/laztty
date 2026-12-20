@@ -259,9 +259,11 @@ def run(args, output, case, report, *, ssh_share):
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
                                        name=name, ssh_share=ssh_share) as (server, desktop):
             def open_window(label, arguments):
+                # One GUI per private input desktop, matching independent
+                # clients and keeping overlapping windows out of hit testing.
                 window = PrivateWindow(
                     binary, case, output / f"{label}-client.log", None, arguments=arguments,
-                    desktop_name=desktop, webview_profile_override=False,
+                    desktop_name=desktop if label == "owner" else None, webview_profile_override=False,
                 )
 
                 def close():
