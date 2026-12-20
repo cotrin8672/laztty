@@ -124,18 +124,12 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
     for access in [Access::Guest, Access::Owner] {
         let server = &h.server;
         let attachment = server
-            .attach_as(server.get(NAME).unwrap(), false, access)
+            .attach_as(server.get(NAME).unwrap(), false, access == Access::Owner)
             .unwrap();
         thread::scope(|scope| {
             let (mut pipe, mut client) = session_pipe::tests::window_test_pair();
             scope.spawn(move || {
-                let _ = server.serve_window(
-                    &mut pipe,
-                    &attachment,
-                    access,
-                    true,
-                    wire::WireCodec::Json,
-                );
+                let _ = server.serve_window(&mut pipe, &attachment, true, wire::WireCodec::Json);
             });
             let mut query = |request| {
                 wire::write(&mut client, &request).unwrap();
@@ -147,12 +141,6 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
                 command: Command::PasteClipboard,
             });
             let link = query(Request::LinkAt(point));
-            if access == Access::Guest {
-                assert_eq!(paste.notice.as_deref(), Some(GUEST_REQUEST_DENIED));
-                assert_eq!(link.notice.as_deref(), Some(GUEST_REQUEST_DENIED));
-                assert!(link.link.is_none());
-                return;
-            }
             assert_eq!(
                 paste.notice.as_deref(),
                 Some("desktop clipboard paste is local only")

@@ -1,5 +1,6 @@
 mod dormant;
 mod history;
+mod parity;
 mod recovery;
 mod saved_workspace;
 
@@ -23,8 +24,6 @@ fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() 
     let occupied = h.server.reserve("session-test-2".into()).unwrap();
     let mut view = None;
     let create = Request::CreateAuto { launch: fixture() };
-    assert!(!guest_can_request(&create));
-    assert!(!guest_can_request(&Request::AttachedSession));
     h.ok(&mut view, create);
     let Reply::AttachedSession {
         name,
@@ -274,7 +273,7 @@ fn configured_style_matches_direct_and_named_sessions() {
     let mut first = None;
     harness.ok(&mut first, wire::read(&mut request.as_slice()).unwrap());
     let original = harness.wait(&mut first, ready_pid);
-    // A guest can own the PTY size after detach but never the shared settings.
+    // The older remote attachment inherits shared colors after detach.
     let mut guest = None;
     harness
         .server
@@ -283,7 +282,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             Request::Attach { name: NAME.into() },
             std::process::id(),
             RecoveryFeatures::default(),
-            Access::Guest,
+            false,
         )
         .unwrap();
     let mut next = None;
@@ -328,10 +327,6 @@ fn configured_style_matches_direct_and_named_sessions() {
             filter: Default::default(),
         }))
     };
-    assert!(!guest_can_request(&Request::Command {
-        layout: None,
-        command: reload(true)
-    }));
     let Command::Reload(mut invalid) = reload(true) else {
         unreachable!()
     };
@@ -361,7 +356,12 @@ fn configured_style_matches_direct_and_named_sessions() {
         .unwrap();
     assert_eq!(unchanged.default_fg, rgb(0x13, 0x2f, 0x47));
     drop(first);
-    harness.command(&mut next, None, reload(true));
+    let Command::Reload(mut remote_display) = reload(true) else {
+        unreachable!()
+    };
+    // These fields describe the remote GUI, not the host's launch defaults.
+    remote_display.default_command.clear();
+    harness.command(&mut guest, None, Command::Reload(remote_display));
     let wait_for_color = |view: &mut Option<Attachment>| {
         harness.wait(view, |snapshot| {
             let frame = snapshot
@@ -379,7 +379,8 @@ fn configured_style_matches_direct_and_named_sessions() {
     harness.command(&mut next, Some(layout), Command::NewTab);
     wait_for_color(&mut next);
     drop(next);
-    // A later local attachment inherits control even if only guests remained.
+    // Only the oldest live view can change shared settings.
+    drop(guest);
     let mut returning = None;
     harness.ok(&mut returning, Request::Attach { name: NAME.into() });
     let Command::Reload(mut reset) = reload(true) else {
@@ -397,7 +398,6 @@ fn configured_style_matches_direct_and_named_sessions() {
             .unwrap();
         (frame.default_fg == rgb(0x13, 0x2f, 0x47)).then_some(())
     });
-    drop(guest);
     harness.ok(&mut returning, Request::Close { name: NAME.into() });
 }
 

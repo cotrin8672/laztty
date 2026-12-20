@@ -533,6 +533,9 @@ jobs:
               Get-Content "target/desktop-e2e/standard-user/$env:SHARD.log"
             }
           }
+      - name: Verify SSH-share CLI and settings parity through the Windows bridge
+        if: matrix.shard == 'session' && steps.recovery.outcome == 'success'
+        run: uv run --python 3.13 --script tools/check_ssh_share_parity_windows.py target/resume-bundle/laztty.exe target/desktop-e2e/ssh-share-parity
       - name: Require the checks assigned to this runner
         if: ${{ !cancelled() && (steps.recovery.outcome != 'success' || (matrix.shard == 'session' && steps.motion.outcome != 'success')) }}
         run: throw "Desktop E2E did not complete for $env:SHARD"

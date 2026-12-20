@@ -48,6 +48,10 @@ struct RemoteTargetArgs {
 }
 
 impl RemoteTargetArgs {
+    fn is_logon(&self) -> bool {
+        self.via_ssh.is_none() && !self.ssh_share
+    }
+
     fn into_target(self) -> Target {
         if let Some(host) = self.via_ssh {
             Target::Ssh(host)
@@ -107,16 +111,21 @@ enum SessionCommand {
     /// Terminate a named session and its child processes.
     Close {
         name: String,
-        /// Target the local SSH-shared session server.
-        #[arg(long)]
-        ssh_share: bool,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
     },
     /// List the session's panes as JSON.
-    Panes { name: String },
+    Panes {
+        name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
+    },
     /// Split an existing pane and print the new tab and pane IDs as JSON.
     #[command(group(ArgGroup::new("direction").required(true).args(["left", "right", "up", "down"])))]
     Split {
         name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
         #[arg(long, value_name = "ID")]
         pane_id: u64,
         #[arg(long)]
@@ -134,11 +143,15 @@ enum SessionCommand {
     NewTab {
         name: String,
         #[command(flatten)]
+        target: RemoteTargetArgs,
+        #[command(flatten)]
         launch: control::LaunchArgs,
     },
     /// Exchange newline-delimited UTF-8 JSON over stdin and stdout.
     Control {
         name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
         #[arg(long, required = true)]
         stdio: bool,
         /// Bind the requests to a specific instance of the named session.
@@ -248,18 +261,15 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
 fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>> {
     let name = match command {
         SessionCommand::Attach { name, target, .. }
-            if !target.ssh_share && target.via_ssh.is_none() =>
+        | SessionCommand::Close { name, target }
+        | SessionCommand::Panes { name, target }
+        | SessionCommand::Split { name, target, .. }
+        | SessionCommand::NewTab { name, target, .. }
+        | SessionCommand::Control { name, target, .. }
+            if target.is_logon() =>
         {
             name
         }
-        SessionCommand::Close {
-            name,
-            ssh_share: false,
-        }
-        | SessionCommand::Panes { name }
-        | SessionCommand::Split { name, .. }
-        | SessionCommand::NewTab { name, .. }
-        | SessionCommand::Control { name, .. } => name,
         SessionCommand::Recover {
             name: Some(name), ..
         } => {
@@ -330,12 +340,11 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string(&names)?);
             Ok(())
         }
-        SessionCommand::Close { name, ssh_share } => {
-            let target = Target::Local(local_scope(ssh_share));
-            target.with_connection(false, move |mut client| {
+        SessionCommand::Close { name, target } => target
+            .into_target()
+            .with_connection(false, move |mut client| {
                 client.execute(Request::Close { name })
-            })
-        }
+            }),
         SessionCommand::New {
             name,
             ssh_share,
@@ -361,9 +370,10 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let request = Request::Attach { name };
             open_session_window(target.into_target(), request, options, false, take_size)
         }
-        SessionCommand::Panes { name } => control::panes(name),
+        SessionCommand::Panes { name, target } => control::panes(target.into_target(), name),
         SessionCommand::Split {
             name,
+            target,
             pane_id,
             left,
             right,
@@ -380,12 +390,19 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             } else {
                 Direction::Below
             };
-            control::split(name, pane_id, direction, launch)
+            control::split(target.into_target(), name, pane_id, direction, launch)
         }
-        SessionCommand::NewTab { name, launch } => control::new_tab(name, launch),
+        SessionCommand::NewTab {
+            name,
+            target,
+            launch,
+        } => control::new_tab(target.into_target(), name, launch),
         SessionCommand::Control {
-            name, session_id, ..
-        } => control::run_stdio(name, session_id),
+            name,
+            target,
+            session_id,
+            ..
+        } => control::run_stdio(target.into_target(), name, session_id),
     }
 }
 

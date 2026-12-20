@@ -173,18 +173,24 @@ impl SpawnContext {
 
     pub(super) fn reload(
         &mut self,
-        command: Vec<String>,
-        style: LaunchStyle,
-        color: ColorOutput,
-        kitty_graphics: KittyGraphicsOptions,
+        display: Option<(LaunchStyle, ColorOutput)>,
+        host: Option<(Vec<String>, KittyGraphicsOptions)>,
     ) {
-        self.default_command = command;
-        *write_or_recover(&self.launcher.defaults) = Defaults {
-            color,
-            kitty_graphics,
-            style: Some(style),
-        };
+        if display.is_none() && host.is_none() {
+            return;
+        }
+        // A pending spawn reads one coherent set of defaults.
+        let mut defaults = write_or_recover(&self.launcher.defaults);
+        if let Some((style, color)) = display {
+            defaults.color = color;
+            defaults.style = Some(style);
+        }
+        if let Some((command, graphics)) = host {
+            self.default_command = command;
+            defaults.kitty_graphics = graphics;
+        }
     }
+
     #[cfg(test)]
     pub(super) fn panic_next_shell(&self) {
         self.launcher

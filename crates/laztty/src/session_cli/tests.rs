@@ -393,10 +393,56 @@ fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicate
         &["list", "--ssh-share", "--ssh-share"],
         &["new", "work", "--ssh-share", "--ssh-share"],
         &["close", "work", "--ssh-share", "--ssh-share"],
-        &["close", "work", "--via-ssh", "desktop"],
         &["new", "work", "--via-ssh", "desktop"],
     ] {
         assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn shared_control_commands_route_to_the_explicit_host_without_generation_forwarding() {
+    let remote = Target::Ssh("user@host".parse().unwrap());
+    for form in [
+        &["close", "work"][..],
+        &["panes", "work"],
+        &["split", "work", "--pane-id", "4", "--right"],
+        &["new-tab", "work"],
+        &["control", "work", "--stdio"],
+    ] {
+        for (flags, expected) in [
+            (&["--ssh-share"][..], &Target::Local(Scope::SshShare)),
+            (&["--via-ssh", "user@host"], &remote),
+        ] {
+            let args = [form, flags].concat();
+            let ParsedSession::Command {
+                command,
+                window_args,
+            } = parse_args(&args).unwrap()
+            else {
+                panic!("expected command for {args:?}");
+            };
+            assert!(destination(&command).is_none(), "{args:?}");
+            assert!(window_args.is_empty());
+            let target = match command {
+                SessionCommand::Close { target, .. }
+                | SessionCommand::Panes { target, .. }
+                | SessionCommand::Split { target, .. }
+                | SessionCommand::NewTab { target, .. }
+                | SessionCommand::Control { target, .. } => target,
+                _ => panic!("unexpected command for {args:?}"),
+            };
+            assert_eq!(&target.into_target(), expected, "{args:?}");
+        }
+        for bad in [
+            &["--ssh-share", "--via-ssh", "host"][..],
+            &["--via-ssh=-oProxyCommand=unexpected"],
+            &["--via-ssh", "a", "--via-ssh", "b"],
+        ] {
+            assert!(
+                parse_args(&[form, bad].concat()).is_err(),
+                "{form:?} {bad:?}"
+            );
+        }
     }
 }
 
