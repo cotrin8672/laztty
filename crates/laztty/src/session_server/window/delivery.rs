@@ -4,7 +4,7 @@
 use crate::lock_or_recover;
 use crate::{
     session_pipe::Pipe,
-    session_wire::{self as wire, Lane, PagePush, WindowPush, WireCodec},
+    session_wire::{self as wire, Lane, WindowPush, WireCodec},
 };
 use anyhow::Result;
 use std::{
@@ -48,7 +48,7 @@ fn lane(pipe: &Pipe, output: &Arc<Mutex<Pipe>>, codec: WireCodec, kind: Lane) ->
             return true;
         }
         // Irrecoverable control overflow or writer failure. Never silently
-        // discard a reply and leave a page waiting forever.
+        // discard a resource or close notification.
         overflow.cancel();
         false
     }))
@@ -59,13 +59,13 @@ pub(super) fn push_sink(
     output: &Arc<Mutex<Pipe>>,
     codec: WireCodec,
 ) -> Result<PushSink> {
-    let events = lane(pipe, output, codec, Lane::Control)?;
+    let control = lane(pipe, output, codec, Lane::Control)?;
     let assets = lane(pipe, output, codec, Lane::Asset)?;
     Ok(Arc::new(move |push, permit| {
         if push.is_asset() {
             assets(push, permit)
         } else {
-            events(push, permit)
+            control(push, permit)
         }
     }))
 }

@@ -5,14 +5,11 @@ use std::rc::Rc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use url::{Origin, Url};
+use url::Origin;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::core::{HSTRING, IUnknown, Interface};
 
-use super::{
-    Inbox, PRINTABLE_KEY_KIND, ProtocolPage, handle_shortcut_json, keys::PrintableKey,
-    shortcut_capture,
-};
+use super::{Inbox, handle_shortcut_json, shortcut_capture};
 use crate::webview::{
     allows_local_page,
     messages::{read_json_text, read_string},
@@ -38,21 +35,6 @@ pub(in crate::webview) struct KeyboardFrames {
     frames: RefCell<HashMap<usize, ChildFrame>>,
 }
 
-#[derive(Clone)]
-enum Scope {
-    Local(Origin),
-    Protocol(Rc<ProtocolPage>),
-}
-
-impl Scope {
-    fn allows(&self, source: &str) -> bool {
-        match self {
-            Self::Local(origin) => allows_local_page(source, origin),
-            Self::Protocol(page) => Url::parse(source).is_ok_and(|url| page.site.allows(&url)),
-        }
-    }
-}
-
 struct ChildFrame {
     frame: ICoreWebView2Frame2,
     document: Option<String>,
@@ -67,19 +49,17 @@ impl KeyboardFrames {
         &self,
         view: &ICoreWebView2,
         inbox: &Rc<Inbox>,
-        page: Option<Rc<ProtocolPage>>,
         origin: Origin,
     ) -> windows::core::Result<()> {
         self.view.get_or_init(|| view.clone());
         let Ok(view4) = view.cast::<ICoreWebView2_4>() else {
             return Ok(());
         };
-        let scope = page.map_or(Scope::Local(origin), Scope::Protocol);
         let inbox = Rc::downgrade(inbox);
         let handler = wv::FrameCreatedEventHandler::create(Box::new(move |_, args| {
             if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
                 // SAFETY: `args` is a live COM event-args pointer on this STA.
-                Self::track_frame(&inbox, unsafe { args.Frame()? }, scope.clone())?;
+                Self::track_frame(&inbox, unsafe { args.Frame()? }, origin.clone())?;
             }
             Ok(())
         }));
@@ -91,7 +71,7 @@ impl KeyboardFrames {
     fn track_frame(
         inbox: &Rc<Inbox>,
         frame: ICoreWebView2Frame,
-        scope: Scope,
+        origin: Origin,
     ) -> windows::core::Result<()> {
         let Ok(frame2) = frame.cast::<ICoreWebView2Frame2>() else {
             return Ok(());
@@ -103,10 +83,10 @@ impl KeyboardFrames {
 
         let messages = {
             let inbox = Rc::downgrade(inbox);
-            let scope = scope.clone();
+            let origin = origin.clone();
             wv::FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
-                    Self::receive(&inbox, id, &scope, &args)?;
+                    Self::receive(&inbox, id, &origin, &args)?;
                 }
                 Ok(())
             }))
@@ -144,7 +124,7 @@ impl KeyboardFrames {
                 wv::FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
                     if let (Some(inbox), Some(args)) = (inbox.upgrade(), args) {
                         // SAFETY: `args` is a live COM event-args pointer on this STA.
-                        Self::track_frame(&inbox, unsafe { args.Frame()? }, scope.clone())?;
+                        Self::track_frame(&inbox, unsafe { args.Frame()? }, origin.clone())?;
                     }
                     Ok(())
                 }));
@@ -164,13 +144,13 @@ impl KeyboardFrames {
     fn receive(
         inbox: &Inbox,
         id: usize,
-        scope: &Scope,
+        origin: &Origin,
         args: &ICoreWebView2WebMessageReceivedEventArgs,
     ) -> windows::core::Result<()> {
         // The event is tied to this frame by WebView2. Program back-channel and
         // SAFETY: `args` is a live COM event-args pointer on this STA.
         let source = read_string(|value| unsafe { args.Source(value) })?;
-        if !scope.allows(&source) {
+        if !allows_local_page(&source, origin) {
             return Ok(());
         }
         let Some(json) = read_json_text(args, MAX_KEY_MESSAGE)? else {
@@ -197,21 +177,9 @@ impl KeyboardFrames {
                     entry.document = Some(document.to_owned());
                     entry.frame.clone()
                 };
-                let rules = match scope {
-                    Scope::Local(_) => json!({ "version": "0", "rules": [] }),
-                    Scope::Protocol(page) => page.forward_keys.borrow().printable_rules(),
-                };
-                post_to_frame(
-                    &frame,
-                    document,
-                    READY_CHANNEL,
-                    &json!({
-                        "keys": rules,
-                        "shortcuts": shortcut_capture(inbox),
-                    }),
-                )?;
+                post_to_frame(&frame, document, READY_CHANNEL, &shortcut_capture(inbox))?;
             }
-            Some(kind @ (super::SHORTCUT_KEY_KIND | PRINTABLE_KEY_KIND))
+            Some(super::shortcuts::SHORTCUT_KEY_KIND)
                 if frames
                     .frames
                     .borrow()
@@ -219,14 +187,7 @@ impl KeyboardFrames {
                     .and_then(|frame| frame.document.as_deref())
                     == Some(document) =>
             {
-                let view = frames.view.get();
-                if kind == super::SHORTCUT_KEY_KIND {
-                    handle_shortcut_json(&json, view, inbox);
-                } else if let (Scope::Protocol(page), Some(view)) = (scope, view)
-                    && let Ok(input) = serde_json::from_str::<PrintableKey>(&json)
-                {
-                    page.on_printable_key(input, view, inbox);
-                }
+                handle_shortcut_json(&json, frames.view.get(), inbox);
             }
             _ => {}
         }

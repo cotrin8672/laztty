@@ -1,4 +1,4 @@
-use super::{AttachedWindow, Id, PageAction, Surfaces, Target};
+use super::{AttachedWindow, Id, Surfaces, Target};
 use crate::{
     host::webview::{
         input::{button_message, mouse_keys, mouse_message, wheel_events},
@@ -103,7 +103,6 @@ impl AttachedWindow {
             && let Some(page) = self.visual.surfaces.pages.get(&id)
         {
             page.view.set_input_focus(false);
-            let _ = page.send(&self.client, id, PageAction::Focus(false));
             self.shortcut.borrow_mut().leader_deadline = None;
             if page.view.has_native_focus() {
                 self.focus_terminal_hwnd();
@@ -131,9 +130,6 @@ impl AttachedWindow {
         page.view.focus()?;
         page.view.set_input_focus(true);
         self.visual.surfaces.focused = Some(id);
-        if let Err(error) = page.send(&self.client, id, PageAction::Focus(true)) {
-            tracing::warn!("notify Orzma focus: {error:#}");
-        }
         Ok(())
     }
 

@@ -1,7 +1,6 @@
 use super::inherited_named_pane_env;
 use crate::config::{Action, LaunchTarget};
 use anyhow::{Context, Result, ensure};
-use laztty_surface::PANE_IPC_ENV;
 use laztty_terminal_api::Modifiers;
 #[cfg(test)]
 mod tests;
@@ -36,9 +35,8 @@ pub(crate) fn spawn_window(
         crate::session_pipe::Role::Client,
     )?);
     child.args(&options.window_args).arg("--cwd").arg(cwd);
-    for key in PANE_IPC_ENV
+    for key in [laztty_terminal_api::RESUME_TOKEN_ENV]
         .into_iter()
-        .chain([laztty_terminal_api::RESUME_TOKEN_ENV])
         .chain(inherited_named_pane_env().iter().copied())
     {
         child.env_remove(key);

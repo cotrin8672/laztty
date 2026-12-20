@@ -2,11 +2,9 @@
 
 <img align="right" width="88" src="crates/laztty/assets/laztty.svg" alt="laztty Night Blue アイコン">
 
-laztty は、端末の出力に HTML フォームやグラフを置ける Windows ターミナルです。フォームは文字と一緒にスクロールし、`laztty view` で開いたフォームの回答は JSON でシェルに戻ります。タブとペインの配置は名前付きセッションに残せます。
+laztty は、端末の出力に HTML やグラフを置ける Windows ターミナルです。Orzma v2 の WebView は文字と一緒にスクロールし、クリックや入力はページ内で完結します。タブとペインの配置は名前付きセッションに残せます。
 
-![laztty v0.1.0 で HTML フォームを表示し、ペインを開閉してから送信結果を JSON で受け取る](docs/images/laztty-webview-demo.gif)
-
-[実機デモの MP4](docs/images/laztty-webview-demo.mp4) · [最新リリース](https://github.com/cotrin8672/laztty/releases/latest) · [ガイド](https://cotrin8672.github.io/laztty/) · [品質レポート](https://cotrin8672.github.io/laztty/quality/)
+[最新リリース](https://github.com/cotrin8672/laztty/releases/latest) · [ガイド](https://cotrin8672.github.io/laztty/) · [品質レポート](https://cotrin8672.github.io/laztty/quality/)
 
 ## インストール
 
@@ -22,10 +20,10 @@ laztty -- powershell.exe
 
 | やりたいこと | 最初の一手 |
 | --- | --- |
-| WebView や画像を表示する | `laztty test webview` または `laztty test kgp`。[フォームの回答を受け取る](#cli-からフォームを開いて-json-を受け取る) |
+| WebView や画像を表示する | `laztty test webview` または `laztty test kgp`。[WebView のデモ](#ペイン内-webview-を試す) |
 | 作業中の端末に戻る | `laztty session list` で名前を調べ、[実行中のセッションに再接続](#gui-を閉じても端末を残す) |
 | フォントや分割キーを変える | [小さな Lua 設定で試す](https://cotrin8672.github.io/laztty/config/#first-config)。[設定項目](guide/docs/config/reference.md)と[アクション](guide/docs/config/actions.md)から引くこともできます。 |
-| アプリから WebView を使う | [配布版の登録・配置とフォーム](docs/protocol.md) ／ [Orzma v2 の APC・仮想配置（開発プレビュー）](guide/docs/protocol/orzma-v2.md) |
+| アプリから WebView を使う | [Orzma v2 の APC と仮想配置](guide/docs/protocol/orzma-v2.md) |
 
 ## ペイン内 WebView を試す
 
@@ -38,48 +36,7 @@ laztty test webview
 laztty test kgp
 ```
 
-WebView のデモでは HTML フォームに入力し、**Verify** で入力値を確認できます。**Close** でフォームを閉じ、端末にフォーカスを戻して Enter を押すと終了します。`laztty test` はフォームと画像を一緒に表示します。起動済みの laztty 内から `laztty test --here` を実行すると、その出力位置に表示します。
-
-### CLI からフォームを開いて JSON を受け取る
-
-laztty 内のシェルで、このリポジトリのルートから実行します。コマンドの出力位置に 36 列 × 8 行の HTML フォームが開きます。
-
-```powershell
-$answer = laztty view --cols 36 --rows 8 .\examples\webview-form.html | ConvertFrom-Json
-$answer.text
-```
-
-「日本語テキスト」に `日本` と入力して「送信」を押すと、フォームが閉じ、同じペインのシェルにフォーカスが戻ります。`$answer.text` の値は `日本` です。`laztty view` は最初の回答だけを UTF-8 の JSON 1 行で標準出力へ返します。
-
-```json
-{"text":"日本"}
-```
-
-開いているフォームは出力行と一緒にスクロールし、履歴を戻すと同じ行に再表示されます。HTML の相対パスはシェルの作業フォルダーが基準です。[フォームのソース](examples/webview-form.html) · [WebView の仕様](docs/protocol.md#laztty-view-のフォーム往復)
-
-旧版のスクリプトでは `laztty-view` を `laztty view` に変更してください。HTML では `window.chrome.webview.postMessage(value)` を `window.orzma.emit("submit", value)` に置き換えます。既定のサイズは 40 列 × 8 行で、1〜400 列、1〜200 行を指定できます。
-
-### APC とソケットで HTML を配置する
-
-<details>
-<summary>開発者向け：登録済み HTML の配置をサンプルで試す</summary>
-
-リポジトリのルートでペイン内向けのサンプルをビルドします。
-
-```powershell
-cargo build --locked --release -p laztty-surface --example webview_protocol
-```
-
-laztty のペインからリポジトリのルートで、次のどちらかを実行します。ソケットは Windows 標準の ConPTY でも使えます。APC は ConPTY 1.25.261109001 を同梱した配布版と開発ビルドで試せます。[開発ビルドの手順](#開発と検証)
-
-```powershell
-.\target\release\examples\webview_protocol.exe socket
-.\target\release\examples\webview_protocol.exe apc
-```
-
-Enter を押すと日本語入力欄のある HTML が表示されます。入力欄に文字を書き、上端の案内行をクリックして Enter を押すと、入力値を保ったまま HTML が移動し、表示領域が広がります。次の Enter で表示を解除し、もう一度押すとシェルへ戻ります。途中で終了するときは案内行をクリックして Ctrl+C を押します。[サンプルのソース](crates/surface-ipc/examples/webview_protocol.rs) · [配置の仕様](docs/protocol.md#webview-の登録と配置)
-
-</details>
+WebView のデモは HTML を APC で端末に送り、ページ内の操作を確認します。使用中のローカルペインで試すなら `laztty test --here` を使います。ページの入力やクリックはシェルへ送信されません。[アプリからページを表示する方法](docs/protocol.md)
 
 ## 端末の操作と設定
 
@@ -170,17 +127,21 @@ laztty session new work --ssh-share
 ```powershell
 laztty session list --via-ssh desktop-home
 laztty session attach work --via-ssh desktop-home --take-size
+laztty session panes work --via-ssh desktop-home
+laztty session close work --via-ssh desktop-home
 ```
 
-`attach` と `list` では従来の `--ssh` も `--via-ssh` の別名として使えます。
+既存の共有セッションへの `list`、`attach`、`panes`、`split`、`new-tab`、`control --stdio`、`close` は、手元から `--via-ssh`、接続先では `--ssh-share` で操作できます。この2つのオプションは同時には指定できません。分割・新規タブで指定するプログラムと作業フォルダーは接続先 PC のものです。
+
+**0.6 への移行:** 以前 `session attach work --ssh desktop-home` や `session list --ssh desktop-home` と書いていた場合は、`--ssh` を `--via-ssh` に置き換えてください。`--via-ssh HOST` は接続先で動く laztty を操作します。`laztty --ssh HOST` と `laztty session new work --ssh HOST` は、従来どおり手元の laztty に SSH を実行するペインを開きます。
 
 手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 
-手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
+手元の GUI を閉じても接続先の端末は動き続けます。接続先では、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
 
-ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
+ペイン境界のドラッグは共有セッションでも使えます。端末の HTTPS/HTTP リンクはクリックした方の PC で開きます。ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
 
-`--via-ssh` でも、接続ごとに実行を許可すると、共有セッション内の Orzma アプリや `laztty view` のフォームを手元の WebView2 で開けます。共有セッションの参加者は同じフォームに回答したり、アプリが公開する RPC をページから呼び出したりできます。セッションの操作を任せられる相手とだけ共有してください。入力途中の内容はウィンドウごとに独立し、切断すると消えます。SSH 経由ではインライン HTML と登録ディレクトリに対応します。[共有範囲と再接続](docs/session-server/surface.md#ssh-で開く)
+`--via-ssh` で他の PC の共有セッションにつないでも、ペイン内 WebView を同じように表示できます。ページ内の操作は接続した GUI で完結します。ローカルのペイン内で通常の `ssh` を実行して APC そのものを運ぶ場合は、通信路が対応している必要があります。[二つの SSH 経路と再接続](docs/session-server/surface.md)
 
 ## TUI との連携
 
@@ -248,11 +209,11 @@ cargo test --locked --workspace
 | 資料 | 内容 |
 | --- | --- |
 | [アーキテクチャ](docs/architecture.md) | 端末・WebView の合成、入力と座標、設定 |
-| [laztty ドキュメント（GitHub Pages）](https://cotrin8672.github.io/laztty/) | [ガイドのソース](guide/docs/index.md)。 設定例・キー・色・LuaLS 型定義・Orzma v2 の開発プレビュー・検査の読み方。 |
+| [laztty ドキュメント（GitHub Pages）](https://cotrin8672.github.io/laztty/) | [ガイドのソース](guide/docs/index.md)。 設定例・キー・色・LuaLS 型定義・Orzma v2 のプロトコル・検査の読み方。 |
 | [GPU・グリフの検査](docs/glyph-audit.md) | 使用アダプター、2 書体の収録文字のピクセル検査、絵文字とフォールバック |
 | [端末描画](docs/rendering.md) | Rune の描画経路と過去の実機比較 |
 | [VT エンジン](docs/vt-engines.md) | Ghostty への移行と端末コアの測定 |
-| [Surface プロトコル](docs/protocol.md) | HTML の登録、APC とソケットでの配置、フォームの JSON 応答 |
+| [Orzma v2 プロトコル](docs/protocol.md) | APC での文書転送・配置・削除、オフライン WebView の利用範囲 |
 | [Kitty Graphics Protocol](docs/kitty-graphics.md) | ConPTY 同梱版で画像を表示する例、転送媒体、描画順と検証結果 |
 | [今後の検証項目](docs/roadmap.md) | Kitty Graphics Protocol の転送媒体とスクロール時の描画計測 |
 

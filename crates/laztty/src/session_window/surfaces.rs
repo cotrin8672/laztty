@@ -9,7 +9,7 @@ use crate::{
     keyboard::ShortcutState,
     session_client::WindowConnection,
     session_wire::{PageAction, PageRequest, Surface},
-    webview::{SshEnvironment, WebView},
+    webview::WebView,
 };
 use anyhow::Result;
 use layout::Target;
@@ -22,7 +22,7 @@ struct Page {
     generation: u64,
     view: WebView,
     projected: bool,
-    requests: protocol::Requests,
+    assets: usize,
 }
 
 impl Page {
@@ -40,8 +40,6 @@ impl Page {
 pub(super) struct Surfaces {
     // Drop every controller before releasing this attach's environment.
     pages: HashMap<Id, Page>,
-    ssh: Option<SshEnvironment>,
-    asked: bool,
     generation: u64,
     failed: HashSet<Id>,
     errors: Vec<(Id, anyhow::Error)>,
@@ -81,31 +79,9 @@ impl Surfaces {
 }
 
 impl AttachedWindow {
-    pub(super) fn allow_surfaces(&mut self) -> Result<()> {
-        if self.displayed_layout.is_none()
-            || !self.client.is_remote()
-            || std::mem::replace(&mut self.visual.surfaces.asked, true)
-        {
-            return Ok(());
-        }
-        // The owner must be visible before opening its modal consent dialog.
-        if self.window.is_visible() == Some(false) {
-            self.window.set_visible(true);
-        }
-        self.release_keys();
-        if super::consent::ask(hwnd(&self.window)?) {
-            match self.client.enable_webviews() {
-                Ok(()) => self.visual.surfaces.ssh = Some(SshEnvironment::default()),
-                Err(error) => self.show_notice(format!("Enable shared WebViews: {error:#}")),
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn sync_surfaces(&mut self, next: &Scene) {
-        if self.client.is_remote() && self.visual.surfaces.ssh.is_none() {
-            return;
-        }
+        // Every delivered surface uses the same fail-closed offline controller,
+        // including a surface from an authenticated SSH-share attachment.
         let mounted: HashSet<_> = next.surfaces.iter().map(|s| (s.pane, s.id)).collect();
         let removed: Vec<_> = self
             .visual
@@ -141,15 +117,9 @@ impl AttachedWindow {
     fn open_surface(&mut self, id: Id, surface: &Surface) -> Result<()> {
         let overlay = self.visual.renderer.add_terminal_webview()?;
         let proxy = self.output_proxy.clone();
-        let view = WebView::start_session(
-            hwnd(&self.window)?,
-            overlay,
-            surface,
-            self.visual.surfaces.ssh.as_ref(),
-            move || {
-                let _ = proxy.send_event(Wake::WebView);
-            },
-        )?;
+        let view = WebView::start_session(hwnd(&self.window)?, overlay, surface, move || {
+            let _ = proxy.send_event(Wake::WebView);
+        })?;
         ShortcutState::bind_webview(&self.shortcut, &view);
         self.visual.surfaces.generation += 1;
         self.visual.surfaces.pages.insert(
@@ -158,7 +128,7 @@ impl AttachedWindow {
                 generation: self.visual.surfaces.generation,
                 view,
                 projected: false,
-                requests: protocol::Requests::default(),
+                assets: 0,
             },
         );
         crate::logging::webview_bootstrap(&surface.instance, "gui_controller_requested");

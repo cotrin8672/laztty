@@ -7,7 +7,7 @@ use anyhow::Result;
 use std::sync::mpsc;
 
 pub(crate) struct Screen {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     controls: crate::control_strings::ControlStrings,
     pub(crate) revision: u64,
     pub(crate) last_search: (String, MatchType),
@@ -34,7 +34,7 @@ pub(crate) struct Screen {
 impl Screen {
     pub(crate) fn new(size: Size) -> Result<Self> {
         Ok(Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             controls: Default::default(),
             revision: 0,
             last_search: Default::default(),
@@ -144,7 +144,7 @@ impl Screen {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn write_output(&mut self, bytes: &[u8]) {
         // Match the PTY worker: one parser for the entire output stream.
         let mut controls = std::mem::take(&mut self.controls);

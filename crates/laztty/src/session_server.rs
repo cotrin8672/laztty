@@ -38,8 +38,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const GUEST_REQUEST_DENIED: &str = "this request requires the session server's Windows logon";
-
 type SessionMux = Multiplexer<PaneSlot>;
 
 /// A restored layout owns a slot even before a PTY exists for it.
@@ -225,7 +223,7 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, access, large_views, binary_wire, recovery, program_resume) =
+        let (version, build, bridge, large_views, binary_wire, recovery, program_resume) =
             match wire::read(pipe)? {
                 Request::ShellJob { id, path }
                     if scope == Scope::Logon && access == Access::Owner =>
@@ -242,7 +240,7 @@ impl Server {
                 } => (
                     version,
                     build,
-                    access,
+                    false,
                     large_views,
                     binary_wire,
                     workspace_recovery,
@@ -253,15 +251,9 @@ impl Server {
                     build,
                     large_views,
                     binary_wire,
-                } if scope == Scope::SshShare => (
-                    version,
-                    build,
-                    Access::Guest,
-                    large_views,
-                    binary_wire,
-                    false,
-                    false,
-                ),
+                } if scope == Scope::SshShare => {
+                    (version, build, true, large_views, binary_wire, false, false)
+                }
                 _ => {
                     wire::write(pipe, &Reply::Error("session handshake required".into()))?;
                     return Ok(());
@@ -272,16 +264,18 @@ impl Server {
             return Ok(());
         }
         let binary_wire = binary_wire && large_views;
-        let mut features = if access == Access::Guest {
-            Vec::new()
-        } else {
-            vec![
-                wire::FEATURE_KITTY_DND.into(),
-                wire::FEATURE_ADJUST_PANE.into(),
-                wire::FEATURE_LOCAL_SESSION.into(),
-            ]
-        };
-        features.push(wire::FEATURE_HISTORY.into());
+        // The pipe verified the Windows user, integrity and peer before calling
+        // serve. BridgeHello identifies only the transport; it never grants
+        // access to desktop resources or changes the authenticated logon.
+        let host_desktop = !bridge && access == Access::Owner;
+        let mut features = vec![
+            wire::FEATURE_ADJUST_PANE.into(),
+            wire::FEATURE_HISTORY.into(),
+        ];
+        if host_desktop {
+            features.push(wire::FEATURE_KITTY_DND.into());
+            features.push(wire::FEATURE_LOCAL_SESSION.into());
+        }
         let recovery = RecoveryFeatures::negotiate(
             scope,
             access,
@@ -290,11 +284,8 @@ impl Server {
             program_resume,
             &mut features,
         );
-        if scope == Scope::Logon && access == Access::Owner {
+        if scope == Scope::Logon && host_desktop {
             features.push(wire::FEATURE_LOCAL_PASTE.into());
-            if surface::apc_development_enabled(scope) {
-                features.push(wire::FEATURE_ORZMA_APC.into());
-            }
         }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
@@ -307,7 +298,6 @@ impl Server {
                 build: self.build.clone(),
                 instance: self.instance.clone(),
                 server_pid: std::process::id(),
-                // Guests cannot exchange files with the owner's desktop.
                 features,
             },
         )?;
@@ -323,14 +313,11 @@ impl Server {
                 && let Some(attachment) = &attachment
             {
                 wire::write_with(pipe, &Reply::Ok, codec)?;
-                return self.serve_window(pipe, attachment, access, large_views, codec);
+                return self.serve_window(pipe, attachment, large_views, codec);
             }
-            let reply = if access == Access::Guest && !guest_can_request(&request) {
-                Reply::Error(GUEST_REQUEST_DENIED.into())
-            } else {
-                self.request_as(&mut attachment, request, peer_pid, recovery, access)
-                    .unwrap_or_else(|error| Reply::Error(format!("{error:#}")))
-            };
+            let reply = self
+                .request_as(&mut attachment, request, peer_pid, recovery, host_desktop)
+                .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
             if matches!(reply, Reply::Snapshot(_)) {
                 if large_views {
                     wire::write_view_with(pipe, &reply, codec)?;
@@ -361,7 +348,7 @@ impl Server {
         peer_pid: u32,
         recovery: RecoveryFeatures,
     ) -> Result<Reply> {
-        self.request_as(attachment, request, peer_pid, recovery, Access::Owner)
+        self.request_as(attachment, request, peer_pid, recovery, true)
     }
 
     fn request_as(
@@ -370,7 +357,7 @@ impl Server {
         request: Request,
         peer_pid: u32,
         recovery: RecoveryFeatures,
-        access: Access,
+        host_desktop: bool,
     ) -> Result<Reply> {
         recovery.check(&request)?;
         match request {
@@ -388,7 +375,7 @@ impl Server {
             Request::PollCells { .. } => {
                 bail!("start a session window before requesting cell deltas")
             }
-            Request::EnableWebviews | Request::Webview(_) => {
+            Request::Webview(_) => {
                 bail!("start a session window before using WebViews")
             }
             Request::LinkAt(_) => bail!("start a session window before querying a link"),
@@ -397,12 +384,15 @@ impl Server {
             }
             Request::List => Ok(Reply::Sessions(self.running_names())),
             Request::Create { name, launch } => {
+                // A new session carries the host's complete shell settings, unlike
+                // an Open or Control action within an existing shared session.
+                ensure!(host_desktop, "creating a session requires the host desktop");
                 *attachment = Some(self.create(NewName::Explicit(name), launch, None)?);
                 Ok(Reply::Ok)
             }
             Request::CreateAuto { launch } => {
                 ensure!(
-                    self.scope == Scope::Logon,
+                    self.scope == Scope::Logon && host_desktop,
                     "automatic names require a local session"
                 );
                 *attachment = Some(self.create(NewName::Automatic, launch, None)?);
@@ -414,7 +404,7 @@ impl Server {
                     recovery.program || !session.has_pending_program(),
                     "update laztty to view saved program choices"
                 );
-                *attachment = Some(self.attach_as(session, recovery.workspace, access)?);
+                *attachment = Some(self.attach_as(session, recovery.workspace, host_desktop)?);
                 Ok(Reply::Ok)
             }
             Request::AttachedSession => {
@@ -435,6 +425,12 @@ impl Server {
                 Ok(Reply::Ok)
             }
             Request::WatchView { hwnd } => {
+                // This HWND identifies an actual window on the host, not a
+                // network view. watch_view also checks its process owner.
+                ensure!(
+                    host_desktop,
+                    "watching a native window requires the host desktop"
+                );
                 let attachment = attachment
                     .as_ref()
                     .context("attach to a session before watching its updates")?;
@@ -502,6 +498,10 @@ impl Server {
         ensure!(
             self.scope == Scope::Logon || !matches!(command, Command::PasteClipboard),
             "desktop clipboard paste is local only"
+        );
+        ensure!(
+            attachment.host_desktop || !matches!(command, Command::KittyDnd { .. }),
+            "native drag and drop requires the host desktop"
         );
         let (reply, ended) = attachment
             .session
@@ -605,13 +605,12 @@ impl Server {
                 session::Services {
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
-                    offline_apc: surface::apc_development_enabled(self.scope),
                 },
                 layout,
                 writer,
                 recovered,
             )?);
-            let attachment = self.attach(session.clone(), true)?;
+            let attachment = self.attach_as(session.clone(), true, true)?;
             if recovered {
                 session.prepare_recovery()?;
             }
@@ -630,19 +629,24 @@ impl Server {
         opened
     }
 
+    #[cfg(test)]
     fn attach(&self, session: Arc<Session>, recovery: bool) -> Result<Attachment> {
-        self.attach_as(session, recovery, Access::Owner)
+        self.attach_as(session, recovery, true)
     }
 
     fn attach_as(
         &self,
         session: Arc<Session>,
         recovery: bool,
-        access: Access,
+        host_desktop: bool,
     ) -> Result<Attachment> {
         let id = next_id(&self.next_attachment)?;
-        session.attach(id, recovery, access)?;
-        Ok(Attachment { id, session })
+        session.attach(id, recovery, host_desktop)?;
+        Ok(Attachment {
+            id,
+            session,
+            host_desktop,
+        })
     }
 
     fn remove(&self, key: &SessionKey) {
@@ -653,50 +657,6 @@ impl Server {
         {
             sessions.remove(&key.name);
         }
-    }
-}
-
-fn guest_can_request(request: &Request) -> bool {
-    match request {
-        Request::List
-        | Request::Attach { .. }
-        | Request::WatchShellEvents(_)
-        | Request::StartWindow
-        | Request::EnableWebviews
-        | Request::Webview(_)
-        | Request::WindowFocus { .. }
-        // Clipboard text from the window is input the window could also paste.
-        | Request::ClipboardReply { .. }
-        | Request::Poll { .. }
-        | Request::PollCells { .. }
-        | Request::Scroll { .. } => true,
-        Request::Command {
-            command: Command::Open { argv, cwd, .. },
-            ..
-        }
-        | Request::PaneCommand {
-            command: Command::Open { argv, cwd, .. },
-            ..
-        } => argv.is_empty() && cwd.is_none(),
-        Request::Command { command, .. } | Request::PaneCommand { command, .. } => matches!(
-            command,
-            Command::Resize { .. }
-                | Command::Input { .. }
-                | Command::FocusPane(_)
-                | Command::FocusDirection(_)
-                | Command::FocusTab(_)
-                | Command::RelativeTab(_)
-                | Command::NewTab
-                | Command::Split(_)
-                | Command::Adjust { .. }
-                | Command::AdjustPane { .. }
-                | Command::ClosePane(_)
-                | Command::CloseTab { .. }
-                | Command::TakeSize
-                | Command::CopyOutput { .. }
-                | Command::History { .. }
-        ),
-        _ => false,
     }
 }
 
@@ -716,6 +676,7 @@ fn next_id(counter: &AtomicU64) -> Result<u64> {
 struct Attachment {
     id: u64,
     session: Arc<Session>,
+    host_desktop: bool,
 }
 
 impl Attachment {

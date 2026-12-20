@@ -5,6 +5,12 @@ uses a private POSIX terminal and a fixed widget; it does not start WebView2
 or send page events. The "reply" is a fixed, correlated reply from the *test
 driver*, not a claim that a remote laztty authenticates an application.
 
+This measures APC passing through a terminal's SSH or tmux transport. It
+does not test `laztty session attach --via-ssh`: the shared session server
+interprets APC in its pane, then sends placements and document bytes to the
+authenticated GUI over the session connection. See the
+[separate Windows test criteria](validation.md#orzma-v2-の検証).
+
 The [GitHub-hosted Ubuntu 24.04 run](https://github.com/cotrin8672/laztty/actions/runs/50527859661) measured OpenSSH 9.6p1 and tmux 3.4. All seven child processes completed.
 
 | Path | APC query / registration out | Synthetic query reply back | Marker + combining marks | Foreground / underline |
@@ -27,7 +33,7 @@ The native Linux Ghostty conformance suite independently checks that the
 marker cells project the expected Orzma rectangle. A
 [separate Windows smoke test](https://github.com/cotrin8672/laztty/actions/runs/50520472746)
 confirmed that a virtual placement displayed and disappeared on delete with
-packaged ConPTY and WebView2. That was a local Windows preview test, not a GUI
+packaged ConPTY and WebView2. That used an earlier Windows development build, not a GUI
 test over SSH or tmux.
 
 ## GitHub-hosted transport check
@@ -84,8 +90,7 @@ python3 tools/orzma_transport_probe.py --mode ssh-tmux-passthrough --ssh-config 
 - **Application events (`a=e`, PR4):** Receiving a query response on PTY input
   proves only that bytes reached a shared stream; it does not identify which
   application receives them. No tested transport provides an app-exclusive,
-  authenticated recipient over ordinary PTY input. The existing authenticated
-  socket bridge remains separate and unchanged, without automatic fallback. A
+  authenticated recipient over ordinary PTY input. Orzma v2 has no socket bridge or automatic fallback. A
   future implementation must first establish a dedicated, user-approved app
   receive path that can bind ownership and page generation and revoke it on
   closure or disconnect. Reusing framing or parsing alone is not authorization.

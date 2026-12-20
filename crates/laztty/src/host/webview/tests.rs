@@ -2,7 +2,7 @@ use super::*;
 
 fn pane_placement(
     (column, row): (i32, i32),
-    size: CellSize,
+    size: PlacementSize,
     pane: PaneRect,
     cell_size: (u32, u32),
     body: GridPlacement,
@@ -50,7 +50,7 @@ fn hit_test_matches_visible_pixels_for_small_grids() {
         w: 3,
         h: 2,
     };
-    let size = CellSize { cols: 2, rows: 2 };
+    let size = PlacementSize { cols: 2, rows: 2 };
     for (cw, ch) in [(1, 1), (2, 3), (3, 2)] {
         for origin in [(-3, -2), (0, 0), (2, 1)] {
             let body = GridPlacement {
@@ -121,7 +121,7 @@ fn moving_split_reveals_only_visible_dom_pixels_without_resizing_the_view() {
         owner: 2,
         origin: (0, -1),
         displacement: 7,
-        size: CellSize { cols: 8, rows: 3 },
+        size: PlacementSize { cols: 8, rows: 3 },
     };
     let view = cells
         .placement(after[1].rect, Some(&motion.sample(0.5)), body, cell, 0)
@@ -154,7 +154,7 @@ fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
         w: 12,
         h: 6,
     };
-    let size = CellSize { cols: 4, rows: 1 };
+    let size = PlacementSize { cols: 4, rows: 1 };
     let metrics = (10, 20);
     let body = body((180, 220));
     assert!(pane_placement((1, -1), size, pane, metrics, body, 0).is_none());
@@ -186,7 +186,7 @@ fn webview_wheel_preserves_both_axes_and_partial_notches() {
 
 #[test]
 fn clip_respects_pane_and_body_without_resizing_the_viewport() {
-    let size = CellSize { cols: 8, rows: 5 };
+    let size = PlacementSize { cols: 8, rows: 5 };
     let pane = PaneRect {
         x: 4,
         y: 2,
@@ -238,7 +238,7 @@ fn clip_respects_pane_and_body_without_resizing_the_viewport() {
 
 #[test]
 fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
-    let size = CellSize { cols: 4, rows: 4 };
+    let size = PlacementSize { cols: 4, rows: 4 };
     let pane = PaneRect {
         x: 2,
         y: 1,
@@ -282,7 +282,7 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
         w: 20,
         h: 10,
     };
-    let size = CellSize { cols: 8, rows: 3 };
+    let size = PlacementSize { cols: 8, rows: 3 };
     let cell = (10, 20);
     let body = GridPlacement {
         origin: (14, 15),

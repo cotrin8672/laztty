@@ -40,7 +40,7 @@ Windows ターミナル laztty のガイドです。まずは設定を一つ試�
 
     ---
 
-    [配布版のフォームとソケット](https://github.com/cotrin8672/laztty/blob/main/docs/protocol.md) ／ [端末出力だけで文書を配置する Orzma v2（プレビュー）](protocol/orzma-v2.md)。
+    [Orzma v2 で端末出力に HTML や SVG を置く](protocol/orzma-v2.md)。
 
 -   **テスト結果を読む**
 
