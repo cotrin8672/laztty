@@ -18,16 +18,6 @@ impl TerminalSession {
         self.latest_display().user_vars.clone()
     }
 
-    /// Allow the next notification even when a hidden pane wasn't drawn.
-    pub fn acknowledge_redraw(&self) {
-        self.shared.pending.store(false, Ordering::Release);
-    }
-
-    /// Consume and return whether this session queued a redraw since the last check.
-    pub fn take_redraw(&self) -> bool {
-        self.shared.pending.swap(false, Ordering::AcqRel)
-    }
-
     /// Limit notifications during continuous PTY output to the host display's refresh rate.
     /// Consumers without a display continue receiving changes immediately.
     pub fn set_output_refresh_rate(&self, hz: u32) {
@@ -85,10 +75,6 @@ impl TerminalSession {
         self.worker
             .try_query(|screen| screen.ghostty.native().modes())
             .unwrap_or_else(|_| self.latest_display().modes)
-    }
-
-    pub fn exited(&self) -> bool {
-        self.shared.ended.load(Ordering::Acquire)
     }
 
     pub fn shutdown(&self) {
