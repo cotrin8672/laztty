@@ -2,11 +2,11 @@
 
 <img align="right" width="88" src="crates/laztty/assets/laztty.svg" alt="laztty Night Blue アイコン">
 
-laztty は、**操作できる Web ページを端末の出力行の中に表示できる** Windows 向けのネイティブターミナルです。CLI・TUI から HTML のフォームやグラフを開き、入力やクリックの結果をプログラムへ返せます。WebView は端末のセルに配置され、文字と一緒にスクロールします。
+laztty は、端末の出力に HTML フォームやグラフを置ける Windows ターミナルです。フォームは文字と一緒にスクロールし、`laztty view` で開いたフォームの回答は JSON でシェルに戻ります。タブとペインの配置は名前付きセッションに残せます。
 
 ![laztty v0.1.0 で HTML フォームを表示し、ペインを開閉してから送信結果を JSON で受け取る](docs/images/laztty-webview-demo.gif)
 
-[実機デモの MP4](docs/images/laztty-webview-demo.mp4) · [設定ガイド](https://cotrin8672.github.io/laztty/)
+[実機デモの MP4](docs/images/laztty-webview-demo.mp4) · [最新リリース](https://github.com/cotrin8672/laztty/releases/latest) · [ガイド](https://cotrin8672.github.io/laztty/) · [品質レポート](https://cotrin8672.github.io/laztty/quality/)
 
 ## インストール
 
@@ -20,13 +20,18 @@ laztty -- powershell.exe
 
 組み込み設定では `nu` を使い、見つからない場合は `%COMSPEC%` で起動します。更新は `scoop update` のあとに `scoop update laztty` を実行します。ZIP で使う場合は `laztty-windows-x64.zip` を展開して、配布フォルダーから `laztty.exe` を起動します。[最新リリース](https://github.com/cotrin8672/laztty/releases/latest)
 
+| やりたいこと | 最初の一手 |
+| --- | --- |
+| WebView や画像を表示する | `laztty test webview` または `laztty test kgp`。[フォームの回答を受け取る](#cli-からフォームを開いて-json-を受け取る) |
+| 作業中の端末に戻る | `laztty session list` で名前を調べ、[実行中のセッションに再接続](#gui-を閉じても端末を残す) |
+| フォントや分割キーを変える | [小さな Lua 設定で試す](https://cotrin8672.github.io/laztty/config/#first-config)。[設定項目](guide/docs/config/reference.md)と[アクション](guide/docs/config/actions.md)から引くこともできます。 |
+| アプリから WebView を使う | [配布版の登録・配置とフォーム](docs/protocol.md) ／ [Orzma v2 の APC・仮想配置（開発プレビュー）](guide/docs/protocol/orzma-v2.md) |
+
 ## ペイン内 WebView を試す
 
 WebView の表示には WebView2 Runtime が必要です。
 
-### WebView と画像を試す
-
-インストールした laztty の組み込みデモを起動できます。
+配布版には WebView と画像のデモがあります。
 
 ```powershell
 laztty test webview
@@ -56,6 +61,9 @@ $answer.text
 
 ### APC とソケットで HTML を配置する
 
+<details>
+<summary>開発者向け：登録済み HTML の配置をサンプルで試す</summary>
+
 リポジトリのルートでペイン内向けのサンプルをビルドします。
 
 ```powershell
@@ -71,12 +79,14 @@ laztty のペインからリポジトリのルートで、次のどちらかを�
 
 Enter を押すと日本語入力欄のある HTML が表示されます。入力欄に文字を書き、上端の案内行をクリックして Enter を押すと、入力値を保ったまま HTML が移動し、表示領域が広がります。次の Enter で表示を解除し、もう一度押すとシェルへ戻ります。途中で終了するときは案内行をクリックして Ctrl+C を押します。[サンプルのソース](crates/surface-ipc/examples/webview_protocol.rs) · [配置の仕様](docs/protocol.md#webview-の登録と配置)
 
+</details>
+
 ## 端末の操作と設定
 
 - **タブとペイン**は左サイドバーのクリックや Lua のキー割り当てから操作できます。ペイン間の境界やサイドバーとの境界をドラッグすると、分割の比率やサイドバーの幅を変えられます。分割・閉じる操作では、端末の文字やペイン内 WebView がレイアウトの変化に追従します。Windows 11 の Desktop Acrylic ではウィンドウの外周やペイン間の隙間に背後が透けます。[キー割り当て](guide/docs/config/keys.md)
 - **履歴**は通常画面で縦ホイール 1 目盛りにつき 3 行ずつ滑らかにスクロールします。出力に結びついた WebView と Kitty Graphics Protocol の画像も、文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間) · [画像表示](docs/kitty-graphics.md)
 - **テキスト選択**では、ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選べます。Alt+左ドラッグで矩形選択し、ボタンを離すと選択範囲をコピーします。HTTP・HTTPS のリンクと OSC 8 で付けたリンクはクリックで開きます。
-- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。Lua の `on_command_finished` で終了コードを受け取れます。[シェル統合の設定](guide/docs/config/index.md#シェル統合) · [終了通知](guide/docs/config/keys.md#コマンドの終了通知)
+- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。Lua の `on_command_finished` で終了コードを受け取れます。[シェル統合の設定](https://cotrin8672.github.io/laztty/config/#shell-integration) · [終了通知](https://cotrin8672.github.io/laztty/config/keys/#command-finished)
 - **ウィンドウ**は上端にポインターを合わせるとタイトルバーが下に開き、Windows 11 標準と同じ見た目の最小化・最大化・閉じるボタンが現れます。最大化ボタンにポインターを合わせるとスナップレイアウトを選べます。タイトルバーのドラッグまたは本文の Ctrl+Shift+左ドラッグで移動し、縁をドラッグしてサイズを変更できます。エクスプローラーのファイルやフォルダーをペインへドロップすると、起動したシェルに合わせた形式でパスを挿入します。
 
 起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.lua` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[Lua 設定ガイド](guide/docs/config/index.md)
@@ -103,7 +113,7 @@ laztty session new dev --ssh devbox
 
 `devbox` は OpenSSH の `Host` 名です。Windows の OpenSSH クライアントが `%USERPROFILE%\.ssh\config` を読み、接続先、認証、踏み台などを決めます。タブに alias が表示され、ペインを分割すると同じ alias で新しい SSH シェルが開きます。新しいシェルの作業場所は通常の SSH ログインどおりです。[Windows の OpenSSH 設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 
-設定でキーから開くには [SSH プロファイルのキーマップ](guide/docs/config/keys.md#ssh-プロファイルを開く)を使えます。SSH オプションやリモートコマンドを渡す場合は、通常のプログラム起動として `laztty -- ssh -v devbox` のように実行できます。
+設定でキーから開くには [SSH プロファイルのキーマップ](https://cotrin8672.github.io/laztty/config/keys/#ssh-profiles)を使えます。SSH オプションやリモートコマンドを渡す場合は、通常のプログラム起動として `laztty -- ssh -v devbox` のように実行できます。
 
 ### GUI を閉じても端末を残す
 
@@ -130,7 +140,7 @@ laztty session new-tab work -- nvim
 
 `panes` はタブとペインの ID、作業ディレクトリ、プログラム、セル位置を JSON で返します。`split` と `new-tab` は `--cwd` と `-- PROGRAM ARG...` を受け取り、作ったタブとペインの ID を返します。コマンドを省略するとセッションの既定プログラムを起動します。作業ディレクトリを省略すると分割は元ペイン、タブ作成はセッションの開始時のディレクトリを使います。
 
-[smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。Neovim はペインに `IS_NVIM` を設定します。[キーに関数を割り当てる](guide/docs/config/keys.md#key-functions)と、この値を見て同じキーを Neovim の中と外で使い分けられます。
+[smart-splits.nvim との連携](integrations/neovim/README.md)では、Neovim の起動時に開いた接続を使って、フォーカス移動とサイズ変更をサーバーに送ります。Neovim はペインに `IS_NVIM` を設定します。[キーに関数を割り当てる](https://cotrin8672.github.io/laztty/config/keys/#key-functions)と、この値を見て同じキーを Neovim の中と外で使い分けられます。
 
 最初の GUI が端末サイズを決めます。別のウィンドウにサイズを合わせるには `laztty session attach work --take-size` を使います。個々のペインやタブを明示的に閉じるとその子は終了します。セッション内の全プログラムを終了するには `laztty session close work` を使います。サーバープロセスの停止や Windows の再起動で子プロセスは終了します。
 
@@ -145,7 +155,7 @@ laztty session recover work
 
 復旧すると、保存したタブと分割に、現在の設定の既定シェルが開きます。非表示のタブは初めて表示したときに起動します。ペイン作成時の作業ディレクトリがなくなっていれば、復旧コマンドを実行した場所を使います。シェルの起動に失敗したペインはクリックで再試行できます。SSH のペインをクリックするとローカルシェルを開きます。SSH 共有セッションは保存しません。
 
-画面履歴、実行中のプロセス、未保存の編集内容は復元されません。対応アプリは [`program_resume`](guide/docs/config/reference.md#program-resume) を有効にすると、OSC 7577 で報告した引数と作業ディレクトリで起動し直せます。既定は無効です。`ask` なら再起動前に内容を確認できます。保存を破棄して同じ名前を使い直す場合だけ、`laztty session recover work --discard` を実行してください。
+画面履歴、実行中のプロセス、未保存の編集内容は復元されません。対応アプリは [`program_resume`](https://cotrin8672.github.io/laztty/config/reference/#program-resume) を有効にすると、OSC 7577 で報告した引数と作業ディレクトリで起動し直せます。既定は無効です。`ask` なら再起動前に内容を確認できます。保存を破棄して同じ名前を使い直す場合だけ、`laztty session recover work --discard` を実行してください。
 
 ### 別の Windows PC から名前付きセッションに接続する
 
@@ -238,7 +248,7 @@ cargo test --locked --workspace
 | 資料 | 内容 |
 | --- | --- |
 | [アーキテクチャ](docs/architecture.md) | 端末・WebView の合成、入力と座標、設定 |
-| [laztty ドキュメント（GitHub Pages）](https://cotrin8672.github.io/laztty/) | [ガイドのソース](guide/docs/index.md)。 設定例・キー・色・LuaLS 型定義。プレビューは `cd guide` の後に `uvx --from zensical==0.1.5 zensical serve`。同じコマンドの `serve` を `build` に替えると `guide/site/` に静的サイトを生成します。 |
+| [laztty ドキュメント（GitHub Pages）](https://cotrin8672.github.io/laztty/) | [ガイドのソース](guide/docs/index.md)。 設定例・キー・色・LuaLS 型定義・Orzma v2 の開発プレビュー・検査の読み方。 |
 | [GPU・グリフの検査](docs/glyph-audit.md) | 使用アダプター、2 書体の収録文字のピクセル検査、絵文字とフォールバック |
 | [端末描画](docs/rendering.md) | Rune の描画経路と過去の実機比較 |
 | [VT エンジン](docs/vt-engines.md) | Ghostty への移行と端末コアの測定 |
@@ -246,4 +256,4 @@ cargo test --locked --workspace
 | [Kitty Graphics Protocol](docs/kitty-graphics.md) | ConPTY 同梱版で画像を表示する例、転送媒体、描画順と検証結果 |
 | [今後の検証項目](docs/roadmap.md) | Kitty Graphics Protocol の転送媒体とスクロール時の描画計測 |
 
-設計の起点は [「枝分かれ · CLIとGUIの統合 envision」](https://chatgpt.com/c/6b105c0d-15c8-83ee-b045-eaf468afafd7) です。
+ガイドを手元で読むには、`guide/` で `uvx --from zensical==0.1.5 zensical serve` を実行します。

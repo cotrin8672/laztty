@@ -1,42 +1,6 @@
 # はじめての設定
 
-laztty は起動時に `laztty.lua` を読み込みます。キー割り当ては既定で空です。
-
-<div class="grid cards" markdown>
-
--   **まずは動かす**
-
-    ---
-
-    最小の `laztty.lua` を作成し、`--config-file` で指定して試します。
-
-    [最初の laztty.lua](#first-config)
-
--   **外観と配色を変える**
-
-    ---
-
-    フォント、Acrylic 背景、透過、カーソル、色、サイドバーとタイトルバーの例を載せています。
-
-    [フォント・背景・カーソル](appearance.md)
-
--   **キーとイベントを組む**
-
-    ---
-
-    分割・タブ移動・SSH・ユーザー変数・コマンド終了通知のレシピを載せています。
-
-    [キーマップとイベント](keys.md)
-
--   **仕様を正確に引く**
-
-    ---
-
-    最上位 27 項目・色 12 項目の全表と、全 39 アクションのモード対応を一覧できます。
-
-    [設定項目リファレンス](reference.md) · [アクション・イベント一覧](actions.md)
-
-</div>
+シェル・フォント・キー操作は `laztty.lua` で変えられます。まず別ファイルで試すと、普段の設定を上書きせずに見比べられます。
 
 ## 最初の laztty.lua { #first-config }
 
@@ -46,27 +10,30 @@ laztty は起動時に `laztty.lua` を読み込みます。キー割り当て�
 local laztty = require 'laztty'
 local config = laztty.config_builder()
 
-config.default_prog = { 'cmd.exe' }
+config.default_prog = { 'nu' } -- Nushell がなければ 'cmd.exe' に変更
 config.font_size = 13
+config.keys = {
+  { key = 'F8', action = laztty.action.split_pane { direction = 'right' } },
+}
 
 return config
 ```
 
-`config_builder()` が返すテーブルへ変えたい項目だけ代入し、最後に `return config` で返します。引数付きの起動コマンドは `{ 'pwsh', '-NoLogo' }` のように文字列の配列で書き、先頭に実行ファイル名またはパスを指定します。
+1. 上の例を作業フォルダーの `sample.lua` として保存します。
+2. PowerShell で `laztty --config-file .\sample.lua` を実行します。新しいウィンドウは指定したシェル・13 ポイントで開きます。
+3. F8 を押すと右にペインができます。F8 はこの例で追加した割り当てで、既定のショートカットではありません。
+4. 気に入った設定を普段使う設定ファイルへ移します。既存ファイルがあれば、全体を置き換えず、`return config` の前に必要な項目を加えてください。
 
-別のファイルを試すときは `laztty --config-file .\sample.lua`、設定ファイルと組み込みプロファイルを使わず起動するときは `laztty --no-config` を使います。拡張子は `.lua` のみ読み込みます。エディター補完を入れる手順は [エディター補完](editor.md) にあります。
+| 次に変えたいもの | ガイド |
+| --- | --- |
+| フォント、背景、カーソル | [設定例を見ながら調整する](appearance.md) |
+| ショートカット、Leader、イベント | [キーの書き方](keys.md) · [割り当てられるアクション](actions.md) |
+| エディターで候補を出す | [LuaLS の型定義を読み込む](editor.md) |
+| 既定値・範囲・反映時期 | [設定項目リファレンス](reference.md) · [保存したらいつ効くか](#reload) |
 
 ## 設定ファイルの探索と既定値のちがい { #discovery-defaults }
 
-設定ファイルが**ない**ときは組み込みプロファイルを使いますが、空でも `laztty.lua` を**作成して読み込んだ**ときは、ファイル内で省略した項目に組み込みプロファイルではなく**ファイル内省略値**が使われます。たとえば `font_size` だけを書いた `laztty.lua` を作ると、起動シェルは `%COMSPEC%`、初期サイズは 100×30、背景は不透明に変わります。
-
-```mermaid
-flowchart TD
-    CLI{"CLI 指定"} -->|"あり"| Opt["CLI 指定に従う"]
-    CLI -->|"なし"| Find{"候補ファイル"}
-    Find -->|"あり"| User["laztty.lua"]
-    Find -->|"なし"| Bundled["組み込み設定"]
-```
+**自分の設定は組み込みプロファイルへの差分ではありません。** ファイルがなければ組み込みプロファイル、読み込めばそのファイルの値を使います。たとえば `return { font_size = 13 }` だけでも、起動シェルは通常 `nu` から `%COMSPEC%` に、初期サイズは 80×25 から 100×30 に変わります。
 
 CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--config-file PATH` で指定した `.lua` ファイルが存在しない場合はエラーになります。どちらも指定しない場合は、`XDG_CONFIG_HOME` が非空なら `%XDG_CONFIG_HOME%\laztty\laztty.lua` だけを候補とし、空または未設定なら `%USERPROFILE%\.config\laztty\laztty.lua` を候補とします。選んだ候補ファイルが見つからない場合に組み込みプロファイルを使います。CLI の `--font`・`--font-size`・`--background`・`--opacity`・`--decorations` は読み込んだ設定の該当項目を上書きします。
 
@@ -84,7 +51,7 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 | `report_unmodified_auxiliary_buttons` | `false` | `true` |
 | `colors` | 組み込みダーク配色（`ansi`・`brights` 等） | 端末既定（`pane_focus_glow` は `#8edbb4`） |
 
-全 27 項目と色 12 項目の正確な既定値・範囲は [設定項目リファレンス](reference.md) を参照してください。
+その他の設定・色の既定値と範囲は [設定項目リファレンス](reference.md) を参照してください。
 
 ## 設定の反映時期 { #reload }
 
@@ -106,12 +73,6 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 ## クリップボードの読み取り
 
 ペインのプログラムは OSC 52 でクリップボードへ書き込めます。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard_read` で扱いを決めます。
-
-```lua
-config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確認する
--- config.clipboard_read = 'allow' -- 確認せずに読ませる
--- config.clipboard_read = 'deny' -- 常に拒否する
-```
 
 確認中も画面の更新と出力は止まりません。拒否した要求、確認中に別のペインへ移った要求、ペインやウィンドウを閉じた要求には何も返しません。[項目仕様を見る](reference.md#clipboard-input)
 
@@ -135,14 +96,7 @@ PowerShell では `$PROFILE` のプロンプトに作業ディレクトリと終
 
 ## Kitty Graphics
 
-ローカルアプリでファイルや共有メモリによる画像転送を使うには、設定ファイルに次を追加します。
-
-```lua
-config.kitty_graphics = {
-  allow_local_media = true,
-  image_storage_mib = 128,
-}
-```
+ファイルや共有メモリで画像を受け取る場合だけ、[ローカル転送の設定例](reference.md#graphics-webview)を使ってください。
 
 `allow_local_media` の既定値は `false` です。有効にすると、ローカル PTY のペインからローカルファイルと共有メモリを読み込めます。`--ssh` や SSH 起動アクションで開いたペインには直接転送が適用され、ローカル転送は無効のままになります。ローカルシェルの中から `ssh` を起動すると、その出力もローカルペインの設定で処理されます。
 
