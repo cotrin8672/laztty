@@ -6,6 +6,7 @@ mod history;
 mod hold;
 mod images;
 mod input;
+mod orzma;
 mod placements;
 #[cfg(test)]
 mod reference_tests;
@@ -35,12 +36,17 @@ use laztty_ghostty::{GridPoint, GridSpace, Pin, SelectionRange};
 use placements::{Anchor, PlacementChange};
 #[cfg(test)]
 use placements::{MAX_PENDING_CHANGES, MAX_PLACEMENTS};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Terminal {
     apc_payload_len: Option<usize>,
     awaiting_st: Option<Command>,
     registrations: HashSet<InlineTicket>,
+    apc_tickets: HashSet<InlineTicket>,
+    apc_virtuals: HashMap<InlineTicket, bool>,
+    apc_v2: Option<orzma::OfflineApc>,
+    awaiting_v2: Option<Vec<u8>>,
+    apc_events: Vec<NativeEvent>,
     cell_size: (u32, u32),
     next_mount_seq: u64,
     /// Ordered by the most recent successful mount of each instance.
@@ -70,6 +76,11 @@ impl Terminal {
             apc_payload_len: None,
             awaiting_st: None,
             registrations: HashSet::new(),
+            apc_tickets: HashSet::new(),
+            apc_virtuals: HashMap::new(),
+            apc_v2: None,
+            awaiting_v2: None,
+            apc_events: Vec::new(),
             cell_size: (1, 1),
             next_mount_seq: 0,
             anchors: Vec::new(),

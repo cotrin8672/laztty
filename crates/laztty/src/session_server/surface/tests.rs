@@ -38,13 +38,114 @@ fn guest_webview_opt_in_does_not_grant_desktop_access() {
 }
 
 #[test]
+fn offline_preview_does_not_extend_legacy_guest_subscription() {
+    let sink = || -> super::super::window::PushSink { Arc::new(|_, _| true) };
+    let mut normal = Surfaces::default();
+    normal.subscribe(1, sink(), Access::Owner);
+    assert!(normal.apc.is_empty());
+
+    let mut preview = Surfaces::new(true);
+    preview.subscribe(1, sink(), Access::Guest);
+    assert!(preview.apc.is_empty());
+    assert!(preview.subscribers.contains_key(&1));
+    preview.subscribe(2, sink(), Access::Owner);
+    preview.subscribe(3, sink(), Access::Owner);
+    assert_eq!(preview.apc.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    preview.detach(2);
+    assert!(!preview.apc.contains_key(&2));
+    assert!(preview.apc.contains_key(&3));
+    preview.detach(3);
+    assert!(preview.apc.is_empty());
+}
+
+#[test]
+fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
+    const PANE: u64 = 17;
+    const INSTANCE: &str = "00000000000000010000000000000002";
+    const HTML: &str = "<p>offline document</p>";
+    let document = Arc::new(laztty_core::ApcDocument::new(HTML.into(), false).unwrap());
+    let lookup = |pane: u64, instance: &str| {
+        (pane == PANE && instance == INSTANCE).then(|| document.clone())
+    };
+    let (tx, rx) = mpsc::channel();
+    let subscriber = Arc::new(Connection::new(Arc::new(move |push, _| {
+        tx.send(push).is_ok()
+    })));
+    let mut view = apc::View::default();
+    let mut frame = Vec::new();
+    let mut placement = laztty_core::WebviewPlacement {
+        id: INSTANCE.into(),
+        cols: 13,
+        rows: 4,
+        zindex: 0,
+        ..Default::default()
+    };
+    assert!(!view.project(PANE, &placement, &document, &mut frame));
+    placement.zindex = -1;
+    assert!(view.project(PANE, &placement, &document, &mut frame));
+    let surface = frame.pop().unwrap();
+    assert_eq!(surface.pane, PANE);
+    assert_eq!(surface.instance, INSTANCE);
+    assert!(surface.apc_offline && surface.interactive);
+    assert!(!surface.spec.bridged() && surface.spec.preload().is_empty());
+    assert!(surface.keys.is_empty() && surface.url.is_none());
+    let request = |pane, generation, action| PageRequest {
+        pane,
+        id: surface.id,
+        generation,
+        action,
+    };
+    let asset = |number, url: &str| PageAction::Asset {
+        request: number,
+        url: url.into(),
+    };
+    let url = surface.spec.url();
+    assert_eq!(url, format!("orzma://apc-{INSTANCE}/index.html"));
+    assert!(url::Url::parse(&format!("https://{INSTANCE}/index.html")).is_err());
+    assert!(url::Url::parse(&format!("https://apc-{INSTANCE}/index.html")).is_ok());
+    assert!(!view.request(&subscriber, &request(PANE + 1, 4, asset(1, url)), lookup));
+    for (number, target, expected) in [(2, url.to_owned(), 200), (3, format!("{url}?other"), 403)] {
+        assert!(view.request(
+            &subscriber,
+            &request(PANE, 4, asset(number, &target)),
+            lookup
+        ));
+        let push = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!((push.pane, push.id, push.generation), (PANE, surface.id, 4));
+        let PagePush::Asset {
+            request,
+            status,
+            bytes,
+            ..
+        } = push.action
+        else {
+            panic!("expected an asset response");
+        };
+        assert_eq!((request, status), (number, expected));
+        assert_eq!(bytes, if status == 200 { HTML.as_bytes() } else { b"" });
+    }
+    assert!(view.request(&subscriber, &request(PANE, 4, PageAction::Closed), lookup));
+    assert!(view.request(&subscriber, &request(PANE, 4, asset(4, url)), lookup));
+    view.begin_snapshot(|pane, instance| lookup(pane, instance).is_some());
+    assert!(view.request(&subscriber, &request(PANE, 5, asset(5, url)), lookup));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(view.project(PANE, &placement, &document, &mut frame));
+    assert_eq!(frame.pop().unwrap().id, surface.id);
+    assert!(view.request(&subscriber, &request(PANE, 5, asset(6, url)), lookup));
+    assert_eq!(rx.recv_timeout(WAIT).unwrap().generation, 5);
+
+    view.begin_snapshot(|_, _| false);
+    assert!(!view.request(&subscriber, &request(PANE, 6, asset(7, url)), |_, _| None));
+}
+
+#[test]
 fn last_foreground_subscriber_wins_until_blur_or_detach() {
     let mut s = Surfaces::default();
-    s.subscribe(1, Arc::new(|_, _| true));
+    s.subscribe(1, Arc::new(|_, _| true), Access::Owner);
     s.focus(1, true, 1);
     s.focus(2, true, 3);
     assert_eq!(s.target(), Some(1));
-    s.subscribe(2, Arc::new(|_, _| true));
+    s.subscribe(2, Arc::new(|_, _| true), Access::Owner);
     assert!(!s.focus(2, false, 2));
     assert_eq!(s.target(), Some(2));
     s.focus(1, false, 2);
@@ -82,7 +183,11 @@ fn subscribe(
     terminal: &TerminalSession,
 ) -> (Surface, mpsc::Receiver<WindowPush>) {
     let (tx, rx) = mpsc::channel();
-    state.subscribe(id, Arc::new(move |push, _| tx.send(push).is_ok()));
+    state.subscribe(
+        id,
+        Arc::new(move |push, _| tx.send(push).is_ok()),
+        Access::Owner,
+    );
     let (frame, history) = terminal.frame_with_history(false);
     let pane = PanePlacement {
         id: 1,
@@ -94,7 +199,7 @@ fn subscribe(
         },
     };
     let mut snapshot = [(pane, frame, history)];
-    let pages = state.snapshot(id, &mut snapshot, (8, 16));
+    let pages = state.snapshot(id, &mut snapshot, (8, 16), None);
     assert_eq!(pages.len(), 1);
     assert_eq!(snapshot[0].1.webviews[0].id, pages[0].instance);
     (pages.into_iter().next().unwrap(), rx)
@@ -152,7 +257,7 @@ fn headless_registration_survives_gui_churn_and_rpc_numbers_are_document_local()
         },
     };
     let mut denied = [(pane, frame, history)];
-    assert!(state.snapshot(3, &mut denied, (8, 16)).is_empty());
+    assert!(state.snapshot(3, &mut denied, (8, 16), None).is_empty());
     assert!(denied[0].1.webviews.is_empty());
 
     let (a, first) = subscribe(&mut state, 1, &terminal);

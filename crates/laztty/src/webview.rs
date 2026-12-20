@@ -61,6 +61,7 @@ pub(crate) struct WebView {
     ready: bool,
     // COM objects and the visual are released before uninitializing the STA.
     ssh: Option<Rc<ssh::Attachment>>,
+    _offline_environment: Option<SshEnvironment>,
     _apartment: ComApartment,
 }
 
@@ -128,6 +129,9 @@ impl WebView {
                 )
             }
         };
+        let offline = matches!(&source, Source::Protocol(page) if page.offline());
+        let offline_environment = offline.then(SshEnvironment::default);
+        let selected_environment = offline_environment.as_ref().or(ssh);
         let webview = Self {
             inbox: Rc::new(Inbox {
                 next: Cell::new(None),
@@ -153,7 +157,10 @@ impl WebView {
             entry_url,
             placement: None,
             ready: false,
-            ssh: ssh.map(SshEnvironment::attachment).transpose()?,
+            ssh: selected_environment
+                .map(SshEnvironment::attachment)
+                .transpose()?,
+            _offline_environment: offline_environment,
             _apartment: apartment,
         };
         if let Some(ssh) = &webview.ssh {
@@ -401,7 +408,9 @@ impl WebView {
 
     fn register_next_script(&self, index: usize) -> Result<()> {
         let live = self.live.as_ref().context("missing WebView2 controller")?;
-        let script = if index == 0 {
+        let script = if self.protocol().is_some_and(|page| page.offline()) {
+            None
+        } else if index == 0 {
             Some(protocol::printable_script(
                 &self.inbox,
                 self.protocol().map(Rc::as_ref),

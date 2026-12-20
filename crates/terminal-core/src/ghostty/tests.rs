@@ -21,6 +21,50 @@ fn terminal(cols: u16, rows: u16) -> (Terminal, InlineTicket) {
 }
 
 #[test]
+fn only_bounded_printable_apcs_reach_the_v2_dispatcher() {
+    use crate::orzma_v2::wire::MAX_APC;
+
+    // A full 256-byte header with a zero-padded ID, then a 4096-byte
+    // base64 body ("XXX" per quartet). It is a valid query, not just padding.
+    let mut exact = b"Oa=q,i=".to_vec();
+    exact.resize(256, b'0');
+    exact.extend_from_slice(b"7;");
+    exact.extend_from_slice(&b"WFhY".repeat(1024));
+    assert_eq!(exact.len(), MAX_APC);
+    let mut over = exact.clone();
+    over.push(b'A');
+
+    for (case, payload, dispatched) in [
+        ("exact limit", exact.as_slice(), true),
+        ("one over", over.as_slice(), false),
+        ("control byte", b"Oa=q,i=7;WF\x07hY".as_slice(), false),
+    ] {
+        let mut screen = Screen::new(Size::new(10, 5).unwrap()).unwrap();
+        assert!(screen.ghostty.enable_apc_v2());
+        // Let the native capture return even the oversized body. Otherwise
+        // its own cap could mask a broken Rust observer.
+        assert!(screen.ghostty.native.set_apc_limit(MAX_APC + 1));
+        screen.write_output(b"\x1b_");
+        screen.write_output(payload);
+        screen.write_output(b"\x1b");
+        // An oversized frame can also be discarded later by wire::parse, so
+        // observe the exact handoff as well as the dispatcher's PTY reply.
+        assert_eq!(
+            screen.ghostty.awaiting_v2.as_deref(),
+            dispatched.then_some(payload),
+            "{case}"
+        );
+        screen.write_output(b"\\");
+        let replies = screen.take_replies();
+        if dispatched {
+            assert_eq!(replies, [b"\x1b_Oi=7;OK\x1b\\".to_vec()], "{case}");
+        } else {
+            assert!(replies.is_empty(), "{case}: {replies:?}");
+        }
+    }
+}
+
+#[test]
 fn applies_apc_at_the_cursor_before_processing_trailing_output() {
     let input = [b"\x1b[3;5H", MOUNT, b"\x1b[1;1H"].concat();
     for chunk in 1..=input.len() {

@@ -163,8 +163,9 @@ document.addEventListener("wheel", e => {
   if (e.deltaY > 0) { wheel++; document.body.style.background = "#394c80"; }
 });
 inc.onclick = () => {initial = page; inc.style.background = "#28a285";inc.innerText = ++counter};
-edit.onfocus = () => {edit.style.background = "#6654ac"};
-edit.oninput = () => {edit.style.background = "#24bdcd"};
+// The edit marker means the expected value is present, even if the native view regains focus.
+const paintEdit = () => {edit.style.background = edit.value === "7" ? "#24bdcd" : "#6654ac"};
+edit.onfocus = edit.oninput = paintEdit;
 done.onclick = () => window.orzma.emit("submit", {counter,initial,page,wheel,text:edit.value});
 </script>"""
 

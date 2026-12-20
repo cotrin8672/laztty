@@ -238,17 +238,8 @@ impl Owner {
             &self.screen,
             frame.as_ref().map(|frame| &frame.frame),
         ));
-        let previous = {
-            let mut latest = lock_or_recover(&self.shared.display);
-            let status = std::mem::replace(&mut latest.status, display);
-            let cached = frame.map(|frame| std::mem::replace(&mut latest.cached, frame));
-            (status, cached)
-        };
-        drop(previous);
         self.dirty = false;
-        if notify {
-            self.shared.dirty();
-        }
+        self.shared.publish_display(display, frame, notify);
     }
 
     fn interval(&self) -> Duration {
@@ -292,6 +283,7 @@ impl Owner {
             let deadline = [
                 (self.dirty && !clear_held).then_some(self.next_repaint),
                 self.screen.ghostty.hold_deadline(),
+                self.screen.ghostty.apc_transfer_deadline(),
                 cursors.clear_wakeup(),
                 self.next_image.filter(|_| !clear_held),
             ]
@@ -318,6 +310,7 @@ impl Owner {
                     }
                     Err(_) => {
                         self.screen.clipboard_reads.reset();
+                        self.screen.ghostty.disable_apc_v2();
                         self.screen.ghostty.release_render_hold();
                         self.screen.multiple_cursors.commit_pending_clear();
                         self.flush_effects();
@@ -325,14 +318,14 @@ impl Owner {
                         self.screen.update_progress(None);
                         // Keep a last complete frame even if the worker is later unavailable.
                         self.publish_with(FrameMode::Cache, false);
-                        self.shared.ended.store(true, Ordering::Release);
-                        (self.shared.notify)(TerminalEvent::Output);
+                        self.shared.finish_output();
                         // The host may still inspect the final screen after EOF.
                         output = never();
                     }
                 }
             }
             let now = Instant::now();
+            self.screen.ghostty.expire_apc_transfer(now);
             let recent_input = self.shared.input_revision.load(Ordering::Acquire);
             if recent_input != input_revision {
                 input_revision = recent_input;
@@ -450,6 +443,85 @@ mod tests {
 
         drop(worker);
         dropper.join().unwrap();
+    }
+
+    #[test]
+    fn idle_worker_expires_orzma_and_eof_retires_a_pending_upload() {
+        let (out_tx, out_rx) = unbounded::<Vec<u8>>();
+        let (reply_tx, reply_rx) = mpsc::channel::<Vec<u8>>();
+        let (notify_tx, notify_rx) = mpsc::channel();
+        let (worker, shared) = start(
+            || {
+                let mut screen = Screen::new(Size::new(20, 4)?)?;
+                assert!(screen.ghostty.enable_apc_v2());
+                Ok(screen)
+            },
+            Box::new(move |_| {
+                let _ = notify_tx.send(());
+            }),
+            out_rx,
+            reply_tx,
+            FrameMode::OnDemand,
+        )
+        .unwrap();
+
+        let deadline = worker
+            .try_query(|screen| {
+                // Shorten the wait via the clock input, not the ten-second deadline policy.
+                let started = Instant::now() - Duration::from_millis(9_750);
+                screen
+                    .ghostty
+                    .dispatch_v2_at(b"Oa=T,i=5,c=2,r=1,m=1;PGI+".to_vec(), started);
+                screen.ghostty.apc_transfer_deadline().unwrap()
+            })
+            .unwrap();
+        thread::sleep(
+            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(350),
+        );
+        // This is the first command after the idle timer. It observes the state before
+        // this command itself can trigger the post-select maintenance in the worker.
+        assert_eq!(
+            worker
+                .try_query(|screen| screen.ghostty.apc_transfer_deadline())
+                .unwrap(),
+            None
+        );
+
+        out_tx
+            .send(b"\x1b_Oa=T,i=5,c=2,r=1,m=1;PGI+\x1b\\\x1b_Oa=q,i=6,e=T\x1b\\".to_vec())
+            .unwrap();
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            b"\x1b_Oi=6,e=T;OK\x1b\\"
+        );
+        assert!(
+            worker
+                .try_query(|screen| screen.ghostty.apc_transfer_deadline())
+                .unwrap()
+                .is_some()
+        );
+        drop(out_tx);
+        let limit = Instant::now() + Duration::from_secs(3);
+        while !shared.ended.load(Ordering::Acquire) {
+            notify_rx
+                .recv_timeout(limit.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+        assert_eq!(
+            worker
+                .try_query(|screen| screen.ghostty.apc_transfer_deadline())
+                .unwrap(),
+            None
+        );
+        let ignored = worker
+            .try_query(|screen| {
+                screen
+                    .ghostty
+                    .write(b"\x1b_Om=0;eDwvYj4=\x1b\\\x1b_Oa=q,i=6,e=T\x1b\\");
+                screen.take_replies().is_empty()
+            })
+            .unwrap();
+        assert!(ignored);
     }
 
     #[test]

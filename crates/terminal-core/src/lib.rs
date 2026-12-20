@@ -19,9 +19,12 @@ mod launcher;
 mod links;
 pub use links::{underline_link, web_address};
 mod multiple_cursors;
+mod orzma_v2;
 pub use multiple_cursors::{ExtraCursor, MAX_EXTRA_CURSORS};
+pub use orzma_v2::Document as ApcDocument;
 mod program_status;
 mod progress;
+mod redraw;
 mod screen;
 mod search;
 mod selection;
@@ -49,6 +52,8 @@ pub use kitty_drop::{
 pub use launcher::resume_command_line;
 pub use laztty_display::SmolStr;
 pub use laztty_ghostty::KittyGraphicsOptions;
+#[cfg(feature = "apc-fuzzing")]
+pub use orzma_v2::fuzz_support::{fuzz_orzma_deflate, fuzz_orzma_wire};
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
 pub use selection::SelectionKind;
@@ -67,7 +72,7 @@ pub(crate) use screen::Screen;
 
 use anyhow::{Result, ensure};
 use portable_pty::{ChildKiller, MasterPty, PtySize};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone, Copy)]
@@ -103,14 +108,6 @@ struct Shared {
     output_interval_ns: AtomicU32,
     input_revision: AtomicU64,
     ended: AtomicBool,
-}
-
-impl Shared {
-    fn dirty(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            (self.notify)(TerminalEvent::Output);
-        }
-    }
 }
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
@@ -173,6 +170,8 @@ pub struct TerminalHooks<F> {
     /// are rejected; view reads can fall back to the last completed frame.
     pub notify: F,
     pub frame_mode: FrameMode,
+    /// Host-only capability selected before any bytes from the child are read.
+    pub offline_orzma_apc: bool,
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
     pub kitty_graphics: KittyGraphicsOptions,
 }
