@@ -119,10 +119,12 @@ class SplitFixtureTest(unittest.TestCase):
             file.write_bytes(file.name.encode())
         with patch("build_split_fixture_windows.subprocess.run") as launcher:
             run_native(self.root / "old.zip", a, b, "1" * 64)
-        first, second = (call.args[0] for call in launcher.call_args_list)
+        first, second, stop = (call.args[0] for call in launcher.call_args_list)
         self.assertEqual(first[first.index("--previous-sha256") + 1], "1" * 64)
         self.assertEqual(first[first.index("--sha256") + 1], second[second.index("--previous-sha256") + 1])
         self.assertNotEqual(second[second.index("--sha256") + 1], first[first.index("--sha256") + 1])
+        self.assertEqual(stop, [*second, "--save-and-exit"])
+        self.assertNotIn("--save-and-exit", first)
 
 
     def test_debug_build_has_isolated_roles_and_link_versions(self):

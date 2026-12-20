@@ -135,12 +135,14 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
         next_attachment: AtomicU64::new(1),
         output,
     });
-    if scope == Scope::Logon {
-        shutdown::listen(&server)?;
+    let shutdown = if scope == Scope::Logon {
         if server.store.is_some() {
             start_maintenance(&server);
         }
-    }
+        Some(shutdown::listen(&server)?)
+    } else {
+        None
+    };
     let weak = Arc::downgrade(&server);
     thread::Builder::new()
         .name("session output".into())
@@ -155,6 +157,12 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
         scope,
         &registration,
         image,
+        move || {
+            shutdown
+                .as_ref()
+                .context("save and exit requires a local logon server")?
+                .save_and_exit()
+        },
         move |mut pipe, access, peer_pid| {
             let _ = server.serve(&mut pipe, scope, access, peer_pid);
         },

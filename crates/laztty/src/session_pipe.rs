@@ -7,6 +7,7 @@ mod identity;
 mod image;
 mod io_pipe;
 mod launch;
+mod save_exit;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -20,6 +21,10 @@ pub(crate) fn verify_runtime() -> Result<()> {
 
 pub(crate) use image::VerifiedImage;
 pub(crate) use io_pipe::Pipe;
+#[cfg(all(test, feature = "server"))]
+pub(crate) use save_exit::issue_save_and_exit_for_test;
+#[cfg(feature = "client")]
+pub(crate) use save_exit::stop_generation;
 
 use anyhow::{Context, Result};
 use identity::Identity;
@@ -98,6 +103,10 @@ enum PeerImage<'a> {
     Logon,
     Legacy(&'a str),
     Split(&'a PinnedRuntime, Role),
+    Signed {
+        role: Role,
+        generation: Option<&'a str>,
+    },
 }
 
 struct Endpoint {
@@ -115,13 +124,16 @@ impl Endpoint {
     }
 
     fn new(identity: Identity, build: String, scope: Scope) -> Result<Self> {
-        // Hashing the SID tuple keeps the path below Windows's pipe-name limit,
-        // including when the user SID has many subauthorities.
-        let identity_key = identity.pipe_scope(scope)?;
         let prefix = match scope {
             Scope::Logon => "laztty-session",
             Scope::SshShare => "laztty-session-ssh",
         };
+        Self::with_prefix(identity, build, scope, prefix)
+    }
+
+    fn with_prefix(identity: Identity, build: String, scope: Scope, prefix: &str) -> Result<Self> {
+        // The existing bounded identity key also isolates control pipes.
+        let identity_key = identity.pipe_scope(scope)?;
         let name = format!(r"\\.\pipe\{prefix}-{build}-{identity_key}");
         let wide_name = name.encode_utf16().chain([0]).collect();
         Ok(Self {
@@ -179,13 +191,16 @@ impl Endpoint {
 
     #[cfg(feature = "server")]
     fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
+        self.authenticate_client(pipe, self.expected(Role::Client)?)
+    }
+
+    #[cfg(feature = "server")]
+    fn authenticate_client(&self, pipe: &Pipe, expected: PeerImage<'_>) -> Result<(Access, u32)> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
-        let access = self
-            .identity
-            .check_peer(pid, self.scope, self.expected(Role::Client)?)?;
+        let access = self.identity.check_peer(pid, self.scope, expected)?;
         Ok((access, pid))
     }
 }
@@ -295,6 +310,7 @@ pub(crate) fn listen(
     scope: Scope,
     instance: &str,
     image: Option<VerifiedImage>,
+    save_and_exit: impl Fn() -> Result<()> + Send + 'static,
     accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
 ) -> Result<()> {
     let endpoint = Endpoint::current(scope)?;
@@ -307,8 +323,19 @@ pub(crate) fn listen(
     };
     drop(image);
     let accept = Arc::new(accept);
+    let (finished, mut stopping) = tokio::sync::watch::channel(false);
+    if scope == Scope::Logon
+        && build::SPLIT
+        && let Err(error) = save_exit::start(&endpoint.build, finished.clone(), save_and_exit)
+    {
+        tracing::warn!("save and exit is unavailable: {error:#}");
+    }
     loop {
-        let connected = connected(&pending).context("accept a local session connection")?;
+        let connected = match pending.accept_until(Some(&mut stopping)) {
+            Ok(false) => return Ok(()),
+            result => connection_result(result.map(|_| ()))
+                .context("accept a local session connection")?,
+        };
         // Reserve the next instance before dropping or transferring this one.
         // Otherwise a disconnect could briefly allow another server to start.
         let next = loop {
@@ -333,7 +360,12 @@ pub(crate) fn listen(
 
 #[cfg(feature = "server")]
 fn connected(pipe: &Pipe) -> io::Result<bool> {
-    match pipe.accept() {
+    connection_result(pipe.accept())
+}
+
+#[cfg(feature = "server")]
+fn connection_result(result: io::Result<()>) -> io::Result<bool> {
+    match result {
         Ok(()) => Ok(true),
         Err(error) if win_error(&error, ERROR_PIPE_CONNECTED) => Ok(true),
         Err(error) if win_error(&error, ERROR_NO_DATA) => Ok(false),
