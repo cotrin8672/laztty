@@ -1,8 +1,12 @@
-# Windows 分離版の配布検証（明示実行のみ）
+# Windows 分離版の配布検証
 
 この手順は GUI/CLI とサーバーを分離するための検証用です。通常の Windows CI、ZIP、Scoop の配布先は変更しません。生成する ZIP は **debug のテスト専用** です。リリースへの添付、実環境へのインストール、鍵や信頼設定の再利用はしないでください。
 
-## GitHub Actions で検証できる範囲
+## PR での Scoop 更新・巻き戻し
+
+配布手順などを変更した PR では [Split signing fixture](../../.github/workflows/split-signing-fixture.yml) が Windows で公開済みの単一 EXE 版 0.5.0 を隔離 Scoop にインストールし、使い捨て鍵で署名した 0.6.0 テスト ZIP に更新します。続いて `scoop reset laztty@0.5.0` で戻し、最後に分離版を新規インストールします。各段階でインストール先、シム、ショートカット、ZIP と展開後のファイル、公開 CLI を検査します。これは配布経路の確認であり、標準ユーザーでの GUI 起動・再接続や本番署名の検証ではありません。
+
+## 手動の GitHub Actions で検証できる範囲
 
 [ワークフローが既定ブランチに入ってから](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)、`Split Windows ZIP fixture` を手動で実行します。Rust MSVC で 2 つの役割を別々にリンクし、ルートに `laztty.exe`、`laztty-server.exe`、固定版の ConPTY と OpenConsole、署名済みマニフェストを含む ZIP を世代ごとに 1 つ生成します。世代 A / B は同じソースから異なるイメージ版でリンクした別バイナリです。成果物を後から書き換えて別世代に見せることはしません。同一の使い捨て公開鍵を埋め込むので、相互に信頼できる実物の 2 世代になります。秘密鍵は Python プロセス内だけに置き、ファイル、環境変数、CI の Secrets のいずれにも置きません。
 
