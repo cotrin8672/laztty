@@ -242,11 +242,6 @@ jobs:
             throw 'The shared wire crate must not pull in the host, GUI or terminal engine. Run cargo tree -p laztty-wire to locate the dependency.'
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - name: Stage the pinned ConPTY for native APC tests
-        shell: pwsh
-        env:
-          PYTHONPATH: tools
-        run: python -c "from pathlib import Path; from build_windows import stage_conpty; import os; stage_conpty(Path(os.environ['CARGO_TARGET_DIR']) / 'debug/deps', 'x64')"
       - name: Run workspace tests and match each result to the compiled inventory
         id: workspace-tests
         env:
@@ -463,20 +458,27 @@ jobs:
       - name: Install the Python script runner
         id: install
         run: python -m pip install uv==0.12.19
+      - name: Extract the verified Windows ZIP for desktop tests
+        id: bundle
+        run: |
+          $archive = 'target/package/laztty-windows-x64.zip'
+          $manifest = Get-Content -Raw target/package/laztty.json | ConvertFrom-Json
+          if ((Get-FileHash $archive).Hash -ne $manifest.architecture.'64bit'.hash) { throw 'ZIP hash mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath target/resume-bundle
       - name: Verify scroll, WebView clicks and pane input using the packaged ZIP
         if: matrix.shard == 'session'
         id: motion
         run: |
           uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e --configure-hosted-runner
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify SSH-share CLI and settings parity through the Windows bridge
+        id: ssh-parity
+        if: ${{ !cancelled() && matrix.shard == 'session' && steps.bundle.outcome == 'success' }}
+        run: uv run --python 3.13 --script tools/check_ssh_share_parity_windows.py target/resume-bundle/laztty.exe target/desktop-e2e/ssh-share-parity
       - name: Verify program recovery on private desktops
         id: recovery
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
-          $archive = 'target/package/laztty-windows-x64.zip'
-          $manifest = Get-Content -Raw target/package/laztty.json | ConvertFrom-Json
-          if ((Get-FileHash $archive).Hash -ne $manifest.architecture.'64bit'.hash) { throw 'ZIP hash mismatch' }
-          Expand-Archive -LiteralPath $archive -DestinationPath target/resume-bundle
           New-Item -ItemType Directory -Force target/desktop-e2e | Out-Null
           # The second program shard has the shortest standard-user cases.
           if ($env:SHARD -eq 'resume-2') {
@@ -495,6 +497,12 @@ jobs:
           # Hard links retain the private ACL of the runner administrator’s uv cache.
           uv pip install --link-mode copy --python $python -r tools/check_session_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bridge = ''
+          if ($env:SHARD -eq 'session') {
+            rustc +stable --edition=2024 tools/distribution_desktop/orzma_ssh_fixture.rs -o "$dir\orzma-ssh-fixture.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $bridge = ' --orzma-bridge-fixture orzma-ssh-fixture.exe'
+          }
           $name = 'laztty-e2e'
           $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
           $user = New-LocalUser -Name $name -Password $password
@@ -509,7 +517,7 @@ jobs:
             }
             $launch = @{
               FilePath = $python
-              ArgumentList = "-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user --shard $env:SHARD"
+              ArgumentList = "-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user --shard $env:SHARD$bridge"
               Credential = $credential
               LoadUserProfile = $true
               WorkingDirectory = $dir
@@ -533,11 +541,8 @@ jobs:
               Get-Content "target/desktop-e2e/standard-user/$env:SHARD.log"
             }
           }
-      - name: Verify SSH-share CLI and settings parity through the Windows bridge
-        if: matrix.shard == 'session' && steps.recovery.outcome == 'success'
-        run: uv run --python 3.13 --script tools/check_ssh_share_parity_windows.py target/resume-bundle/laztty.exe target/desktop-e2e/ssh-share-parity
       - name: Require the checks assigned to this runner
-        if: ${{ !cancelled() && (steps.recovery.outcome != 'success' || (matrix.shard == 'session' && steps.motion.outcome != 'success')) }}
+        if: ${{ !cancelled() && (steps.recovery.outcome != 'success' || (matrix.shard == 'session' && (steps.motion.outcome != 'success' || steps.ssh-parity.outcome != 'success'))) }}
         run: throw "Desktop E2E did not complete for $env:SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

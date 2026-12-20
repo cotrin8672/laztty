@@ -49,6 +49,20 @@ impl WindowReply {
     }
 }
 
+fn subscribe_webviews(
+    pipe: &Pipe,
+    writer: &Arc<Mutex<Pipe>>,
+    codec: WireCodec,
+    attachment: &Attachment,
+    large_views: bool,
+) -> Result<()> {
+    if !large_views {
+        return Ok(());
+    }
+    let sink = push_sink(pipe, writer, codec)?;
+    attachment.session.subscribe_webviews(attachment.id, sink)
+}
+
 impl Server {
     pub(super) fn serve_window(
         &self,
@@ -66,10 +80,7 @@ impl Server {
         let output_wake = wake.clone();
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
-        if large_views {
-            let sink = push_sink(pipe, &writer, codec)?;
-            attachment.session.subscribe_webviews(attachment.id, sink)?;
-        }
+        subscribe_webviews(pipe, &writer, codec, attachment, large_views)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {

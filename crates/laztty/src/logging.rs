@@ -120,9 +120,10 @@ mod tests {
             webview_bootstrap(instance, "apc_server_projected");
         });
         let trace = fs::read_to_string(&path).unwrap();
+        assert!(!trace.contains("cli_registered"), "{trace:?}");
         assert!(
             trace.contains(&format!(
-                "{WEBVIEW_BOOTSTRAP_TARGET}: WebView startup stage=\"cli_registered\" instance={instance}"
+                "{WEBVIEW_BOOTSTRAP_TARGET}: WebView startup stage=\"apc_server_projected\" instance={instance}"
             )),
             "{trace:?}"
         );

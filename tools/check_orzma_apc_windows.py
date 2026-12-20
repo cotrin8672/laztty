@@ -15,6 +15,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 from hashlib import sha256
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -37,17 +38,7 @@ CLICKED = (180, 52, 213)
 MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52),
            (37, 207, 219), (214, 163, 53), (205, 122, 183))
 ENTRY = Path(__file__).resolve()
-BRIDGE_FIXTURE = r"""
-fn main() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    assert!(args.ends_with(&["--".into(), "fixture.invalid".into(),
-            "cmd.exe /d /c laztty.exe __session-bridge".into()]));
-    let exe = std::env::current_exe().unwrap().with_file_name("laztty.exe");
-    let mut child = std::process::Command::new(&exe).arg("__session-bridge").spawn().unwrap();
-    std::fs::write(exe.with_file_name("orzma-bridge-started"), b"started").unwrap();
-    std::process::exit(child.wait().unwrap().code().unwrap_or(1));
-}
-"""
+
 
 
 def raw_replies():
@@ -237,8 +228,12 @@ def run(args, output, case, report, *, ssh_share):
     build = binaries[binary.name]["sha256"]
     report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)
     if ssh_share:
-        subprocess.run(["rustc", "--edition=2024", "-", "-o", str(binary.with_name("ssh.exe"))],
-                       input=BRIDGE_FIXTURE, text=True, check=True, cwd=case)
+        ssh = binary.with_name("ssh.exe")
+        if args.bridge_fixture is not None:
+            install(ssh, args.bridge_fixture.read_bytes())
+        else:
+            source = ENTRY.with_name("distribution_desktop") / "orzma_ssh_fixture.rs"
+            subprocess.run(["rustc", "--edition=2024", str(source), "-o", str(ssh)], check=True, cwd=case)
     mode = "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
@@ -258,9 +253,11 @@ def run(args, output, case, report, *, ssh_share):
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
                                        name=name, ssh_share=ssh_share) as (server, desktop):
             def open_window(label, arguments):
+                # One GUI per private input desktop, matching independent
+                # clients and keeping overlapping windows out of hit testing.
                 window = PrivateWindow(
                     binary, case, output / f"{label}-client.log", None, arguments=arguments,
-                    desktop_name=desktop, webview_profile_override=False,
+                    desktop_name=desktop if label == "owner" else None, webview_profile_override=False,
                 )
 
                 def close():
@@ -297,6 +294,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--bridge-fixture", type=Path, help="prebuilt test-only SSH relay executable")
     parser.add_argument("--hosted", action="store_true",
                         help="use the existing hosted-only native cursor alignment")
     parser.add_argument("--unicode", action="store_true",
