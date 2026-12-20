@@ -231,7 +231,7 @@ fn notify(server: &Server, message: u32, wparam: WPARAM) {
         session.freeze();
     }
     if message == WM_ENDSESSION {
-        save_all(&sessions, deadline);
+        save_all(&sessions, deadline, false);
     }
 }
 
@@ -262,7 +262,7 @@ fn save_for_exit(server: &Server, exiting: &Cell<bool>) -> Result<()> {
             session.freeze();
         }
         ensure!(
-            save_all(&sessions, deadline),
+            save_all(&sessions, deadline, true),
             "not all workspaces could be saved"
         );
         for session in sessions {
@@ -278,17 +278,22 @@ fn save_for_exit(server: &Server, exiting: &Cell<bool>) -> Result<()> {
     result
 }
 
-fn save_all(sessions: &[Arc<Session>], deadline: Instant) -> bool {
+fn save_all(sessions: &[Arc<Session>], deadline: Instant, may_retry: bool) -> bool {
     // A busy session cannot spend the other workspaces' entire save budget.
     let (done, pending) = mpsc::channel();
     let mut saved = true;
     let mut remaining = sessions.len();
-    for session in sessions.iter().cloned() {
+    for session in sessions {
+        let session = Arc::clone(session);
         let done = done.clone();
         if let Err(error) = thread::Builder::new()
             .name("workspace shutdown".into())
             .spawn(move || {
-                let result = session.shutdown(deadline);
+                let result = if may_retry {
+                    session.seal(deadline, true)
+                } else {
+                    session.shutdown(deadline)
+                };
                 if let Err(error) = &result {
                     tracing::warn!("workspace shutdown: {error:#}");
                 }
@@ -330,8 +335,8 @@ mod tests {
     fn save_and_exit_seals_all_workspaces_and_only_consumes_a_trusted_request() {
         use crate::{
             persistence::{
-                CwdSource, ExitState, OwnerKind, Relationship, Resume, ShutdownState, Store,
-                VerificationSummary,
+                CwdSource, ExitState, OwnerKind, Relationship, Resume, Store, VerificationSummary,
+                model::ShutdownState,
             },
             session_wire::ControlReply,
         };

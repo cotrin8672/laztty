@@ -76,6 +76,10 @@ impl Session {
     }
 
     pub(in crate::session_server) fn shutdown(&self, deadline: Instant) -> Result<()> {
+        self.seal(deadline, false)
+    }
+
+    pub(in crate::session_server) fn seal(&self, deadline: Instant, may_retry: bool) -> Result<()> {
         self.freeze();
         let Some(writer) = &self.writer else {
             return Ok(());
@@ -100,7 +104,12 @@ impl Session {
                 let layout = live
                     .mux
                     .snapshot((live.last.tab, live.last.pane), |_, _| ());
-                break writer.shutdown(layout, self.shutdown_candidates(live))?;
+                let candidates = self.shutdown_candidates(live);
+                break if may_retry {
+                    writer.seal(layout, candidates, true)?
+                } else {
+                    writer.shutdown(layout, candidates)?
+                };
             }
             // A close took Live before the freeze. Never reinterpret it as
             // a clean workspace. Let its durable deletion finish instead.

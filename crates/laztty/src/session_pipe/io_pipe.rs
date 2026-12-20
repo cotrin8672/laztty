@@ -116,17 +116,20 @@ impl Pipe {
         })
     }
 
-    pub(super) fn read_bounded(&self, mut bytes: &mut [u8], budget: Duration) -> io::Result<()> {
+    pub(super) fn read_bounded(&self, bytes: &mut [u8], budget: Duration) -> io::Result<()> {
         self.0.runtime.block_on(async {
             tokio::time::timeout(budget, async {
-                while !bytes.is_empty() {
+                let mut offset = 0;
+                while offset < bytes.len() {
                     let count = self
-                        .transfer(Interest::READABLE, |pipe| pipe.try_read(bytes))
+                        .transfer(Interest::READABLE, |pipe| {
+                            pipe.try_read(&mut bytes[offset..])
+                        })
                         .await?;
                     if count == 0 {
                         return Err(io::ErrorKind::UnexpectedEof.into());
                     }
-                    bytes = &mut bytes[count..];
+                    offset += count;
                 }
                 Ok(())
             })
