@@ -54,7 +54,11 @@ fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
     assert!(view.request(&subscriber, &request(PANE, 4, PageAction::Closed), lookup));
     assert!(view.request(&subscriber, &request(PANE, 4, asset(4)), lookup));
     view.begin_snapshot(|pane, instance| lookup(pane, instance).is_some());
-    assert!(view.request(&subscriber, &request(PANE, 5, asset(5)), lookup));
+    assert!(
+        view.request(&subscriber, &request(PANE, 5, asset(5)), |_, _| {
+            panic!("an invisible page must not look up its asset")
+        })
+    );
     assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(view.project(PANE, &placement, &document, &mut frame));
     assert_eq!(frame.pop().unwrap().id, surface.id);

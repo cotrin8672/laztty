@@ -194,21 +194,24 @@ def probe(windows, case, output, report, *, hosted, unicode):
 
     for label, window in windows.items():
         left, top, right, bottom = moved[label]
-        with window.aligned_click(hosted) as click:
+
+        def verify_focus_release():
+            window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
+            window.until(
+                lambda: (hwnd := window.owned_focus()) and hwnd != window.hwnd,
+                f"{label} native focus in the WebView child",
+            )
+            window.key(0x75, focused_child=True)  # F6 routes to ReleaseWebViewFocus.
+            window.until(lambda: window.owned_focus() == window.hwnd,
+                         f"{label} focus returned to its terminal")
+            window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page still visible")
+            report.setdefault("native_focus_release", {})[label] = True
+
+        after = verify_focus_release if use_hosted_cursor_alignment(hosted) else None
+        with window.aligned_click(hosted, after=after) as click:
             click(((left + right) // 2, (top + bottom) // 2))
             window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
             window.capture().save(output / f"{label}-clicked.png")
-            if use_hosted_cursor_alignment(hosted):
-                window.until(
-                    lambda: (hwnd := window.owned_focus()) and hwnd != window.hwnd,
-                    f"{label} native focus in the WebView child",
-                )
-                window.key(0x75, focused_child=True)  # F6 routes to ReleaseWebViewFocus.
-                window.until(lambda: window.owned_focus() == window.hwnd,
-                             f"{label} focus returned to its terminal")
-                if not bounds(window.capture(), CLICKED):
-                    raise RuntimeError(f"{label}: releasing focus hid or replaced the offline page")
-                report.setdefault("native_focus_release", {})[label] = True
         if label == "owner" and "ssh_guest" in windows:
             require_no_modal(windows["ssh_guest"])
             if not bounds(windows["ssh_guest"].capture(), PAGE):

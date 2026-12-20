@@ -408,12 +408,14 @@ class PrivateWindow:
             check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
 
-    def aligned_click(self, enabled):
-        return self.aligned_pointer(enabled, self.click)
+    def aligned_click(self, enabled, *, after=None):
+        return self.aligned_pointer(enabled, self.click, after=after)
 
     @contextmanager
-    def aligned_pointer(self, enabled, gesture):
+    def aligned_pointer(self, enabled, gesture, *, after=None):
         if not use_hosted_cursor_alignment(enabled):
+            if after is not None:
+                raise RuntimeError("A hosted pointer callback requires the isolated input desktop")
             yield gesture
             return
         self.require_owner()
@@ -452,7 +454,11 @@ class PrivateWindow:
                 # Keep the original native button path. A fake move on a
                 # non-input desktop can let WM_MOUSELEAVE beat the press.
                 print(f"Aligned hosted cursor to owned window at {point}", flush=True)
-                return gesture(point)
+                result = gesture(point)
+                if after is not None:
+                    # Only this worker is attached to the input desktop.
+                    after()
+                return result
 
             with ThreadPoolExecutor(max_workers=1) as worker:
                 yield lambda point: worker.submit(align_and_post, point).result()
