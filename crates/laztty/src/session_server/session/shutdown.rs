@@ -30,6 +30,25 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::session_server) fn seed_exit_candidate(
+        &self,
+        pane: laztty_session::PaneId,
+        candidate: std::sync::Arc<crate::persistence::Resume>,
+    ) {
+        self.freeze();
+        lock_or_recover(&self.frozen_records)
+            .as_mut()
+            .unwrap()
+            .insert(pane, candidate);
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn lock_live_for_exit_test(&self, run: impl FnOnce()) {
+        let _guard = self.lock_live();
+        run();
+    }
+
     fn shutdown_candidates(&self, live: &Live) -> Candidates {
         // Child exits and reports after the query cannot clear, replace or
         // introduce a running program. Dormant choices remain owned by Live.
@@ -45,6 +64,15 @@ impl Session {
         }
         live.preserve_jobs(&mut candidates);
         candidates
+    }
+
+    /// Drop terminals and wake attached views after a successful save. An
+    /// ordinary close would mark this workspace deleted in the writer.
+    pub(in crate::session_server) fn release_saved(&self) {
+        let live = self.lock_live().take();
+        if let Some(live) = live {
+            live.wake_all();
+        }
     }
 
     pub(in crate::session_server) fn shutdown(&self, deadline: Instant) -> Result<()> {

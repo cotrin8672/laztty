@@ -112,6 +112,9 @@ enum SessionCommand {
         #[arg(long)]
         ssh_share: bool,
     },
+    /// Save every workspace and stop the selected signed local runtime.
+    #[command(hide = true)]
+    SaveAndExit { generation: String },
     /// List the session's panes as JSON.
     Panes { name: String },
     /// Split an existing pane and print the new tab and pane IDs as JSON.
@@ -315,6 +318,9 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     match command {
+        SessionCommand::SaveAndExit { generation } => {
+            crate::session_pipe::stop_generation(&generation)
+        }
         SessionCommand::Recover {
             name,
             discard,

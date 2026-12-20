@@ -59,6 +59,22 @@ impl Identity {
                 let image = process.image_path()?;
                 let _held = runtime.pin_peer(Path::new(&image), role)?;
             }
+            PeerImage::Signed { role, generation } => {
+                ensure!(
+                    scope == Scope::Logon && access == Access::Owner,
+                    "control requires the same local logon"
+                );
+                let image = process.image_path()?;
+                let runtime = laztty_win_ipc::package::PinnedRuntime::installed(
+                    Path::new(&image),
+                    role,
+                    super::build::pins(),
+                )?;
+                ensure!(
+                    generation.is_none_or(|expected| runtime.manifest().generation() == expected),
+                    "wrong control generation"
+                );
+            }
             PeerImage::Legacy(build) => {
                 let image = process
                     .image_path()

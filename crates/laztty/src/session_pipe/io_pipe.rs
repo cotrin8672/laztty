@@ -3,6 +3,7 @@ use std::{
     os::windows::io::{AsRawHandle, RawHandle},
     ptr,
     sync::Arc,
+    time::Duration,
 };
 #[cfg(feature = "server")]
 use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -89,12 +90,49 @@ impl Pipe {
 
     #[cfg(feature = "server")]
     pub(super) fn accept(&self) -> io::Result<()> {
+        self.accept_until(None).map(|_| ())
+    }
+
+    #[cfg(feature = "server")]
+    pub(super) fn accept_until(
+        &self,
+        stop: Option<&mut watch::Receiver<bool>>,
+    ) -> io::Result<bool> {
         let End::Server(pipe) = &self.0.end else {
             return Err(io::Error::other(
                 "only a server pipe can accept a connection",
             ));
         };
-        self.0.runtime.block_on(pipe.connect())
+        self.0.runtime.block_on(async {
+            if let Some(stop) = stop {
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stopped| *stopped) => Ok(false),
+                    result = pipe.connect() => result.map(|()| true),
+                }
+            } else {
+                pipe.connect().await.map(|()| true)
+            }
+        })
+    }
+
+    pub(super) fn read_bounded(&self, mut bytes: &mut [u8], budget: Duration) -> io::Result<()> {
+        self.0.runtime.block_on(async {
+            tokio::time::timeout(budget, async {
+                while !bytes.is_empty() {
+                    let count = self
+                        .transfer(Interest::READABLE, |pipe| pipe.try_read(bytes))
+                        .await?;
+                    if count == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    bytes = &mut bytes[count..];
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)?
+        })
     }
 
     pub(crate) fn cancel(&self) {
@@ -104,15 +142,14 @@ impl Pipe {
         unsafe { CancelIoEx(self.as_raw_handle(), ptr::null()) };
     }
 
-    fn transfer(
+    async fn transfer(
         &self,
         interest: Interest,
         mut attempt: impl FnMut(&End) -> io::Result<usize>,
     ) -> io::Result<usize> {
         let mut canceled = self.0.canceled.subscribe();
         let end = &self.0.end;
-        self.0.runtime.block_on(async {
-            tokio::select! {
+        tokio::select! {
                 biased;
                 _ = canceled.wait_for(|canceled| *canceled) => {
                     Err(closed())
@@ -134,8 +171,7 @@ impl Pipe {
                         }
                     }
                 } => result,
-            }
-        })
+        }
     }
 }
 
@@ -159,7 +195,9 @@ impl Read for Pipe {
         if bytes.is_empty() {
             return Ok(0);
         }
-        self.transfer(Interest::READABLE, |pipe| pipe.try_read(bytes))
+        self.0
+            .runtime
+            .block_on(self.transfer(Interest::READABLE, |pipe| pipe.try_read(bytes)))
     }
 }
 
@@ -171,7 +209,9 @@ impl Write for Pipe {
         if bytes.is_empty() {
             return Ok(0);
         }
-        self.transfer(Interest::WRITABLE, |pipe| pipe.try_write(bytes))
+        self.0
+            .runtime
+            .block_on(self.transfer(Interest::WRITABLE, |pipe| pipe.try_write(bytes)))
     }
 
     fn flush(&mut self) -> io::Result<()> {

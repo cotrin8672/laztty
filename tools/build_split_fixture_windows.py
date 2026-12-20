@@ -142,6 +142,9 @@ def run_native(legacy, a, b, legacy_sha256):
         subprocess.run([sys.executable, str(harness), "--previous-zip", str(previous),
                         "--previous-sha256", previous_sha, "--zip", str(candidate),
                         "--sha256", candidate_sha], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, str(harness), "--previous-zip", str(a),
+                    "--previous-sha256", a_sha256, "--zip", str(b), "--sha256", sha256(b),
+                    "--save-and-exit"], cwd=ROOT, check=True)
 
 
 def main():

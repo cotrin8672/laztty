@@ -5,7 +5,8 @@
 """Exercise a ZIP upgrade and rollback through public session commands on a private desktop."""
 
 import argparse
-from _winapi import CloseHandle, CreateFile, GENERIC_READ, OPEN_EXISTING
+from _winapi import (CloseHandle, CreateFile, GENERIC_READ, GetExitCodeProcess,
+                     OPEN_EXISTING, OpenProcess, WAIT_OBJECT_0, WaitForSingleObject)
 from contextlib import contextmanager
 import ctypes
 import json
@@ -267,6 +268,45 @@ def scenario(commands, a, b):
         assert {name: sha256(b.binary.parent / name) for name in names} == before
 
 
+
+def save_and_exit_scenario(commands, a, b):
+    if not a.split or not b.split:
+        raise RuntimeError("Save and exit requires two independently signed split fixtures")
+    name, untouched = (f"save-exit-{secrets.token_hex(6)}" for _ in range(2))
+    _, previous, shell = commands.gui(a, a, "new", name)
+    _, current, other_shell = commands.gui(b, b, "new", untouched)
+    pane, = commands.cli(a, "panes", name)
+    commands.cli(a, "split", name, "--pane-id", str(pane["pane_id"]), "--right", "--cwd", str(a.root))
+    commands.cli(a, "new-tab", name, "--cwd", str(a.cli.parent))
+
+    def shape(panes):
+        return sorted((p["tab_id"], p["pane_id"], p["rect"], str(Path(p["cwd"]).resolve())) for p in panes)
+
+    before = shape(commands.cli(a, "panes", name))
+    assert len(before) == 3 and len({p[0] for p in before}) == 2
+    # Only the new client is invoked here. The selected old PID must exit,
+    # not just disappear from a client session list.
+    handle = OpenProcess(0x00101000, False, previous.pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    try:
+        commands.cli(b, "save-and-exit", a.report["sha256"])
+        assert WaitForSingleObject(handle, 20_000) == WAIT_OBJECT_0, "the old server did not exit"
+        assert GetExitCodeProcess(handle) == 0, "the old server did not exit successfully"
+    finally:
+        CloseHandle(handle)
+    wait_until(lambda: not shell.is_running(), 10, "saved workspace shell exit")
+    assert current.is_running() and other_shell.is_running()
+    entry, = commands.cli(a, "recover", "--list")
+    assert entry["name"] == name and entry["reason"] == "clean shutdown"
+    with commands.launch(a, ("recover", name)) as (proc, _):
+        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 60, "restored workspace window")
+        assert shape(commands.cli(a, "panes", name)) == before
+        if not USER.PostMessageW(hwnd, 0x0010, 0, 0):
+            raise ctypes.WinError()
+    commands.cli(a, "close", name)
+    commands.cli(b, "close", untouched)
+    print(json.dumps({"save_and_exit": "passed", "restored_panes": len(before),
+                      "old_pid": previous.pid, "untouched_pid": current.pid}), flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
@@ -274,8 +314,11 @@ def main():
                         help="previous release ZIP; use both ZIPs without rewriting their binaries")
     parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
     parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
+    parser.add_argument("--save-and-exit", action="store_true", help="test the fixed local control path with two signed split fixtures")
     args = parser.parse_args()
     require_assertions()
+    if args.save_and_exit and args.previous_zip is None:
+        parser.error("--save-and-exit requires two signed split fixture ZIPs")
     if args.previous_zip is not None:
         if args.previous_sha256 is None or args.sha256 is None:
             parser.error("--previous-zip requires both --previous-sha256 and --sha256")
@@ -296,11 +339,12 @@ def main():
                            previous_sha256=args.previous_sha256, sha256_pin=args.sha256)
         commands = Commands(root, desktop)
         try:
-            scenario(commands, a, b)
+            (save_and_exit_scenario if args.save_and_exit else scenario)(commands, a, b)
         finally:
             cleanup_servers(a)
             cleanup_servers(b)
-    print("ZIP upgrade, rollback, recovery and runtime cleanup passed")
+    if not args.save_and_exit:
+        print("ZIP upgrade, rollback, recovery and runtime cleanup passed")
 
 
 if __name__ == "__main__":
