@@ -132,6 +132,23 @@ fn serve_request(pipe: &mut super::Pipe, save: impl FnOnce() -> Result<()>) -> R
 }
 
 #[cfg(all(test, feature = "server"))]
+pub(crate) fn issue_save_and_exit_for_test(save: impl FnOnce() -> Result<()> + Send) -> bool {
+    let (mut server, mut client) = super::tests::window_test_pair();
+    std::thread::scope(|tasks| {
+        let worker = tasks.spawn(move || serve_request(&mut server, save).unwrap());
+        client.write_all(SAVE_AND_EXIT).unwrap();
+        let mut reply = [0];
+        client
+            .read_bounded(&mut reply, Duration::from_secs(8))
+            .unwrap();
+        client.write_all(&reply).unwrap();
+        let finished = worker.join().unwrap();
+        assert_eq!(reply, [if finished { SAVED } else { FAILED }]);
+        finished
+    })
+}
+
+#[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
     use crate::session_pipe::tests::window_test_pair;
@@ -140,6 +157,12 @@ mod tests {
     fn unsigned_test_executable_is_not_a_shutdown_caller() {
         let (server, _client) = window_test_pair();
         let endpoint = endpoint(&"a".repeat(64)).unwrap();
+        assert_eq!(
+            endpoint
+                .authenticate_client(&server, PeerImage::Logon)
+                .unwrap(),
+            (super::super::Access::Owner, std::process::id())
+        );
         assert!(
             endpoint
                 .authenticate_client(
@@ -156,24 +179,13 @@ mod tests {
     #[test]
     fn valid_control_reports_save_outcome_and_unknown_bytes_never_save() {
         for saved in [true, false] {
-            let (mut server, mut client) = window_test_pair();
-            std::thread::scope(|tasks| {
-                let worker = tasks.spawn(move || {
-                    serve_request(&mut server, || {
-                        anyhow::ensure!(saved, "fixture refused to save");
-                        Ok(())
-                    })
-                    .unwrap()
-                });
-                client.write_all(SAVE_AND_EXIT).unwrap();
-                let mut reply = [0];
-                client
-                    .read_bounded(&mut reply, Duration::from_secs(2))
-                    .unwrap();
-                assert_eq!(reply, [if saved { SAVED } else { FAILED }]);
-                client.write_all(&reply).unwrap();
-                assert_eq!(worker.join().unwrap(), saved);
-            });
+            assert_eq!(
+                issue_save_and_exit_for_test(|| {
+                    anyhow::ensure!(saved, "fixture refused to save");
+                    Ok(())
+                }),
+                saved
+            );
         }
         let (mut server, mut client) = window_test_pair();
         client.write_all(&[0; SAVE_AND_EXIT.len()]).unwrap();

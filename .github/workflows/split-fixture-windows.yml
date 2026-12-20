@@ -3,7 +3,13 @@ on:
   pull_request:
     paths:
       - '.github/workflows/split-fixture-windows.yml'
+      - 'crates/laztty/src/persistence/writer.rs'
+      - 'crates/laztty/src/session_pipe.rs'
+      - 'crates/laztty/src/session_pipe/identity.rs'
+      - 'crates/laztty/src/session_pipe/io_pipe.rs'
       - 'crates/laztty/src/session_pipe/save_exit.rs'
+      - 'crates/laztty/src/session_server/shutdown.rs'
+      - 'crates/laztty/src/session_server/session/shutdown.rs'
       - 'tools/build_split_fixture_windows.py'
       - 'tools/check_session_generations_windows.py'
       - 'tools/split_managed_smoke.py'

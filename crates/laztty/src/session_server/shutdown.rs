@@ -31,7 +31,29 @@ type Pending = Arc<Mutex<Option<mpsc::SyncSender<Result<()>>>>>;
 struct WindowState {
     owner: Weak<Server>,
     pending: Pending,
-    exiting: Cell<bool>,
+    explicit: Cell<ExplicitSave>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExplicitSave {
+    Idle,
+    Frozen,
+    Complete,
+}
+
+impl WindowState {
+    fn notify_os(&self, message: u32, wparam: WPARAM) {
+        match self.explicit.get() {
+            ExplicitSave::Complete => return,
+            // A cancellation only undoes the OS query, not a failed
+            // explicit seal. Its writers may already have committed.
+            ExplicitSave::Frozen if message == WM_ENDSESSION && wparam == 0 => return,
+            _ => {}
+        }
+        if let Some(server) = self.owner.upgrade() {
+            notify(&server, message, wparam);
+        }
+    }
 }
 
 thread_local! {
@@ -81,7 +103,7 @@ fn start(server: &Arc<Server>) -> Result<(Controller, thread::JoinHandle<()>)> {
     let state = WindowState {
         owner: Arc::downgrade(server),
         pending: pending.clone(),
-        exiting: Cell::new(false),
+        explicit: Cell::new(ExplicitSave::Idle),
     };
     let (send, ready) = mpsc::sync_channel(1);
     let worker = thread::Builder::new()
@@ -180,7 +202,7 @@ unsafe extern "system" fn window_proc(
                     .owner
                     .upgrade()
                     .context("session server exited")
-                    .and_then(|server| save_for_exit(&server, &state.exiting));
+                    .and_then(|server| save_for_exit(&server, &state.explicit));
                 let _ = reply.send(result);
             });
             0
@@ -192,11 +214,8 @@ unsafe extern "system" fn window_proc(
                 return isize::from(message == WM_QUERYENDSESSION);
             }
             OWNER.with(|cell| {
-                if let Some(state) = cell.get()
-                    && !state.exiting.get()
-                    && let Some(server) = state.owner.upgrade()
-                {
-                    notify(&server, message, wparam);
+                if let Some(state) = cell.get() {
+                    state.notify_os(message, wparam);
                 }
             });
             isize::from(message == WM_QUERYENDSESSION)
@@ -235,7 +254,7 @@ fn notify(server: &Server, message: u32, wparam: WPARAM) {
     }
 }
 
-fn save_for_exit(server: &Server, exiting: &Cell<bool>) -> Result<()> {
+fn save_for_exit(server: &Server, explicit: &Cell<ExplicitSave>) -> Result<()> {
     let deadline = Instant::now() + SAVE_BUDGET;
     let was_frozen = server.frozen.swap(true, Ordering::AcqRel);
     let result = (|| {
@@ -257,7 +276,7 @@ fn save_for_exit(server: &Server, exiting: &Cell<bool>) -> Result<()> {
         );
         // A timed-out write can still finish; thawing before its result
         // is known could let a user modify an already sealed workspace.
-        exiting.set(true);
+        explicit.set(ExplicitSave::Frozen);
         for session in &sessions {
             session.freeze();
         }
@@ -268,9 +287,10 @@ fn save_for_exit(server: &Server, exiting: &Cell<bool>) -> Result<()> {
         for session in sessions {
             session.release_saved();
         }
+        explicit.set(ExplicitSave::Complete);
         Ok(())
     })();
-    if result.is_err() && !exiting.get() && !was_frozen {
+    if result.is_err() && explicit.get() == ExplicitSave::Idle && !was_frozen {
         for session in server.snapshot_gate(true) {
             session.thaw();
         }
@@ -558,6 +578,73 @@ mod tests {
         // SAFETY: This is the test's own listener with no active owner.
         unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_explicit_save_can_be_retried_or_sealed_by_real_end_session() {
+        use crate::{
+            persistence::{Store, model::ShutdownState},
+            session_pipe::issue_save_and_exit_for_test,
+        };
+        use std::{fs::File, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        for before_logoff in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut h = Harness::new();
+            h.server.store = Some(Store::isolated(root.path().join("v1")).unwrap());
+            let mut attachment = Some(h.server.create("retry".into(), fixture(), None).unwrap());
+            h.wait(&mut attachment, crate::session_server::tests::ready_pid);
+            let session = &attachment.as_ref().unwrap().session;
+            let server = Arc::new(h.server);
+            let store = server.store.as_ref().unwrap();
+            let before = store.saved("retry");
+            let blocker = File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(store.index_path("retry"))
+                .unwrap();
+            let (controller, worker) = start(&server).unwrap();
+            let hwnd = controller.window as HWND;
+            // The real fixed-format pipe returns failure before the controller
+            // will permit exit. The disk and the live session are still present.
+            assert!(!issue_save_and_exit_for_test(|| controller.save_and_exit()));
+            assert_eq!(store.saved("retry"), before);
+            session.lock_live_for_exit_test(|| ());
+            assert!(server.frozen.load(Ordering::Acquire));
+            drop(blocker);
+
+            // SAFETY: All messages are synchronous and contain no pointers.
+            // They only target the listener created for this disposable fixture.
+            unsafe {
+                let update = ENDSESSION_CLOSEAPP as isize;
+                SendMessageW(hwnd, WM_QUERYENDSESSION, 0, update);
+                SendMessageW(hwnd, WM_ENDSESSION, 1, update);
+                SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0);
+                SendMessageW(hwnd, WM_ENDSESSION, 0, 0);
+                // A registered message without a ticket must not retry.
+                SendMessageW(hwnd, *SAVE_AND_EXIT.get().unwrap(), 0, 0);
+            }
+            assert!(server.frozen.load(Ordering::Acquire));
+            assert_eq!(store.saved("retry"), before);
+            if before_logoff {
+                // SAFETY: Simulate Windows' actual final notification on the
+                // isolated test listener, never on the interactive desktop.
+                unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
+            } else {
+                assert!(issue_save_and_exit_for_test(|| controller.save_and_exit()));
+            }
+            let saved = store.saved("retry");
+            assert_eq!(saved.shutdown_state, ShutdownState::Clean);
+            assert_eq!(saved.saved_generation, before.saved_generation + 1);
+            assert_eq!(saved.layout, before.layout);
+
+            drop(attachment);
+            drop(server);
+            // SAFETY: The weak owner is gone; this stops only our listener.
+            unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
+            worker.join().unwrap();
+        }
     }
 
     #[test]

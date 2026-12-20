@@ -21,6 +21,8 @@ pub(crate) fn verify_runtime() -> Result<()> {
 
 pub(crate) use image::VerifiedImage;
 pub(crate) use io_pipe::Pipe;
+#[cfg(all(test, feature = "server"))]
+pub(crate) use save_exit::issue_save_and_exit_for_test;
 #[cfg(feature = "client")]
 pub(crate) use save_exit::stop_generation;
 

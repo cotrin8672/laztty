@@ -58,11 +58,22 @@ fn failed_save_and_exit_retries_without_reopening_the_writer_for_ordinary_comman
     );
     assert!(!writer.clean());
     assert_eq!(store.saved(NAME), before);
-    let error = writer.save(None, true).unwrap().wait().unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "workspace is frozen pending another save"
-    );
+    // A failed seal may only transition to another seal. Layout updates,
+    // deletion, resume choices and queued reports must not change the disk.
+    writer.save_report(layout(()), Candidates::new()).unwrap();
+    for blocked in [
+        writer.save(Some(layout(())), true),
+        writer.save(None, true),
+        writer.claim(layout(()), records.clone(), 0),
+        writer.discard(layout(()), records.clone(), 0),
+    ] {
+        assert_eq!(
+            blocked.unwrap().wait().unwrap_err().to_string(),
+            "workspace is frozen pending another save"
+        );
+        assert_eq!(store.saved(NAME), before);
+    }
+    assert!(!writer.report_pending());
     drop(blocker);
     let mut latest = layout(());
     latest.panes[0].start_dir = store.root.clone();

@@ -45,7 +45,8 @@ impl Session {
 
     #[cfg(test)]
     pub(in crate::session_server) fn lock_live_for_exit_test(&self, run: impl FnOnce()) {
-        let _guard = self.lock_live();
+        let guard = self.lock_live();
+        assert!(guard.is_some(), "the fixture session stopped");
         run();
     }
 

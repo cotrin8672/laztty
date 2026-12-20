@@ -342,6 +342,33 @@ mod tests {
     }
 
     #[test]
+    fn the_signed_control_peer_requires_the_actual_local_logon_identity() -> Result<()> {
+        let pid = std::process::id();
+        let expect = || PeerImage::Signed {
+            role: crate::session_pipe::Role::Client,
+            generation: None,
+        };
+        for change in ["user", "integrity", "logon"] {
+            let mut boundary = Identity::current()?;
+            match change {
+                "user" => boundary.user = "test-different-user".into(),
+                "integrity" => boundary.integrity = "test-different-integrity".into(),
+                "logon" => boundary.logon = Some("test-different-logon".into()),
+                _ => unreachable!(),
+            }
+            let error = boundary
+                .check_peer(pid, Scope::Logon, expect())
+                .unwrap_err();
+            assert!(error.to_string().contains(change), "{error}");
+        }
+        let error = Identity::current()?
+            .check_peer(pid, Scope::SshShare, expect())
+            .unwrap_err();
+        assert_eq!(error.to_string(), "control requires the same local logon");
+        Ok(())
+    }
+
+    #[test]
     fn executable_digest_is_cached_until_the_file_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("laztty.exe");
