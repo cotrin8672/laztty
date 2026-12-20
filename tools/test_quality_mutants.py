@@ -10,11 +10,20 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from check_quality_mutants import (
-    SCOPES, list_mutants, main, run_mutants, verify_nextest_outcomes, windows_diff,
+    SCOPES, list_mutants, main, orzma_mode, require_orzma_mutants, run_mutants,
+    verify_nextest_outcomes, windows_diff,
 )
 
 
 class MutationDiscovery(unittest.TestCase):
+    def test_stacked_orzma_tests_and_gate_changes_run_the_whole_core(self):
+        prefix = "crates/terminal-core/src/orzma_v2/"
+        self.assertEqual(orzma_mode([prefix + "wire.rs"]), "diff")
+        for path in ["tools/orzma_mutant_equivalents.json", prefix + "transfer/tests.rs",
+                     prefix + "tests/model.rs", "crates/terminal-core/src/ghostty/orzma.rs"]:
+            self.assertEqual(orzma_mode([path]), "full", path)
+        self.assertEqual(orzma_mode(["docs/quality.md"]), "none")
+
     def test_program_resume_requires_all_four_sentinels_with_one_baseline(self):
         selected = [{"file": source, "function": {"function_name": name}}
                     for _, source, names, _ in SCOPES["program-resume"] for name in names]
@@ -60,6 +69,46 @@ class MutationDiscovery(unittest.TestCase):
                 list_mutants(diff)
             result.stdout = '[{"file": "source.rs"}]'
             self.assertEqual(list_mutants(diff), [{"file": "source.rs"}])
+
+
+class OrzmaChangedLineGate(unittest.TestCase):
+    def test_only_an_exact_source_operation_can_be_allowed_to_survive(self):
+        path = "crates/terminal-core/src/orzma_v2/placeholder.rs"
+        line = "    row >= 297 || col >= 297"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / path
+            source.parent.mkdir(parents=True)
+            source.write_text(line + "\n")
+            candidate = {
+                "file": path, "name": "unexpected comparison",
+                "function": {"function_name": "Marker::decode"},
+                "span": {"start": {"line": 1, "column": 9}, "end": {"line": 1, "column": 11}},
+                "replacement": ">",
+            }
+            data = {"missed": 1, "timeout": 0, "outcomes": [
+                {"summary": "MissedMutant", "scenario": {"Mutant": candidate}},
+            ]}
+            allowed = [dict(path=path, function="Marker::decode", source=line.strip(),
+                            offset=4, replacement=">", because="illustrative test entry")]
+            require_orzma_mutants(data, root, allowed)
+            with self.assertRaisesRegex(SystemExit, "Non-equivalent"):
+                require_orzma_mutants(data, root, [])
+            with self.assertRaisesRegex(SystemExit, "undocumented"):
+                require_orzma_mutants(data, root, [{**allowed[0], "because": ""}])
+            candidate["span"]["start"]["column"] = 23
+            with self.assertRaisesRegex(SystemExit, "Non-equivalent"):
+                require_orzma_mutants(data, root, allowed)
+            candidate["span"]["start"]["column"] = 9
+            source.write_text(line.replace("row", "new_row") + "\n")
+            with self.assertRaisesRegex(SystemExit, "Non-equivalent"):
+                require_orzma_mutants(data, root, allowed)
+
+    def test_incomplete_mutation_run_fails_even_when_there_are_no_survivors(self):
+        with self.assertRaisesRegex(SystemExit, "Incomplete"):
+            require_orzma_mutants({"missed": 1, "timeout": 0, "outcomes": []}, Path("."), [])
+        with self.assertRaisesRegex(SystemExit, "did not finish"):
+            require_orzma_mutants({"missed": 0, "timeout": 1, "outcomes": []}, Path("."), [])
 
 
 class NextestProof(unittest.TestCase):

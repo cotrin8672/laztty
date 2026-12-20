@@ -110,7 +110,7 @@ def required_jobs(check, event, paths):
         if "host-coverage" in jobs:
             jobs.append("changed-coverage")
     if matches(
-        rf"{CORE_COVERAGE}|^\.github/workflows/extended-mutations\.yml$|^tools/check_quality_mutants\.py$",
+        rf"{CORE_COVERAGE}|^\.github/workflows/extended-mutations\.yml$|^tools/(check_quality_mutants\.py|test_quality_mutants\.py|orzma_mutant_equivalents\.json)$",
         coverage_paths,
     ):
         jobs.append("extended-mutations")

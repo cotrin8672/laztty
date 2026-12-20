@@ -425,6 +425,14 @@ fn state_sequences_match_reference_and_release_budget() {
         );
         return;
     }
+    // Exercise the exact process limit without allocating a 256 MiB String.
+    // The same isolation used for the state lifetime makes this check race-free.
+    let baseline = LIVE_CONTENT_BYTES.load(Ordering::Relaxed);
+    let budget = ContentBudget::reserve(256 * 1024 * 1024 - baseline).unwrap();
+    assert_eq!(ContentBudget::reserve(1).unwrap_err(), Code::Full);
+    drop(budget);
+    assert_eq!(LIVE_CONTENT_BYTES.load(Ordering::Relaxed), baseline);
+
     let now = Instant::now();
     let mut runner = TestRunner::new(Config {
         cases: 128,
