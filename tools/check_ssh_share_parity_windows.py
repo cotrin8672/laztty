@@ -12,11 +12,13 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from uuid import uuid4
 
 from check_kitty_keyboard_windows import post, private_desktop
+from check_session_protocol_windows import Wire, endpoint
 from check_session_server_windows import USER, for_json, isolated_check, show_color, start_managed_server
 from distribution_desktop.fixture import Console
-from distribution_desktop.window import bounds, pack_point
+from distribution_desktop.window import PrivateWindow, bounds, pack_point
 from win32_harness import wait_until
 
 ENTRY = Path(__file__).resolve()
@@ -25,6 +27,7 @@ SHARED = ("--ssh-share",)
 PALETTE = (57, 88, 121)
 DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
+LINK_URL = "https://example.invalid/laztty-fixture"
 ARGS = ["日本語 with spaces", "--a-child-flag"]
 
 # The real laztty client still selects its fixed bridge command and strict SSH
@@ -48,11 +51,14 @@ fn main() {
 def fixture_child(folder, label, *args):
     Console().send(
         "\x1b[?25l\x1b[2J\x1b[H\x1b[38;2;230;251;103m"
-        "\x1b]8;;https://example.invalid/laztty-fixture\x1b\\WWWWWW"
+        f"\x1b]8;;{LINK_URL}\x1b\\WWWWWW"
         "\x1b]8;;\x1b\\" "\x1b[0m"
     )
     proof = {"cwd": os.getcwd(), "argv": list(args)}
-    (folder / f"{label}-{os.getpid()}.json").write_text(json.dumps(proof), encoding="utf-8")
+    marker = folder / f"{label}-{os.getpid()}.json"
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(json.dumps(proof), encoding="utf-8")
+    temporary.rename(marker)
     while True:
         time.sleep(.25)
 
@@ -91,22 +97,49 @@ def child_proof(folder, label):
     return for_json(path)
 
 
+def host_link(test, server_pid, name, pane):
+    build = test.report["sha256"]
+    wire = Wire(endpoint(build, ssh_share=True), {server_pid})
+    try:
+        wire.handshake(build)
+        wire.ok({"Attach": {"name": name}})
+        wire.ok("StartWindow")
+        poll = {"Poll": {"after": None}}
+        snapshot = wire.exchange(poll)["view"]["Snapshot"]
+        frame = next(item for item in snapshot["panes"] if item["id"] == pane)
+        point = {"pane": pane, "col": 2, "row": 0, "offset": 0,
+                 "revision": frame["screen_revision"], "preceding": False}
+        wire.send({"LinkAt": point})
+        reply = wire.exchange(poll)
+        assert reply.get("link") == {"point": point, "link": [LINK_URL, {"start": 0, "end": 5}]}, reply.get("link")
+        test.record("host returned the exact OSC 8 URL and six-cell extent", link=reply["link"])
+    finally:
+        wire.close()
+
+
 def hover_link(test, client):
     left, top, right, bottom = wait_until(
-        lambda: bounds(client.image(), LINK), 12, "SSH link text",
+        lambda: bounds(client.capture(), LINK), 12, "SSH link text",
     )
-    point = pack_point((left + right) // 2, (top + bottom) // 2)
-    post(client.hwnd, 0x0200, 0, point)  # WM_MOUSEMOVE
-    wait_until(
-        lambda: (rect := bounds(client.image(), LINK)) and rect[3] > bottom,
-        12, "SSH link underline",
-    )
-    test.record("remote OSC 8 hover reached the local link renderer; no browser launch")
+    point = ((left + right) // 2, (top + bottom) // 2)
+
+    def hover(aligned):
+        assert aligned == point
+        post(client.hwnd, 0x0200, 0, pack_point(*aligned))  # WM_MOUSEMOVE only
+
+    with client.aligned_pointer(True, hover) as move:
+        move(point)
+        wait_until(
+            lambda: (rect := bounds(client.capture(), LINK)) and rect[3] > bottom,
+            12, "SSH link underline",
+        )
+    test.record("remote OSC 8 hover reached the local link renderer; no browser launch",
+                point=point, glyph_bounds=(left, top, right, bottom))
 
 
 def drag_split(test, client, name, pane):
     def divider():
-        rect = bounds(client.image(), DIVIDER)
+        rect = bounds(client.capture(), DIVIDER)
         if rect and rect[2] - rect[0] <= 12 and rect[3] - rect[1] >= 100:
             return rect
         return None
@@ -118,86 +151,133 @@ def drag_split(test, client, name, pane):
     left, top, right, bottom = wait_until(divider, 12, "painted shared split divider")
     x, y = (left + right) // 2, (top + bottom) // 2
     before = width()
-    start, end = pack_point(x, y), pack_point(x + 40, y)
-    for message, buttons, point in (
-        (0x0200, 0, start), (0x0201, 1, start), (0x0200, 1, end), (0x0202, 0, end),
-    ):
-        post(client.hwnd, message, buttons, point)
-    after = wait_until(lambda: (value := width()) > before and value, 12, "shared split moved")
+    start, end = (x, y), (x + 40, y)
+
+    def drag(point):
+        location = pack_point(*point)
+        if point == start:
+            post(client.hwnd, 0x0200, 0, location)
+            post(client.hwnd, 0x0201, 1, location)
+        else:
+            assert point == end
+            post(client.hwnd, 0x0200, 1, location)
+            post(client.hwnd, 0x0202, 0, location)
+
+    with client.aligned_pointer(True, drag) as move:
+        move(start)
+        move(end)
+        after = wait_until(lambda: (value := width()) > before and value, 12, "shared split moved")
     test.record("drag in SSH GUI resized the host pane", before=before, after=after)
 
 
-def scenario(test, desktop):
-    name = "ssh-parity"
-    test.desktop = desktop
-    test.report.update(managed_server=True, transport="fixture-local SSH double to real bridge")
-    start_managed_server(test, desktop, name, ssh_share=True)
-    proof_dir = test.root / "children"
-    proof_dir.mkdir()
-    cwd = test.cwd / "relative directory"
-    cwd.mkdir()
-    host_command = argv(proof_dir, "host")
-    lua(test.profile, host_command, "#25374b")
-    local = test.open("new-local-shared", [
+def new_session(test, name, proof_dir):
+    lua(test.profile, argv(proof_dir, "host"), "#25374b")
+    client = test.open(f"new-{name}", [
         "session", "new", name, *SHARED, "--config-file", test.profile, "--cwd", test.cwd,
     ], test.cwd)
     child_proof(proof_dir, "host")
     panes = cli_json(test, "panes", name, *SHARED)
     assert len(panes) == 1 and cli_json(test, "panes", name, *REMOTE) == panes, panes
-    test.detach(local)
+    test.detach(client)
+    test.record("SSH and direct CLI found the same panes", session=name)
+    return panes[0]["pane_id"]
 
-    # The SSH attachment becomes the oldest live view; the second local GUI
-    # observes the host palette rather than the SSH window's own config.
-    remote_profile = test.root / "remote.lua"
-    lua(remote_profile, ["not-the-host-default.exe"], "#25374b")
-    remote = test.open("via-ssh", ["session", "attach", name, *REMOTE,
-                                   "--config-file", remote_profile], test.root)
-    observer = test.open("local-observer", ["session", "attach", name, *SHARED,
-                                            "--config-file", test.profile], test.cwd,
-                         foreground=False)
-    hover_link(test, remote)
-    lua(remote_profile, ["not-the-host-default.exe"], "#395879")
-    remote.key(0x78)  # F9: ReloadConfiguration
-    show_color(observer, PALETTE, "SSH reload reached the shared palette")
-    test.record("oldest SSH attachment reloaded the host palette")
 
-    pane = str(panes[0]["pane_id"])
-    for command, label, flags in (
-        ("split", "split", ("--pane-id", pane, "--right")),
-        ("new-tab", "tab", ()),
-    ):
-        created = cli_json(test, command, name, *REMOTE, *flags, "--cwd", cwd.name,
-                           "--", *argv(proof_dir, label, *ARGS))
-        proof = child_proof(proof_dir, label)
-        assert created["result"] == "created", created
-        assert Path(proof["cwd"]).samefile(cwd) and proof["argv"] == ARGS, proof
-        if command == "split":
-            drag_split(test, remote, name, int(pane))
-    test.record("SSH split and new tab preserved argv and resolved cwd on host")
+def close_if_running(test, name):
+    if name in cli_json(test, "list", *SHARED):
+        test.cli("close", name, *SHARED)
 
-    assert cli_json(test, "new-tab", name, *REMOTE)["result"] == "created"
-    wait_until(lambda: len(list(proof_dir.glob("host-*.json"))) == 2, 12,
-               "host default after an SSH settings reload")
-    test.record("SSH reload left the host's default program intact")
-    before = cli_json(test, "panes", name, *SHARED)
-    replies = exchange(test, name, [
-        {"op": "panes"},
-        {"op": "resize", "pane_id": int(pane), "direction": "right", "cells": 1},
-        {"op": "panes"},
-    ])
-    assert replies[0] == {"result": "panes", "panes": before}, replies
-    assert replies[1] == {"result": "resized", "resized": True}, replies
-    after = cli_json(test, "panes", name, *SHARED)
-    assert after != before and replies[2] == {"result": "panes", "panes": after}, replies
-    test.record("SSH control stdio agreed with the direct client and changed the split")
 
-    test.detach(observer)
-    test.detach(remote)
-    test.cli("close", name, *REMOTE)
-    assert cli_json(test, "list", *SHARED) == []
+def cli_scenario(test, proof_dir):
+    name = "ssh-parity-cli"
+    try:
+        pane = new_session(test, name, proof_dir)
+        cwd = test.cwd / "relative directory"
+        cwd.mkdir()
+        for command, label, flags in (
+            ("split", "split", ("--pane-id", str(pane), "--right")),
+            ("new-tab", "tab", ()),
+        ):
+            created = cli_json(test, command, name, *REMOTE, *flags, "--cwd", cwd.name,
+                               "--", *argv(proof_dir, label, *ARGS))
+            proof = child_proof(proof_dir, label)
+            assert created["result"] == "created", created
+            assert Path(proof["cwd"]).samefile(cwd) and proof["argv"] == ARGS, proof
+        test.record("SSH split and new tab preserved argv and resolved cwd on host")
+        before = cli_json(test, "panes", name, *SHARED)
+        replies = exchange(test, name, [
+            {"op": "panes"},
+            {"op": "resize", "pane_id": pane, "direction": "right", "cells": 1},
+            {"op": "panes"},
+        ])
+        assert replies[0] == {"result": "panes", "panes": before}, replies
+        assert replies[1] == {"result": "resized", "resized": True}, replies
+        after = cli_json(test, "panes", name, *SHARED)
+        assert after != before and replies[2] == {"result": "panes", "panes": after}, replies
+        test.record("SSH control stdio agreed with the direct client and changed the split")
+        test.cli("close", name, *REMOTE)
+        assert cli_json(test, "list", *SHARED) == []
+        test.record("close via SSH removed the same shared session")
+    finally:
+        close_if_running(test, name)
+
+
+def gui_scenario(test, desktop, proof_dir, server_pid):
+    name = "ssh-parity-gui"
+    try:
+        pane = new_session(test, name, proof_dir)
+        profile_dir = test.root / "remote"
+        profile_dir.mkdir()
+        profile = profile_dir / "laztty.lua"
+        lua(profile, ["not-the-host-default.exe"], "#25374b")
+        remote = PrivateWindow(
+            test.binary, profile_dir, test.output / "via-ssh-stderr.txt", None,
+            arguments=("session", "attach", name, *REMOTE), desktop_name=desktop,
+            input_trace=test.output / "ssh-native-pointer.log", environment=test.env,
+        )
+        try:
+            host_link(test, server_pid, name, pane)
+            hover_link(test, remote)
+            # The local window observes the host palette but cannot override an
+            # older SSH view. The host shell remains independent of both colors.
+            observer = test.open("local-observer", ["session", "attach", name, *SHARED,
+                                                    "--config-file", test.profile], test.cwd,
+                                 foreground=False)
+            try:
+                lua(profile, ["not-the-host-default.exe"], "#395879")
+                remote.focus_terminal()
+                remote.key(0x78)  # F9: ReloadConfiguration
+                show_color(observer, PALETTE, "SSH reload reached the shared palette")
+                test.record("oldest SSH attachment reloaded the host palette")
+            finally:
+                test.detach(observer)
+
+            command = cli_json(test, "split", name, *REMOTE, "--pane-id", str(pane), "--right")
+            assert command["result"] == "created", command
+            drag_split(test, remote, name, pane)
+            assert cli_json(test, "new-tab", name, *REMOTE)["result"] == "created"
+            wait_until(lambda: len(list(proof_dir.glob("host-*.json"))) == 3, 12,
+                       "host default after an SSH settings reload")
+            test.record("SSH reload left the host's default program intact")
+        finally:
+            exit_code = remote.close()
+        assert exit_code == 0, exit_code
+    finally:
+        close_if_running(test, name)
+
+
+def scenario(test, desktop):
+    test.desktop = desktop
+    test.report.update(managed_server=True, transport="fixture-local SSH double to real bridge")
+    start_managed_server(test, desktop, "ssh-parity", ssh_share=True)
+    cli_dir, gui_dir = (test.root / label for label in ("cli-children", "gui-children"))
+    for folder in (cli_dir, gui_dir):
+        folder.mkdir()
+    # Both subcases are still required. CLI runs first so a native pointer
+    # failure does not erase an already verifiable host/argv/closure result.
+    cli_scenario(test, cli_dir)
+    gui_scenario(test, desktop, gui_dir, test.launches[0].process.pid)
     assert len(list(test.root.glob("bridge-*"))) >= 7, "missing bridge connections"
-    test.record("close via SSH removed the same shared session")
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -208,7 +288,7 @@ def main():
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         parser.error("requires an isolated GitHub-hosted Windows runner")
     USER.SetProcessDPIAware()
-    with TemporaryDirectory(prefix="laztty-ssh-parity-") as folder, private_desktop() as (desktop, _):
+    with TemporaryDirectory(prefix="laztty-ssh-parity-") as folder, private_desktop(f"laztty_verification_{uuid4().hex}") as (desktop, _):
         root = Path(folder).resolve()
         test = isolated_check(args.binary, root, args.output.resolve())
         subprocess.run(["rustc", "--edition=2024", "-", "-o", root / "ssh.exe"],
