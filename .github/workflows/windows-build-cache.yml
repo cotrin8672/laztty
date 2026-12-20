@@ -87,31 +87,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - name: Check whether the unchanged quality workflow will build the same dependencies
-        id: owner
-        shell: pwsh
-        env:
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          $owner = python tools/windows_warm_owner.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "owner=$owner" >> $env:GITHUB_OUTPUT
-          "Coverage dependency build owner: $owner" >> $env:GITHUB_STEP_SUMMARY
       - uses: ./.github/actions/windows-build
-        if: steps.owner.outputs.owner == 'warmer'
         id: build
         with:
           build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
+          probe-warm-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
       - run: rustup component add --toolchain stable llvm-tools-preview
-        if: steps.owner.outputs.owner == 'warmer' && steps.build.outputs.build-cache-hit != 'true'
+        if: steps.build.outputs.build-cache-hit != 'true'
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
-        if: steps.owner.outputs.owner == 'warmer' && steps.build.outputs.build-cache-hit != 'true'
+        if: steps.build.outputs.build-cache-hit != 'true'
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
       - name: Build what the coverage job compiles
-        if: steps.owner.outputs.owner == 'warmer' && steps.build.outputs.build-cache-hit != 'true'
+        if: steps.build.outputs.build-cache-hit != 'true'
         shell: pwsh
         run: |
           Invoke-Expression (cargo +stable llvm-cov show-env --pwsh --continuous-mode | Out-String)
@@ -120,7 +109,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable test --locked --workspace --no-run
       - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.owner.outputs.owner == 'warmer' && steps.build.outputs.build-cache-hit != 'true'
+        if: steps.build.outputs.build-cache-hit != 'true'
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
