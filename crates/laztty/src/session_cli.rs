@@ -35,12 +35,7 @@ struct SessionCli {
 #[derive(Clone, Debug, Default, Args)]
 struct RemoteTargetArgs {
     /// Connect to a shared session server on this OpenSSH destination.
-    #[arg(
-        long = "via-ssh",
-        alias = "ssh",
-        value_name = "TARGET",
-        conflicts_with = "ssh_share"
-    )]
+    #[arg(long = "via-ssh", value_name = "TARGET", conflicts_with = "ssh_share")]
     via_ssh: Option<SshDestination>,
     /// Connect to the local SSH-shared session server.
     #[arg(long, conflicts_with = "via_ssh")]

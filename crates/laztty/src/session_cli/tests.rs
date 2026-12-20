@@ -328,10 +328,9 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
 }
 
 #[test]
-fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicates() {
+fn remote_targets_accept_via_ssh_and_reject_conflicts_or_duplicates() {
     for args in [
         &["attach", "work", "--via-ssh", "user@desktop", "--take-size"][..],
-        &["attach", "work", "--take-size", "--ssh", "user@desktop"],
         &[
             "attach",
             "work",
@@ -361,34 +360,25 @@ fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicate
         );
     }
 
-    for args in [
-        &["list", "--via-ssh", "user@desktop"][..],
-        &["list", "--ssh", "user@desktop"],
-    ] {
-        let ParsedSession::Command {
-            command: SessionCommand::List { target },
-            window_args,
-        } = parse_args(args).unwrap()
-        else {
-            panic!("expected list for {args:?}");
-        };
-        assert_eq!(
-            target.into_target(),
-            Target::Ssh("user@desktop".parse().unwrap())
-        );
-        assert!(window_args.is_empty());
-    }
+    let ParsedSession::Command {
+        command: SessionCommand::List { target },
+        window_args,
+    } = parse_args(&["list", "--via-ssh", "user@desktop"]).unwrap()
+    else {
+        panic!("expected remote list");
+    };
+    assert_eq!(
+        target.into_target(),
+        Target::Ssh("user@desktop".parse().unwrap())
+    );
+    assert!(window_args.is_empty());
 
     for args in [
         &["attach", "work", "--via-ssh", "desktop", "--ssh-share"][..],
-        &["attach", "work", "--ssh", "desktop", "--ssh-share"],
         &["attach", "work", "--via-ssh", "a", "--via-ssh", "b"],
-        &["attach", "work", "--ssh", "a", "--ssh", "b"],
-        &["attach", "work", "--via-ssh", "a", "--ssh", "b"],
         &["attach", "work", "--ssh-share", "--ssh-share"],
         &["attach", "work", "--take-size", "--take-size"],
         &["list", "--via-ssh", "desktop", "--ssh-share"],
-        &["list", "--ssh", "desktop", "--ssh-share"],
         &["list", "--via-ssh", "a", "--via-ssh", "b"],
         &["list", "--ssh-share", "--ssh-share"],
         &["new", "work", "--ssh-share", "--ssh-share"],
@@ -396,6 +386,23 @@ fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicate
         &["new", "work", "--via-ssh", "desktop"],
     ] {
         assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn ssh_pane_flag_is_not_an_alias_for_remote_targets() {
+    for form in [
+        &["attach", "work"][..],
+        &["list"],
+        &["close", "work"],
+        &["panes", "work"],
+        &["split", "work", "--pane-id", "4", "--right"],
+        &["new-tab", "work"],
+        &["control", "work", "--stdio"],
+    ] {
+        let args = [form, &["--ssh", "desktop"]].concat();
+        let error = parse_args(&args).err().expect("pane flag must be rejected");
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{args:?}");
     }
 }
 

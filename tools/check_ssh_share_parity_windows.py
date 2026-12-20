@@ -21,7 +21,7 @@ from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
 from check_session_server_windows import USER, for_json, isolated_check, show_color
 from distribution_desktop import link_trace
 from distribution_desktop.fixture import Console
-from distribution_desktop.pane_input import session_server
+from distribution_desktop.pane_input import require_children, session_server
 from distribution_desktop.window import PrivateWindow, bounds, child_processes, pack_point, reap
 from win32_harness import ProbeTimeout, wait_until
 
@@ -35,12 +35,23 @@ LINK_URL = "https://example.invalid/laztty-fixture"
 LINK_ROW, LINK_COL, LINK_CELLS = 5, 6, 6
 ARGS = ["日本語 with spaces", "--a-child-flag"]
 GUI_SESSION = "ssh-parity-gui"
+PANE_HOST = "pane-fixture.invalid"
 
 # The real laztty client still selects its fixed bridge command and strict SSH
 # arguments. No sshd, network access, authentication setup or user profile is used.
 SHIM = r"""
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["pane-fixture.invalid"] {
+        let marker = std::env::current_exe().unwrap()
+            .with_file_name(format!("ssh-pane-{}", std::process::id()));
+        let pending = marker.with_file_name(format!("pending-ssh-pane-{}", std::process::id()));
+        std::fs::write(&pending, &args[0]).unwrap();
+        std::fs::rename(pending, marker).unwrap();
+        println!("SSH pane fixture");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
     assert!(args.ends_with(&["--".into(), "fixture.invalid".into(),
         "cmd.exe /d /c laztty.exe __session-bridge".into()]));
     for flag in ["-T", "BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes"] {
@@ -365,11 +376,44 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         raise hover_failure
 
 
+def check_ssh_flag_entrypoints(test):
+    for arguments in (("attach", "unused"), ("list",)):
+        result = test.cli(*arguments, "--ssh", PANE_HOST, required=False)
+        assert result.returncode != 0 and "unexpected argument '--ssh'" in result.stderr, (
+            arguments, result.returncode, result.stderr,
+        )
+    test.record("removed --ssh target alias rejected by the packaged attach and list parsers")
+
+    for label, name, arguments in (
+        ("ordinary-ssh-pane", None, ("--ssh", PANE_HOST)),
+        ("named-ssh-pane", "named-ssh-pane", ("session", "new", "named-ssh-pane", "--ssh", PANE_HOST)),
+    ):
+        case = test.root / label
+        case.mkdir()
+        before = set(test.root.glob("ssh-pane-*"))
+        with patch.dict(test.env, {"LOCALAPPDATA": str(case)}), patch.dict(
+            os.environ, test.env, clear=True,
+        ), session_server(test.binary, case, test.output, test.report["sha256"],
+                          label, name=name) as (server_pid, desktop):
+            with session_window(test, desktop, label, [
+                *arguments, "--no-config", "--cwd", test.cwd,
+            ]):
+                marker = wait_until(lambda: next(iter(set(test.root.glob("ssh-pane-*")) - before), None),
+                                    12, f"{label} fixture process")
+                assert marker.read_text(encoding="utf-8") == PANE_HOST
+                require_children(server_pid, [{"pid": int(marker.name.removeprefix("ssh-pane-"))}])
+                sessions = cli_json(test, "list")
+                assert len(sessions) == 1 and (name is None or sessions == [name]), sessions
+                assert len(cli_json(test, "panes", sessions[0])) == 1
+                test.record(f"{label} opened a real hosted SSH pane", host=PANE_HOST)
+
+
 def scenario(test):
     test.report.update(managed_server=True, transport="fixture-local SSH double to real bridge")
     cli_dir, gui_dir = (test.root / label for label in ("cli-children", "gui-children"))
     for folder in (cli_dir, gui_dir):
         folder.mkdir()
+    check_ssh_flag_entrypoints(test)
     # Like the packaged-Desktop E2E, the controller stays on its own input
     # desktop. The helper opens only the isolated server/window desktop.
     with patch.dict(os.environ, test.env, clear=True), session_server(
