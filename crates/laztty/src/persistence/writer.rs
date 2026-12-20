@@ -445,6 +445,42 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
     }
 }
 
+/// Enforce the terminal save barrier, independent of the ordinary write
+/// queue, coalescing and retry policy. A failed explicit seal remains parked
+/// here until another seal arrives; late reports never advance the epoch.
+fn perform_write(
+    lease: &mut Lease,
+    status: &Status,
+    phase: &mut Phase,
+    save: Save,
+) -> Option<(Save, Result<()>)> {
+    #[cfg(not(test))]
+    let _ = status;
+    if phase.rejects_after_failed_seal(&save) {
+        save.finish(Err(anyhow::anyhow!(
+            "workspace is frozen pending another save"
+        )));
+        return None;
+    }
+    phase.begin(&save);
+    #[cfg(test)]
+    assert!(
+        !status.stop_worker.swap(false, Ordering::AcqRel),
+        "injected writer exit"
+    );
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        status.before_save(&save);
+        lease.save_layout(&save)
+    }))
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
+    if phase.keeps_failed_seal(&result) {
+        save.finish(result);
+        return None;
+    }
+    Some((save, result))
+}
+
 fn serve(
     lease: &mut Lease,
     rx: &Receiver<Save>,
@@ -452,8 +488,6 @@ fn serve(
     phase: &mut Phase,
 ) -> Option<(Option<Ack>, Result<()>)> {
     // A natural exit has no caller to repeat an interrupted deletion.
-    #[cfg(not(test))]
-    let _ = status; // fault-injection hooks below are test-only
     let mut retry = matches!(phase, Phase::Deleting(_)).then(|| Save {
         layout: None,
         candidates: Candidates::new(),
@@ -467,34 +501,9 @@ fn serve(
                 rx.recv_timeout(remaining).ok()
             });
         }
-        if phase.rejects_after_failed_seal(&save) {
-            // After a failed explicit seal, retain the lease and await another
-            // seal. A late output report must not undo the terminal barrier.
-            if let Some(ack) = save.ack {
-                ack.finish(Err(anyhow::anyhow!(
-                    "workspace is frozen pending another save"
-                )));
-            }
+        let Some((mut save, result)) = perform_write(lease, status, phase, save) else {
             continue;
-        }
-        phase.begin(&save);
-        #[cfg(test)]
-        assert!(
-            !status.stop_worker.swap(false, Ordering::AcqRel),
-            "injected writer exit"
-        );
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            #[cfg(test)]
-            status.before_save(&save);
-            lease.save_layout(&save)
-        }))
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
-        // Only explicit save-and-exit can retry a failed final write.
-        // Ordinary Windows shutdown retains the existing terminal barrier.
-        if phase.keeps_failed_seal(&result) {
-            save.finish(result);
-            continue;
-        }
+        };
         if matches!(phase, Phase::Shutdown(_)) || (result.is_ok() && save.layout.is_none()) {
             return Some((save.ack, result));
         }

@@ -526,6 +526,17 @@ mod tests {
                 .map(|pane| (pane.pane_id, pane.tab_id, pane.rect, pane.cwd))
                 .collect::<Vec<_>>();
             assert_eq!(&shape, expected, "{name}");
+            if *name == "first" {
+                let pane = candidate_pane.unwrap();
+                restarted.command(
+                    &mut attachment,
+                    None,
+                    crate::session_wire::Command::FocusPane(pane),
+                );
+                let view = restarted.snapshot(&mut attachment);
+                assert!(view.dormant.iter().any(|entry| entry.id == pane
+                    && entry.state == crate::session_wire::DormantState::ResumePending));
+            }
         }
     }
 
