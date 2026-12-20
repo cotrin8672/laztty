@@ -9,7 +9,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use laztty_session::{Direction, SshDestination};
-use laztty_surface::PANE_IPC_ENV;
 use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
@@ -511,12 +510,7 @@ fn launch_environment(
         let key = key
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
-        if key.starts_with('=')
-            || key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV)
-            || PANE_IPC_ENV
-                .iter()
-                .any(|private| key.eq_ignore_ascii_case(private))
-        {
+        if key.starts_with('=') || key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV) {
             continue;
         }
         let value = value

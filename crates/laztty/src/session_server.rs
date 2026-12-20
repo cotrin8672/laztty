@@ -377,7 +377,7 @@ impl Server {
             Request::PollCells { .. } => {
                 bail!("start a session window before requesting cell deltas")
             }
-            Request::EnableWebviews | Request::Webview(_) => {
+            Request::Webview(_) => {
                 bail!("start a session window before using WebViews")
             }
             Request::LinkAt(_) => bail!("start a session window before querying a link"),
@@ -650,7 +650,6 @@ fn guest_can_request(request: &Request) -> bool {
         | Request::Attach { .. }
         | Request::WatchShellEvents(_)
         | Request::StartWindow
-        | Request::EnableWebviews
         | Request::Webview(_)
         | Request::WindowFocus { .. }
         // Clipboard text from the window is input the window could also paste.

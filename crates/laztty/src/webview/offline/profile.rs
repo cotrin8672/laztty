@@ -14,7 +14,7 @@ use windows_sys::Win32::{
 };
 
 const PREFIX: &str = "attach-";
-const MARKER: &str = "laztty-ssh-webview2-v1";
+const MARKER: &str = "laztty-offline-webview2-v1";
 pub(super) struct Profile {
     pub(super) path: PathBuf,
     lease: File,
@@ -24,12 +24,12 @@ impl Profile {
     pub(super) fn create() -> Result<Self> {
         let base =
             PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?);
-        let root = base.join("laztty").join("ssh-webviews");
+        let root = base.join("laztty").join("offline-webviews");
         fs::create_dir_all(&root)?;
         check_root(&root)?;
         let scan = root.clone();
         std::thread::Builder::new()
-            .name("ssh-webview-recovery".into())
+            .name("offline-webview-recovery".into())
             .spawn(move || recover(&scan))?;
         Self::allocate(&root)
     }
@@ -82,12 +82,12 @@ impl Profile {
                     if let Err(error) =
                         fs::remove_file(dir.join("owner")).and_then(|_| fs::remove_dir(dir))
                     {
-                        tracing::warn!("SSH WebView2 ownership record cleanup: {error}");
+                        tracing::warn!("Offline WebView2 ownership record cleanup: {error}");
                     }
                     return;
                 }
                 Err(error) => tracing::warn!(
-                    "SSH WebView2 cleanup deferred at {} (attempt {}): {error}",
+                    "Offline WebView2 cleanup deferred at {} (attempt {}): {error}",
                     self.path.display(),
                     attempt + 1
                 ),
@@ -96,8 +96,11 @@ impl Profile {
     }
 
     fn remove_data(&self) -> Result<()> {
-        let dir = self.path.parent().context("missing SSH profile parent")?;
-        check_root(dir.parent().context("missing SSH profile root")?)?;
+        let dir = self
+            .path
+            .parent()
+            .context("missing offline profile parent")?;
+        check_root(dir.parent().context("missing offline profile root")?)?;
         plain(dir)?;
         plain(&dir.join("owner"))?;
         if self.path.try_exists()? {
@@ -110,7 +113,7 @@ impl Profile {
 }
 
 fn check_root(root: &Path) -> Result<()> {
-    ensure!(root.is_absolute(), "SSH profile root must be absolute");
+    ensure!(root.is_absolute(), "offline profile root must be absolute");
     for component in root.ancestors() {
         plain(component)?;
     }
@@ -157,7 +160,7 @@ fn recover(root: &Path) {
         }
         match recover_profile(root, name) {
             Ok(profile) => profile.cleanup(),
-            Err(error) => tracing::debug!("retain SSH WebView2 folder {name}: {error}"),
+            Err(error) => tracing::debug!("retain Offline WebView2 folder {name}: {error}"),
         }
     }
 }
@@ -170,7 +173,7 @@ fn recover_profile(root: &Path, name: &str) -> Result<Profile> {
     let metadata = plain(&owner)?;
     ensure!(
         metadata.is_file() && metadata.len() <= 65536,
-        "invalid SSH profile owner"
+        "invalid offline profile owner"
     );
     let mut lease = OpenOptions::new().read(true).write(true).open(owner)?;
     lease.try_lock()?;
@@ -179,7 +182,7 @@ fn recover_profile(root: &Path, name: &str) -> Result<Profile> {
     let mut lines = record.lines();
     ensure!(
         record.ends_with('\n') && lines.next() == Some(&format!("{MARKER} {name}")),
-        "unrecognized SSH profile"
+        "unrecognized offline profile"
     );
     for pid in lines {
         ensure!(exited(pid.parse()?)?, "WebView2 is still running");

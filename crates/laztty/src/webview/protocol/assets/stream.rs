@@ -1,7 +1,8 @@
-use crate::page_asset::Body;
-use std::{ffi::c_void, io, ptr, sync::Mutex};
-#[cfg(feature = "server")]
-use std::{fs::File, os::windows::fs::FileExt};
+use std::{
+    ffi::c_void,
+    io, ptr,
+    sync::{Arc, Mutex},
+};
 use windows::Win32::{
     Foundation::{
         E_FAIL, E_POINTER, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION,
@@ -14,27 +15,20 @@ use windows::Win32::{
 };
 use windows_core::{HRESULT, Ref, Result, implement};
 
-impl Body {
-    pub(super) fn into_stream(self, length: u64) -> IStream {
-        let length = match &self {
-            Self::Inline(bytes) => length.min(bytes.len() as u64),
-            #[cfg(feature = "server")]
-            Self::File(_) => length,
-        };
-        AssetStream {
-            body: self,
-            length,
-            position: Mutex::new(0),
-        }
-        .into()
+pub(super) fn inline_stream(body: Arc<Vec<u8>>, length: u64) -> IStream {
+    AssetStream {
+        length: length.min(body.len() as u64),
+        body,
+        position: Mutex::new(0),
     }
+    .into()
 }
 
 // windows-core supplies IAgileObject and IMarshal. All state is thread-safe so
 // WebView2 can read on its worker thread without marshaling I/O to the UI STA.
 #[implement(IStream)]
 struct AssetStream {
-    body: Body,
+    body: Arc<Vec<u8>>,
     length: u64,
     position: Mutex<u64>,
 }
@@ -60,14 +54,10 @@ impl AssetStream {
     }
 
     fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.read_with(buffer.len(), |position, count| match &self.body {
-            Body::Inline(bytes) => {
-                let slice = inline_slice(bytes, position, count)?;
-                buffer[..count].copy_from_slice(slice);
-                Ok(count)
-            }
-            #[cfg(feature = "server")]
-            Body::File(file) => read_file(file, position, &mut buffer[..count]),
+        self.read_with(buffer.len(), |position, count| {
+            let slice = inline_slice(&self.body, position, count)?;
+            buffer[..count].copy_from_slice(slice);
+            Ok(count)
         })
     }
 
@@ -76,36 +66,11 @@ impl AssetStream {
     /// `destination` must be valid for writes of at least `count` bytes, and
     /// must not overlap any internal buffer.
     unsafe fn read_into(&self, destination: *mut u8, count: usize) -> io::Result<usize> {
-        self.read_with(count, |position, count| match &self.body {
-            Body::Inline(bytes) => {
-                let slice = inline_slice(bytes, position, count)?;
-                // SAFETY: caller guarantees `destination` is valid for `count` bytes.
-                unsafe {
-                    ptr::copy_nonoverlapping(slice.as_ptr(), destination, count);
-                }
-                Ok(count)
-            }
-            #[cfg(feature = "server")]
-            Body::File(file) => {
-                let mut scratch = [0u8; 16 * 1024];
-                let mut written = 0;
-                while written < count {
-                    let want = (count - written).min(scratch.len());
-                    let size = read_file(file, position + written as u64, &mut scratch[..want])?;
-                    if size == 0 {
-                        break;
-                    }
-                    // SAFETY: `destination.add(written)` has `count - written >= size` bytes writable.
-                    unsafe {
-                        ptr::copy_nonoverlapping(scratch.as_ptr(), destination.add(written), size);
-                    }
-                    written += size;
-                    if size < want {
-                        break;
-                    }
-                }
-                Ok(written)
-            }
+        self.read_with(count, |position, count| {
+            let slice = inline_slice(&self.body, position, count)?;
+            // SAFETY: caller guarantees that destination is valid for count bytes.
+            unsafe { ptr::copy_nonoverlapping(slice.as_ptr(), destination, count) };
+            Ok(count)
         })
     }
 }
@@ -116,20 +81,6 @@ fn inline_slice(bytes: &[u8], position: u64, count: usize) -> io::Result<&[u8]> 
         .checked_add(count)
         .and_then(|end| bytes.get(start..end))
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "inline bounds"))
-}
-
-#[cfg(feature = "server")]
-fn read_file(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut read = 0;
-    while read < buffer.len() {
-        match file.seek_read(&mut buffer[read..], offset + read as u64) {
-            Ok(0) => break,
-            Ok(size) => read += size,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(read)
 }
 
 impl ISequentialStream_Impl for AssetStream_Impl {

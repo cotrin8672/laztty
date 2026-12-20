@@ -242,6 +242,11 @@ jobs:
             throw 'The shared wire crate must not pull in the host, GUI or terminal engine. Run cargo tree -p laztty-wire to locate the dependency.'
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - name: Stage the pinned ConPTY for native APC tests
+        shell: pwsh
+        env:
+          PYTHONPATH: tools
+        run: python -c "from pathlib import Path; from build_windows import stage_conpty; import os; stage_conpty(Path(os.environ['CARGO_TARGET_DIR']) / 'debug/deps', 'x64')"
       - name: Run workspace tests and match each result to the compiled inventory
         id: workspace-tests
         env:

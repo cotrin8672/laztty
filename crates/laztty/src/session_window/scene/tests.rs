@@ -38,7 +38,6 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
         }],
         panes,
         surfaces: Vec::new(),
-        legacy_webview_offer: false,
         dormant: Vec::new(),
         scroll_ack: None,
         shell_events: Vec::new(),

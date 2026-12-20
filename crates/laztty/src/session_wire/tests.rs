@@ -5,39 +5,38 @@ use std::path::PathBuf;
 mod recovery;
 
 #[test]
-fn host_asset_requests_are_wire_events_not_page_messages() {
-    let url = "orzma://demo/index.html";
-    let forged = serde_json::json!({"kind":"Asset", "request":9, "url":url});
-    assert!(serde_json::from_value::<NativePageEvent>(forged).is_err());
-    let request = PageAction::Protocol(NativePageEvent::Asset {
-        request: 9,
-        url: url.into(),
-    });
-    let encoded = serde_json::to_vec(&request).unwrap();
-    assert!(matches!(
-        serde_json::from_slice::<PageAction>(&encoded).unwrap(),
-        PageAction::Protocol(NativePageEvent::Asset { request: 9, url: actual }) if actual == url
-    ));
+fn window_asset_requests_cannot_name_resources_or_send_page_messages() {
+    for input in [
+        r#"{"Protocol":{"Emit":["submit","text"]}}"#,
+        r#"{"Asset":{"request":9,"url":"other"}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<PageAction>(input).is_err(),
+            "{input}"
+        );
+    }
 }
 
 #[test]
-fn page_commands_keep_the_origin_on_both_codecs() {
+fn page_commands_keep_origin_and_request_on_both_codecs() {
     for codec in [WireCodec::Json, WireCodec::Binary] {
         let message = Request::Webview(PageRequest {
             pane: 4,
             id: 7,
             generation: 8,
-            action: PageAction::Protocol(NativePageEvent::Emit {
-                event: "submit".into(),
-                payload: "日本語".into(),
-            }),
+            action: PageAction::Asset { request: 9 },
         });
         let mut bytes = Vec::new();
         write_with(&mut bytes, &message, codec).unwrap();
-        assert!(
-            matches!(read_with::<Request>(&mut bytes.as_slice(),codec).unwrap(),
-          Request::Webview(PageRequest{pane:4,id:7,generation:8,action:PageAction::Protocol(NativePageEvent::Emit{event,payload})}) if event=="submit" && payload=="日本語")
-        );
+        assert!(matches!(
+            read_with::<Request>(&mut bytes.as_slice(), codec).unwrap(),
+            Request::Webview(PageRequest {
+                pane: 4,
+                id: 7,
+                generation: 8,
+                action: PageAction::Asset { request: 9 },
+            })
+        ));
     }
 }
 
@@ -287,7 +286,6 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
     // Flattened ShellEvent inside PaneEvent roundtrips cleanly over CBOR.
     let reply = Reply::Snapshot(Snapshot {
         surfaces: Vec::new(),
-        legacy_webview_offer: false,
         dormant: vec![],
         revision: 4,
         layout_revision: 2,

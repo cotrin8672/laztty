@@ -37,7 +37,6 @@ pub(super) struct Scene {
     pub tabs: usize,
     pub panes: Vec<Pane>,
     pub surfaces: Vec<crate::session_wire::Surface>,
-    pub legacy_webview_offer: bool,
     dormant: Vec<(PanePlacement, DormantState)>,
     waiting: OnceCell<Vec<(PanePlacement, Frame)>>,
     labels: Vec<TabLabel>,
@@ -55,7 +54,6 @@ impl Scene {
     pub fn decode(snapshot: Snapshot, previous: Option<&mut Self>) -> Result<Self> {
         let Snapshot {
             surfaces,
-            legacy_webview_offer,
             revision,
             layout_revision,
             grid,
@@ -183,7 +181,6 @@ impl Scene {
         }
         Ok(Self {
             surfaces,
-            legacy_webview_offer,
             revision,
             layout_revision,
             scroll_ack,
@@ -520,14 +517,6 @@ impl AttachedWindow {
                 .view()
                 .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
-            // Return from WM_PAINT before entering a modal dialog loop.
-            if self
-                .visual
-                .surfaces
-                .should_offer_legacy(scene, self.client.is_remote())
-            {
-                let _ = self.output_proxy.send_event(super::Wake::WebView);
-            }
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;

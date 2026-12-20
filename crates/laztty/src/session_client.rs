@@ -266,7 +266,6 @@ impl SessionClient {
         wake: impl Fn() + Send + Sync + 'static,
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
-        let remote = !self.local_pipe;
         let local = self.attached_session()?;
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let adjust_pane = self.supports_adjust_pane();
@@ -310,7 +309,6 @@ impl SessionClient {
                 sending.finish(sending.write(writer, codec, pending, pending_dnd, window_started))
             })?;
         Ok(WindowConnection {
-            remote,
             local,
             commands,
             window,
@@ -334,13 +332,11 @@ pub(crate) enum WindowUpdate {
 struct WindowState {
     pushes: std::collections::VecDeque<wire::WindowPush>,
     push_bytes: usize,
-    missed_events: bool,
     after: Option<u64>,
     resync_cells: bool,
     polling: bool,
     refresh_after_poll: bool,
     focus: (bool, u64),
-    enable_webviews: bool,
     /// Selection commands written before the poll in flight.
     polled_selections: u64,
     /// Selection commands reflected by `latest`.
@@ -380,19 +376,6 @@ impl WindowState {
             };
             cost = push.cost();
         }
-        // A modal dialog can suspend GUI dispatch indefinitely. Reserve room
-        // for replies, assets and lifecycle operations. After a gap, withhold
-        // deltas until the GUI has drained older updates and can resynchronize.
-        if matches!(push.action, wire::PagePush::Resync)
-            || matches!(push.action, wire::PagePush::Event { .. })
-                && (self.missed_events
-                    || self.pushes.len() >= 256
-                    || self.push_bytes + cost > 32 << 20)
-        {
-            let notify = !self.missed_events;
-            self.missed_events = true;
-            return Ok(notify);
-        }
         ensure!(
             self.pushes.len() < 512 && cost <= (128 << 20) - self.push_bytes,
             "session page delivery queue overflow"
@@ -406,10 +389,6 @@ impl WindowState {
         // Navigation history and RPC responses must stay ordered. Leave the
         // modal loop with headroom for messages in flight until the next tick.
         self.pushes.len() >= 384 || self.push_bytes >= 96 << 20
-    }
-
-    fn take_event_gap(&mut self) -> bool {
-        self.pushes.is_empty() && std::mem::take(&mut self.missed_events)
     }
 
     fn record_view_reply(&mut self, received: ReceivedView) {
@@ -729,10 +708,7 @@ impl WindowWorker {
         codec: WireCodec,
         sent_epoch: &mut u64,
     ) -> Result<()> {
-        let ((focused, epoch), enable_webviews) = {
-            let mut state = lock_or_recover(&self.state);
-            (state.focus, std::mem::take(&mut state.enable_webviews))
-        };
+        let (focused, epoch) = lock_or_recover(&self.state).focus;
         if epoch != *sent_epoch {
             wire::write_with(
                 writer,
@@ -744,9 +720,6 @@ impl WindowWorker {
                 codec,
             )?;
             *sent_epoch = epoch;
-        }
-        if enable_webviews {
-            wire::write_with(writer, &Request::EnableWebviews, codec)?;
         }
         Ok(())
     }
@@ -870,7 +843,6 @@ fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Requ
 }
 
 pub struct WindowConnection {
-    remote: bool,
     pub(crate) local: Option<local::LocalSession>,
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
@@ -925,28 +897,10 @@ fn changes_selection(request: &Request) -> bool {
 }
 
 impl WindowConnection {
-    pub fn is_remote(&self) -> bool {
-        self.remote
-    }
-
-    /// Only an explicit decision in the local window starts SSH page delivery.
-    pub fn enable_webviews(&self) -> Result<()> {
-        ensure!(self.remote, "local WebViews already enabled");
-        ensure!(!self.window.disconnect.closed(), "session disconnected");
-        // Consent is a one-off decision. The next input or poll carries it
-        // even if every slot in the bounded input queue is occupied.
-        lock_or_recover(&self.window.state).enable_webviews = true;
-        Ok(())
-    }
-
     pub fn webview(&self, request: wire::PageRequest) -> Result<()> {
         self.commands
             .try_send(Request::Webview(request))
             .map_err(|_| anyhow::anyhow!("session page request queue unavailable"))
-    }
-
-    pub fn take_event_gap(&self) -> bool {
-        lock_or_recover(&self.window.state).take_event_gap()
     }
 
     pub fn take_webview(&self) -> Option<wire::WindowPush> {

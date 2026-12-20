@@ -63,7 +63,10 @@ class WebView:
                 return None
             last_response = [urlsplit(page.get("url", "")).path for page in pages]
             matches = [page["webSocketDebuggerUrl"] for page in pages
-                       if page.get("type") == "page" and urlsplit(page["url"]).path.endswith("/scroll.html")]
+                       if page.get("type") == "page"
+                       and urlsplit(page["url"]).scheme == "orzma"
+                       and (urlsplit(page["url"]).hostname or "").startswith("apc-")
+                       and urlsplit(page["url"]).path == "/index.html"]
             if len(matches) > 1:
                 raise RuntimeError(f"Expected one WebView fixture page, observed {matches}")
             return matches[0] if matches else None
@@ -364,7 +367,7 @@ def run_motion(args, case, binaries, port, report, output):
             log = output / "webview-input.log"
             report["native_pointer_log"] = log.name
             window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop,
-                                   input_trace=log)
+                                   input_trace=log, webview_profile_override=False)
             try:
                 report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
                               hwnd=window.hwnd, dpi=window.dpi())

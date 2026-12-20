@@ -118,7 +118,7 @@ impl Session {
         );
         let mut recovery =
             recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.keep_candidates()));
-        let (mut launch, argv, geometry) = SpawnContext::new(
+        let (launch, argv, geometry) = SpawnContext::new(
             wake,
             &id,
             launch,
@@ -148,7 +148,7 @@ impl Session {
                 cwd,
                 program,
             );
-            source.bind(mux.active_id(), &mut launch.surfaces);
+            source.bind(mux.active_id());
             mux
         };
         let last = Location::current(&mux);
@@ -301,18 +301,11 @@ impl Session {
         }
     }
 
-    pub fn subscribe_webviews(
-        &self,
-        id: u64,
-        push: super::window::PushSink,
-        legacy_consent: bool,
-    ) -> Result<()> {
+    pub fn subscribe_webviews(&self, id: u64, push: super::window::PushSink) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
-        live.launch
-            .surfaces
-            .subscribe(id, push, view.access == Access::Owner || legacy_consent);
+        live.launch.surfaces.subscribe(id, push);
         view.changed();
         live.launch.notify_ready();
         Ok(())
@@ -321,29 +314,17 @@ impl Session {
     pub fn webview(&self, id: u64, request: crate::session_wire::PageRequest) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        // Clicks on inactive splits send FocusPane first. A delayed focus or
-        // shortcut from the old pane must not regain control after a switch.
-        use crate::session_wire::{NativePageEvent, PageAction};
-        if matches!(
-            request.action,
-            PageAction::Focus(true) | PageAction::Protocol(NativePageEvent::ForwardKey { .. })
-        ) && live
-            .views
-            .get(&id)
-            .is_none_or(|view| view.location.pane != request.pane)
-        {
-            return Ok(());
-        }
         live.launch.surfaces.request(id, request, &live.mux)
     }
 
     pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        let view = live.views.get(&id).context("attachment has ended")?;
-        if !live.launch.surfaces.focus(id, focused, epoch) {
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        if view.focus_epoch.is_some_and(|seen| epoch <= seen) {
             return Ok(());
         }
+        view.focus_epoch = Some(epoch);
         live.launch.notify_ready();
         live.programs.focus(id, focused);
         live.clipboard
@@ -443,7 +424,6 @@ impl Session {
         };
         let dirty_shell_views = live.collect_shell_events();
         let mut dirty_panes = Vec::new();
-        live.update_surfaces(&mut dirty_panes);
         live.mux.for_each_pane(|pane_id, terminal| {
             if terminal.take_redraw() {
                 dirty_panes.push(pane_id);
@@ -665,13 +645,6 @@ impl Live {
         Ok(())
     }
 
-    fn update_surfaces(&mut self, dirty: &mut Vec<PaneId>) {
-        let select = self.launch.surfaces.update(&self.mux, &self.views, dirty);
-        for (id, pane) in select {
-            let _ = self.focus_pane(id, pane);
-        }
-    }
-
     fn apply_geometry(&mut self, geometry: Geometry) -> Result<()> {
         if self.geometry != geometry {
             if let Err(error) = self.mux.resize_all(geometry.grid, geometry.cell_px) {
@@ -765,7 +738,7 @@ impl Live {
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
             return Err(error);
         }
-        source.bind(pane_id, &mut self.launch.surfaces);
+        source.bind(pane_id);
         Ok(Some(pane_id))
     }
 
@@ -857,7 +830,6 @@ impl Live {
         view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
-            self.launch.surfaces.release_focus(id, previous);
             self.programs.dismiss(id);
         }
         self.last = view.location;
@@ -934,11 +906,7 @@ impl Live {
             }
             panes.push((placement, frame, history));
         }
-        let legacy_webview_offer = self.launch.surfaces.legacy_offer(id, &panes);
-        let surfaces =
-            self.launch
-                .surfaces
-                .snapshot(id, &mut panes, view.preferred.cell_px, Some(&self.mux));
+        let surfaces = self.launch.surfaces.snapshot(id, &mut panes, &self.mux);
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,
@@ -971,7 +939,6 @@ impl Live {
                 scroll_ack: view.scroll_ack,
                 shell_events: std::mem::take(&mut view.shell_events),
                 surfaces,
-                legacy_webview_offer,
             }),
             None,
         ))
@@ -1047,7 +1014,6 @@ struct Capture {
     scroll_ack: Option<ScrollAck>,
     shell_events: Vec<PaneEvent>,
     surfaces: Vec<crate::session_wire::Surface>,
-    legacy_webview_offer: bool,
 }
 
 impl Capture {
@@ -1121,7 +1087,6 @@ impl Capture {
                 scroll_ack: self.scroll_ack,
                 shell_events: self.shell_events,
                 surfaces: self.surfaces,
-                legacy_webview_offer: self.legacy_webview_offer,
             },
             sent_assets,
         ))
@@ -1257,7 +1222,6 @@ mod tests {
             scroll_ack: None,
             shell_events: Vec::new(),
             surfaces: Vec::new(),
-            legacy_webview_offer: false,
         };
         let (snapshot, _) = capture.encode(None, None, false).unwrap();
         assert_eq!(snapshot.panes[0].frame.cell_count(), 6);
@@ -1285,7 +1249,6 @@ mod tests {
             scroll_ack: None,
             shell_events: vec![],
             surfaces: vec![],
-            legacy_webview_offer: false,
         };
 
         for (revision, after, layout, tab, offer_deltas, expected) in [

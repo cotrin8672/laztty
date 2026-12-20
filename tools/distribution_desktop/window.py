@@ -295,9 +295,7 @@ def capture_client(hwnd):
 
 
 def private_environment(case, port, *, webview_profile_override=True):
-    inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
-    env = {key: value for key, value in os.environ.items()
-           if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("WEBVIEW2_")}
     env["LOCALAPPDATA"] = str(case)
     if webview_profile_override:
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(case / "profile")

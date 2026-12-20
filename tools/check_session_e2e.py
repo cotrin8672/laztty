@@ -73,8 +73,7 @@ def run_suite(binary, out, env, log, all_cases, shard):
             return
     run("workspace_recovery", *common, "--out", out / "workspace")
     run("ordinary_launch", *common, "--out", out / "ordinary")
-    for mode in ("blur", "split-blur"):
-        run("shared_webview", *common, "--out", out / mode, "--" + mode)
+    run("orzma_apc", binary, out / "orzma-apc", "--hosted", "--unicode")
     run("neovim_resume")
 
 

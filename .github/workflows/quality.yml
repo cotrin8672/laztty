@@ -322,6 +322,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Integration tests already build the normal binary with the workspace test dependencies.
           if (!(Test-Path -LiteralPath $env:COVERAGE_EXE -PathType Leaf)) { throw 'Missing instrumented laztty.exe' }
+      - name: Stage the pinned ConPTY for native APC tests
+        shell: pwsh
+        env:
+          PYTHONPATH: tools
+        run: python -c "from pathlib import Path; from build_windows import stage_conpty; import os; stage_conpty(Path(os.environ['COVERAGE_EXE']).parent / 'deps', 'x64')"
       - name: Run instrumented workspace tests
         shell: pwsh
         env:
@@ -360,24 +365,6 @@ jobs:
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           python tools/check_coverage_panes.py $env:COVERAGE_STAGE --output target/quality/host-coverage/panes
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure shared WebView coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --trace-bootstrap --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure WebView placement coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --placement --out target/quality/host-coverage/placement
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure SSH WebView recovery coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise offline Orzma APC without a dialog on a private desktop
         id: apc

@@ -62,12 +62,9 @@ fn a_push_can_precede_poll_or_interrupt_large_assets_and_views() {
         let mut wire = Vec::new();
         wire.extend(asset.pop_front().unwrap());
         wire.extend(view.pop_front().unwrap());
-        let call = event(PagePush::Reply {
-            page_req: "o0".into(),
-            outcome: Ok("saved".into()),
-        });
+        let close = event(PagePush::Closed);
         wire.extend(
-            packets(&call, codec, Lane::Control)
+            packets(&close, codec, Lane::Control)
                 .make_contiguous()
                 .concat(),
         );
@@ -94,7 +91,7 @@ fn a_push_can_precede_poll_or_interrupt_large_assets_and_views() {
                 .len(),
             PACKET + 9
         );
-        assert!(matches!(got.as_slice(),[PagePush::Reply{outcome:Ok(v), ..}] if v=="saved"));
+        assert!(matches!(got.as_slice(), [PagePush::Closed]));
         let second = reader
             .read(&mut input, codec, |p| {
                 got.push(p.action);

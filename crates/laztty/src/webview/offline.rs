@@ -1,5 +1,5 @@
-//! One consented SSH attachment owns one Environment, including while there
-//! are no visible pages. The UI thread keeps pumping exit events at shutdown.
+//! Each offline APC page owns a disposable environment. Keep its profile
+//! until WebView2 confirms browser exit, including during application shutdown.
 mod profile;
 
 use std::{
@@ -32,9 +32,9 @@ thread_local! {
 }
 
 #[derive(Default)]
-pub(crate) struct SshEnvironment(RefCell<Option<Rc<Attachment>>>);
+pub(crate) struct OfflineEnvironment(RefCell<Option<Rc<Attachment>>>);
 
-impl SshEnvironment {
+impl OfflineEnvironment {
     pub(super) fn attachment(&self) -> Result<Rc<Attachment>> {
         if let Some(existing) = self.0.borrow().as_ref() {
             return Ok(existing.clone());
@@ -53,7 +53,7 @@ impl SshEnvironment {
     }
 }
 
-impl Drop for SshEnvironment {
+impl Drop for OfflineEnvironment {
     fn drop(&mut self) {
         if let Some(attachment) = self.0.take() {
             attachment.state.borrow_mut().disconnected = true;
@@ -99,7 +99,7 @@ impl Attachment {
         let profile = self.profile.borrow();
         let path = &profile
             .as_ref()
-            .context("SSH WebView2 profile closed")?
+            .context("offline WebView2 profile closed")?
             .path;
         let owner = Rc::downgrade(self);
         let completion = wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
@@ -124,11 +124,11 @@ impl Attachment {
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
                 &HSTRING::from(path.as_path()),
-                &ProtocolPage::environment_options(true),
+                &ProtocolPage::environment_options(),
                 &completion,
             )
         }
-        .context("create isolated SSH WebView2 environment")
+        .context("create isolated offline WebView2 environment")
     }
 
     pub(super) fn subscribe(&self, inbox: &Rc<Inbox>) {
@@ -152,7 +152,7 @@ impl Attachment {
             .is_some_and(|p| p.matches(&actual))
         {
             tracing::error!(
-                "WebView2 ignored the requested SSH user data directory. Refusing page."
+                "WebView2 ignored the requested offline user data directory. Refusing page."
             );
             return Err(E_ACCESSDENIED.into());
         }
@@ -200,7 +200,7 @@ impl Attachment {
             if let Some(profile) = profile.as_ref()
                 && let Err(error) = profile.record(pid)
             {
-                tracing::warn!("record SSH WebView2 process: {error}");
+                tracing::warn!("record offline WebView2 process: {error}");
                 return Err(E_ACCESSDENIED.into());
             }
         }
@@ -242,11 +242,11 @@ impl Attachment {
             CLEANUPS.with_borrow_mut(|jobs| {
                 jobs.retain(|job| !job.is_finished());
                 match std::thread::Builder::new()
-                    .name("ssh-webview-cleanup".into())
+                    .name("offline-webview-cleanup".into())
                     .spawn(move || profile.cleanup())
                 {
                     Ok(job) => jobs.push(job),
-                    Err(e) => tracing::warn!("defer SSH WebView2 cleanup: {e}"),
+                    Err(e) => tracing::warn!("defer offline WebView2 cleanup: {e}"),
                 }
             });
         }
@@ -281,12 +281,12 @@ impl Drop for ControllerLease {
     }
 }
 
-pub(crate) fn finish_ssh_shutdown() {
+pub(crate) fn finish_offline_shutdown() {
     let closing = RETIRING.take();
     let start = Instant::now();
     while closing.iter().any(|a| !a.retire()) {
         if start.elapsed() > Duration::from_secs(8) {
-            tracing::warn!("SSH WebView2 shutdown incomplete; keeping unconfirmed profiles");
+            tracing::warn!("offline WebView2 shutdown incomplete; keeping unconfirmed profiles");
             break;
         }
         let mut msg = MSG::default();

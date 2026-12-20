@@ -29,7 +29,6 @@ fn reply(
         dnd: vec![],
         view: Reply::Snapshot(Snapshot {
             surfaces: vec![],
-            legacy_webview_offer: false,
             revision,
             layout_revision: 31,
             grid: (frame.cols, frame.rows),

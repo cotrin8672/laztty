@@ -40,6 +40,7 @@ pub(super) type EncodedPaneCells = Arc<Mutex<EncodedViewCells>>;
 
 pub(super) struct View {
     pub access: Access,
+    pub focus_epoch: Option<u64>,
     pub history: super::session::history::History,
     pub location: Location,
     pub encoded_cells: EncodedPaneCells,
@@ -60,6 +61,7 @@ impl View {
     pub fn new(location: Location, preferred: Geometry, access: Access) -> Self {
         Self {
             access,
+            focus_epoch: None,
             location,
             encoded_cells: EncodedPaneCells::default(),
             preferred,

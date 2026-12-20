@@ -61,10 +61,7 @@ pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
 pub use webview_placement::check_apc_stream;
-pub use webview_placement::{
-    AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, SurfaceUpdate, WebviewChange,
-    WebviewError, WebviewPlacement, WebviewState,
-};
+pub use webview_placement::{InlineTicket, WebviewPlacement};
 pub use worker::{ClipboardReadRequest, lock_or_recover, read_or_recover, write_or_recover};
 
 pub(crate) use laztty_ghostty::Scroll;

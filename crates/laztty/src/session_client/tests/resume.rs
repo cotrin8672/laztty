@@ -26,7 +26,6 @@ fn snapshot(layout_revision: u64) -> Reply {
         labels: Vec::new(),
         panes: Vec::new(),
         surfaces: Vec::new(),
-        legacy_webview_offer: false,
         dormant: vec![DormantPane {
             id: 7,
             rect: [0, 0, 80, 24],

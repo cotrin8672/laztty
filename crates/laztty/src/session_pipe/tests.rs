@@ -168,10 +168,10 @@ fn paused_peer_can_still_send_input_and_cancel_blocked_output() {
 }
 
 #[test]
-fn session_pipes_and_surface_sockets_share_one_runtime() {
+fn session_pipes_share_the_windows_ipc_runtime() {
     let (runtime, _guard) = io_pipe::enter().unwrap();
     assert!(std::ptr::eq(
         runtime,
-        laztty_surface::shared_runtime().unwrap()
+        laztty_win_ipc::shared_runtime().unwrap()
     ));
 }

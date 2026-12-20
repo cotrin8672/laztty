@@ -12,7 +12,6 @@ use windows_sys::Win32::System::Console::{
 
 pub(crate) fn open_console() -> Result<File> {
     // The shell may have redirected stdout and disabled Ctrl+C for its children.
-    // Closing this process also closes its Orzma connection and releases the page.
     // SAFETY: None and FALSE restore the default Ctrl+C behavior in this process.
     if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
         return Err(io::Error::last_os_error()).context("enable Ctrl+C in the pane");
