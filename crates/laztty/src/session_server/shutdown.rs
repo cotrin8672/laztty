@@ -1,12 +1,12 @@
 //! The server outlives attached windows. A hidden top-level window receives
 //! the end-session broadcasts even when no GUI is attached.
-use super::{Server, Session, Slot, lock_or_recover};
+use super::{Server, Session};
 use anyhow::{Context, Result, bail};
 use std::{
     cell::OnceCell,
     io,
     ptr::{null, null_mut},
-    sync::{Arc, OnceLock, Weak, atomic::Ordering, mpsc},
+    sync::{Arc, OnceLock, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -149,21 +149,7 @@ unsafe extern "system" fn window_proc(
 fn notify(server: &Server, message: u32, wparam: WPARAM) {
     let deadline = Instant::now() + SAVE_BUDGET;
     let cancel = message == WM_ENDSESSION && wparam == 0;
-    if !cancel {
-        server.frozen.store(true, Ordering::Release);
-    }
-    let slots = lock_or_recover(&server.sessions);
-    if cancel {
-        server.frozen.store(false, Ordering::Release);
-    }
-    let sessions: Vec<_> = slots
-        .values()
-        .filter_map(|slot| match slot {
-            Slot::Running(session) => Some(Arc::clone(session)),
-            Slot::Starting(_) => None,
-        })
-        .collect();
-    drop(slots);
+    let sessions = server.snapshot_gate(cancel);
     if cancel {
         for session in sessions {
             session.thaw();
@@ -216,6 +202,7 @@ mod tests {
         session_wire::Control,
     };
     use laztty_session::Multiplexer;
+    use std::sync::atomic::Ordering;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, IsWindowVisible, SendMessageW};
 
     #[test]
@@ -247,6 +234,28 @@ mod tests {
         assert!(session.control(Control::Panes {}).is_err());
         assert!(session.shutdown(Instant::now()).is_ok());
         assert!(store.saved("starting").layout.is_some());
+    }
+
+    #[test]
+    fn query_cancelled_before_publication_does_not_freeze_the_new_session() {
+        let h = Harness::new();
+        let server = &h.server;
+        let attached = server
+            .open_session(
+                "late".into(),
+                fixture(),
+                |_| {
+                    notify(server, WM_QUERYENDSESSION, 0);
+                    assert!(server.reserve("blocked".into()).is_err());
+                    notify(server, WM_ENDSESSION, 0);
+                    Ok((None, None))
+                },
+                false,
+            )
+            .unwrap();
+        let session = server.get("late").unwrap();
+        assert!(Arc::ptr_eq(&session, &attached.session));
+        assert!(session.control(Control::Panes {}).is_ok());
     }
 
     #[test]

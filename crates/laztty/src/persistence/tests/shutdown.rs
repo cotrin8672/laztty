@@ -52,12 +52,17 @@ fn clean_queued_behind_claim_cannot_resurrect_the_consumed_candidate() {
     writing.recv_timeout(Duration::from_secs(15)).unwrap();
     let clean = writer.shutdown(layout(()), records).unwrap();
     let late_close = writer.save(None, true).unwrap();
+    writer.save_report(layout(()), Candidates::new()).unwrap();
+    assert!(writer.report_pending());
     let before = store.saved(NAME);
     assert!(before.layout.unwrap().panes[0].data.last_attempt.is_none());
     resume.send(()).unwrap();
     claim.wait().unwrap();
     clean.wait_until(deadline()).unwrap();
     assert!(late_close.wait().is_err());
+    assert!(!writer.report_pending());
+    assert!(writer.save_report(layout(()), Candidates::new()).is_err());
+    assert!(!writer.report_pending());
     let saved = store.saved(NAME);
     assert_eq!(saved.shutdown_state, ShutdownState::Clean);
     assert_eq!(saved.saved_generation, before.saved_generation + 2);

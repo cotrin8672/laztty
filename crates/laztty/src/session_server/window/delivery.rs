@@ -13,69 +13,14 @@ use std::{
 };
 use tokio::sync::OwnedSemaphorePermit;
 
+mod backlog;
+use backlog::{Backlog, Pending};
+
 #[cfg(test)]
 mod tests;
 
 pub(in crate::session_server) type PushSink =
     Arc<dyn Fn(WindowPush, Option<OwnedSemaphorePermit>) -> bool + Send + Sync>;
-
-struct Pending {
-    push: WindowPush,
-    cost: usize,
-    // Don't start loading the next body until the last packet has been sent.
-    _asset: Option<OwnedSemaphorePermit>,
-}
-
-#[derive(Default)]
-struct Backlog {
-    count: usize,
-    bytes: usize,
-    gap: bool,
-}
-
-impl Backlog {
-    fn enqueue(
-        &mut self,
-        sender: &mpsc::SyncSender<Pending>,
-        mut push: WindowPush,
-        permit: Option<OwnedSemaphorePermit>,
-    ) -> bool {
-        let mut cost = push.cost();
-        if matches!(push.action, PagePush::Event { .. }) {
-            if self.gap {
-                return true;
-            }
-            // Leave room for replies, lifecycle messages and the gap itself.
-            if self.count >= 128 || self.bytes + cost > 32 << 20 {
-                push.action = PagePush::Resync;
-                cost = push.cost();
-                self.gap = true;
-            }
-        }
-        if self.bytes + cost > 96 << 20
-            || sender
-                .try_send(Pending {
-                    push,
-                    cost,
-                    _asset: permit,
-                })
-                .is_err()
-        {
-            return false;
-        }
-        self.count += 1;
-        self.bytes += cost;
-        true
-    }
-
-    fn sent(&mut self, item: &Pending) {
-        self.count -= 1;
-        self.bytes -= item.cost;
-        if matches!(item.push.action, PagePush::Resync) {
-            self.gap = false;
-        }
-    }
-}
 
 fn lane(pipe: &Pipe, output: &Arc<Mutex<Pipe>>, codec: WireCodec, kind: Lane) -> Result<PushSink> {
     let (tx, rx) = mpsc::sync_channel::<Pending>(256);
@@ -87,11 +32,14 @@ fn lane(pipe: &Pipe, output: &Arc<Mutex<Pipe>>, codec: WireCodec, kind: Lane) ->
         .name("session page delivery".into())
         .spawn(move || {
             for item in rx {
-                if wire::write_window(&writer, codec, kind, &item.push).is_err() {
+                if Backlog::deliver(&used, &item, |push| {
+                    wire::write_window(&writer, codec, kind, push)
+                })
+                .is_err()
+                {
                     cancel.cancel();
                     break;
                 }
-                lock_or_recover(&used).sent(&item);
             }
         })?;
     let overflow = pipe.clone();

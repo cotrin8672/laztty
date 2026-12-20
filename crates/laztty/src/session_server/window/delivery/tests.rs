@@ -28,6 +28,7 @@ fn stalled_writer_preserves_replies_and_reports_one_connection_wide_gap() {
         outcome: Ok(true.into()),
     });
     assert!(backlog.enqueue(&tx, reply, None));
+    let backlog = Mutex::new(backlog);
     let mut gaps = 0;
     let mut replies = 0;
     for item in rx.try_iter() {
@@ -37,8 +38,9 @@ fn stalled_writer_preserves_replies_and_reports_one_connection_wide_gap() {
             PagePush::Event { .. } => assert_eq!(gaps, 0),
             _ => panic!("unexpected delivery"),
         }
-        backlog.sent(&item);
+        Backlog::deliver(&backlog, &item, |_| Ok::<_, ()>(())).unwrap();
     }
+    let mut backlog = backlog.into_inner().unwrap();
     assert_eq!((gaps, replies, backlog.bytes, backlog.count), (1, 1, 0, 0));
     assert!(backlog.enqueue(&tx, event(), None));
     assert!(matches!(
