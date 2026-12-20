@@ -38,24 +38,81 @@ fn guest_webview_opt_in_does_not_grant_desktop_access() {
 }
 
 #[test]
-fn offline_preview_does_not_extend_legacy_guest_subscription() {
+fn apc_is_enabled_only_for_logon_scope() {
+    assert!(apc_enabled(Scope::Logon));
+    assert!(!apc_enabled(Scope::SshShare));
+}
+
+#[test]
+fn logon_guest_does_not_receive_the_owners_apc_view() {
+    use crate::session_server::tests::{Harness, ORZMA_PROBE_ENV, fixture};
+    let h = Harness::new();
+    let name = "orzma-logon-owner";
+    let mut launch = fixture();
+    launch.env.push((ORZMA_PROBE_ENV.into(), "1".into()));
+    let mut owner = None;
+    h.ok(
+        &mut owner,
+        Request::Create {
+            name: name.into(),
+            launch,
+        },
+    );
+    let attachment = owner.as_ref().unwrap();
+    let session = Arc::clone(&attachment.session);
+    let sink = || -> super::super::window::PushSink { Arc::new(|_, _| true) };
+    session.subscribe_webviews(attachment.id, sink()).unwrap();
+    let shown = h.wait(&mut owner, |snapshot| {
+        snapshot
+            .surfaces
+            .iter()
+            .any(|surface| surface.apc_offline)
+            .then_some(snapshot)
+    });
+    assert_eq!(shown.surfaces.len(), 1);
+    assert_eq!(shown.panes.len(), 1);
+    let pane = shown.panes.into_iter().next().unwrap();
+    assert_eq!(pane.id, shown.surfaces[0].pane);
+    let frame = pane.frame.into_frame().unwrap();
+    assert_eq!(frame.webviews.len(), 1);
+    assert_eq!(frame.webviews[0].id, shown.surfaces[0].instance);
+
+    // Exercise the non-owner projection in the same live Logon session. Even
+    // a subscribed attachment must not receive the owner's APC placement.
+    let guest = h
+        .server
+        .attach_as(Arc::clone(&session), false, Access::Guest)
+        .unwrap();
+    session.subscribe_webviews(guest.id, sink()).unwrap();
+    let mut guest = Some(guest);
+    let blocked = h.snapshot(&mut guest);
+    assert_eq!(blocked.active, pane.id);
+    assert!(blocked.surfaces.is_empty());
+    assert_eq!(blocked.panes.len(), 1);
+    let pane = blocked.panes.into_iter().next().unwrap();
+    assert!(pane.frame.into_frame().unwrap().webviews.is_empty());
+    h.ok(&mut owner, Request::Close { name: name.into() });
+}
+
+#[test]
+fn offline_apc_does_not_extend_legacy_guest_subscription() {
     let sink = || -> super::super::window::PushSink { Arc::new(|_, _| true) };
     let mut normal = Surfaces::default();
     normal.subscribe(1, sink(), Access::Owner);
     assert!(normal.apc.is_empty());
 
-    let mut preview = Surfaces::new(true);
-    preview.subscribe(1, sink(), Access::Guest);
-    assert!(preview.apc.is_empty());
-    assert!(preview.subscribers.contains_key(&1));
-    preview.subscribe(2, sink(), Access::Owner);
-    preview.subscribe(3, sink(), Access::Owner);
-    assert_eq!(preview.apc.keys().copied().collect::<Vec<_>>(), [2, 3]);
-    preview.detach(2);
-    assert!(!preview.apc.contains_key(&2));
-    assert!(preview.apc.contains_key(&3));
-    preview.detach(3);
-    assert!(preview.apc.is_empty());
+    let mut enabled = Surfaces::new(true);
+    enabled.subscribe(1, sink(), Access::Guest);
+    assert!(enabled.apc.is_empty());
+    assert!(enabled.subscribers.contains_key(&1));
+    enabled.subscribe(2, sink(), Access::Owner);
+    enabled.subscribe(3, sink(), Access::Owner);
+    assert_eq!(enabled.apc.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    enabled.detach(2);
+    assert!(!enabled.apc.contains_key(&2));
+    assert!(enabled.apc.contains_key(&3));
+    enabled.detach(3);
+    assert!(enabled.apc.is_empty());
 }
 
 #[test]

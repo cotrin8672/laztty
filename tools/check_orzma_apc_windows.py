@@ -2,15 +2,16 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil==7.2.2"]
 # ///
-"""Verify the owner-only offline Orzma preview through ConPTY and WebView2, without a dialog."""
+"""Verify offline Orzma on a local owner session, and that an SSH-shared session has no APC view."""
 
 import argparse
 import base64
-from contextlib import closing
 import ctypes as ct
 from ctypes import wintypes as wt
+from hashlib import sha256
 import json
 import re
+import secrets
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -19,7 +20,6 @@ import traceback
 from unittest.mock import patch
 
 from build_windows import binary_arch, install, stage_conpty
-from check_session_protocol_windows import Wire, endpoint
 from distribution_desktop import bundle, fixture, pane_input
 from distribution_desktop.window import (
     PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
@@ -76,7 +76,7 @@ def child(case, mode):
 document.body.style.backgroundColor = 'rgb(180,52,213)';
 });</script>"""
         encoded = base64.b64encode(view).decode("ascii")
-        count = {"disabled": 1, "enabled": 2, "unicode": 5}[mode]
+        count = {"blocked": 1, "enabled": 2, "unicode": 5}[mode]
         for phase, marker in enumerate(MARKERS[:count]):
             while not (case / f"send-{phase}").is_file():
                 time.sleep(0.02)
@@ -125,10 +125,10 @@ def require_no_modal(window):
 
     check(enum_desktop(window.desktop, visit, 0))
     if candidates:
-        raise RuntimeError("Offline Orzma preview unexpectedly opened a dialog")
+        raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(window, case, output, report, *, hosted, preview, unicode):
+def probe(window, case, output, report, *, hosted, ssh_share, unicode):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
 
@@ -148,11 +148,11 @@ def probe(window, case, output, report, *, hosted, preview, unicode):
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
         return frame
 
-    if not preview:
-        frame = send(0, "disabled", [])
-        if any(bounds(frame, color) for color in (PAGE, CLICKED)):
-            raise RuntimeError("Offline Orzma rendered with the preview disabled")
-        report["default_off"] = True
+    if ssh_share:
+        frame = send(0, "ssh-share-blocked", [])
+        if any(bounds(frame, color) for color in (PAGE, CLICKED)) or private_webviews(case):
+            raise RuntimeError("Offline Orzma created a WebView in an SSH-shared session")
+        report["apc_blocked"] = True
         return
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
@@ -196,15 +196,18 @@ def probe(window, case, output, report, *, hosted, preview, unicode):
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
 
 
-def run(args, output, case, report, *, preview):
+def run(args, output, case, report, *, ssh_share):
     data = args.binary.read_bytes()
     binary = case / "stage" / "laztty.exe"
     stage_conpty(binary.parent, binary_arch(data))
-    install(binary, data)
+    # The complete image identifies the pipe. Do not risk hitting an existing
+    # user's session even if running this fixture with the same release binary.
+    install(binary, data + secrets.token_bytes(32))
     binaries = {name: {"path": str(binary.parent / name), "sha256": bundle.sha256(binary.parent / name)}
                 for name in bundle.RUNTIME}
     build = binaries[binary.name]["sha256"]
-    mode = ("unicode" if args.unicode else "enabled") if preview else "disabled"
+    report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)
+    mode = "blocked" if ssh_share else "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
     (case / "laztty.lua").write_text(f"""return {{
@@ -215,26 +218,24 @@ def run(args, output, case, report, *, preview):
     check(set_thread_dpi(ct.c_void_p(-4)))
     # This only changes this test driver's inherited environment; no registry
     # settings, user profiles, or globally enabled WebView debugging.
-    with patch.dict("os.environ", {"LAZTTY_DEV_ORZMA_APC": "1" if preview else "0",
-                                   "RUST_LOG": "warn,laztty::webview_bootstrap=debug"}):
-        with pane_input.session_server(binary, case, output, build, "orzma-apc") as (server, desktop):
-            with closing(Wire(endpoint(build), {server})) as wire:
-                advertised = "orzma-apc-offline-v2" in wire.handshake(build)["features"]
-                if advertised != preview:
-                    raise RuntimeError(f"Owner server advertised offline APC={advertised} with preview={preview}")
+    with patch.dict("os.environ", {"RUST_LOG": "warn,laztty::webview_bootstrap=debug"}):
+        name = "orzma-apc-share" if ssh_share else None
+        arguments = ("session", "new", name, "--ssh-share") if name else ()
+        with pane_input.session_server(binary, case, output, build, "orzma-apc",
+                                       name=name, ssh_share=ssh_share) as (server, desktop):
             # WebView2 gives this environment override precedence over the
             # unique profile requested by each offline page. Keep LOCALAPPDATA
             # private, but let the application create and verify those profiles.
             window = PrivateWindow(
-                binary, case, output / "client.log", None, desktop_name=desktop,
-                webview_profile_override=False,
+                binary, case, output / "client.log", None, arguments=arguments,
+                desktop_name=desktop, webview_profile_override=False,
             )
             try:
                 window.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
                 pane_input.require_children(server, [json.loads((case / "ready").read_bytes())])
                 report["runtime"] = bundle.loaded_runtime(server, binaries, localappdata=case)
                 probe(window, case, output, report,
-                      hosted=args.hosted, preview=preview, unicode=args.unicode)
+                      hosted=args.hosted, ssh_share=ssh_share, unicode=args.unicode)
             finally:
                 children = child_processes(window.pid)
                 report["gui_exit"] = window.close()
@@ -260,12 +261,12 @@ def main():
     report = {"passed": False, "windows_build": sys.getwindowsversion().build}
     original = input_desktop_name()
     try:
-        for name, preview in (("default", False), ("preview", True)):
+        for name, ssh_share in (("ssh_share", True), ("logon_owner", False)):
             details = report[name] = {}
             folder = output / name
             folder.mkdir()
             with TemporaryDirectory(prefix="laztty-orzma-apc-") as case:
-                run(args, folder, Path(case), details, preview=preview)
+                run(args, folder, Path(case), details, ssh_share=ssh_share)
             if input_desktop_name() != original:
                 raise RuntimeError("The original input desktop was not restored")
         report["passed"] = True

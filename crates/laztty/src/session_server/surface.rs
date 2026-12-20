@@ -26,11 +26,8 @@ use std::{
     },
 };
 
-// Positive opt-in in the host's development process, never a PTY/child environment grant.
-pub(super) fn apc_development_enabled(scope: Scope) -> bool {
+pub(super) fn apc_enabled(scope: Scope) -> bool {
     scope == Scope::Logon
-        && cfg!(debug_assertions)
-        && std::env::var_os("LAZTTY_DEV_ORZMA_APC").is_some_and(|value| value == "1")
 }
 
 #[derive(Default)]

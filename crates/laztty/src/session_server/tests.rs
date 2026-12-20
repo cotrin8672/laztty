@@ -14,6 +14,7 @@ const SSH_PROBE: &str = "ssh_profile_probe_child";
 const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
+pub(super) const ORZMA_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_ORZMA_PROBE";
 const ROUTING_TRACE: &str = "LAZTTY_TEST_ROUTING_TRACE";
 
 #[test]
@@ -511,6 +512,30 @@ fn pty_probe_child() {
     });
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
+    if std::env::var_os(ORZMA_PROBE_ENV).is_some() {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+            STD_OUTPUT_HANDLE,
+        };
+        // SAFETY: Read and set the output mode of this fixture's own child console.
+        unsafe {
+            let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+            let mut mode = 0;
+            assert_ne!(GetConsoleMode(stdout, &mut mode), 0);
+            assert_ne!(
+                SetConsoleMode(
+                    stdout,
+                    mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+                ),
+                0,
+            );
+        }
+        write!(
+            output,
+            "\x1b[4;4H\x1b_Oa=T,i=41,p=2,c=4,r=2,C=1,q=2;PHA+T0s8L3A+\x1b\\"
+        )
+        .unwrap();
+    }
     write!(output, "\r\nREADY={}\r\n", std::process::id()).unwrap();
     output.flush().unwrap();
     let mut line = Vec::new();

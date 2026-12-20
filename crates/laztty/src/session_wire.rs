@@ -26,9 +26,9 @@ pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT, read_view, write_view};
 pub use laztty_wire::{
     ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantState,
     FEATURE_ADJUST_PANE, FEATURE_BINARY_WIRE, FEATURE_CELL_DELTAS, FEATURE_HISTORY,
-    FEATURE_KITTY_DND, FEATURE_LOCAL_PASTE, FEATURE_LOCAL_SESSION, FEATURE_ORZMA_APC,
-    FEATURE_PROGRAM_RESUME, FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, ScrollAck,
-    VERSION, WireCodec, clipboard_part, fits_cell_limit, read, read_with, write, write_with,
+    FEATURE_KITTY_DND, FEATURE_LOCAL_PASTE, FEATURE_LOCAL_SESSION, FEATURE_PROGRAM_RESUME,
+    FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, ScrollAck, VERSION, WireCodec,
+    clipboard_part, fits_cell_limit, read, read_with, write, write_with,
 };
 #[cfg(feature = "server")]
 pub use laztty_wire::{
