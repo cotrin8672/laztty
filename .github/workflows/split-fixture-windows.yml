@@ -6,6 +6,8 @@ on:
       - 'crates/laztty/src/session_pipe/save_exit.rs'
       - 'tools/build_split_fixture_windows.py'
       - 'tools/check_session_generations_windows.py'
+      - 'tools/split_managed_smoke.py'
+      - 'tools/test_split_managed_smoke.py'
       - 'tools/windows_rollout_preflight.py'
   workflow_dispatch:
 
@@ -34,54 +36,18 @@ jobs:
       - name: Install the script runner
         run: python -m pip install uv==0.12.19
       - name: Verify the fixture packager
-        run: uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
-      - name: Build both pairs, package, install, and run the public shim
-        run: uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures --check-scoop
-      - name: Save a workspace across signed generations as a standard user
         run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable hosted runner' }
-          $dir = 'C:\laztty-split-fixture'
-          $profile = "$dir\home"
-          New-Item -ItemType Directory $dir, $profile | Out-Null
-          Copy-Item -Recurse tools, target/split-fixtures $dir
-          python -m venv "$dir\venv"
+          uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $python = "$dir\venv\Scripts\python.exe"
-          uv pip install --link-mode copy --python $python -r tools/check_session_generations_windows.py
+          uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_managed_smoke.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $name = 'laztty-split-test'
-          $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
-          $user = New-LocalUser -Name $name -Password $password
-          try {
-            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
-            icacls $profile /grant "*$($user.SID):(OI)(CI)M"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $report = Get-Content -Raw "$dir\split-fixtures\fixture-report.json" | ConvertFrom-Json
-            if (-not $report.fixture_only) { throw 'Not an isolated fixture build' }
-            $launch = @{
-              FilePath = $python
-              ArgumentList = "-X utf8 tools/check_session_generations_windows.py --save-and-exit --previous-zip split-fixtures/a/laztty-windows-x64.zip --previous-sha256 $($report.archives.a.sha256) --zip split-fixtures/b/laztty-windows-x64.zip --sha256 $($report.archives.b.sha256)"
-              Credential = [pscredential]::new(".\$name", $password)
-              LoadUserProfile = $true
-              WorkingDirectory = $dir
-              Environment = @{ TEMP=$profile; TMP=$profile; USERPROFILE=$profile; LOCALAPPDATA=$profile; APPDATA=$profile }
-              WindowStyle = 'Hidden'
-              RedirectStandardOutput = "$dir\stdout.txt"
-              RedirectStandardError = "$dir\stderr.txt"
-            }
-            $process = Start-Process @launch -PassThru
-            $null = $process.Handle
-            if (!$process.WaitForExit(480000)) {
-              $process.Kill($true)
-              throw 'Standard-user save-and-exit fixture timed out'
-            }
-            if ($process.ExitCode -ne 0) { throw "Standard-user fixture exited $($process.ExitCode)" }
-          } finally {
-            Remove-LocalUser -SID $user.SID
-            foreach ($stream in @('stdout', 'stderr')) {
-              if (Test-Path "$dir\$stream.txt") { Get-Content "$dir\$stream.txt" }
-            }
-          }
+      - name: Build both pairs, package, install, and run the public shim
+        run: |
+          $source = git rev-parse HEAD
+          $tree = git rev-parse 'HEAD^{tree}'
+          uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures --check-scoop --check-managed-connect --expect-source $source --expect-tree $tree
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content -Raw target/split-fixtures/fixture-report.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: split-debug-fixtures-not-releases
