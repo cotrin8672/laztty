@@ -92,12 +92,16 @@ fn compressed_document_requires_complete_single_stream_and_valid_unicode() {
         document(Format::Html, true, compressed.clone()),
         Ok("<p>光</p>".into())
     );
+    // An incomplete stream must terminate with EINVAL, not merely outlive
+    // the mutation runner. A stuck worker belongs only to this test process.
+    let truncated = compressed[..compressed.len() - 1].to_vec();
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = send.send(document(Format::Html, true, truncated));
+    });
     assert_eq!(
-        document(
-            Format::Html,
-            true,
-            compressed[..compressed.len() - 1].to_vec()
-        ),
+        recv.recv_timeout(std::time::Duration::from_secs(3))
+            .expect("short truncated zlib fixture must finish"),
         Err(Code::Invalid)
     );
     let mut trailing = compressed;
