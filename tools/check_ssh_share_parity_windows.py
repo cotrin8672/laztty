@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil>=6"]
+# dependencies = ["pillow>=11.2", "psutil>=6", "cbor2>=5.6,<6"]
 # ///
 """Drive a private Windows SSH-share session through the real app/bridge and a local SSH test double."""
 
@@ -19,6 +19,7 @@ from unittest.mock import patch
 from check_kitty_keyboard_windows import post, private_desktop
 from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
 from check_session_server_windows import USER, for_json, isolated_check, show_color
+from distribution_desktop import link_trace
 from distribution_desktop.fixture import Console
 from distribution_desktop.pane_input import session_server
 from distribution_desktop.window import PrivateWindow, bounds, child_processes, pack_point, reap
@@ -46,6 +47,12 @@ fn main() {
         assert!(args.iter().any(|value| value == flag));
     }
     let exe = std::env::current_exe().unwrap().with_file_name("laztty.exe");
+    if let Some(output) = std::env::var_os("LAZTTY_TEST_LINK_TRACE") {
+        let status = std::process::Command::new(std::env::var_os("LAZTTY_TEST_LINK_PYTHON").unwrap())
+            .arg(std::env::var_os("LAZTTY_TEST_LINK_ENTRY").unwrap())
+            .arg("--fixture-link-trace").arg(&exe).arg(output).status().unwrap();
+        std::process::exit(status.code().unwrap_or(1));
+    }
     let mut bridge = std::process::Command::new(&exe).arg("__session-bridge").spawn().unwrap();
     std::fs::write(exe.with_file_name(format!("bridge-{}", bridge.id())), []).unwrap();
     std::process::exit(bridge.wait().unwrap().code().unwrap_or(1));
@@ -292,10 +299,14 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
     profile_dir.mkdir()
     profile = profile_dir / "laztty.lua"
     lua(profile, ["not-the-host-default.exe"], "#25374b")
+    trace = test.output / "link-trace"
+    trace.mkdir()
+    environment = dict(test.env, LAZTTY_TEST_LINK_TRACE=str(trace),
+                       LAZTTY_TEST_LINK_PYTHON=sys.executable, LAZTTY_TEST_LINK_ENTRY=str(ENTRY))
     remote = PrivateWindow(
         test.binary, profile_dir, test.output / "via-ssh-stderr.txt", None,
         arguments=("session", "attach", name, *REMOTE), desktop_name=desktop,
-        input_trace=test.output / "ssh-native-pointer.log", environment=test.env,
+        input_trace=test.output / "ssh-native-pointer.log", environment=environment,
     )
     hover_failure = None
     try:
@@ -329,6 +340,10 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         children = child_processes(remote.pid)
         exit_code = remote.close()
         reap(children)
+        observed = link_trace.evidence(trace)
+        test.record("SSH GUI LinkAt wire evidence", **observed)
+    assert any(event.get("connected") for event in observed["response"]), "trace did not see StartWindow"
+    assert not any("error" in event for event in observed["request"]), observed["request"]
     assert exit_code == 0, exit_code
     if hover_failure is not None:
         raise hover_failure
@@ -370,6 +385,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--fixture-link-trace"]:
+        sys.exit(link_trace.relay(Path(sys.argv[2]), Path(sys.argv[3]), LINK_URL))
     if sys.argv[1:2] == ["--fixture"]:
         fixture_child(Path(sys.argv[2]), sys.argv[3], *sys.argv[4:])
     else:
