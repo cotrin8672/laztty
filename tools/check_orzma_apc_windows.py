@@ -315,6 +315,22 @@ def main():
                 run(args, folder, Path(case), details, ssh_share=ssh_share)
             if input_desktop_name() != original:
                 raise RuntimeError("The original input desktop was not restored")
+        local, shared = report["logon_owner"], report["ssh_share"]
+        if local["pty_replies"] != shared["pty_replies"]:
+            raise RuntimeError("Logon and SSH-share servers returned different APC replies")
+
+        def relative_placements(result, attachment):
+            anchor_x, anchor_y, *_ = result["placements"]["page"][attachment]
+            return {name: (left - anchor_x, top - anchor_y, right - left, bottom - top)
+                    for name, mounts in result["placements"].items()
+                    for left, top, right, bottom in [mounts[attachment]]}
+
+        expected = relative_placements(local, "owner")
+        for attachment in ("owner", "ssh_guest"):
+            actual = relative_placements(shared, attachment)
+            if actual != expected:
+                raise RuntimeError(f"{attachment}: different placement geometry than Logon: {actual}")
+        report["same_placement_geometry"] = expected
         report["passed"] = True
     except Exception:
         report["error"] = traceback.format_exc()
