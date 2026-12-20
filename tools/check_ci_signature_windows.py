@@ -55,7 +55,7 @@ def main():
         reconcile_candidate(candidate, digest)
         release.verify(candidate, VERSION, digest, pins)
         scoop_rollout(candidate / release.ARCHIVE, split=True)
-        print("Fixture signature and isolated Scoop 0.5 → split update, rollback and clean install passed.")
+        print("Fixture signature and isolated Scoop 0.5 to split update, rollback and clean install passed.")
 
 
 if __name__ == "__main__":
