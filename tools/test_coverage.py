@@ -184,6 +184,52 @@ class ChangedCoverage(unittest.TestCase):
                     (root / path).write_text(body)
                     self.assertEqual(changed.summarize(region, measured, root)["status"], "unmeasured")
 
+    def test_uninstrumented_plain_declarations_need_no_runtime_coverage(self):
+        constant = "//! A byte limit.\npub(crate) const LIMIT: u64 = 64 * 1_024 * 0x400;\n"
+        types = (
+            "pub use sibling::{First, Second};\n"
+            "pub(crate) type Offset = (u16, u16);\n"
+            "struct Empty;\npub struct Coordinates(pub(crate) Offset,);\n"
+            "pub(crate) struct Layout { pub anchor: Anchor, pub offset: (u16, u16), }\n"
+            "enum Anchor { Active, Relative(Offset), Viewport { col: u16, row: u16 }, }\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "crates/demo/src/boundary.rs"
+            source = root / path
+            source.parent.mkdir(parents=True)
+            sibling = "crates/demo/src/worker.rs"
+            coverage = {sibling: {1: True}}
+            diff = {path: {1, 2}, sibling: {1}}
+            for declarations in (constant, types, constant + types):
+                with self.subTest(declarations=declarations):
+                    source.write_text(declarations, encoding="utf-8")
+                    report = changed.summarize(diff, coverage, root)
+                    self.assertEqual(report["files"][0]["status"], "no_executable_lines")
+                    self.assertEqual(report["total"], 1)
+                    self.assertEqual(changed.evaluate(report)["failures"], [])
+            for executable in (
+                "fn run() { initialize(); }",
+                "impl Layout { fn run(&self) { initialize(); } }",
+                "mod nested { fn run() {} }",
+                "make_types!();",
+                "#[derive(Debug)] struct Derived;",
+                "#[derive(custom::Debug)] struct Derived;",
+                "#[generate] struct Generated;",
+                "#[cfg_attr(windows, generate)] struct Generated;",
+                "type Derived = make_type!();",
+                "struct Generated { field: make_type!(), }",
+                "enum Explicit { Variant = initialize(), }",
+                "const COMPUTED: u64 = 64 * initialize();",
+                "const COMPUTED: u64 = const { initialize() };",
+                "static VALUE: u64 = 1;",
+            ):
+                with self.subTest(executable=executable):
+                    source.write_text(constant + types + executable, encoding="utf-8")
+                    report = changed.summarize(diff, coverage, root)
+                    self.assertEqual(report["files"][0]["status"], "unmeasured")
+                    self.assertEqual(changed.evaluate(report)["failures"], [f"{path}: no LCOV measurement"])
+
     def test_wire_facade_literal_constants_do_not_need_lcov_but_runtime_still_does(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
