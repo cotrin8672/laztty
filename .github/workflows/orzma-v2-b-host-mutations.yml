@@ -1,0 +1,64 @@
+name: Orzma v2 B host mutation measurement
+on:
+  push:
+    branches: [codex/orzma-v2-b-mutations]
+
+permissions:
+  contents: read
+
+jobs:
+  host-mutations:
+    name: surface apc mutations ${{ matrix.shard }}/3
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      CARGO_INCREMENTAL: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      SHARD_INDEX: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build
+        with:
+          build-cache-scope: debug
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.152
+          fallback: none
+      - name: Stage pinned ConPTY for native APC regression tests
+        shell: pwsh
+        env:
+          PYTHONPATH: tools
+        run: python -c "from pathlib import Path; from build_windows import stage_conpty; import os; stage_conpty(Path(os.environ['CARGO_TARGET_DIR']) / 'debug/deps', 'x64')"
+      - name: Measure full-file mutations against laztty lib tests
+        shell: pwsh
+        run: |
+          $output = 'target/orzma-b-host-mutation'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          $file = 'crates/laztty/src/session_server/surface/apc.rs'
+          $mutantArgs = @('-p', 'laztty', '--file', $file, '--in-place', '--no-shuffle', '--cap-lints=false',
+                    '--test-tool', 'nextest', '--cargo-arg=--locked', '--cargo-arg=--lib',
+                    '--shard', "$env:SHARD_INDEX/3", '--sharding', 'round-robin')
+          cargo mutants @mutantArgs --list --json | Set-Content "$output/candidates.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $listed = @(Get-Content -Raw "$output/candidates.json" | ConvertFrom-Json)
+          if ($listed.Count -eq 0 -or @($listed | Where-Object { ($_.file -replace '\\', '/') -ne $file }).Count -ne 0) {
+              throw "Expected a nonempty mutation shard exclusively for $file."
+          }
+          cargo mutants @mutantArgs --output $output '--cargo-test-arg=--max-fail=1:immediate' '--cargo-test-arg=--retries=0' '--cargo-test-arg=--no-tests=fail' '--cargo-test-arg=--color=never' '--cargo-test-arg=--failure-output=immediate'
+          $status = $LASTEXITCODE
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: orzma-v2-b-host-mutations-${{ matrix.shard }}
+          path: target/orzma-b-host-mutation/
+          if-no-files-found: error
+          retention-days: 14
