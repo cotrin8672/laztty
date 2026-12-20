@@ -15,6 +15,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 from hashlib import sha256
 import json
+import os
 import re
 import secrets
 import subprocess
