@@ -21,8 +21,8 @@ from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
 from check_session_server_windows import USER, for_json, isolated_check, show_color
 from distribution_desktop.fixture import Console
 from distribution_desktop.pane_input import session_server
-from distribution_desktop.window import PrivateWindow, bounds, pack_point
-from win32_harness import wait_until
+from distribution_desktop.window import PrivateWindow, bounds, child_processes, pack_point, reap
+from win32_harness import ProbeTimeout, wait_until
 
 ENTRY = Path(__file__).resolve()
 REMOTE = ("--via-ssh", "fixture.invalid")
@@ -31,6 +31,7 @@ PALETTE = (57, 88, 121)
 DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
 LINK_URL = "https://example.invalid/laztty-fixture"
+LINK_ROW, LINK_COL, LINK_CELLS = 5, 6, 6
 ARGS = ["日本語 with spaces", "--a-child-flag"]
 GUI_SESSION = "ssh-parity-gui"
 
@@ -54,8 +55,8 @@ fn main() {
 
 def fixture_child(folder, label, *args):
     Console().send(
-        "\x1b[?25l\x1b[2J\x1b[H\x1b[38;2;230;251;103m"
-        f"\x1b]8;;{LINK_URL}\x1b\\WWWWWW"
+        f"\x1b[?25l\x1b[2J\x1b[{LINK_ROW + 1};{LINK_COL + 1}H\x1b[38;2;230;251;103m"
+        f"\x1b]8;;{LINK_URL}\x1b\\" + "W" * LINK_CELLS +
         "\x1b]8;;\x1b\\" "\x1b[0m"
     )
     proof = {"cwd": os.getcwd(), "argv": list(args)}
@@ -133,11 +134,13 @@ def host_link(test, server_pid, name, pane):
             poll = {"Poll": {"after": None}}
             snapshot = exchange(poll)["view"]["Snapshot"]
             frame = next(item for item in snapshot["panes"] if item["id"] == pane)
-            point = {"pane": pane, "col": 2, "row": 0, "offset": 0,
+            point = {"pane": pane, "col": LINK_COL + 2, "row": LINK_ROW, "offset": 0,
                      "revision": frame["screen_revision"], "preceding": False}
             send({"LinkAt": point})
             result = exchange(poll).get("link")
-            assert result == {"point": point, "link": [LINK_URL, {"start": 0, "end": 5}]}, result
+            first = LINK_ROW * frame["rect"][2] + LINK_COL
+            extent = {"start": first, "end": first + LINK_CELLS - 1}
+            assert result == {"point": point, "link": [LINK_URL, extent]}, result
             return result
 
         try:
@@ -152,10 +155,17 @@ def host_link(test, server_pid, name, pane):
 
 
 def hover_link(test, client):
-    left, top, right, bottom = wait_until(
-        lambda: bounds(client.capture(), LINK), 12, "SSH link text",
-    )
+    def ink():
+        # The first terminal row can be covered by the window chrome. The
+        # fixture's sixth-row link must be found in the terminal body instead.
+        frame = client.capture()
+        top = 40
+        rect = bounds(frame.crop((0, top, frame.width, frame.height)), LINK)
+        return (rect[0], rect[1] + top, rect[2], rect[3] + top) if rect else None
+
+    left, top, right, bottom = wait_until(ink, 12, "SSH link text in the terminal body")
     point = ((left + right) // 2, (top + bottom) // 2)
+    test.record("SSH link glyph located in terminal body", point=point)
 
     def hover(aligned):
         assert aligned == point
@@ -164,7 +174,7 @@ def hover_link(test, client):
     with client.aligned_pointer(True, hover) as move:
         move(point)
         wait_until(
-            lambda: (rect := bounds(client.capture(), LINK)) and rect[3] > bottom,
+            lambda: (rect := ink()) and rect[3] > bottom,
             12, "SSH link underline",
         )
     test.record("remote OSC 8 hover reached the local link renderer; no browser launch",
@@ -287,9 +297,16 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         arguments=("session", "attach", name, *REMOTE), desktop_name=desktop,
         input_trace=test.output / "ssh-native-pointer.log", environment=test.env,
     )
+    hover_failure = None
     try:
         host_link(test, server_pid, name, pane)
-        hover_link(test, remote)
+        try:
+            hover_link(test, remote)
+        except ProbeTimeout as error:
+            # An image assertion may fail after input restoration. Still test
+            # settings and the divider; do not defer any ownership/input error.
+            hover_failure = error
+            test.record("SSH hover assertion failed", error=str(error))
         # The local window observes the host palette but cannot override an
         # older SSH view. The host shell remains independent of both colors.
         with session_window(test, desktop, "local-observer", [
@@ -309,8 +326,12 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
                    "host default after an SSH settings reload")
         test.record("SSH reload left the host's default program intact")
     finally:
+        children = child_processes(remote.pid)
         exit_code = remote.close()
+        reap(children)
     assert exit_code == 0, exit_code
+    if hover_failure is not None:
+        raise hover_failure
 
 
 def scenario(test):
