@@ -379,10 +379,11 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
 def check_ssh_flag_entrypoints(test):
     for arguments in (("attach", "unused"), ("list",)):
         result = test.cli(*arguments, "--ssh", PANE_HOST, required=False)
-        assert result.returncode != 0 and "unexpected argument '--ssh'" in result.stderr, (
+        assert result.returncode == 2 and "unexpected argument '--ssh'" in result.stderr, (
             arguments, result.returncode, result.stderr,
         )
-    test.record("removed --ssh target alias rejected by the packaged attach and list parsers")
+        assert "--via-ssh" in result.stderr and "--ssh-share" not in result.stderr, result.stderr
+    test.record("packaged attach and list reject --ssh and suggest --via-ssh")
 
     for label, name, arguments in (
         ("ordinary-ssh-pane", None, ("--ssh", PANE_HOST)),

@@ -7,7 +7,10 @@ use crate::{
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
-use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
+use clap::{
+    ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
+    error::{ContextKind, ContextValue, ErrorKind},
+};
 use laztty_session::{Direction, SshDestination};
 use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
@@ -165,6 +168,8 @@ enum ParsedSession {
 
 fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSession, clap::Error> {
     let mut parser = SessionCli::command();
+    let mut args = args.peekable();
+    let subcommand = args.peek().cloned();
     let matches = match parser
         .try_get_matches_from_mut(std::iter::once("laztty session".to_owned()).chain(args))
     {
@@ -172,7 +177,26 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
         Err(error) if error.kind() == ErrorKind::DisplayHelp => {
             return Ok(ParsedSession::Help(error.to_string()));
         }
-        Err(error) => return Err(error),
+        Err(mut error) => {
+            if error.kind() == ErrorKind::UnknownArgument
+                && matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg)) if arg == "--ssh")
+                && let Some(command) = subcommand.and_then(|name| parser.find_subcommand_mut(name))
+                && command
+                    .get_arguments()
+                    .any(|arg| arg.get_long() == Some("via-ssh"))
+            {
+                // Clap builds usage from its suggestion; render clean usage rather than --ssh-share.
+                error.insert(
+                    ContextKind::SuggestedArg,
+                    ContextValue::String("--via-ssh".into()),
+                );
+                error.insert(
+                    ContextKind::Usage,
+                    ContextValue::StyledStr(command.render_usage()),
+                );
+            }
+            return Err(error);
+        }
     };
     let cli = SessionCli::from_arg_matches(&matches)?;
     match cli.command {

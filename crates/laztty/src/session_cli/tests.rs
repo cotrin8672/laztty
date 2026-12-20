@@ -400,10 +400,24 @@ fn ssh_pane_flag_is_not_an_alias_for_remote_targets() {
         &["new-tab", "work"],
         &["control", "work", "--stdio"],
     ] {
-        let args = [form, &["--ssh", "desktop"]].concat();
-        let error = parse_args(&args).err().expect("pane flag must be rejected");
-        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{args:?}");
+        for flag in [&["--ssh", "desktop"][..], &["--ssh=desktop"]] {
+            let args = [form, flag].concat();
+            let error = parse_args(&args).err().expect("pane flag must be rejected");
+            assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{args:?}");
+            let diagnostic = error.to_string();
+            assert!(
+                diagnostic.contains("unexpected argument '--ssh'"),
+                "{diagnostic}"
+            );
+            assert!(diagnostic.contains("--via-ssh"), "{diagnostic}");
+            assert!(!diagnostic.contains("--ssh-share"), "{diagnostic}");
+        }
     }
+    let recover_error = parse_args(&["recover", "work", "--ssh", "desktop"])
+        .err()
+        .expect("recover only supports local workspaces");
+    assert!(!recover_error.to_string().contains("--via-ssh"));
+    assert!(parse_args(&["new-tab", "work", "--", "example.exe", "--ssh", "desktop"]).is_ok());
 }
 
 #[test]
