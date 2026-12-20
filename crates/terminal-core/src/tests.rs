@@ -139,7 +139,7 @@ fn verify_repaint_deadline(registered: bool, mode: FrameMode) {
         wakes
             .recv_timeout(Duration::from_secs(2))
             .expect("frame notification");
-        session.shared.pending.store(false, Ordering::Release);
+        session.acknowledge_redraw();
         session
             .snapshot()
             .cells

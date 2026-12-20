@@ -238,17 +238,8 @@ impl Owner {
             &self.screen,
             frame.as_ref().map(|frame| &frame.frame),
         ));
-        let previous = {
-            let mut latest = lock_or_recover(&self.shared.display);
-            let status = std::mem::replace(&mut latest.status, display);
-            let cached = frame.map(|frame| std::mem::replace(&mut latest.cached, frame));
-            (status, cached)
-        };
-        drop(previous);
         self.dirty = false;
-        if notify {
-            self.shared.dirty();
-        }
+        self.shared.publish_display(display, frame, notify);
     }
 
     fn interval(&self) -> Duration {
@@ -325,8 +316,7 @@ impl Owner {
                         self.screen.update_progress(None);
                         // Keep a last complete frame even if the worker is later unavailable.
                         self.publish_with(FrameMode::Cache, false);
-                        self.shared.ended.store(true, Ordering::Release);
-                        (self.shared.notify)(TerminalEvent::Output);
+                        self.shared.finish_output();
                         // The host may still inspect the final screen after EOF.
                         output = never();
                     }
