@@ -183,7 +183,7 @@ def verify_nextest_outcomes(report, outcomes, expected_tests, binary="laztty"):
     scenarios = outcomes["outcomes"]
     baseline = [row for row in scenarios if row["scenario"] == "Baseline"]
     if len(baseline) != 1 or not expected_tests:
-        raise SystemExit("Expected one program-resume baseline and a nonempty test inventory")
+        raise SystemExit("Expected one nextest baseline and a nonempty test inventory")
 
     def evidence(row, status):
         phase = row["phase_results"]
@@ -198,10 +198,10 @@ def verify_nextest_outcomes(report, outcomes, expected_tests, binary="laztty"):
 
     expected = sorted(expected_tests)
     if baseline[0]["summary"] != "Success":
-        raise SystemExit("Program-resume baseline did not pass")
+        raise SystemExit("Nextest baseline did not pass")
     _, results = evidence(baseline[0], "Success")
     if sorted(results) != [("PASS", name) for name in expected]:
-        raise SystemExit("Program-resume baseline did not pass the complete test inventory")
+        raise SystemExit("Nextest baseline did not pass the complete test inventory")
 
     proof = []
     for row in scenarios:
@@ -226,11 +226,11 @@ def verify_nextest_outcomes(report, outcomes, expected_tests, binary="laztty"):
     )
 
 
-def describe_outcome(package, output, elapsed, *, nextest_tests=None):
+def describe_outcome(package, output, elapsed, *, nextest_tests=None, nextest_binary="laztty"):
     report = output / "mutants.out"
     outcomes = json.loads((report / "outcomes.json").read_text(encoding="utf-8"))
     if nextest_tests is not None:
-        verify_nextest_outcomes(report, outcomes, nextest_tests)
+        verify_nextest_outcomes(report, outcomes, nextest_tests, nextest_binary)
     survivors = (report / "missed.txt").read_text(encoding="utf-8").splitlines()
     summary = (
         f"### {package} mutations\n\n"
@@ -263,7 +263,7 @@ def require_tests(command, filters):
 
 
 def run_mutants(command, output, label, planned, in_place, filters=(), *,
-                target="--lib", nextest_tests=None):
+                target="--lib", nextest_tests=None, nextest_binary="laztty"):
     if in_place:
         command.extend(["--in-place", "--cap-lints=false"])
     else:
@@ -290,6 +290,7 @@ def run_mutants(command, output, label, planned, in_place, filters=(), *,
     if (output / "mutants.out" / "outcomes.json").is_file():
         outcomes = describe_outcome(
             label, output, elapsed, nextest_tests=nextest_tests if result.returncode in (0, 2) else None,
+            nextest_binary=nextest_binary,
         )
     elif result.returncode in (0, 2):
         raise SystemExit(f"Missing mutation outcomes for {label}")
@@ -426,9 +427,101 @@ def explore(args):
         raise SystemExit("No mutation candidates in exploration files")
 
 
+ORZMA_PATH = "crates/terminal-core/src/orzma_v2"
+
+
+def orzma_mode(paths):
+    # A stacked PR may add only tests: its direct base already contains the
+    # whole implementation, so a production diff would silently test nothing.
+    gate = {"tools/check_quality_mutants.py", "tools/test_quality_mutants.py",
+            "tools/orzma_mutant_equivalents.json", ".github/workflows/extended-mutations.yml"}
+    files = [p for p in paths if p.startswith(ORZMA_PATH + "/")]
+    if any(p in gate or p == "crates/terminal-core/src/ghostty/orzma.rs" for p in paths):
+        return "full"
+    if any("/tests/" in p or p.endswith(("tests.rs", "_tests.rs")) for p in files):
+        return "full"
+    return "diff" if files else "none"
+
+
+def orzma_identity(candidate, root):
+    span = candidate["span"]
+    start, end = span["start"], span["end"]
+    if start["line"] != end["line"] or not candidate["function"]:
+        return None
+    path = candidate["file"]
+    text = (root / path).read_text(encoding="utf-8").splitlines()[start["line"] - 1]
+    return (path, candidate["function"]["function_name"], text.strip(),
+            start["column"] - 1 - (len(text) - len(text.lstrip())), candidate["replacement"])
+
+
+def require_orzma_mutants(outcomes, root, equivalent):
+    allowed = {
+        (entry["path"], entry["function"], entry["source"], entry["offset"], entry["replacement"])
+        for entry in equivalent if entry["because"].strip()
+    }
+    if len(allowed) != len(equivalent):
+        raise SystemExit("Duplicate or undocumented Orzma equivalent mutation")
+
+    survivors = [row["scenario"]["Mutant"] for row in outcomes["outcomes"]
+                 if row["summary"] == "MissedMutant"]
+    if len(survivors) != outcomes["missed"]:
+        raise SystemExit("Incomplete Orzma mutation evidence")
+    unknown = [m["name"] for m in survivors if orzma_identity(m, root) not in allowed]
+    if unknown:
+        raise SystemExit("Non-equivalent Orzma mutations survived:\n" + "\n".join(unknown))
+    if outcomes["timeout"]:
+        raise SystemExit("Orzma mutation run did not finish every candidate")
+
+
+def orzma_diff(base, shard, in_place):
+    label = "orzma-changed"
+    output = ROOT / "target" / "quality" / "orzma-change-mutation" / (shard or "all").replace("/", "-")
+    output.mkdir(parents=True, exist_ok=True)
+    diff = output / "changed.diff"
+    paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", base, "HEAD"],
+                                    cwd=ROOT, text=True).splitlines()
+    full = orzma_mode(paths) == "full"
+    if full:
+        # Empty tree means all implementation lines; never diff just new tests.
+        base = subprocess.check_output(["git", "hash-object", "-t", "tree", "--stdin"],
+                                       cwd=ROOT, input=b"").decode().strip()
+    with diff.open("wb") as stream:
+        subprocess.run(["git", "diff", "--no-renames", "--no-color", "--no-ext-diff",
+                        base, "HEAD", "--", ORZMA_PATH, ":(exclude,glob)**/tests/**",
+                        ":(exclude,glob)**/tests.rs", ":(exclude,glob)**/*_tests.rs",
+                        ":(exclude,glob)**/test_support/**"],
+                       cwd=ROOT, stdout=stream, check=True)
+    if not diff.stat().st_size:
+        print("No Orzma files changed.")
+        return
+    command = ["cargo", "mutants", "--package", "laztty-core", "--cargo-arg=--locked",
+               "--in-diff", str(diff)]
+    equivalents = json.loads((ROOT / "tools/orzma_mutant_equivalents.json").read_text(encoding="utf-8"))
+    if full:
+        identities = {orzma_identity(m, ROOT) for m in list_mutants(command)}
+        for entry in equivalents:
+            if tuple(entry[k] for k in ("path", "function", "source", "offset", "replacement")) not in identities:
+                raise SystemExit(f"Stale Orzma equivalent: {entry['source']}")
+    if shard:
+        command.extend(["--shard", shard, "--sharding", "round-robin"])
+    candidates = list_mutants(command)
+    (output / "selection.json").write_text(json.dumps(candidates, indent=2) + "\n", encoding="utf-8")
+    if not candidates:
+        if full:
+            raise SystemExit("Unexpected empty full Orzma mutation shard")
+        print("No mutable Orzma lines in this diff/shard.")
+        return
+    if any(not c["file"].startswith(ORZMA_PATH + "/") for c in candidates):
+        raise SystemExit("Orzma mutation discovery escaped its changed file scope")
+    inventory = require_tests(["cargo", "test", "--locked", "-p", "laztty-core", "--lib"], ())
+    outcomes = run_mutants(command, output, label, len(candidates), in_place,
+                           nextest_tests=inventory, nextest_binary="laztty-core")
+    require_orzma_mutants(outcomes, ROOT, equivalents)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scope", choices=[*SCOPES, "diff", "explore", "windows-diff"])
+    parser.add_argument("scope", choices=[*SCOPES, "diff", "explore", "windows-diff", "orzma-diff"])
     parser.add_argument("--base", default="HEAD^1", help="Compare this revision to HEAD in diff modes")
     parser.add_argument("--limit", type=int, default=6, help="Maximum candidates for diff or explore")
     parser.add_argument("--mode", choices=("sample", "full"), default="full")
@@ -438,6 +531,10 @@ def main():
     args = parser.parse_args()
     if args.trial and (args.scope != "windows-diff" or sys.platform != "win32"):
         parser.error("--trial is only supported for windows-diff on Windows")
+    if args.scope == "orzma-diff":
+        if args.mode != "full" or (args.shard and not re.fullmatch(r"\d+/[1-9]\d*", args.shard)):
+            parser.error("orzma-diff runs all changed candidates in an optional valid shard")
+        return orzma_diff(args.base, args.shard, args.in_place)
     if args.scope == "windows-diff":
         if args.shard or args.mode != "full":
             parser.error("windows-diff manages its own sample and sharding")

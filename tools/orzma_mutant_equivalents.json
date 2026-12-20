@@ -1,0 +1,26 @@
+[
+  {
+    "path": "crates/terminal-core/src/orzma_v2/transfer.rs",
+    "function": "inflate",
+    "source": "let mut buffer = [0; 16 * 1024];",
+    "offset": 24,
+    "replacement": "+",
+    "because": "Replacing 16384 with a 1040-byte nonzero scratch buffer changes streaming granularity, not decoded bytes, bounds, or stream completion."
+  },
+  {
+    "path": "crates/terminal-core/src/orzma_v2/wire.rs",
+    "function": "operation",
+    "source": "Some(\"e\") => Err(Code::Unsupported), // Reserved; no event in this version.",
+    "offset": 0,
+    "replacement": "",
+    "because": "Deleting the reserved e match arm reaches the identical ENOTSUP default."
+  },
+  {
+    "path": "crates/terminal-core/src/orzma_v2/wire.rs",
+    "function": "take_ref",
+    "source": "(None, None) => Ok(None),",
+    "offset": 0,
+    "replacement": "",
+    "because": "All callers reject Ok(None) as EINVAL, identical to the default arm after deleting (None, None)."
+  }
+]

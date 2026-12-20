@@ -92,12 +92,16 @@ fn compressed_document_requires_complete_single_stream_and_valid_unicode() {
         document(Format::Html, true, compressed.clone()),
         Ok("<p>光</p>".into())
     );
+    // An incomplete stream must terminate with EINVAL, not merely outlive
+    // the mutation runner. A stuck worker belongs only to this test process.
+    let truncated = compressed[..compressed.len() - 1].to_vec();
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = send.send(document(Format::Html, true, truncated));
+    });
     assert_eq!(
-        document(
-            Format::Html,
-            true,
-            compressed[..compressed.len() - 1].to_vec()
-        ),
+        recv.recv_timeout(std::time::Duration::from_secs(3))
+            .expect("short truncated zlib fixture must finish"),
         Err(Code::Invalid)
     );
     let mut trailing = compressed;
@@ -111,14 +115,15 @@ fn compressed_document_requires_complete_single_stream_and_valid_unicode() {
 
 #[test]
 fn transfer_and_expansion_have_exact_independent_limits() {
-    let too_large = compress(&vec![b'a'; MAX_DOCUMENT + 1]);
+    const DOCUMENT_LIMIT: usize = 4 * 1024 * 1024;
+    let too_large = compress(&vec![b'a'; DOCUMENT_LIMIT + 1]);
     assert_eq!(document(Format::Html, true, too_large), Err(Code::Full));
-    let exactly = compress(&vec![b'a'; MAX_DOCUMENT]);
+    let exactly = compress(&vec![b'a'; DOCUMENT_LIMIT]);
     assert_eq!(
         document(Format::Html, true, exactly).unwrap().len(),
-        MAX_DOCUMENT
+        DOCUMENT_LIMIT
     );
-    let mut bytes = vec![b'a'; MAX_DOCUMENT - 1];
+    let mut bytes = vec![b'a'; DOCUMENT_LIMIT - 1];
     assert_eq!(
         append(&mut bytes, false, STANDARD.encode(b"z").as_bytes()),
         Ok(())
@@ -127,7 +132,7 @@ fn transfer_and_expansion_have_exact_independent_limits() {
         append(&mut bytes, false, STANDARD.encode(b"!").as_bytes()),
         Err(Code::Full)
     );
-    assert_eq!(bytes.len(), MAX_DOCUMENT);
+    assert_eq!(bytes.len(), DOCUMENT_LIMIT);
 }
 
 #[test]
