@@ -44,6 +44,35 @@ class ProductLocTests(unittest.TestCase):
             fn a_test() {}
             '''), [6, 9])
 
+    def test_kani_harness_is_test_code_but_not_kani_is_product(self):
+        self.assertEqual(self.count("""
+            #[cfg(kani)]
+            mod proofs {
+                fn check() {}
+            }
+            #[cfg(not(kani))]
+            fn normal() {}
+            """), [2, 4])
+
+    def test_enabled_test_features_are_explicit(self):
+        for feature in ("test-support", "gpu-audit", "apc-fuzzing", "resume-fuzzing"):
+            with self.subTest(feature=feature):
+                self.assertEqual(self.count(f'''
+                    #[cfg(feature = "{feature}")]
+                    fn helper() {{}}
+                    #[cfg(feature = "production-test-mode")]
+                    fn opt_in_product() {{}}
+                    '''), [2, 2])
+
+    def test_test_module_excludes_descendants_not_lookalikes(self):
+        self.assertEqual(totals({
+            "crates/c/src/lib.rs": b"mod probe_support_live;\n#[cfg(test)]\nmod probe_support;\n",
+            "crates/c/src/probe_support/mod.rs": b"mod branch;\nfn fixture() {}\n",
+            "crates/c/src/probe_support/branch.rs": b"mod leaf;\nfn sample() {}\n",
+            "crates/c/src/probe_support/branch/leaf.rs": b"fn case() {}\n",
+            "crates/c/src/probe_support_live.rs": b"fn live() {}\n",
+        })["TOTAL"], [2, 7])
+
     def test_can_move_inline_test_to_a_named_nonstandard_file(self):
         main = "crates/c/src/lib.rs"
         before = totals({main: b"fn live() {}\n#[cfg(test)]\nmod checks { fn check() {} }\n"})
