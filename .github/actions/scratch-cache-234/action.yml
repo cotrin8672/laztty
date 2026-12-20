@@ -1,0 +1,50 @@
+name: Windows Cargo build cache
+description: Restore or save Cargo dependency build outputs for one Windows job.
+inputs:
+  key:
+    description: Cache key for the job's Rust, native dependencies and manifests.
+    required: true
+  restore-prefix:
+    description: Ordered newline-separated fallback key prefixes for earlier builds in the same configuration.
+    default: ''
+  save:
+    description: Clean and save the job's build outputs.
+    default: 'false'
+  probe-warm-cache:
+    description: On an optional warmup, skip downloading the archive if the exact cache already exists.
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the exact key was restored or confirmed by this optional warmer.
+    value: ${{ (steps.probe.outcome == 'success' && steps.probe.outputs.cache-hit == 'true') || steps.build.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Select Cargo dependency build paths
+      id: paths
+      shell: pwsh
+      run: |
+        @'
+        value<<BUILD_OUTPUTS
+        .ci-scratch-234/cache/sentinel.txt
+        BUILD_OUTPUTS
+        '@ >> $env:GITHUB_OUTPUT
+    # The warmer never consumes files from an exact hit. A predicted build in
+    # another job is not a cache hit: that job may fail before it saves.
+    - name: Check for an already published dependency cache
+      if: inputs.save != 'true' && inputs.probe-warm-cache == 'true'
+      id: probe
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.value }}
+        key: ${{ inputs.key }}
+        lookup-only: true
+    - name: Restore Windows Cargo build outputs
+      if: inputs.save != 'true' && !(steps.probe.outcome == 'success' && steps.probe.outputs.cache-hit == 'true')
+      id: build
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.value }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-prefix }}
