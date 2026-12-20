@@ -130,6 +130,38 @@ impl WheelCurve {
     }
 }
 
+/// Clamp a relative step to the available history including unacknowledged travel.
+pub fn clamp_scroll_delta(
+    offset: usize,
+    fraction: f64,
+    pending: f64,
+    history_rows: u32,
+    rows: f64,
+) -> f64 {
+    if !rows.is_finite() {
+        return 0.;
+    }
+    let end = f64::from(history_rows);
+    let current = (offset as f64 + fraction + pending).clamp(0., end);
+    rows.clamp(-current, end - current)
+}
+
+/// Start a replacement curve bounded by the current viewport.
+pub fn retarget_wheel_curve(
+    previous: Option<&WheelCurve>,
+    rows: f64,
+    accumulate: bool,
+    clamp: impl FnOnce(f64) -> f64,
+) -> Option<WheelCurve> {
+    let rows = if accumulate {
+        WheelCurve::requested_distance(rows, previous)
+    } else {
+        rows
+    };
+    let distance = clamp(rows);
+    (distance.is_finite() && distance != 0.).then(|| WheelCurve::new(distance, previous))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +310,88 @@ mod tests {
         let late = second + Duration::from_millis(19);
         curve.presented(late, INTERVAL);
         assert_eq!(curve.deadline, Some(late));
+    }
+
+    #[test]
+    fn clamp_scroll_delta_bounds_viewport_and_pending_fractions() {
+        assert_eq!(clamp_scroll_delta(0, 0., 0., 10, -3.), 0.);
+        assert_eq!(clamp_scroll_delta(2, 0.5, 0., 10, -5.), -2.5);
+        assert_eq!(clamp_scroll_delta(8, 0.25, 0.75, 10, 5.), 1.);
+        assert_eq!(clamp_scroll_delta(10, 0., 0., 10, 3.), 0.);
+        assert_eq!(clamp_scroll_delta(5, 0., 0., 10, f64::NAN), 0.);
+        assert_eq!(clamp_scroll_delta(5, 0., 0., 10, f64::INFINITY), 0.);
+    }
+
+    #[test]
+    fn retarget_wheel_curve_accumulates_when_enabled_and_skips_zero_distance() {
+        assert!(retarget_wheel_curve(None, 3., true, |_| 0.).is_none());
+        assert!(retarget_wheel_curve(None, 3., true, |_| f64::NAN).is_none());
+        let first = retarget_wheel_curve(None, 3., true, |d| d).unwrap();
+        assert_eq!(first.remaining(), 3.);
+        let accumulated = retarget_wheel_curve(Some(&first), 3., true, |d| d).unwrap();
+        assert_eq!(accumulated.remaining(), 6.);
+        let reversed = retarget_wheel_curve(Some(&accumulated), -2., true, |d| d).unwrap();
+        assert_eq!(reversed.remaining(), -2.);
+        let same_dir_unaccumulated = retarget_wheel_curve(Some(&first), 3., false, |d| d).unwrap();
+        assert_eq!(same_dir_unaccumulated.remaining(), 3.);
+    }
+
+    // The oracle keeps only a viewport position and a physical destination.
+    // It never uses a production curve to choose the expected destination.
+    proptest::proptest! {
+        #[test]
+        fn painted_travel_stays_between_the_viewport_and_requested_target(
+            history in 1u16..=400,
+            start in 0u16..=1600,
+            inputs in proptest::collection::vec((-24i8..=24, 0u8..=6, 4u8..=32), 1..40)
+        ) {
+            let end = f64::from(history);
+            let mut pos = (f64::from(start) / 4.).min(end);
+            let mut target = pos;
+            let mut now = Instant::now();
+            let mut curve: Option<WheelCurve> = None;
+            for (quarters, frames, millis) in inputs {
+                if quarters == 0 {
+                    continue; // the UI ignores zero-distance input
+                }
+                let delta = f64::from(quarters) / 4.;
+                let old = if (target - pos) * delta > 0. { target } else { pos };
+                target = (old + delta).clamp(0., end);
+                let row = (0..=history).rev().find(|row| f64::from(*row) <= pos).unwrap_or(0);
+                curve = retarget_wheel_curve(curve.as_ref(), delta, true, |rows| {
+                    clamp_scroll_delta(row.into(), pos - f64::from(row), 0., history.into(), rows)
+                });
+                let interval = Duration::from_millis(millis.into());
+                for frame in 0..frames {
+                    let before = pos;
+                    paint_toward(&mut curve, &mut pos, target, &mut now, interval);
+                    if frame == 0 && (target - before).abs() > 1. {
+                        proptest::prop_assert!((pos - target).abs() > 1e-9);
+                    }
+                }
+            }
+            for _ in 0..32 {
+                paint_toward(&mut curve, &mut pos, target, &mut now, INTERVAL);
+            }
+            proptest::prop_assert!(curve.is_none());
+            proptest::prop_assert!((pos - target).abs() < 1e-9);
+        }
+    }
+
+    fn paint_toward(
+        active: &mut Option<WheelCurve>,
+        pos: &mut f64,
+        target: f64,
+        now: &mut Instant,
+        interval: Duration,
+    ) {
+        let Some(curve) = active.as_mut() else { return };
+        *now = (*now + interval).max(curve.deadline.take().unwrap_or(*now));
+        let before = *pos;
+        *pos += curve.step(*now, interval);
+        assert!(*pos >= before.min(target) - 1e-9 && *pos <= before.max(target) + 1e-9);
+        if !curve.presented(*now, interval) {
+            *active = None;
+        }
     }
 }

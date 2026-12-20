@@ -49,6 +49,29 @@ fn accepts_only_direct_medium_and_document_bytes_that_match_their_format() {
 #[test]
 fn probe_without_feature_checks_base64_and_zlib_without_installing() {
     let (mut state, mut grid) = (State::default(), Mock::default());
+    let source = "<p>色</p>".as_bytes();
+    let zlib: &[u8] = &[
+        0x78, 0x9c, 0xb3, 0x29, 0xb0, 0x7b, 0xd1, 0xb9, 0xc9, 0x46, 0xbf, 0xc0, 0x0e, 0x00, 0x17,
+        0xe5, 0x04, 0x27,
+    ];
+    for (encoded, expected, compressed) in [
+        (b"PHA+6ImyPC9wPg==".as_slice(), source, false),
+        (b"eJyzKbB70bnJRr/ADgAX5QQn", zlib, true),
+    ] {
+        let raw = decode_probe(encoded).expect("valid base64");
+        assert_eq!(raw, expected);
+        assert_eq!(
+            transfer::document(Format::Html, compressed, raw)
+                .unwrap()
+                .as_bytes(),
+            source
+        );
+    }
+    assert_eq!(decode_probe(b"*"), None);
+    assert_eq!(
+        transfer::document(Format::Html, true, b"not zlib".to_vec()),
+        Err(Code::Invalid)
+    );
     for (key, data, code) in [
         ("", STANDARD.encode("<p/>"), "OK"),
         ("", "*".into(), "EINVAL"),
@@ -77,7 +100,11 @@ fn header_boundary_and_unambiguous_control_pairs() {
         );
     }
     for input in [b"Oa=t,i=7,=key;YQ==".as_slice(), b"Oa=t,i=7,t=;YQ=="] {
-        assert_eq!(wire::parse(input).unwrap_err().code, Code::Invalid);
+        let rejected = wire::parse(input).unwrap_err();
+        assert_eq!(
+            (rejected.code, rejected.reference, rejected.quiet),
+            (Code::Invalid, None, Quiet::All)
+        );
     }
 }
 
@@ -117,6 +144,16 @@ fn rejecting_place_or_delete_payload_does_not_modify_the_document() {
 
 #[test]
 fn pane_byte_limit_evicts_the_least_recently_used_unreferenced_document() {
+    fn accounted(state: &State) {
+        assert_eq!(
+            state.bytes,
+            state
+                .content
+                .values()
+                .map(|r| r.document.text().len())
+                .sum::<usize>()
+        );
+    }
     let (mut state, mut grid) = (State::default(), Mock::default());
     let install = |state: &mut State, grid: &mut Mock, id: u32, len| {
         state
@@ -134,6 +171,7 @@ fn pane_byte_limit_evicts_the_least_recently_used_unreferenced_document() {
                 },
             )
             .unwrap();
+        accounted(state);
     };
 
     // Use reverse IDs so walking BTreeMap order cannot pass as LRU.
@@ -153,6 +191,7 @@ fn pane_byte_limit_evicts_the_least_recently_used_unreferenced_document() {
                 .unwrap()
                 .ends_with(b";OK\x1b\\")
         );
+        accounted(&state);
     }
     install(&mut state, &mut grid, 44, max_document);
     assert_eq!(state.bytes, 64 * 1024 * 1024);
@@ -174,6 +213,7 @@ fn pane_byte_limit_evicts_the_least_recently_used_unreferenced_document() {
                 .unwrap()
                 .ends_with(b";OK\x1b\\")
         );
+        accounted(&state);
     }
     assert_eq!(
         issue(&mut state, &mut grid, b"Oa=t,i=45;YQ==").unwrap(),
@@ -185,6 +225,7 @@ fn pane_byte_limit_evicts_the_least_recently_used_unreferenced_document() {
         ids
     );
     assert_eq!(grid.drawn.len(), 16);
+    accounted(&state);
     drop(state);
 
     // A large document needs four 1 MiB retirements, not just the first
@@ -258,4 +299,33 @@ fn feature_query_rejects_malformed_token_and_only_echoes_supported_flags() {
         );
     }
     assert!(state.content.is_empty() && grid.drawn.is_empty());
+}
+
+#[test]
+fn pending_upload_expires_at_its_advertised_deadline() {
+    use crate::{
+        Size,
+        ghostty::{NativeEvent, Terminal},
+    };
+    let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
+    assert!(terminal.enable_apc_v2());
+    terminal.write(b"\x1b_Oa=T,i=5,c=2,r=1,m=1;PGI+\x1b\\");
+    let deadline = terminal.apc_transfer_deadline().unwrap();
+    terminal.expire_apc_transfer(deadline - std::time::Duration::from_nanos(1));
+    assert_eq!(terminal.apc_transfer_deadline(), Some(deadline));
+    terminal.expire_apc_transfer(deadline);
+    assert_eq!(terminal.apc_transfer_deadline(), None);
+    // A continuation has no correlated ID: ENOENT is silent on the wire.
+    // A subsequent explicit request for the aborted upload *does* return ENOENT.
+    terminal.write(b"\x1b_Om=0;eDwvYj4=\x1b\\\x1b_Oa=p,i=5,c=2,r=1\x1b\\");
+    let replies: Vec<_> = terminal
+        .take_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            NativeEvent::PtyWrite(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, [b"\x1b_Oi=5;ENOENT\x1b\\".to_vec()]);
+    assert!(terminal.placements().is_empty());
 }

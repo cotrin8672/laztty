@@ -328,8 +328,11 @@ jobs:
           RUST_TEST_THREADS: '4'
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
+          # A Cargo runner changes execution only: same feature graph and instrumented build.
+          $runner = (Resolve-Path tools/quality_coverage_runner.py).Path.Replace('\', '/')
+          $config = "target.x86_64-pc-windows-msvc.runner=['python','$runner']"
           python tools/quality_coverage_trace.py --out target/quality/host-coverage/coverage-tests.jsonl -- `
-            cargo +stable test --locked --workspace
+            cargo +stable --config $config test --locked --workspace
       - name: Report workspace coverage before E2E
         shell: pwsh
         run: |

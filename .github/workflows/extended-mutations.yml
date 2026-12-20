@@ -76,9 +76,9 @@ jobs:
 
   plan-orzma:
     name: Plan Orzma changed-line mutations
-    if: inputs.base != ''
     runs-on: ubuntu-latest
     outputs:
+      base: ${{ steps.plan.outputs.base }}
       affected: ${{ steps.plan.outputs.affected }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -91,16 +91,19 @@ jobs:
           BASE: ${{ inputs.base }}
         shell: bash
         run: |
-          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]]
-          changed=$(git diff --name-only "$BASE" HEAD -- \
-            crates/terminal-core/src/orzma_v2 crates/terminal-core/src/ghostty/orzma.rs \
-            ':(exclude,glob)**/tests/**' ':(exclude,glob)**/tests.rs' \
-            ':(exclude,glob)**/*_tests.rs' ':(exclude,glob)**/test_support/**')
-          if [[ -n "$changed" ]]; then
-            echo "affected=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "affected=false" >> "$GITHUB_OUTPUT"
+          if [[ -z "$BASE" ]]; then
+            # A manual/scheduled full check has no comparison commit.
+            BASE=$(git hash-object -t tree --stdin < /dev/null)
           fi
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]]
+          printf 'base=%s\n' "$BASE" >> "$GITHUB_OUTPUT"
+          git diff --no-renames --name-only "$BASE" HEAD | python -c '
+          import sys
+          sys.path.insert(0, "tools")
+          from check_quality_mutants import orzma_mode
+          mode = orzma_mode(sys.stdin.read().splitlines())
+          print("affected=" + str(mode != "none").lower())
+          ' >> "$GITHUB_OUTPUT"
 
   orzma-mutations:
     name: Orzma changed-line mutations (shard ${{ matrix.shard }})
@@ -140,7 +143,7 @@ jobs:
           fallback: none
       - name: Fail on changed Orzma mutants not covered by a documented equivalent
         env:
-          BASE: ${{ inputs.base }}
+          BASE: ${{ needs.plan-orzma.outputs.base }}
           SHARD: ${{ matrix.shard }}
         shell: bash
         run: |

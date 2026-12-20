@@ -91,6 +91,7 @@ jobs:
         id: build
         with:
           build-cache-scope: windows-workspace-llvm-cov-0.9.4-continuous-v1
+          probe-warm-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
       - run: rustup component add --toolchain stable llvm-tools-preview
         if: steps.build.outputs.build-cache-hit != 'true'
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
