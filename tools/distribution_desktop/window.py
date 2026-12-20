@@ -89,6 +89,7 @@ client_to_screen = api(user32, "ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt
 client_rect = api(user32, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
 map_key = api(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
 gui_info = api(user32, "GetGUIThreadInfo", wt.BOOL, wt.DWORD, ct.POINTER(GuiThreadInfo))
+is_child = api(user32, "IsChild", wt.BOOL, wt.HWND, wt.HWND)
 attach_thread = api(user32, "AttachThreadInput", wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
 set_active = api(user32, "SetActiveWindow", wt.HWND, wt.HWND)
 set_focus = api(user32, "SetFocus", wt.HWND, wt.HWND)
@@ -470,13 +471,25 @@ class PrivateWindow:
                 finally:
                     check(close_desktop(original))
 
-    def key(self, vk):
+    def owned_focus(self):
         self.require_owner()
+        state = GuiThreadInfo(ct.sizeof(GuiThreadInfo))
+        check(gui_info(self.thread_id, ct.byref(state)))
+        if state.focus == self.hwnd or (state.focus and is_child(self.hwnd, state.focus)):
+            return state.focus
+        return None
+
+    def key(self, vk, *, focused_child=False):
+        self.require_owner()
+        hwnd = self.hwnd
+        if focused_child:
+            hwnd = self.owned_focus()
+            if not hwnd or hwnd == self.hwnd:
+                raise RuntimeError("The owned WebView child is not focused")
         scan = check(map_key(vk, 0))
-        # Queue keys with the other input. A synchronous send can overtake
-        # pending focus changes on the newly attached window.
-        check(post(self.hwnd, 0x0100, vk, 1 | (scan << 16)))
-        check(post(self.hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
+        # Queue keys with other input without switching the input desktop.
+        check(post(hwnd, 0x0100, vk, 1 | (scan << 16)))
+        check(post(hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
 
     def wheel(self, point, delta):
         self.require_owner()

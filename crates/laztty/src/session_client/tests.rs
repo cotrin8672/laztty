@@ -22,7 +22,7 @@ impl SessionClient {
         pipe: session_pipe::Pipe,
         scope: Option<Scope>,
         name: &str,
-    ) -> (WindowConnection, mpsc::Receiver<()>) {
+    ) -> (WindowConnection, mpsc::Receiver<()>, bool) {
         let mut client = Self::handshake(
             pipe.clone(),
             pipe.clone(),
@@ -34,7 +34,12 @@ impl SessionClient {
         client
             .execute(Request::Attach { name: name.into() })
             .unwrap();
-        start_window(client)
+        let reports_owner = client
+            .features
+            .iter()
+            .any(|f| f == wire::FEATURE_LOCAL_SESSION);
+        let (window, ready) = start_window(client);
+        (window, ready, reports_owner)
     }
 }
 

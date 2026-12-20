@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 from build_windows import binary_arch, install, stage_conpty
 from distribution_desktop import bundle, fixture, pane_input
+from distribution_desktop.pointer_evidence import use_hosted_cursor_alignment
 from distribution_desktop.window import (
     PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
     input_desktop_name, kernel32, owner, private_webviews, reap, set_thread_dpi, window_class,
@@ -197,6 +198,17 @@ def probe(windows, case, output, report, *, hosted, unicode):
             click(((left + right) // 2, (top + bottom) // 2))
             window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
             window.capture().save(output / f"{label}-clicked.png")
+            if use_hosted_cursor_alignment(hosted):
+                window.until(
+                    lambda: (hwnd := window.owned_focus()) and hwnd != window.hwnd,
+                    f"{label} native focus in the WebView child",
+                )
+                window.key(0x75, focused_child=True)  # F6 routes to ReleaseWebViewFocus.
+                window.until(lambda: window.owned_focus() == window.hwnd,
+                             f"{label} focus returned to its terminal")
+                if not bounds(window.capture(), CLICKED):
+                    raise RuntimeError(f"{label}: releasing focus hid or replaced the offline page")
+                report.setdefault("native_focus_release", {})[label] = True
         if label == "owner" and "ssh_guest" in windows:
             require_no_modal(windows["ssh_guest"])
             if not bounds(windows["ssh_guest"].capture(), PAGE):
@@ -237,9 +249,11 @@ def run(args, output, case, report, *, ssh_share):
     mode = "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
-    (case / "laztty.lua").write_text(f"""return {{
+    (case / "laztty.lua").write_text(f"""local action = require("laztty").action
+return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12,
+  keys = {{ {{ key = 'F6', action = action.ReleaseWebViewFocus }} }},
 }}
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
@@ -280,9 +294,17 @@ def run(args, output, case, report, *, ssh_share):
                     windows["ssh_guest"] = open_window(
                         "ssh_guest", ("session", "attach", name, "--via-ssh", "fixture.invalid")
                     )
-                    windows["ssh_guest"].until(
-                        binary.with_name("orzma-bridge-started").is_file, "fixture-local SSH bridge"
-                    )
+                    reply_file = binary.with_name("orzma-bridge-hello.json")
+                    windows["ssh_guest"].until(reply_file.is_file, "fixture-local SSH bridge Hello")
+                    hello = json.loads(reply_file.read_bytes())["Hello"]
+                    if hello["build"] != build:
+                        raise RuntimeError("The SSH bridge Hello did not come from the owned server")
+                    features = set(hello["features"])
+                    owner_only = {"local-session", "adjust-pane", "kitty-dnd", "local-paste"}
+                    if not {"history", "binary-wire"} <= features or owner_only & features:
+                        raise RuntimeError(f"SSH handshake did not negotiate the guest role: {features}")
+                    report["ssh_attachment_role"] = "guest (negotiated Hello)"
+                    report["ssh_attachment_features"] = sorted(features)
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
                 probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
 
