@@ -342,16 +342,13 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
             "font_zoom_factor must be between 1.01 and 2"
         );
     }
-    if let Some(opacity) = cfg.window_background_opacity {
+    for (name, opacity) in [
+        ("window_background_opacity", cfg.window_background_opacity),
+        ("backdrop_toggle_opacity", cfg.backdrop_toggle_opacity),
+    ] {
         ensure!(
-            (0. ..=1.).contains(&opacity),
-            "window_background_opacity must be between 0 and 1"
-        );
-    }
-    if let Some(opacity) = cfg.backdrop_toggle_opacity {
-        ensure!(
-            (0. ..=1.).contains(&opacity),
-            "backdrop_toggle_opacity must be between 0 and 1"
+            opacity.is_none_or(|value| (0. ..=1.).contains(&value)),
+            "{name} must be between 0 and 1"
         );
     }
     if let Some(webview) = &mut cfg.webview {
