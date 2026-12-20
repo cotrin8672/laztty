@@ -56,7 +56,13 @@ fn local_and_ssh_windows_get_the_same_offline_pages_and_assets() {
                     let _ = server.serve(&mut pipe, scope, access, std::process::id());
                 });
                 let local = (access == Access::Owner).then_some(scope);
-                let (window, ready) = SessionClient::test_window_on_pipe(client, local, name);
+                let (window, ready, reports_owner) =
+                    SessionClient::test_window_on_pipe(client, local, name);
+                assert_eq!(
+                    reports_owner,
+                    access == Access::Owner,
+                    "{scope:?}/{access:?} Hello"
+                );
                 let wait = |deadline: Instant, phase: &str| {
                     ready
                         .recv_timeout(deadline.saturating_duration_since(Instant::now()))

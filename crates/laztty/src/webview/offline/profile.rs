@@ -224,6 +224,27 @@ mod tests {
     }
 
     #[test]
+    fn recovery_removes_the_profile_of_an_exited_worker() -> Result<()> {
+        use std::process::{Command, Stdio};
+
+        let root = tempfile::tempdir()?;
+        let profile = Profile::allocate(root.path())?;
+        let path = profile.path.clone();
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()?;
+        profile.record(child.id())?;
+        assert!(child.wait()?.success());
+        // Keep the child handle while checking to prevent reuse of its PID.
+        drop(profile);
+        recover(root.path());
+        assert!(!path.exists());
+        drop(child);
+        Ok(())
+    }
+
+    #[test]
     fn recovery_respects_owner_locks_processes_and_unrecognized_directories() -> Result<()> {
         let root = tempfile::tempdir()?;
         let first = Profile::allocate(root.path())?;

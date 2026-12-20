@@ -90,8 +90,7 @@ python3 tools/orzma_transport_probe.py --mode ssh-tmux-passthrough --ssh-config 
 - **Application events (`a=e`, PR4):** Receiving a query response on PTY input
   proves only that bytes reached a shared stream; it does not identify which
   application receives them. No tested transport provides an app-exclusive,
-  authenticated recipient over ordinary PTY input. The existing authenticated
-  socket bridge remains separate and unchanged, without automatic fallback. A
+  authenticated recipient over ordinary PTY input. Orzma v2 has no socket bridge or automatic fallback. A
   future implementation must first establish a dedicated, user-approved app
   receive path that can bind ownership and page generation and revoke it on
   closure or disconnect. Reusing framing or parsing alone is not authorization.

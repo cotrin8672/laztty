@@ -470,190 +470,725 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
     });
 }
 
-#[test]
-fn every_wire_request_has_a_same_user_routing_case_or_named_exception() {
-    let name = || "missing-session".to_string();
-    let target = || wire::RecoveryTarget {
-        name: name(),
-        id: "unavailable".into(),
-        generation: 1,
+#[derive(Clone, Copy, Debug)]
+struct MatrixPeer {
+    scope: Scope,
+    access: Access,
+    bridge: bool,
+}
+
+const MATRIX_PEERS: [MatrixPeer; 5] = [
+    MatrixPeer {
+        scope: Scope::Logon,
+        access: Access::Owner,
+        bridge: false,
+    },
+    MatrixPeer {
+        scope: Scope::SshShare,
+        access: Access::Owner,
+        bridge: false,
+    },
+    MatrixPeer {
+        scope: Scope::SshShare,
+        access: Access::Guest,
+        bridge: false,
+    },
+    MatrixPeer {
+        scope: Scope::SshShare,
+        access: Access::Owner,
+        bridge: true,
+    },
+    MatrixPeer {
+        scope: Scope::SshShare,
+        access: Access::Guest,
+        bridge: true,
+    },
+];
+
+impl MatrixPeer {
+    fn host_desktop(self) -> bool {
+        !self.bridge && self.access == Access::Owner
+    }
+
+    fn binary_hello(self) -> Request {
+        let mut request = hello(self.bridge);
+        match &mut request {
+            Request::Hello { binary_wire, .. } | Request::BridgeHello { binary_wire, .. } => {
+                *binary_wire = true;
+            }
+            _ => unreachable!("two dedicated hello variants"),
+        }
+        request
+    }
+}
+
+const BINARY: wire::WireCodec = wire::WireCodec::Binary;
+
+fn write_live(pipe: &mut Pipe, request: Request) {
+    // Keep the protocol inventory exhaustive even where a request has a
+    // dedicated connection or deliberately fails an operation-specific guard.
+    let _ = request_policy(&request);
+    wire::write_with(pipe, &request, BINARY).unwrap();
+}
+
+fn control_request(pipe: &mut Pipe, request: Request) -> Reply {
+    write_live(pipe, request);
+    wire::read_with(pipe, BINARY).unwrap()
+}
+
+#[track_caller]
+fn expect_error(pipe: &mut Pipe, request: Request, text: &str) {
+    let Reply::Error(message) = control_request(pipe, request) else {
+        panic!("expected error {text:?}, not a successful reply");
     };
-    let mut cases = vec![
+    assert_eq!(message, text);
+}
+
+fn attach_live(pipe: &mut Pipe, peer: MatrixPeer) {
+    let Reply::Hello { features, .. } = call(pipe, peer.binary_hello()) else {
+        panic!("{peer:?}: expected a successful binary handshake");
+    };
+    let supports = |feature: &str| features.iter().any(|value| value == feature);
+    assert!(supports(wire::FEATURE_CELL_DELTAS));
+    assert_eq!(
+        supports(wire::FEATURE_LOCAL_SESSION),
+        peer.host_desktop(),
+        "{peer:?}"
+    );
+    assert_eq!(
+        supports(wire::FEATURE_KITTY_DND),
+        peer.host_desktop(),
+        "{peer:?}"
+    );
+    assert_eq!(
+        supports(wire::FEATURE_LOCAL_PASTE),
+        peer.host_desktop() && peer.scope == Scope::Logon,
+        "{peer:?}"
+    );
+    assert!(matches!(
+        control_request(pipe, Request::Attach { name: NAME.into() }),
+        Reply::Ok
+    ));
+}
+
+fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
+    assert!(
+        matches!(control_request(pipe, Request::List), Reply::Sessions(names) if names == [NAME])
+    );
+    assert!(
+        matches!(control_request(pipe, Request::AttachedSession), Reply::AttachedSession { name, id, ssh_share }
+        if name == NAME && id == "test-1" && ssh_share == (peer.scope == Scope::SshShare))
+    );
+    let watch = wire::ShellEventFilter {
+        user_vars: BTreeSet::from(["status".to_owned()]),
+        command_finished: true,
+    };
+    assert!(matches!(
+        control_request(pipe, Request::WatchShellEvents(watch)),
+        Reply::Ok
+    ));
+    let invalid = wire::ShellEventFilter {
+        user_vars: BTreeSet::from([String::new()]),
+        command_finished: false,
+    };
+    expect_error(
+        pipe,
+        Request::WatchShellEvents(invalid),
+        "invalid user variable name",
+    );
+    write_live(pipe, Request::Poll { after: None });
+    assert!(
+        matches!(laztty_wire::read_view_with::<Reply>(pipe, BINARY).unwrap(), Reply::Snapshot(s) if s.active == pane)
+    );
+    match control_request(
+        pipe,
+        Request::Control {
+            name: NAME.into(),
+            session_id: Some("test-1".into()),
+            operation: Control::Panes {},
+        },
+    ) {
+        Reply::Controlled(ControlReply::Panes { panes }) => {
+            assert_eq!(panes.len(), 1, "{peer:?}");
+            assert_eq!(panes[0].pane_id, pane, "{peer:?}");
+        }
+        Reply::Error(reason) => panic!("attached {peer:?} Control::Panes was rejected: {reason}"),
+        _ => panic!("attached {peer:?} Control::Panes did not return a pane list"),
+    }
+    expect_error(
+        pipe,
+        Request::Control {
+            name: NAME.into(),
+            session_id: Some("old-instance".into()),
+            operation: Control::Panes {},
+        },
+        &format!("session {NAME:?} has been replaced"),
+    );
+}
+
+fn check_service_exceptions(pipe: &mut Pipe, peer: MatrixPeer) {
+    for first_message in [
         Request::ShellJob {
             id: "fixture".into(),
             path: None,
         },
         hello(false),
         hello(true),
-        Request::List,
+    ] {
+        expect_error(pipe, first_message, "session handshake already completed");
+    }
+    let target = || wire::RecoveryTarget {
+        name: NAME.into(),
+        id: "unavailable".into(),
+        generation: 1,
+    };
+    for request in [
         Request::ListRecoverable,
         Request::Recover {
             target: target(),
             launch: fixture(),
         },
         Request::Discard { target: target() },
+    ] {
+        expect_error(
+            pipe,
+            request,
+            "workspace-recovery-v1 requires a local owner connection and enabled storage",
+        );
+    }
+    // These are distinct guards, not three matching `no attachment` results.
+    let mut invalid_launch = fixture();
+    invalid_launch.grid.0 = 0;
+    expect_error(
+        pipe,
         Request::Create {
             name: String::new(),
             launch: fixture(),
         },
-        Request::Attach { name: name() },
-        Request::WatchShellEvents(Default::default()),
+        if peer.host_desktop() {
+            "invalid session name"
+        } else {
+            "creating a session requires the host desktop"
+        },
+    );
+    expect_error(
+        pipe,
+        Request::CreateAuto {
+            launch: invalid_launch,
+        },
+        if peer.scope == Scope::Logon {
+            "invalid session grid"
+        } else {
+            "automatic names require a local session"
+        },
+    );
+    expect_error(
+        pipe,
         Request::WatchView { hwnd: 0 },
-        Request::Close { name: name() },
-        Request::Poll { after: None },
-        Request::PollCells {
-            after: None,
-            resync: false,
+        if peer.host_desktop() {
+            "update window does not belong to the session client"
+        } else {
+            "watching a native window requires the host desktop"
         },
-        Request::Scroll {
-            after: None,
-            layout: 0,
-            scroll: wire::WheelScroll {
-                pane: 0,
-                rows: 1.,
-                shift: false,
-                serial: None,
+    );
+    assert!(
+        matches!(control_request(pipe, Request::List), Reply::Sessions(names) if names == [NAME])
+    );
+}
+
+struct MatrixWindow<'a> {
+    harness: &'a Harness,
+    pipe: &'a mut Pipe,
+    peer: MatrixPeer,
+    pane_route: bool,
+    reader: laztty_wire::WindowReader,
+    view: Snapshot,
+    seen: std::collections::HashSet<std::mem::Discriminant<Command>>,
+}
+
+fn read_view(reader: &mut laztty_wire::WindowReader, pipe: &mut Pipe) -> wire::WindowReply {
+    reader
+        .read(pipe, BINARY, wire::WindowPush::is_asset, |_| {
+            panic!("unexpected WebView push without a mounted page")
+        })
+        .unwrap()
+}
+
+impl MatrixWindow<'_> {
+    fn poll(&mut self) -> wire::WindowReply {
+        write_live(
+            self.pipe,
+            Request::PollCells {
+                after: None,
+                resync: true,
             },
-        },
-        Request::StartWindow,
-        Request::Webview(wire::PageRequest {
-            pane: 0,
-            id: 0,
-            generation: 0,
-            action: wire::PageAction::Closed,
-        }),
-        Request::WindowFocus {
-            focused: false,
-            epoch: 0,
-            clipboard_transfer: false,
-        },
-        Request::ClipboardReply {
-            id: 0,
-            text: None,
-            part: None,
-        },
-        Request::Control {
-            name: name(),
-            session_id: None,
-            operation: Control::Panes {},
-        },
-        Request::CreateAuto { launch: fixture() },
-        Request::AttachedSession,
-        Request::LinkAt(LinkPoint {
-            pane: 0,
+        );
+        read_view(&mut self.reader, self.pipe)
+    }
+
+    #[track_caller]
+    fn update(&mut self, expected: Option<&str>) {
+        let reply = self.poll();
+        assert_eq!(
+            reply.notice.as_deref(),
+            expected,
+            "{:?}, pane route={}",
+            self.peer,
+            self.pane_route
+        );
+        let Reply::Snapshot(view) = reply.view else {
+            panic!("expected resynchronized live view");
+        };
+        self.view = view;
+    }
+
+    fn focus(&mut self, focused: bool, epoch: u64) {
+        write_live(
+            self.pipe,
+            Request::WindowFocus {
+                focused,
+                epoch,
+                clipboard_transfer: false,
+            },
+        );
+        self.update(None);
+    }
+
+    #[track_caller]
+    fn command(&mut self, command: Command, expected: Option<&str>) {
+        self.seen.insert(std::mem::discriminant(&command));
+        let source = self.view.active;
+        let layout = Some(self.view.layout_revision);
+        let request = if self.pane_route {
+            // A pane command must come from the actual focused source, not a
+            // fabricated pane id that enters the unrelated no-op branch.
+            write_live(
+                self.pipe,
+                Request::Command {
+                    layout,
+                    command: Command::Input {
+                        pane: source,
+                        input: Input::Focus(true),
+                        follow_selection: false,
+                    },
+                },
+            );
+            self.update(None);
+            Request::PaneCommand {
+                pane_id: source,
+                command,
+            }
+        } else {
+            Request::Command { layout, command }
+        };
+        write_live(self.pipe, request);
+        self.update(expected);
+    }
+
+    fn running(&mut self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while self.view.panes.len() < count {
+            assert!(
+                self.harness.receive(deadline),
+                "{:?}: {count} live panes",
+                self.peer
+            );
+            self.update(None);
+        }
+    }
+
+    fn stale_link(&mut self) {
+        let point = LinkPoint {
+            pane: self.view.active,
             col: 0,
             row: 0,
             offset: 0,
-            revision: 0,
+            revision: u64::MAX,
             preceding: false,
+        };
+        write_live(self.pipe, Request::LinkAt(point));
+        let reply = self.poll();
+        assert!(reply.notice.is_none());
+        let result = reply
+            .link
+            .expect("stale link request gets an explicit result");
+        assert_eq!(result.point, point);
+        assert!(result.link.is_none());
+    }
+}
+
+fn check_view_requests(window: &mut MatrixWindow<'_>) {
+    let pane = window.view.active;
+    write_live(
+        window.pipe,
+        Request::Scroll {
+            after: None,
+            layout: window.view.layout_revision,
+            scroll: wire::WheelScroll {
+                pane,
+                rows: 0.,
+                shift: false,
+                serial: Some(17),
+            },
+        },
+    );
+    window.update(None);
+    assert!(
+        window
+            .view
+            .scroll_ack
+            .as_ref()
+            .is_some_and(|ack| ack.serial == 17 && !ack.moved)
+    );
+    window.stale_link(); // the independent Flow pins a real URL on the same route
+    write_live(
+        window.pipe,
+        Request::Webview(wire::PageRequest {
+            pane,
+            id: u64::MAX,
+            generation: u64::MAX,
+            action: wire::PageAction::Asset { request: 17 },
         }),
-    ];
-    let commands = [
-        Command::PasteClipboard,
-        display_reload(fixture().default_command),
+    );
+    write_live(
+        window.pipe,
+        Request::ClipboardReply {
+            id: u64::MAX,
+            text: Some("unsolicited test reply".into()),
+            part: None,
+        },
+    );
+    let reply = window.poll();
+    assert!(reply.notice.is_none() && reply.clipboard_read.is_none());
+    assert!(matches!(reply.view, Reply::Snapshot(s) if s.active == pane && s.surfaces.is_empty()));
+}
+
+fn check_view_input_and_permissions(window: &mut MatrixWindow<'_>) {
+    let pane = window.view.active;
+    let paste = if window.peer.scope == Scope::Logon {
+        "paste requires a focused pane"
+    } else {
+        "desktop clipboard paste is local only"
+    };
+    // No test reads or changes the OS clipboard: the native allowed route
+    // reaches its missing-focus guard, the shared route is denied earlier.
+    window.command(Command::PasteClipboard, Some(paste));
+    let drop =
+        (!window.peer.host_desktop()).then_some("native drag and drop requires the host desktop");
+    window.command(
+        Command::KittyDnd {
+            pane,
+            input: laztty_core::DndInput::Leave,
+            fallback_paths: vec![],
+        },
+        drop,
+    );
+    let default = if window.peer.host_desktop() {
+        fixture().default_command
+    } else {
+        vec![]
+    };
+    window.command(display_reload(default), None);
+    let frame = window.view.panes.remove(0).frame.into_frame().unwrap();
+    assert_eq!(frame.default_fg, COLOR);
+    window.update(None);
+    window.command(
         Command::Resize {
-            grid: (80, 24),
+            grid: (81, 25),
             cell_px: (9, 18),
         },
+        None,
+    );
+    window.command(Command::TakeSize, None);
+    assert_eq!(window.view.grid, (81, 25));
+    window.command(
         Command::Input {
-            pane: 0,
-            input: Input::Focus(false),
+            pane,
+            input: Input::Focus(true),
             follow_selection: false,
         },
-        Command::FocusPane(0),
-        Command::UseShell(0),
-        Command::InspectProgram(0),
+        None,
+    );
+    for input in [
+        Input::Text("live-matrix".into()),
+        Input::Key(Key::Enter, Modifiers::default()),
+    ] {
+        window.command(
+            Command::Input {
+                pane,
+                input,
+                follow_selection: false,
+            },
+            None,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !screen(snapshot(window.poll()))
+        .iter()
+        .any(|line| line == "ACK[live-matrix]")
+    {
+        assert!(
+            window.harness.receive(deadline),
+            "PTY never acknowledged live command input"
+        );
+    }
+    window.focus(true, 1);
+    let expected = |window: &MatrixWindow<'_>, normal| {
+        if window.pane_route {
+            Some("a pane cannot decide program recovery")
+        } else {
+            normal
+        }
+    };
+    window.command(
+        Command::UseShell(pane),
+        expected(window, Some("no pending program for this pane")),
+    );
+    window.command(
+        Command::InspectProgram(pane),
+        expected(window, Some("no pending program")),
+    );
+    window.command(
         Command::DecideProgram {
-            id: 0,
+            id: u64::MAX,
             action: ProgramAction::Cancel,
         },
-        Command::FocusDirection(Direction::Right),
-        Command::FocusTab(0),
-        Command::RelativeTab(0),
-        Command::NewTab,
-        Command::OpenSsh("test-alias".parse().unwrap()),
-        Command::Split(Direction::Right),
-        Command::Open {
-            split: None,
-            argv: Vec::new(),
-            cwd: None,
-        },
-        Command::Adjust {
-            direction: Direction::Right,
-            cells: 1,
-        },
-        Command::AdjustPane {
-            pane: 0,
-            direction: Direction::Right,
-            cells: 1,
-        },
-        Command::ClosePane(0),
-        Command::CloseTab { pane: 0 },
-        Command::TakeSize,
-        Command::History {
-            pane: 0,
-            action: wire::HistoryAction::Close,
-        },
+        expected(window, None),
+    );
+    window.command(
+        Command::CancelPreparation(pane),
+        expected(window, Some("no pending program")),
+    );
+    window.focus(false, 2);
+    window.command(
+        Command::InspectProgram(pane),
+        expected(window, Some("program is not visible")),
+    );
+    window.command(
         Command::CopyOutput {
-            pane: 0,
+            pane: u64::MAX,
             col: 0,
             row: 0,
             scroll_offset: 0,
             screen_revision: 0,
         },
-        Command::KittyDnd {
-            pane: 0,
-            input: laztty_core::DndInput::Leave,
-            fallback_paths: Vec::new(),
+        Some("pane is not visible"),
+    );
+}
+
+fn check_view_layout(window: &mut MatrixWindow<'_>) {
+    let origin = window.view.active;
+    let before = geometry(&window.view);
+    let blocked = if window.pane_route {
+        write_live(
+            window.pipe,
+            Request::Command {
+                layout: Some(window.view.layout_revision),
+                command: Command::Input {
+                    pane: origin,
+                    input: Input::Focus(false),
+                    follow_selection: false,
+                },
+            },
+        );
+        window.update(None);
+        Request::PaneCommand {
+            pane_id: origin,
+            command: Command::Split(Direction::Right),
+        }
+    } else {
+        Request::Command {
+            layout: Some(u64::MAX),
+            command: Command::Split(Direction::Right),
+        }
+    };
+    write_live(window.pipe, blocked);
+    window.update((!window.pane_route).then_some("session layout has changed"));
+    assert_eq!(
+        geometry(&window.view),
+        before,
+        "stale/unfocused split may not mutate layout"
+    );
+    window.command(Command::Split(Direction::Right), None);
+    window.running(2);
+    let right = window.view.active;
+    assert_ne!(origin, right);
+    window.command(Command::FocusPane(origin), None);
+    assert_eq!(window.view.active, origin);
+    window.command(Command::FocusDirection(Direction::Right), None);
+    assert_eq!(window.view.active, right);
+    window.command(Command::FocusPane(origin), None);
+    let before = geometry(&window.view);
+    window.command(
+        Command::Adjust {
+            direction: Direction::Right,
+            cells: 1,
         },
-        Command::CancelPreparation(0),
-    ];
-    for command in commands {
-        let copy = serde_json::from_value(serde_json::to_value(&command).unwrap()).unwrap();
-        cases.push(Request::Command {
-            layout: None,
-            command,
-        });
-        cases.push(Request::PaneCommand {
-            pane_id: 0,
-            command: copy,
-        });
+        None,
+    );
+    let adjusted = geometry(&window.view);
+    assert_ne!(adjusted.panes, before.panes);
+    window.command(
+        Command::AdjustPane {
+            pane: origin,
+            direction: Direction::Right,
+            cells: 1,
+        },
+        None,
+    );
+    assert_ne!(geometry(&window.view).panes, adjusted.panes);
+    window.command(Command::ClosePane(right), None);
+    assert_eq!(geometry(&window.view).panes.len(), 1);
+    window.command(Command::NewTab, None);
+    window.running(1);
+    let second = window.view.active;
+    assert_eq!(window.view.tabs, 2);
+    window.command(
+        Command::History {
+            pane: origin,
+            action: wire::HistoryAction::Search {
+                foreground: None,
+                background: None,
+            },
+        },
+        Some("pane is not visible"),
+    );
+    window.command(Command::FocusTab(0), None);
+    assert_eq!(window.view.active, origin);
+    window.command(Command::RelativeTab(1), None);
+    assert_eq!(window.view.active, second);
+    window.command(Command::CloseTab { pane: second }, None);
+    assert_eq!(window.view.tabs, 1);
+    window.command(
+        Command::Open {
+            split: None,
+            argv: fixture().argv,
+            cwd: None,
+        },
+        None,
+    );
+    window.running(1);
+    assert_eq!(window.view.tabs, 2);
+    window.command(Command::OpenSsh(SSH_PROBE.parse().unwrap()), None);
+    window.running(1);
+    assert_eq!(window.view.tabs, 3);
+    assert_eq!(
+        window.view.labels[window.view.tab].ssh_host.as_deref(),
+        Some(SSH_PROBE)
+    );
+    assert_eq!(
+        window.seen.len(),
+        24,
+        "every Command variant must have a live probe"
+    );
+}
+
+fn matrix_launch() -> (tempfile::TempDir, Launch) {
+    // Use the repo's existing inert ssh.exe fixture; this never contacts a host.
+    let directory = tempfile::tempdir().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let probe = directory.path().join("ssh.exe");
+    if std::fs::hard_link(&executable, &probe).is_err() {
+        std::fs::copy(executable, probe).unwrap();
     }
+    let mut launch = fixture();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(directory.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    launch
+        .env
+        .retain(|(key, _)| !key.eq_ignore_ascii_case("PATH"));
+    launch
+        .env
+        .push(("PATH".into(), path.into_string().unwrap()));
+    launch.env.push((SSH_PROBE_ENV.into(), "1".into()));
+    (directory, launch)
+}
+
+fn check_live_matrix(peer: MatrixPeer, pane_route: bool) {
     let mut h = Harness::new();
-    h.server.scope = Scope::SshShare;
+    h.server.scope = peer.scope;
+    let (_directory, launch) = matrix_launch();
+    let mut seed = None;
+    h.ok(
+        &mut seed,
+        Request::Create {
+            name: NAME.into(),
+            launch,
+        },
+    );
+    h.wait(&mut seed, ready_pid);
+    let pane = h.snapshot(&mut seed).active;
+    drop(seed);
     thread::scope(|tasks| {
         let server = &h.server;
-        let peer = |remote| {
+        let connect = || {
             let (mut host, mut client) = window_test_pair();
             tasks.spawn(move || {
-                let _ = server.serve(
-                    &mut host,
-                    Scope::SshShare,
-                    Access::Owner,
-                    std::process::id(),
-                );
+                let _ = server.serve(&mut host, peer.scope, peer.access, std::process::id());
             });
-            connect(&mut client, remote);
+            attach_live(&mut client, peer);
             client
         };
-        let mut local = peer(false);
-        let mut remote = peer(true);
-        for request in cases {
-            let policy = request_policy(&request);
-            let label = serde_json::to_value(&request).unwrap();
-            let copy = serde_json::from_value(label.clone()).unwrap();
-            let remote_reply = call(&mut remote, copy);
-            let local_reply = call(&mut local, request);
-            match (policy, remote_reply, local_reply) {
-                // An invalid name and an unattached native HWND are rejected
-                // by different guards; the separate test pins the bridge side.
-                (Outcome::HostDesktop, Reply::Error(_), Reply::Error(_)) => (),
-                (_, remote, local) => assert_eq!(
-                    serde_json::to_value(remote).unwrap(),
-                    serde_json::to_value(local).unwrap(),
-                    "{label}; {policy:?}"
-                ),
-            }
-        }
+        let mut connected = connect();
+        check_service_requests(&mut connected, peer, pane);
+        check_service_exceptions(&mut connected, peer);
+        assert!(matches!(
+            control_request(&mut connected, Request::StartWindow),
+            Reply::Ok
+        ));
+        write_live(&mut connected, Request::Poll { after: None });
+        let mut reader = laztty_wire::WindowReader::default();
+        let view = snapshot(read_view(&mut reader, &mut connected));
+        assert_eq!(view.active, pane);
+        let mut window = MatrixWindow {
+            harness: &h,
+            pipe: &mut connected,
+            peer,
+            pane_route,
+            reader,
+            view,
+            seen: Default::default(),
+        };
+        check_view_requests(&mut window);
+        check_view_input_and_permissions(&mut window);
+        check_view_layout(&mut window);
+        let mut closer = connect();
+        assert!(matches!(
+            control_request(&mut closer, Request::Close { name: NAME.into() }),
+            Reply::Ok
+        ));
+        assert!(
+            matches!(control_request(&mut closer, Request::List), Reply::Sessions(names) if names.is_empty())
+        );
+        assert!(matches!(window.poll().view, Reply::Ended));
     });
+}
+
+#[test]
+fn bridge_hello_cannot_select_a_logon_session_transport() {
+    let h = Harness::new();
+    thread::scope(|tasks| {
+        let server = &h.server;
+        let (mut host, mut client) = window_test_pair();
+        tasks.spawn(move || {
+            server
+                .serve(&mut host, Scope::Logon, Access::Owner, std::process::id())
+                .unwrap();
+        });
+        assert!(
+            matches!(call(&mut client, hello(true)), Reply::Error(message) if message == "session handshake required")
+        );
+    });
+}
+
+#[test]
+fn every_wire_variant_reaches_its_live_route_or_declared_exception() {
+    for peer in MATRIX_PEERS {
+        for pane_route in [false, true] {
+            check_live_matrix(peer, pane_route);
+        }
+    }
 }
