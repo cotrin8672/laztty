@@ -13,12 +13,13 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
-from uuid import uuid4
+from unittest.mock import patch
 
-from check_kitty_keyboard_windows import post, private_desktop
+from check_kitty_keyboard_windows import post
 from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
-from check_session_server_windows import USER, for_json, isolated_check, show_color, start_managed_server
+from check_session_server_windows import USER, for_json, isolated_check
 from distribution_desktop.fixture import Console
+from distribution_desktop.pane_input import gui, session_server
 from distribution_desktop.window import PrivateWindow, bounds, pack_point
 from win32_harness import wait_until
 
@@ -30,6 +31,7 @@ DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
 LINK_URL = "https://example.invalid/laztty-fixture"
 ARGS = ["日本語 with spaces", "--a-child-flag"]
+GUI_SESSION = "ssh-parity-gui"
 
 # The real laztty client still selects its fixed bridge command and strict SSH
 # arguments. No sshd, network access, authentication setup or user profile is used.
@@ -201,15 +203,13 @@ def drag_split(test, client, name, pane):
     test.record("drag in SSH GUI resized the host pane", before=before, after=after)
 
 
-def new_session(test, name, proof_dir):
-    lua(test.profile, argv(proof_dir, "host"), "#25374b")
-    client = test.open(f"new-{name}", [
-        "session", "new", name, *SHARED, "--config-file", test.profile, "--cwd", test.cwd,
-    ], test.cwd)
-    child_proof(proof_dir, "host")
-    panes = cli_json(test, "panes", name, *SHARED)
-    assert len(panes) == 1 and cli_json(test, "panes", name, *REMOTE) == panes, panes
-    test.detach(client)
+def new_session(test, desktop, name, proof_dir):
+    lua(test.cwd / "laztty.lua", argv(proof_dir, "host"), "#25374b")
+    with gui(test.binary, test.cwd, test.output, desktop, f"new-{name}",
+             "session", "new", name, *SHARED, "--cwd", str(test.cwd)):
+        child_proof(proof_dir, "host")
+        panes = cli_json(test, "panes", name, *SHARED)
+        assert len(panes) == 1 and cli_json(test, "panes", name, *REMOTE) == panes, panes
     test.record("SSH and direct CLI found the same panes", session=name)
     return panes[0]["pane_id"]
 
@@ -219,10 +219,10 @@ def close_if_running(test, name):
         test.cli("close", name, *SHARED)
 
 
-def cli_scenario(test, proof_dir):
+def cli_scenario(test, desktop, proof_dir):
     name = "ssh-parity-cli"
     try:
-        pane = new_session(test, name, proof_dir)
+        pane = new_session(test, desktop, name, proof_dir)
         cwd = test.cwd / "relative directory"
         cwd.mkdir()
         for command, label, flags in (
@@ -254,61 +254,64 @@ def cli_scenario(test, proof_dir):
 
 
 def gui_scenario(test, desktop, proof_dir, server_pid):
-    name = "ssh-parity-gui"
+    name = GUI_SESSION
+    pane = new_session(test, desktop, name, proof_dir)
+    profile_dir = test.root / "remote"
+    profile_dir.mkdir()
+    profile = profile_dir / "laztty.lua"
+    lua(profile, ["not-the-host-default.exe"], "#25374b")
+    remote = PrivateWindow(
+        test.binary, profile_dir, test.output / "via-ssh-stderr.txt", None,
+        arguments=("session", "attach", name, *REMOTE), desktop_name=desktop,
+        input_trace=test.output / "ssh-native-pointer.log", environment=test.env,
+    )
     try:
-        pane = new_session(test, name, proof_dir)
-        profile_dir = test.root / "remote"
-        profile_dir.mkdir()
-        profile = profile_dir / "laztty.lua"
-        lua(profile, ["not-the-host-default.exe"], "#25374b")
-        remote = PrivateWindow(
-            test.binary, profile_dir, test.output / "via-ssh-stderr.txt", None,
-            arguments=("session", "attach", name, *REMOTE), desktop_name=desktop,
-            input_trace=test.output / "ssh-native-pointer.log", environment=test.env,
-        )
-        try:
-            host_link(test, server_pid, name, pane)
-            hover_link(test, remote)
-            # The local window observes the host palette but cannot override an
-            # older SSH view. The host shell remains independent of both colors.
-            observer = test.open("local-observer", ["session", "attach", name, *SHARED,
-                                                    "--config-file", test.profile], test.cwd,
-                                 foreground=False)
-            try:
-                lua(profile, ["not-the-host-default.exe"], "#395879")
-                remote.focus_terminal()
-                remote.key(0x78)  # F9: ReloadConfiguration
-                show_color(observer, PALETTE, "SSH reload reached the shared palette")
-                test.record("oldest SSH attachment reloaded the host palette")
-            finally:
-                test.detach(observer)
+        host_link(test, server_pid, name, pane)
+        hover_link(test, remote)
+        # The local window observes the host palette but cannot override an
+        # older SSH view. The host shell remains independent of both colors.
+        with gui(test.binary, test.cwd, test.output, desktop, "local-observer",
+                 "session", "attach", name, *SHARED) as observer:
+            lua(profile, ["not-the-host-default.exe"], "#395879")
+            remote.focus_terminal()
+            remote.key(0x78)  # F9: ReloadConfiguration
 
-            command = cli_json(test, "split", name, *REMOTE, "--pane-id", str(pane), "--right")
-            assert command["result"] == "created", command
-            drag_split(test, remote, name, pane)
-            assert cli_json(test, "new-tab", name, *REMOTE)["result"] == "created"
-            wait_until(lambda: len(list(proof_dir.glob("host-*.json"))) == 3, 12,
-                       "host default after an SSH settings reload")
-            test.record("SSH reload left the host's default program intact")
-        finally:
-            exit_code = remote.close()
-        assert exit_code == 0, exit_code
+            def received_palette():
+                frame = observer.capture()
+                return any(count >= 20 and pixel == PALETTE
+                           for count, pixel in frame.getcolors(frame.width * frame.height))
+
+            wait_until(received_palette, 8, "SSH reload reached the shared palette")
+            test.record("oldest SSH attachment reloaded the host palette")
+
+        command = cli_json(test, "split", name, *REMOTE, "--pane-id", str(pane), "--right")
+        assert command["result"] == "created", command
+        drag_split(test, remote, name, pane)
+        assert cli_json(test, "new-tab", name, *REMOTE)["result"] == "created"
+        wait_until(lambda: len(list(proof_dir.glob("host-*.json"))) == 3, 12,
+                   "host default after an SSH settings reload")
+        test.record("SSH reload left the host's default program intact")
     finally:
-        close_if_running(test, name)
+        exit_code = remote.close()
+    assert exit_code == 0, exit_code
 
 
-def scenario(test, desktop):
-    test.desktop = desktop
+def scenario(test):
     test.report.update(managed_server=True, transport="fixture-local SSH double to real bridge")
-    start_managed_server(test, desktop, "ssh-parity", ssh_share=True)
     cli_dir, gui_dir = (test.root / label for label in ("cli-children", "gui-children"))
     for folder in (cli_dir, gui_dir):
         folder.mkdir()
-    # Both subcases are still required. CLI runs first so a native pointer
-    # failure does not erase an already verifiable host/argv/closure result.
-    cli_scenario(test, cli_dir)
-    gui_scenario(test, desktop, gui_dir, test.launches[0].process.pid)
-    assert len(list(test.root.glob("bridge-*"))) >= 7, "missing bridge connections"
+    # Like the packaged-Desktop E2E, the controller stays on its own input
+    # desktop. The helper opens only the isolated server/window desktop.
+    with patch.dict(os.environ, test.env, clear=True), session_server(
+        test.binary, test.root, test.output, test.report["sha256"], "ssh-parity",
+        name=GUI_SESSION, ssh_share=True,
+    ) as (server_pid, desktop):
+        test.record("managed server ready on isolated pipe", pid=server_pid)
+        # Both subcases are required. Finish CLI first, even if GUI later fails.
+        cli_scenario(test, desktop, cli_dir)
+        gui_scenario(test, desktop, gui_dir, server_pid)
+        assert len(list(test.root.glob("bridge-*"))) >= 7, "missing bridge connections"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -319,13 +322,13 @@ def main():
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         parser.error("requires an isolated GitHub-hosted Windows runner")
     USER.SetProcessDPIAware()
-    with TemporaryDirectory(prefix="laztty-ssh-parity-") as folder, private_desktop(f"laztty_verification_{uuid4().hex}") as (desktop, _):
+    with TemporaryDirectory(prefix="laztty-ssh-parity-") as folder:
         root = Path(folder).resolve()
         test = isolated_check(args.binary, root, args.output.resolve())
         subprocess.run(["rustc", "--edition=2024", "-", "-o", root / "ssh.exe"],
                        input=SHIM, check=True, text=True, cwd=root)
         test.env["PATH"] = f"{root}{os.pathsep}{test.env['PATH']}"
-        test.finish(lambda: scenario(test, desktop))
+        test.finish(lambda: scenario(test))
 
 
 if __name__ == "__main__":
