@@ -96,16 +96,20 @@ impl Drop for TerminalSession {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TerminalSession {
-    pub(crate) fn test_write(&self, bytes: &[u8]) {
+    /// Apply native terminal output in tests that do not own the PTY transport.
+    pub fn test_write(&self, bytes: &[u8]) {
         let bytes = bytes.to_vec();
         self.worker.update(false, move |screen| {
             screen.write_output(&bytes);
             ((), true)
         });
     }
+}
 
+#[cfg(test)]
+impl TerminalSession {
     pub(crate) fn test_session(
         create: impl FnOnce() -> Screen + Send + 'static,
         notify: impl Fn(TerminalEvent) + Send + Sync + 'static,

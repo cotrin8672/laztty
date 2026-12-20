@@ -1,4 +1,5 @@
 use super::{AttachedWindow, Wake, hwnd};
+use crate::session_wire::PlacementSize;
 use crate::{
     host::{
         split_motion::SplitFrame,
@@ -9,7 +10,6 @@ use crate::{
     webview::{FocusEvent, Page, Placement, WebView},
 };
 use anyhow::Result;
-use laztty_surface::CellSize;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
 
@@ -204,7 +204,7 @@ impl AttachedWindow {
         WebViewCells {
             owner: pane.id,
             origin: (i32::from(config.column), i32::from(config.row)),
-            size: CellSize {
+            size: PlacementSize {
                 rows: config.rows.get(),
                 cols: config.columns.get(),
             },

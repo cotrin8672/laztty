@@ -11,7 +11,7 @@ PR 1–9 は `dev` を統合先とする。PR 8 は[一つの親 PR と機能別
 | 3. 単一ペインのプロセス分離 | main の CLI 分岐に内部 serve、接続・自動起動・版交渉、接続別 ID と同時 attachを追加。選択式の起動で単一ペインの全画面・入力・切断・明示終了を通す | 下記の PID 継続試験、同時初回起動、GUI・サーバーそれぞれの強制終了、非互換版接続を実 exe で検証 |
 | 4. mux 操作を IPC に載せる | 新規タブ、分割、フォーカス、分割線、Close、自然終了、表示サイズを対象 ID 付きで実装。接続別ビューと寸法権の移譲、入力順序をここで結合試験する。新規ウィンドウと明示コマンド起動を接続先選択に結ぶ | 切断中に一方の子だけが終了し、再接続後は正しい木・フォーカス・PTY 寸法になる。異なる起動元環境からの cwd・PATH 継承を確認 |
 | 5. 描画と入力の同等性 | 全画面転送を基準実装にして変更行・履歴取得・overscan を導入。スクロール、同期出力、代替画面、検索・選択、IME と Kitty 入力を戻す | 同じ操作の全画面版と差分版で最終セル・カーソルが一致。低速クライアントのキュー上限、表示 p95、切断後の検索結果を確認 |
-| 6. 画像と Surface | 画像資産の転送・失効、各 GUI での WebView2 描画と RPC | 切断後は再生成し、フォームの回答は一度。DPI・スクロール後の DOM 座標も一致 |
+| 6. 画像と Surface | 画像資産の転送、認証済み GUI ごとの Orzma v2 描画 | 再接続ではページを再生成する。DPI・スクロール後の DOM 座標も一致 |
 | 7. 複数クライアントと SSH | ローカルの複数接続契約を SSH に拡張。SSH の標準入出力から同じ接続処理に渡す | 異なる DPI のローカル GUI とリモート GUI が同時に入力し、一方の切断後も他方と子が継続 |
 | 8. [ワークスペース復元と OSC 7577](recovery.md#pr-8-の分割案) | 永続 ID と起動世代を分け、分割・cwd・再開規則の保存と復旧 UI を実装 | 再起動後に分割と作業場所を再現。再開に失敗したペインを個別に表示し、他のペインは使用可能 |
 | 9a. 配布更新 | 版別配置、セッションの世代別ルーティング、互換 GUI の起動、停止後の回収を ZIP と Scoop へ組み込む | 更新前の TUI とフォームを維持したまま新版で別セッションを作成 |
@@ -43,7 +43,7 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 | `uv run --script tools/check_session_server_windows.py --binary <配布版の exe> --private-desktop` | 隔離デスクトップで自動名と指定名のセッションを起動し、分割後の再接続、切断中の出力と履歴、GUI 強制終了後の Neovim の未保存バッファと描画、非表示ペインの自然終了、明示終了を確認する。隔離時は `PrintWindow` で描画を取得し、履歴はキー割り当てで上下に 30 行動かす。通常のデスクトップで実キー入力とホイールを使う場合は `--private-desktop` を外す。旧単体版の終了動作も比較する場合だけ `--baseline <サーバー導入前の exe>` を追加する |
 | `uv run --script tools/check_ordinary_launch_windows.py --binary <配布版の exe>` | 通常起動とコマンド指定の別名、作業フォルダー、環境、GUI を閉じた後の PID 継続と再接続を確認する |
 | `uv run --script tools/check_session_generations_windows.py --zip <新版 ZIP> --previous-zip <旧版 ZIP>` | 実際に配る 2 つの ZIP を改変せず、旧世代への再接続、切り戻し、復旧と回収を確認する。配布世代と GUI・サーバー・シェルの PID を記録する。単一 exe → 分離版、分離版 A → B の順に試す。署名付き分離版には `--previous-zip` が必須。単一 exe へ戻した場合、その版は分離世代を一覧に出さず、消去もしない。Scoop 自体の更新は別途検査する |
-| `uv run --script tools/check_shared_webview_windows.py --binary <配布版の exe>` | 同じフォームを複数の接続から操作し、未送信の入力が他の GUI や再接続後のページに残らないことを確認する |
+| [Orzma v2 の Windows スモーク](../../tools/check_orzma_apc_windows.py) | 実ウィンドウで APC の応答・描画・クリック・削除を確認し、ローカルと SSH 共有で配置を比較する |
 | `uv run --script tools/check_program_resume_windows.py --binary <配布版の exe>` | OSC 7577 の再開候補と復旧時の確認・キャンセル・通常シェルへの切替を検査する |
 | `uv run --script tools/check_workspace_recovery_windows.py --binary <配布版の exe>` | 通常権限の実ウィンドウで専用サーバーを強制終了し、保存した名前の保護、分割の復旧、非表示タブの遅延起動、明示破棄と同名再作成を確認する |
 | `uv run --script tools/check_session_protocol_windows.py --binary <配布版の exe>` | 隔離用の exe コピーを使い、同時起動、複数接続、ビューごとの履歴位置、OSC の進捗・終了結果・クリップボード、寸法権移譲と実 PTY 寸法、古いレイアウトの拒否、サーバー異常終了を検査する |
@@ -60,10 +60,10 @@ PR 1 では `laztty-session` に mux、ペインとタブの ID、終了理由�
 | 起動環境・更新 | 異なる cwd と PATH、相対のコマンド・`--cwd` で起動。指定元のバイナリが動く。稼働中の旧版へ非互換の GUI を接続しても元の PID が維持される | CLI テストと ZIP・Scoop 試験、PR 4・9 |
 | ユーザー入力 | GUI を強制終了して再接続し、生きている Neovim の代替画面と未保存内容を確認。IME 確定は一度、押下中にペインを替えても解放は元の宛先。履歴検索・コピーの対象文字と強調セルが一致 | [Kitty 入力](../../tools/check_kitty_keyboard_windows.py)、[コピー](../../tools/check_copy_mode_windows.py)、`cargo test --locked -p laztty-core search::regression` |
 | 出力過多・遅い受信 | 読み手を止めて出力を続け、キューの件数・バイト数を記録。設定上限内で PTY が進み、復帰後の表示が全画面取得と一致。退出通知が失われない | プロトコル試験と [出力中の入力計測](../../tools/check_output_windows.py)、PR 5 |
-| 画像・WebView | 単一／分割で DPI だけを変更。通常画面でホイール ±120 の中間フレームを採取し、文字・背景・画像・HTML の変位と実 DOM のクリック先、停止後の 3 セル移動を比較 | `cargo test --locked -p laztty-surface --test socket`、[実画面の検証](../validation.md)、PR 6 |
+| 画像・WebView | 単一／分割で DPI だけを変更。通常画面でホイール ±120 の中間フレームを採取し、文字・背景・画像・HTML の変位と実 DOM のクリック先、停止後の 3 セル移動を比較 | [端末コアの v2 テスト](../../crates/terminal-core/src/orzma_v2/)、[実画面の検証](../validation.md)、PR 6 |
 | 権限境界 | 所有ユーザーの接続が成功し、別ユーザー・非昇格から昇格サーバー・ネットワーク経由の直接パイプ接続は拒否される | PR 3 |
-| SSH と複数接続 | ホスト鍵が変わった場合は SSH 接続を中断。正常接続ではローカルと SSH の二つのビューで異なる範囲を表示し、寸法権を移譲。ブリッジ切断後も子 PID・フォーム・他方の GUI が継続 | PR 7 |
-| 復元とホスト障害 | PR 3 はサーバー kill の切断理由、PR 6 はGUI 切断時の呼び出しの取消、PR 8 はサーバー kill と OS 再起動後の論理 ID・新実行世代・cwd 欠落・明示終了ペインの除外を検証 | PR 3・6・8 |
+| SSH と複数接続 | ホスト鍵が変わった場合は SSH 接続を中断。正常接続ではローカルと SSH の二つのビューで異なる範囲を表示し、寸法権を移譲。ブリッジ切断後も子 PID と他方の GUI が継続。同じペインの Orzma v2 がローカル・SSH の両方に表示される | PR 7 |
+| 復元とホスト障害 | PR 3 はサーバー kill の切断理由、PR 6 は GUI 切断時のページ資源の解放、PR 8 はサーバー kill と OS 再起動後の論理 ID・新実行世代・cwd 欠落・明示終了ペインの除外を検証 | PR 3・6・8 |
 | 保存形式の切り戻し | 新旧世代を同時更新し、新版で保存後に既定の起動先を旧版へ戻す。旧版の原本は読め、新形式は所有世代で開けること、未知形式への上書きがないことを確認 | PR 9 |
 | 配布 | ZIP と Scoop の実ファイルから起動。サーバーが実際にロードした ConPTY と同梱物の版・ハッシュ、サーバー停止後の更新、Job 配下の GUI 終了を確認 | [ビルド手順](../build.md)、[Scoop 検査](../../tools/test_scoop_package.py)、PR 9 |
 

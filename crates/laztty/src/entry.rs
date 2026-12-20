@@ -8,7 +8,6 @@ pub(super) enum Entry {
     #[value(skip)]
     Window,
     Session,
-    View,
     Test,
     #[value(name = "__session-window")]
     SessionWindow,
@@ -44,7 +43,7 @@ mod tests {
             &["help"],
             &["Session", "list"],
             &["--", "session", "list"],
-            &["--no-config", "view", "--help"],
+            &["view", "--help"],
             &["pwsh", "-Command", "__resume-job"],
             &["session.exe"],
             &["__session-server-extra"],
@@ -68,7 +67,6 @@ mod tests {
                 &["__session-window", "__generation", "id", "attach", "work"],
             ),
             (Entry::Test, &["test", "--worker", "webview"]),
-            (Entry::View, &["view", "--", "日本語 1.html"]),
             (Entry::Server, &["__session-server", "--ssh-share"]),
             (Entry::Bridge, &["__session-bridge"]),
             (Entry::ResumeJob, &["__resume-job", "id"]),

@@ -105,7 +105,7 @@ def verify_phase(archives, phase, version, expected, old):
         runtime = json.loads((installed / RUNTIME_MANIFEST).read_bytes())
         require(runtime == {name: sha(installed / name) for name in X64_BINARIES},
                 "Expected monolithic runtime with both roles in laztty.exe")
-    commands = [[binary], [shims / "laztty-view.exe"]] if old else [[binary], [binary, "view"]]
+    commands = [[binary], [shims / "laztty-view.exe"]] if old else [[binary], [binary, "test"]]
     for command in commands:
         help = subprocess.run([*command, "--help"], capture_output=True, check=True, env=isolated_env())
         require(b"--help" in help.stdout, f"{phase}: CLI help failed for {command}")

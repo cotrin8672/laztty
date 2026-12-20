@@ -11,7 +11,7 @@ use windows::core::Interface;
 
 use super::{
     FocusEvent,
-    protocol::{self, KeyboardFrames, ProtocolPage},
+    protocol::{self, KeyboardFrames},
 };
 use crate::config::{Action, PrintableShortcut, Shortcut};
 
@@ -21,7 +21,7 @@ pub(crate) type ShortcutResolver =
 pub(super) struct Controller {
     pub(super) composition: ICoreWebView2CompositionController,
     pub(super) base: ICoreWebView2Controller,
-    pub(super) lease: Option<super::ssh::ControllerLease>,
+    pub(super) lease: Option<super::offline::ControllerLease>,
 }
 
 impl Controller {
@@ -139,11 +139,7 @@ impl Inbox {
             .is_some_and(|current| lease.parse::<u64>() == Ok(current))
     }
 
-    pub(super) fn update_input_focus(
-        &self,
-        change: impl FnOnce(&mut InputFocus),
-        page: Option<&ProtocolPage>,
-    ) {
+    pub(super) fn update_input_focus(&self, change: impl FnOnce(&mut InputFocus)) {
         let mut focus = self.input_focus.get();
         let previous = focus.lease();
         change(&mut focus);
@@ -157,9 +153,6 @@ impl Inbox {
         if focus.lease().is_none() {
             self.shortcut_leader_until.set(0);
             self.shortcut_actions.borrow_mut().clear();
-            if let Some(page) = page {
-                page.discard_input();
-            }
         }
         if let Some(view) = self.keyboard_frames.view() {
             protocol::update_shortcut_capture(view, self);

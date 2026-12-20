@@ -1,12 +1,8 @@
 //! Projection for terminal-owned documents. This path never constructs a
 //! socket registration or grants a document any command or bridge capability.
-use super::{
-    assets::AssetSource,
-    pages::{Connection, Slot},
-};
-use crate::session_wire::{PageAction, PageRequest, Surface};
+use super::pages::{Connection, Slot};
+use crate::session_wire::{MountSpec, PageAction, PageRequest, PlacementSize, Surface};
 use laztty_core::{ApcDocument, WebviewPlacement};
-use laztty_surface::{MountSpec, PlacementSize};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
@@ -59,28 +55,21 @@ impl View {
                 }
             });
         page.visible = true;
-        let interactive = placement.interactive.unwrap_or(true);
-        let handle = document_handle(&placement.id);
-        let url = document_url(&handle, document.svg());
-        let spec = MountSpec::new(
-            handle.into(),
-            url,
-            PlacementSize {
-                rows: placement.rows,
-                cols: placement.cols,
-            },
-        )
-        .with_interactive(interactive)
-        .with_bridge(false);
         output.push(Surface {
             pane,
             id: page.id,
             instance: placement.id.clone(),
-            apc_offline: true,
-            spec,
-            interactive,
-            url: None,
-            keys: Vec::new(),
+            spec: MountSpec {
+                // Prefix numeric placement identifiers so browser URL parsers
+                // do not interpret the host as an IPv4 address.
+                handle: format!("apc-{}", placement.id),
+                size: PlacementSize {
+                    rows: placement.rows,
+                    cols: placement.cols,
+                },
+                svg: document.svg(),
+            },
+            interactive: placement.interactive.unwrap_or(true),
         });
         true
     }
@@ -98,39 +87,17 @@ impl View {
         else {
             return false;
         };
-        match &request.action {
-            PageAction::Closed => page.slot.close_offline(request.generation),
-            PageAction::Asset {
-                request: asset,
-                url,
-            } if page.visible => {
+        match request.action {
+            PageAction::Closed => page.slot.close(request.generation),
+            PageAction::Asset { request: asset } if page.visible => {
                 if let Some(document) = document_at(*pane, instance)
-                    && page.slot.bind_offline(subscriber, request)
+                    && page.slot.bind(subscriber, request)
                 {
-                    let source = Arc::new(AssetSource::Apc(document));
-                    page.slot.asset(
-                        Some(&source),
-                        &document_handle(instance),
-                        *asset,
-                        url.clone(),
-                    );
+                    page.slot.asset(document, asset);
                 }
             }
-            // Native focus transitions stay inside the attachment, and no
-            // application command or event is routed back to the PTY.
-            _ => {}
+            PageAction::Asset { .. } => {}
         }
         true
     }
-}
-
-fn document_handle(instance: &str) -> String {
-    // Authority-form WebView2 URLs parse an all-numeric host as an IPv4
-    // number. Low-valued 32-digit placement tickets need a DNS-label prefix.
-    format!("apc-{instance}")
-}
-
-pub(super) fn document_url(handle: &str, svg: bool) -> String {
-    let extension = if svg { "svg" } else { "html" };
-    format!("orzma://{handle}/index.{extension}")
 }

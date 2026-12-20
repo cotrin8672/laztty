@@ -1,12 +1,12 @@
 //! Host-configured Orzma v2 display. Child output cannot enable this state.
 use super::{NativeEvent, Terminal};
 use crate::{
-    AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, WebviewError,
+    InlineTicket,
     orzma_v2::{
         Document, Grid, State,
         wire::{Anchor, Code, Placement},
     },
-    webview_placement::{Extent, MAX_APC_BYTES},
+    webview_placement::{AnchorKind, Extent, RelativeTo, SurfaceLayout},
 };
 use std::{
     num::NonZeroU32,
@@ -54,11 +54,7 @@ impl Terminal {
         self.awaiting_v2 = None;
         self.apc_payload_len = None;
         // EOF retires the v2 routes without draining earlier PTY events out of order.
-        self.native.set_apc_limit(if self.registrations.is_empty() {
-            0
-        } else {
-            MAX_APC_BYTES
-        });
+        self.native.set_apc_limit(0);
     }
 
     pub(crate) fn apc_transfer_deadline(&self) -> Option<Instant> {
@@ -129,9 +125,6 @@ impl Terminal {
     }
 
     pub(super) fn collect_apc_vt_events(&mut self) -> bool {
-        if self.apc_v2.is_none() {
-            return false;
-        }
         let events = self.native.take_events();
         let reset = events
             .iter()
@@ -182,9 +175,6 @@ fn parse_ticket(id: &InlineTicket, namespace: u64) -> Option<u64> {
 impl Grid for Projection<'_> {
     fn place(&mut self, key: u64, placement: Placement, parent: Option<u64>) -> Result<(), Code> {
         let id = ticket(self.namespace, key);
-        if self.terminal.registrations.contains(&id) {
-            return Err(Code::Busy);
-        }
         if placement.anchor == Anchor::Virtual {
             if self.terminal.has_apc_children(id) {
                 return Err(Code::Invalid);
@@ -212,27 +202,16 @@ impl Grid for Projection<'_> {
             }),
         };
         let size = Extent::new(placement.cols, placement.rows).ok_or(Code::Invalid)?;
-        let fresh = self.terminal.apc_tickets.insert(id);
-        let result = self.terminal.mount_with(
+        self.terminal.place_anchor(
             id,
             anchor,
             size,
             SurfaceLayout {
                 zindex: placement.z,
                 offset: placement.offset,
-                interactive: Some(true),
             },
-        );
-        if let Err(error) = result {
-            if fresh {
-                self.terminal.apc_tickets.remove(&id);
-            }
-            return Err(match error {
-                WebviewError::PlacementLimit => Code::Full,
-                WebviewError::UnknownParent | WebviewError::UnknownInstance => Code::NotFound,
-                _ => Code::Invalid,
-            });
-        }
+        )?;
+        self.terminal.apc_tickets.insert(id);
         self.terminal.apc_virtuals.remove(&id);
         if matches!(placement.anchor, Anchor::Cursor { advance: true }) {
             let movement = format!("\x1b[{}C\x1b[{}B", size.cols, size.rows);
@@ -281,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_pty_path_is_default_off_and_legacy_does_not_remove_apc() {
+    fn normal_pty_path_waits_for_host_enable_and_complete_terminator() {
         let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
         let widget = b"\x1b_Oa=T,i=8,p=3,r=1,c=2,C=1;b2xk\x1b\\";
         terminal.write(widget);
@@ -301,13 +280,6 @@ mod tests {
         let id = terminal.placements().pop().unwrap().id;
         assert_eq!(terminal.apc_document(&id).unwrap().text(), "old");
 
-        let legacy = InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
-        assert!(terminal.register(legacy));
-        terminal.write(b"\x1b_Omount;n=0123456789abcdef0123456789abcdef,r=1,c=1\x1b\\");
-        assert_eq!(terminal.placements().len(), 2);
-        terminal.write(b"\x1b_Ounmount\x1b\\");
-        assert_eq!(terminal.placements().len(), 1);
-        assert!(terminal.apc_document(&id).is_some());
         terminal.write(b"\x1b_Oa=d,d=I,i=8\x1b\\");
         assert_eq!(pty_replies(&mut terminal), [b"\x1b_Oi=8;OK\x1b\\".to_vec()]);
         assert!(terminal.apc_document(&id).is_none());

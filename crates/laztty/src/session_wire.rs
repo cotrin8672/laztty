@@ -13,11 +13,9 @@ pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;
 mod webview;
-pub(crate) use webview::NativePageEvent;
 mod window;
 // Limit page requests across the whole attachment, including all mounts.
 pub(crate) const ASSET_REQUESTS: usize = 32;
-pub(crate) const PAGE_CALLS: usize = 16;
 pub use self::input::{Command, Input, Physical};
 #[cfg(feature = "client")]
 pub use laztty_wire::read_view_with;
@@ -26,15 +24,17 @@ pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT, read_view, write_view};
 pub use laztty_wire::{
     ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantState,
     FEATURE_ADJUST_PANE, FEATURE_BINARY_WIRE, FEATURE_CELL_DELTAS, FEATURE_HISTORY,
-    FEATURE_KITTY_DND, FEATURE_LOCAL_PASTE, FEATURE_LOCAL_SESSION, FEATURE_ORZMA_APC,
-    FEATURE_PROGRAM_RESUME, FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, ScrollAck,
-    VERSION, WireCodec, clipboard_part, fits_cell_limit, read, read_with, write, write_with,
+    FEATURE_KITTY_DND, FEATURE_LOCAL_PASTE, FEATURE_LOCAL_SESSION, FEATURE_PROGRAM_RESUME,
+    FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, ScrollAck, VERSION, WireCodec,
+    clipboard_part, fits_cell_limit, read, read_with, write, write_with,
 };
 #[cfg(feature = "server")]
 pub use laztty_wire::{
     DormantPane, LEGACY_CLIPBOARD_BYTES, Lane, PaneFrame, write_view_with, write_window,
 };
-pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
+pub use webview::{
+    MountSpec, PageAction, PagePush, PageRequest, PlacementSize, Surface, WindowPush,
+};
 #[cfg(feature = "client")]
 pub(crate) use window::WindowReader;
 
@@ -219,7 +219,6 @@ pub enum Request {
     },
     /// Switch an attached connection to independent window input and view responses.
     StartWindow,
-    EnableWebviews,
     Webview(PageRequest),
     WindowFocus {
         focused: bool,

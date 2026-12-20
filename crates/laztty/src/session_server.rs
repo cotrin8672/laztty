@@ -284,9 +284,6 @@ impl Server {
         );
         if scope == Scope::Logon && access == Access::Owner {
             features.push(wire::FEATURE_LOCAL_PASTE.into());
-            if surface::apc_development_enabled(scope) {
-                features.push(wire::FEATURE_ORZMA_APC.into());
-            }
         }
         if binary_wire {
             features.push(wire::FEATURE_BINARY_WIRE.into());
@@ -380,7 +377,7 @@ impl Server {
             Request::PollCells { .. } => {
                 bail!("start a session window before requesting cell deltas")
             }
-            Request::EnableWebviews | Request::Webview(_) => {
+            Request::Webview(_) => {
                 bail!("start a session window before using WebViews")
             }
             Request::LinkAt(_) => bail!("start a session window before querying a link"),
@@ -597,7 +594,6 @@ impl Server {
                 session::Services {
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
-                    offline_apc: surface::apc_development_enabled(self.scope),
                 },
                 layout,
                 writer,
@@ -654,7 +650,6 @@ fn guest_can_request(request: &Request) -> bool {
         | Request::Attach { .. }
         | Request::WatchShellEvents(_)
         | Request::StartWindow
-        | Request::EnableWebviews
         | Request::Webview(_)
         | Request::WindowFocus { .. }
         // Clipboard text from the window is input the window could also paste.

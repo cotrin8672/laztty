@@ -52,7 +52,6 @@ fn launch_filters_private_values_before_unicode_conversion_and_ipc() {
     let env = launch_environment(
         [
             ("oSc7577_ToKen".into(), OsString::from_wide(&[0xd800])),
-            (PANE_IPC_ENV[0].into(), "private".into()),
             ("=C:".into(), "drive".into()),
             ("OSC7577_TOKEN_EXTRA".into(), "keep".into()),
         ]

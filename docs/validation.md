@@ -1,6 +1,18 @@
 # Windows での検証
 
-## セッション内の Orzma と GUI ごとの WebView2
+## Orzma v2 の検証
+
+[Windows のスモーク](../tools/check_orzma_apc_windows.py)では、照会の応答・描画・ページ内クリック・削除後の非表示を確認する。同じ登録・配置・仮想配置をローカル接続と SSH 共有接続で比べる。ループバックのブリッジ試験と、別々の PC の実機試験は別に記録する。
+
+画面スモークには配布 ZIP と同じ ConPTY DLL／OpenConsole、および WebView2 Runtime を使う。パーサーと IPC の Rust 回帰テストは、テスト専用の入力口から同じ APC バイト列を実際のパーサーに渡すため、APC 伝送を OS 付属 ConPTY に頼らない。この回帰テストと、配布版の本物の ConPTY を通す画面試験は別々に実行する。
+
+SSH ブリッジ試験では最初の Hello 応答から Guest の機能セットを確かめる。同じ Windows ログオンで始めたループバックであり、別ログオンの認証や別 PC での通信を検証したことにはならない。昇格した CI の画面試験では、所有する WebView 子ウィンドウから F6 で端末にフォーカスが戻ることも確認する。標準ユーザー試験ではシステムの入力デスクトップやカーソルを変更せず、同じページ内クリックの結果を確認する。
+
+別々の PC で確認するときは、サーバー側で `--ssh-share` のセッションを作り、もう一方から `--via-ssh` で接続する。同じペインに送ったページが双方の GUI で表示され、ページ内クリックで端末に文字が送られず、配置の削除が双方に反映されることを合格条件にする。
+
+[通常の SSH・tmux で APC が届くかの計測](orzma-transport.md)は、SSH 共有の GUI 描画とは別の試験。
+
+## 過去の検証：旧 WebView 経路
 
 2026-12-13 のローカル検証。ここで使ったのは Windows x64 の開発用ビルドで、以下の旧版の測定とは別に記録した。試験は専用デスクトップで実施した。共有セッション試験は利用中のセッションに接続しないよう、実行ファイルのコピーに乱数を加えてパイプ名を分けている。
 
@@ -13,17 +25,7 @@
 
 スクロール試験の ZIP は SHA-256 `11fef91902713d9303651c6f84a6e2570aaf9be0406c91a0ed7bda1ad8473a1d`、実行ファイルは `8881b526`、同梱 ConPTY は 1.25.261109001。96 DPI、9 × 22 px のセルで、ホイール +120 は 66 → 82 → 121 → 132 px、−120 は 132 → 116 → 79 → 66 px。端数は 11 px。スクロール前の位置はクリックに反応せず、部分表示中、復帰後、端数スクロール後の DOM 座標はいずれも (24, 13) だった。
 
-```powershell
-cargo build --locked -p laztty
-cargo build --locked -p laztty-surface --example annotations
-uv run --script tools/check_shared_webview_windows.py --out target/measurements/form
-uv run --script tools/check_shared_webview_windows.py --socket --out target/measurements/socket
-uv run --script tools/check_shared_webview_windows.py --placement --out target/measurements/placement
-uv run --script tools/check_shared_webview_windows.py --annotations target/debug/examples/annotations.exe --out target/measurements/annotations
-uv run --script tools/check_ssh_webview_windows.py --recovery
-```
-
-最後の試験ではテスト用アダプターから `__session-bridge` を起動する。
+ここからのフォーム・RPC・SSH 共有の記録は旧実装のもので、Orzma v2 の動作や再現手順ではない。
 
 別途、同じ PC のループバックで Windows OpenSSH クライアントから一時的な AsyncSSH サーバーを経由し、実際の `__session-bridge` に接続した。試験用に隔離する前の実行ファイルは SHA-256 `b92dc83cb63b56818966936fc627cd2bd2371b2632097889174596f629f63f61`、ConPTY は 1.25.261109001。
 
@@ -180,9 +182,9 @@ Windows x64 の配布版 `455b089f` をサブモニターの小さな検証ウ�
 
 フォームの下の端末部分をクリックすると、Win32 のキーボードフォーカスが端末の HWND に戻った。通常キーで `proof` と Enter を入力し、同じ ConPTY の `cmd.exe` がファイルに `typed-on-terminal` を書き出した。フォームの値と 234 × 132 px のビューポートも確認した。
 
-### CLI から開いたフォームの送信結果
+### 過去の検証：旧フォームの送信結果
 
-Windows x64 の配布版 `laztty.exe`（`c61297c7`）と `laztty-view.exe`（`f9c4cbf7`）を検証した。サブモニターで開いた端末の `cmd.exe` から `laztty-view --col 2 --row 1 --cols 36 --rows 8` とサンプル HTML の相対パスを引数に実行した。フォームは 324 × 176 px に表示され、CLI は送信を待った。
+Windows x64 の配布版 `laztty.exe`（`c61297c7`）と旧フォーム用実行ファイル（`f9c4cbf7`）を検証した。フォームは 324 × 176 px に表示され、CLI は送信を待った。
 
 フォームをクリックし、Windows 日本語 IME で `にほんご` を `ニホンゴ` に変換して確定した。Enter での確定後も CLI は待機し、「送信」をクリックして初めてフォームが閉じた。
 
@@ -192,9 +194,9 @@ Windows x64 の配布版 `laztty.exe`（`c61297c7`）と `laztty-view.exe`（`f9
 
 呼び出し元 CLI の標準出力をファイルにリダイレクトし、上の JSON と末尾 LF が UTF-8 のバイト列で一致することを確認した。終了コードは 0。フォーカスが端末に戻り、同じ `cmd.exe` で次のコマンドを実行できた。
 
-### CLI フォームのインライン表示
+### 過去の検証：旧フォームのインライン表示
 
-2026-12-04、Windows x64 の配布版を専用デスクトップで起動した。ConPTY の `cmd.exe` から `laztty-view --cols 36 --rows 6` を実行し、先に出力した行の下に 324 × 132 px のフォームが出ることを確認した。後続の出力で先行行とフォームは同じ 88 px（4 行）だけ上へ動き、その下には後続行が表示された。
+2026-12-04、Windows x64 の配布版を専用デスクトップで起動した。旧フォームを開くと、先に出力した行の下に 324 × 132 px のフォームが出た。後続の出力で先行行とフォームは同じ 88 px（4 行）だけ上へ動き、その下には後続行が表示された。
 
 さらに 32 行出力するとフォームは表示範囲から外れた。マウスホイールで履歴を戻すと、最初は端末の上端に収まる 22 px だけが表示され、さらに戻すと先行行に対する元の位置と入力中の `日本語` が復元された。日本語は専用デスクトップ内の Chromium の IME 入力 API で入力した。送信ボタンをクリックすると、リダイレクトした標準出力に `{"text":"日本語"}` と末尾 LF が届き、端末にフォーカスが戻って同じ `cmd.exe` で次のコマンドを実行できた。
 

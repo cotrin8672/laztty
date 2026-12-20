@@ -1,9 +1,12 @@
 use super::*;
 use crate::Screen;
 
-const INSTANCE: &[u8] = b"0123456789abcdef0123456789abcdef";
-const MOUNT: &[u8] = b"\x1b_Omount;n=0123456789abcdef0123456789abcdef,r=3,c=4\x1b\\";
-const UNMOUNT: &[u8] = b"\x1b_Ounmount;n=0123456789abcdef0123456789abcdef\x1b\\";
+use crate::webview_placement::Extent;
+
+const MOUNT: &[u8] = b"\x1b_Oa=T,i=1,p=1,r=3,c=4,C=1;YQ==\x1b\\";
+const UNPLACE: &[u8] = b"\x1b_Oa=d,d=i,i=1,p=1\x1b\\";
+const PLACE: &[u8] = b"\x1b_Oa=p,i=1,p=1,r=3,c=4,C=1\x1b\\";
+const DELETE_VISIBLE: &[u8] = b"\x1b_Oa=d,d=a\x1b\\";
 
 impl Terminal {
     fn visible_origin(&self) -> Option<(i32, i32)> {
@@ -11,13 +14,54 @@ impl Terminal {
             .first()
             .map(|anchor| (anchor.col, anchor.row))
     }
+
+    fn replies(&mut self) -> Vec<Vec<u8>> {
+        self.take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                NativeEvent::PtyWrite(reply) => Some(reply),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_apc(&mut self, input: &[u8], response: &[u8]) {
+        self.write(input);
+        assert_eq!(self.replies(), [response], "input={input:?}");
+    }
+
+    fn place_at(&mut self, id: usize, col: u16, row: u16, extent: Extent) -> String {
+        let Extent { cols, rows } = extent;
+        self.assert_apc(
+            format!(
+                "\x1b7\x1b[{};{}H\x1b_Oa=T,i={id},p=1,r={rows},c={cols},C=1;YQ==\x1b\\\x1b8",
+                row + 1,
+                col + 1
+            )
+            .as_bytes(),
+            format!("\x1b_Oi={id},p=1;OK\x1b\\").as_bytes(),
+        );
+        self.anchors.last().unwrap().id.as_str().to_owned()
+    }
+
+    fn remount(&mut self, id: usize, col: u16, row: u16, extent: Extent) {
+        let Extent { cols, rows } = extent;
+        self.assert_apc(
+            format!(
+                "\x1b7\x1b[{};{}H\x1b_Oa=p,i={id},p=1,r={rows},c={cols},C=1\x1b\\\x1b8",
+                row + 1,
+                col + 1
+            )
+            .as_bytes(),
+            format!("\x1b_Oi={id},p=1;OK\x1b\\").as_bytes(),
+        );
+    }
 }
 
-fn terminal(cols: u16, rows: u16) -> (Terminal, InlineTicket) {
+fn terminal(cols: u16, rows: u16) -> Terminal {
     let mut terminal = Terminal::new(Size::new(cols, rows).unwrap()).unwrap();
-    let id = InlineTicket::parse(INSTANCE).unwrap();
-    assert!(terminal.register(id));
-    (terminal, id)
+    assert!(terminal.enable_apc_v2());
+    terminal
 }
 
 #[test]
@@ -68,7 +112,7 @@ fn only_bounded_printable_apcs_reach_the_v2_dispatcher() {
 fn applies_apc_at_the_cursor_before_processing_trailing_output() {
     let input = [b"\x1b[3;5H", MOUNT, b"\x1b[1;1H"].concat();
     for chunk in 1..=input.len() {
-        let (mut terminal, _) = terminal(10, 5);
+        let mut terminal = terminal(10, 5);
         for data in input.chunks(chunk) {
             terminal.write(data);
         }
@@ -82,12 +126,13 @@ fn applies_apc_at_the_cursor_before_processing_trailing_output() {
 
 #[test]
 fn aborted_and_malformed_apc_do_not_place() {
-    let (mut terminal, id) = terminal(10, 5);
-    let without_slash = &MOUNT[..MOUNT.len() - 1];
-    terminal.write(without_slash);
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    let mut terminal = terminal(10, 5);
+    terminal.write(&MOUNT[..MOUNT.len() - 1]);
+    assert!(terminal.placements().is_empty());
+    assert!(terminal.replies().is_empty());
     terminal.write(b"[1;1H");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    assert!(terminal.placements().is_empty());
+    assert!(terminal.replies().is_empty());
 
     let payload = &MOUNT[..MOUNT.len() - 2];
     for invalid in [
@@ -98,56 +143,66 @@ fn aborted_and_malformed_apc_do_not_place() {
         b"\x07\x1b\\",
     ] {
         terminal.write(&[payload, invalid].concat());
-        assert_eq!(terminal.state(id), WebviewState::Unplaced, "{invalid:?}");
+        assert!(terminal.placements().is_empty(), "{invalid:?}");
+        assert!(terminal.replies().is_empty(), "{invalid:?}");
     }
-    terminal.write(b"\x1b^Omount;n=0123456789abcdef0123456789abcdef,r=3,c=4\x1b\\");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    terminal.write(b"\x1b^Oa=T,i=1,p=1,r=3,c=4,C=1;YQ==\x1b\\");
+    assert!(terminal.placements().is_empty());
+    assert!(terminal.replies().is_empty());
 }
 
 #[test]
-fn processes_mount_and_unmount_in_stream_order() {
-    let (mut terminal, id) = terminal(10, 5);
-    terminal.write(&[MOUNT, UNMOUNT].concat());
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
-    terminal.write(&[UNMOUNT, b"\x1b[2;3H", MOUNT].concat());
+fn processes_place_and_delete_in_stream_order() {
+    let mut terminal = terminal(10, 5);
+    terminal.write(&[MOUNT, UNPLACE].concat());
+    assert!(terminal.placements().is_empty());
+    assert_eq!(terminal.replies(), [b"\x1b_Oi=1,p=1;OK\x1b\\"; 2]);
+    terminal.write(&[UNPLACE, b"\x1b[2;3H", PLACE].concat());
     assert_eq!(terminal.visible_origin(), Some((2, 1)));
-    terminal.write(b"\x1b_Ounmount;n=1123456789abcdef0123456789abcdef\x1b\\");
-    assert_eq!(terminal.visible_origin(), Some((2, 1)));
-    terminal.write(b"\x1b_Ounmount\x1b\\");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
-}
-
-#[test]
-fn rejects_mounts_without_a_current_pane_registration() {
-    let (mut terminal, id) = terminal(10, 5);
-    let other = InlineTicket::parse(b"1123456789abcdef0123456789abcdef").unwrap();
-    assert!(!terminal.register(id));
-    assert!(
-        terminal
-            .mount(other, 0, 0, Extent::new(3, 2).unwrap())
-            .is_err()
+    assert_eq!(
+        terminal.replies(),
+        [
+            b"\x1b_Oi=1,p=1;ENOENT\x1b\\".as_slice(),
+            b"\x1b_Oi=1,p=1;OK\x1b\\",
+        ]
     );
-    terminal.write(b"\x1b_Omount;n=1123456789abcdef0123456789abcdef,r=3,c=4\x1b\\");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    terminal.assert_apc(
+        b"\x1b_Oa=d,d=i,i=2,p=1\x1b\\",
+        b"\x1b_Oi=2,p=1;ENOENT\x1b\\",
+    );
+    assert_eq!(terminal.visible_origin(), Some((2, 1)));
+    terminal.write(DELETE_VISIBLE);
+    assert!(terminal.placements().is_empty());
+}
 
-    terminal.write(&MOUNT[..MOUNT.len() - 1]);
-    assert!(terminal.remove(id));
-    assert_eq!(terminal.state(id), WebviewState::Unregistered);
-    terminal.write(MOUNT);
-    assert!(terminal.register(id));
-    terminal.write(b"\\");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+#[test]
+fn placement_requires_content_in_the_current_pane_and_a_complete_frame() {
+    let mut terminal = terminal(10, 5);
+    let mut other_pane = self::terminal(10, 5);
+    terminal.assert_apc(MOUNT, b"\x1b_Oi=1,p=1;OK\x1b\\");
+    other_pane.assert_apc(PLACE, b"\x1b_Oi=1,p=1;ENOENT\x1b\\");
+    assert!(other_pane.placements().is_empty());
+
+    other_pane.write(&MOUNT[..MOUNT.len() - 1]);
+    other_pane.disable_apc_v2();
+    assert!(other_pane.enable_apc_v2());
+    other_pane.write(b"\\");
+    assert!(other_pane.placements().is_empty());
+    assert!(other_pane.replies().is_empty());
+    assert_eq!(terminal.placements().len(), 1);
 }
 
 #[test]
 fn placement_clips_across_the_same_ghostty_viewport_as_the_cells() {
-    let (mut terminal, id) = terminal(10, 5);
+    let mut terminal = terminal(10, 5);
     terminal.write(b"\x1b[2;3HM\x1b[2;3H");
     terminal.write(MOUNT);
+    let id = terminal.placements()[0].id.clone();
     terminal.write(b"\x1b[5;1H\r\n1\r\n2\r\n3");
     assert_eq!(terminal.visible_origin(), Some((2, -2)));
     terminal.write(b"\r\n4");
-    assert_eq!(terminal.state(id), WebviewState::Hidden);
+    assert!(terminal.placements().is_empty());
+    assert!(terminal.apc_document(&id).is_some());
     terminal.scroll(Scroll::Delta(4));
     let screen = Screen::new(Size::new(10, 5).unwrap()).unwrap();
     let frame = terminal.frame(&screen).unwrap();
@@ -157,17 +212,19 @@ fn placement_clips_across_the_same_ghostty_viewport_as_the_cells() {
     assert_eq!((frame.scroll_offset, anchor.col, anchor.row), (4, 2, 1));
     assert_eq!(frame.cells[12].text, "M");
     terminal.clear_scrollback();
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    assert!(terminal.apc_document(&id).is_none());
 }
 
 #[test]
 fn inactive_primary_pin_reflows_and_resumes_after_alternate_screen() {
-    let (mut terminal, id) = terminal(8, 6);
+    let mut terminal = terminal(8, 6);
     terminal.write(b"0123456789abcdef\x1b[2;4H");
     terminal.write(MOUNT);
+    let id = terminal.placements()[0].id.clone();
     assert_eq!(terminal.visible_origin(), Some((3, 1)));
     terminal.write(b"\x1b[?1049h\x1b[Halt");
-    assert_eq!(terminal.state(id), WebviewState::Hidden);
+    assert!(terminal.placements().is_empty());
+    assert!(terminal.apc_document(&id).is_some());
     terminal.resize(Size::new(6, 6).unwrap()).unwrap();
     terminal.write(b"\x1b[?1049l");
     let frame = terminal
@@ -176,291 +233,280 @@ fn inactive_primary_pin_reflows_and_resumes_after_alternate_screen() {
     let [anchor] = frame.webviews.as_slice() else {
         panic!("expected one placement")
     };
-    assert_eq!((anchor.col, anchor.row), (5, 1));
+    assert_eq!(
+        (anchor.id.as_str(), anchor.col, anchor.row),
+        (id.as_str(), 5, 1)
+    );
     assert_eq!(frame.cells[11].text, "b");
 }
 
 #[test]
 fn alternate_pin_moves_with_output_and_is_discarded_on_exit() {
-    let (mut terminal, id) = terminal(10, 8);
+    let mut terminal = terminal(10, 8);
     terminal.write(b"\x1b[?1049h\x1b[5;4HM");
     let extent = Extent::new(4, 3).unwrap();
-    terminal.mount(id, 3, 4, extent).unwrap();
-    assert!(terminal.mount(id, 10, 4, extent).is_err());
+    let id = terminal.place_at(1, 3, 4, extent);
+    terminal.assert_apc(
+        b"\x1b_Oa=p,i=1,p=1,c=401,r=3,C=1\x1b\\",
+        b"\x1b_Oi=1;EINVAL\x1b\\",
+    );
     assert_eq!(terminal.visible_origin(), Some((3, 4)));
     terminal.write(b"\x1b[2S");
     assert_eq!(terminal.visible_origin(), Some((3, 2)));
     terminal.write(b"\x1b[8S");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
-    terminal.mount(id, 1, 1, extent).unwrap();
+    assert!(terminal.apc_document(&id).is_none());
+    let fresh = terminal.place_at(1, 1, 1, extent);
     terminal.write_screen_change(b"\x1b[?1049l");
     terminal.write(b"\x1b[?1049h");
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    assert!(terminal.apc_document(&fresh).is_none());
+    assert!(terminal.placements().is_empty());
 }
 
 #[test]
 fn alternate_blank_anchor_survives_exact_clamp_until_the_next_scroll() {
-    let (terminal, id) = terminal(10, 3);
     let mut screen = Screen::new(Size::new(10, 3).unwrap()).unwrap();
-    screen.ghostty = terminal;
+    assert!(screen.ghostty.enable_apc_v2());
     screen.write_output(b"\x1b[?1049h");
     let extent = Extent::new(4, 3).unwrap();
-    screen.ghostty.mount(id, 0, 2, extent).unwrap();
+    let id = screen.ghostty.place_at(1, 0, 2, extent);
     screen.write_output(b"\x1b[2S");
     assert_eq!(screen.ghostty.visible_origin(), Some((0, 0)));
     screen.write_output(b"\x1b[Hpaint\x1b[2K");
     assert_eq!(screen.ghostty.visible_origin(), Some((0, 0)));
     screen.write_output(b"\x1b[3;1H\n");
-    assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
+    assert!(screen.ghostty.apc_document(&id).is_none());
 
-    screen.ghostty.mount(id, 0, 2, extent).unwrap();
+    let id = screen.ghostty.place_at(1, 0, 2, extent);
     screen.write_output(b"\x1b[3S");
-    assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
+    assert!(screen.ghostty.apc_document(&id).is_none());
+}
+
+#[test]
+fn alternate_tail_retires_a_pin_in_one_burst_of_native_output() {
+    for chunks in [1, 6] {
+        let mut terminal = terminal(10, 3);
+        terminal.write(b"\x1b[?1049h\x1b[3;1H");
+        let id = terminal.place_at(1, 0, 2, Extent::new(4, 3).unwrap());
+        // A last-row pin initially has no successor. Its successor must
+        // be observed before the three scrolls clamp the old pin to row 0.
+        for bytes in b"\r\n\r\n\r\n".chunks(chunks) {
+            terminal.write(bytes);
+        }
+        assert!(terminal.placements().is_empty(), "{chunks}-byte reads");
+        assert!(terminal.apc_document(&id).is_none(), "{chunks}-byte reads");
+    }
 }
 
 #[test]
 fn alternate_anchor_above_subregion_stays_mounted_if_only_region_scrolls() {
-    let (mut terminal, id) = terminal(10, 5);
+    let mut terminal = terminal(10, 5);
     terminal.write(b"\x1b[?1049h\x1b[2;5r\x1b[5;1H");
-    terminal
-        .mount(id, 0, 0, Extent::new(4, 3).unwrap())
-        .unwrap();
+    terminal.place_at(1, 0, 0, Extent::new(4, 3).unwrap());
     terminal.write(b"one\r\ntwo\r\nthree\r\nfour\r\n");
     assert_eq!(terminal.visible_origin(), Some((0, 0)));
 }
 
 #[test]
-fn socket_mount_uses_absolute_active_coordinates_and_shares_apc_lifetime() {
-    let (mut terminal, id) = terminal(10, 5);
-    terminal.write(b"\x1b[2;4r\x1b[?6h");
-    let extent = Extent::new(4, 3).unwrap();
-    terminal.mount(id, 2, 0, extent).unwrap();
+fn cursor_placement_obeys_decom_and_named_remount_reuses_content() {
+    let mut terminal = terminal(10, 5);
+    terminal.write(b"\x1b[1;3H");
+    terminal.assert_apc(MOUNT, b"\x1b_Oi=1,p=1;OK\x1b\\");
     assert_eq!(terminal.visible_origin(), Some((2, 0)));
-    terminal.write(UNMOUNT);
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
-    terminal.write(MOUNT);
+    let first = terminal.placements()[0].id.clone();
+    terminal.write(b"\x1b[2;4r\x1b[?6h");
+    terminal.assert_apc(UNPLACE, b"\x1b_Oi=1,p=1;OK\x1b\\");
+    assert!(terminal.apc_document(&first).is_none());
+    terminal.assert_apc(PLACE, b"\x1b_Oi=1,p=1;OK\x1b\\");
     assert_eq!(terminal.visible_origin(), Some((0, 1)));
-    assert!(terminal.unmount(Some(id)));
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
-}
-
-fn instance(number: usize) -> InlineTicket {
-    InlineTicket::parse(format!("{number:032x}").as_bytes()).unwrap()
+    assert_ne!(terminal.placements()[0].id, first);
+    assert_eq!(
+        terminal
+            .apc_document(&terminal.placements()[0].id)
+            .unwrap()
+            .text(),
+        "a"
+    );
 }
 
 #[test]
 fn placement_limit_counts_hidden_primary_instances_and_allows_remounting_at_capacity() {
-    let mut terminal = Terminal::new(Size::new(10, 5).unwrap()).unwrap();
-    let ids: Vec<_> = (0..=MAX_PLACEMENTS).map(instance).collect();
+    let mut terminal = terminal(10, 5);
     let extent = Extent::new(3, 2).unwrap();
-    for &id in &ids {
-        assert!(terminal.register(id));
-    }
-    for &id in &ids[..7] {
-        terminal.mount(id, 1, 1, extent).unwrap();
-    }
+    let ids: Vec<_> = (1..=7)
+        .map(|i| terminal.place_at(i, 1, 1, extent))
+        .collect();
     terminal.write(b"\x1b[?1049h");
-    for &id in &ids[7..MAX_PLACEMENTS] {
-        terminal.mount(id, 2, 2, extent).unwrap();
-    }
-    assert_eq!(terminal.state(ids[0]), WebviewState::Hidden);
+    let alternate: Vec<_> = (8..=MAX_PLACEMENTS)
+        .map(|i| terminal.place_at(i, 2, 2, extent))
+        .collect();
+    assert!(terminal.apc_document(&ids[0]).is_some());
     assert_eq!(terminal.placements().len(), 5);
-    assert!(terminal.mount(ids[MAX_PLACEMENTS], 0, 0, extent).is_err());
+    terminal.assert_apc(
+        b"\x1b_Oa=T,i=13,p=1,c=3,r=2,C=1;YQ==\x1b\\",
+        b"\x1b_Oi=13,p=1;ENOSPC\x1b\\",
+    );
+    assert_eq!(terminal.placements().len(), 5);
 
-    terminal.mount(ids[7], 3, 3, extent).unwrap();
+    terminal.remount(8, 3, 3, extent);
     let top = terminal.placements().pop().unwrap();
-    assert_eq!((top.id.as_str(), top.col, top.row), (ids[7].as_str(), 3, 3));
-    terminal.write(format!("\x1b_Ounmount;n={}\x1b\\", ids[6].as_str()).as_bytes());
-    terminal.mount(ids[MAX_PLACEMENTS], 0, 0, extent).unwrap();
+    assert_eq!(
+        (top.id.as_str(), top.col, top.row),
+        (alternate[0].as_str(), 3, 3)
+    );
+    terminal.assert_apc(b"\x1b_Oa=d,d=i,i=7,p=1\x1b\\", b"\x1b_Oi=7,p=1;OK\x1b\\");
+    let new = terminal.place_at(13, 0, 0, extent);
 
     terminal.write(b"\x1b[?1049l");
-    assert_eq!(terminal.state(ids[7]), WebviewState::Unplaced);
-    assert_eq!(terminal.state(ids[5]), WebviewState::Visible);
-    assert_eq!(terminal.state(ids[6]), WebviewState::Unplaced);
-    assert_eq!(terminal.placements().len(), 6);
+    assert!(terminal.apc_document(&alternate[0]).is_none());
+    assert!(terminal.apc_document(&new).is_none());
+    assert!(terminal.apc_document(&ids[6]).is_none());
+    assert_eq!(
+        terminal
+            .placements()
+            .iter()
+            .map(|view| view.id.as_str())
+            .collect::<Vec<_>>(),
+        ids[..6]
+    );
 }
 
 #[test]
 fn overlapping_placements_keep_mount_order_in_frames_and_failed_remounts_are_atomic() {
-    let (mut terminal, first) = terminal(10, 5);
-    let second = instance(2);
-    assert!(terminal.register(second));
+    let mut terminal = terminal(10, 5);
     let extent = Extent::new(3, 2).unwrap();
-    terminal.mount(first, 0, 0, extent).unwrap();
-    terminal.write(format!("\x1b_Omount;n={},r=2,c=3\x1b\\", second.as_str()).as_bytes());
+    let first = terminal.place_at(1, 0, 0, extent);
+    let second = terminal.place_at(2, 0, 0, extent);
     let screen = Screen::new(Size::new(10, 5).unwrap()).unwrap();
     let frame = terminal.frame(&screen).unwrap();
     assert_eq!(frame.webviews, terminal.placements());
-    assert_eq!(frame.webviews.last().unwrap().id, second.as_str());
+    assert_eq!(frame.webviews.last().unwrap().id, second);
 
-    terminal.write(MOUNT);
+    terminal.remount(1, 0, 0, extent);
     let placements = terminal.placements();
-    assert_eq!(placements.last().unwrap().id, first.as_str());
-    assert!(terminal.mount(second, 10, 0, extent).is_err());
+    assert_eq!(placements.last().unwrap().id, first);
+    terminal.assert_apc(
+        b"\x1b_Oa=p,i=2,p=1,c=401,r=2,C=1\x1b\\",
+        b"\x1b_Oi=2;EINVAL\x1b\\",
+    );
     assert_eq!(terminal.placements(), placements);
-    assert!(terminal.remove(second));
+    terminal.assert_apc(b"\x1b_Oa=d,d=I,i=2,p=1\x1b\\", b"\x1b_Oi=2,p=1;OK\x1b\\");
     assert_eq!(terminal.placements(), [placements[1].clone()]);
 }
 
 #[test]
-fn removing_a_registration_does_not_cancel_a_different_pending_apc() {
-    let (mut terminal, first) = terminal(10, 5);
-    let second = instance(2);
-    assert!(terminal.register(second));
-    let mount = format!("\x1b_Omount;n={},r=2,c=3\x1b", second.as_str());
-    terminal.write(mount.as_bytes());
-    assert!(terminal.remove(first));
+fn terminating_one_pane_does_not_cancel_a_different_pending_apc() {
+    let mut terminal = terminal(10, 5);
+    let mut other = self::terminal(10, 5);
+    for pane in [&mut terminal, &mut other] {
+        pane.write(&MOUNT[..MOUNT.len() - 1]);
+        assert!(pane.replies().is_empty());
+    }
+    terminal.disable_apc_v2();
+    other.assert_apc(b"\\", b"\x1b_Oi=1,p=1;OK\x1b\\");
+    assert_eq!(other.placements().len(), 1);
+
+    assert!(terminal.enable_apc_v2());
     terminal.write(b"\\");
-    assert_eq!(terminal.state(second), WebviewState::Visible);
-
-    assert!(terminal.register(first));
-    terminal.write(mount.as_bytes());
-    assert!(terminal.remove(second));
-    assert!(terminal.register(second));
-    terminal.write(b"\\");
-    assert_eq!(terminal.state(second), WebviewState::Unplaced);
-}
-
-#[test]
-fn alternate_discard_and_unmount_all_are_isolated_to_the_pane() {
-    let (mut terminal, primary) = terminal(10, 5);
-    let discarded = instance(2);
-    let later = instance(3);
-    let extent = Extent::new(3, 2).unwrap();
-    assert!(terminal.register(discarded));
-    assert!(terminal.register(later));
-    terminal.mount(primary, 3, 0, extent).unwrap();
-
-    terminal.write(b"\x1b[?1049h");
-    terminal.mount(discarded, 1, 1, extent).unwrap();
-    terminal.mount(later, 2, 4, extent).unwrap();
-    terminal.write(b"\x1b[2S");
-    assert_eq!(terminal.state(discarded), WebviewState::Unplaced);
-    assert_eq!(terminal.state(later), WebviewState::Visible);
-    assert_eq!(terminal.visible_origin(), Some((2, 2)));
-    assert_eq!(terminal.state(primary), WebviewState::Hidden);
-
-    let (mut other_pane, same_id) = self::terminal(10, 5);
-    assert_eq!(same_id, primary);
-    other_pane.mount(same_id, 0, 0, extent).unwrap();
-    terminal.write(b"\x1b_Ounmount\x1b\\\x1b[?1049l");
-    assert_eq!(terminal.state(primary), WebviewState::Unplaced);
-    assert_eq!(terminal.state(later), WebviewState::Unplaced);
     assert!(terminal.placements().is_empty());
-    assert_eq!(other_pane.state(same_id), WebviewState::Visible);
+    assert!(terminal.replies().is_empty());
 }
 
 #[test]
-fn lifecycle_preserves_mount_unmount_remount_in_one_read() {
-    let (mut terminal, id) = terminal(10, 5);
-    terminal.write(&[MOUNT, UNMOUNT, MOUNT].concat());
-    let instance = id.as_str().to_owned();
-    let mounted = WebviewChange::Mounted {
-        instance: instance.clone(),
-        rows: 3,
-        cols: 4,
-    };
-    assert_eq!(
-        terminal.take_changes(),
-        [
-            mounted.clone(),
-            WebviewChange::Unmounted {
-                instance: Some(instance)
-            },
-            mounted,
-        ]
-    );
-    assert!(terminal.take_changes().is_empty());
-}
-
-#[test]
-fn lifecycle_reports_explicit_all_and_retirements_separately() {
-    let (mut terminal, id) = terminal(10, 5);
-    terminal.write(b"\x1b[?1049h");
-    terminal.write(MOUNT);
-    terminal.take_changes();
-    terminal.write(b"\x1b[?1049l");
-    assert_eq!(
-        terminal.take_changes(),
-        [WebviewChange::Evicted {
-            instances: vec![id.as_str().to_owned()]
-        }]
-    );
-    terminal.write(MOUNT);
-    terminal.take_changes();
-    terminal.write(b"\x1b_Ounmount\x1b\\");
-    assert_eq!(
-        terminal.take_changes(),
-        [WebviewChange::Unmounted { instance: None }]
-    );
-}
-
-#[test]
-fn lifecycle_overflow_preserves_epoch_breaks_for_published_pages_only() {
-    let (mut terminal, first) = terminal(10, 5);
-    let second = instance(2);
-    assert!(terminal.register(second));
+fn alternate_discard_and_delete_visible_are_isolated_to_the_pane() {
+    let mut terminal = terminal(10, 5);
     let extent = Extent::new(3, 2).unwrap();
-    terminal.mount(first, 0, 0, extent).unwrap();
-    terminal.mount(second, 0, 0, extent).unwrap();
-    terminal.take_changes();
-    assert!(terminal.unmount(Some(first)));
-    for _ in 1..MAX_PENDING_CHANGES {
-        terminal.mount(first, 0, 0, extent).unwrap();
-    }
-    assert_eq!(
-        terminal.take_changes(),
-        [
-            WebviewChange::Unmounted {
-                instance: Some(first.as_str().to_owned())
-            },
-            WebviewChange::Mounted {
-                instance: second.as_str().to_owned(),
-                rows: 2,
-                cols: 3
-            },
-            WebviewChange::Mounted {
-                instance: first.as_str().to_owned(),
-                rows: 2,
-                cols: 3
-            },
-        ]
-    );
+    let primary = terminal.place_at(1, 3, 0, extent);
+
+    terminal.write(b"\x1b[?1049h");
+    let discarded = terminal.place_at(2, 1, 1, extent);
+    let later = terminal.place_at(3, 2, 4, extent);
+    terminal.write(b"\x1b[2S");
+    assert!(terminal.apc_document(&discarded).is_none());
+    assert_eq!(terminal.visible_origin(), Some((2, 2)));
+    assert_eq!(terminal.placements()[0].id, later);
+    assert!(terminal.apc_document(&primary).is_some());
+
+    let mut other_pane = self::terminal(10, 5);
+    let other = other_pane.place_at(1, 0, 0, extent);
+    assert_ne!(other, primary);
+    terminal.write(&[DELETE_VISIBLE, b"\x1b[?1049l"].concat());
+    assert!(terminal.apc_document(&later).is_none());
+    assert_eq!(terminal.placements()[0].id, primary);
+    terminal.write(DELETE_VISIBLE);
+    assert!(terminal.placements().is_empty());
+    assert_eq!(other_pane.placements()[0].id, other);
 }
 
 #[test]
-fn compaction_does_not_split_child_eviction_from_unmount_all() {
-    use crate::{AnchorKind, RelativeTo, SurfaceLayout};
-    let (mut terminal, root) = terminal(10, 5);
-    let child = instance(2);
-    assert!(terminal.register(child));
-    let size = Extent::new(1, 1).unwrap();
-    terminal.mount(root, 0, 0, size).unwrap();
-    terminal
-        .mount_with(
-            child,
-            AnchorKind::Relative(RelativeTo {
-                parent: root,
-                col: 0,
-                row: 0,
-            }),
-            size,
-            SurfaceLayout::default(),
-        )
-        .unwrap();
-    terminal.take_changes();
-    for _ in 1..MAX_PENDING_CHANGES {
-        terminal.mount(root, 0, 0, size).unwrap();
+fn replies_and_projection_preserve_place_delete_remount_in_one_read() {
+    let mut terminal = terminal(10, 5);
+    terminal.write(&[MOUNT, UNPLACE, PLACE].concat());
+    assert_eq!(terminal.replies(), [b"\x1b_Oi=1,p=1;OK\x1b\\"; 3]);
+    let views = terminal.placements();
+    assert_eq!(views.len(), 1);
+    assert_eq!((views[0].cols, views[0].rows), (4, 3));
+    assert_eq!(terminal.apc_document(&views[0].id).unwrap().text(), "a");
+    assert!(terminal.replies().is_empty());
+}
+
+#[test]
+fn screen_retirement_and_visible_delete_differ_in_reply_from_named_delete() {
+    let mut terminal = terminal(10, 5);
+    terminal.write(b"\x1b[?1049h");
+    terminal.assert_apc(MOUNT, b"\x1b_Oi=1,p=1;OK\x1b\\");
+    let alternate = terminal.placements()[0].id.clone();
+    terminal.write(b"\x1b[?1049l");
+    assert!(terminal.apc_document(&alternate).is_none());
+    assert!(terminal.replies().is_empty());
+    terminal.assert_apc(PLACE, b"\x1b_Oi=1,p=1;OK\x1b\\");
+    let primary = terminal.placements()[0].id.clone();
+    terminal.write(DELETE_VISIBLE);
+    assert!(terminal.apc_document(&primary).is_none());
+    assert!(terminal.replies().is_empty());
+}
+
+#[test]
+fn repeated_named_placements_keep_a_new_identity_only_after_delete() {
+    let mut terminal = terminal(10, 5);
+    let extent = Extent::new(3, 2).unwrap();
+    let old = terminal.place_at(1, 0, 0, extent);
+    let second = terminal.place_at(2, 0, 0, extent);
+    terminal.assert_apc(UNPLACE, b"\x1b_Oi=1,p=1;OK\x1b\\");
+    terminal.remount(1, 0, 0, extent);
+    let fresh = terminal.placements()[1].id.clone();
+    for _ in 0..4096 {
+        terminal.remount(1, 0, 0, extent);
     }
-    assert!(terminal.unmount(None));
+    let live = terminal.placements();
     assert_eq!(
-        terminal.take_changes(),
-        [
-            WebviewChange::Evicted {
-                instances: vec![child.as_str().to_owned()]
-            },
-            WebviewChange::Unmounted { instance: None },
-        ]
+        live.iter().map(|view| view.id.as_str()).collect::<Vec<_>>(),
+        [second.as_str(), fresh.as_str()]
+    );
+    assert!(terminal.apc_document(&old).is_none());
+    assert_ne!(old, fresh);
+}
+
+#[test]
+fn repeatedly_moving_parent_then_deleting_it_does_not_leave_a_child() {
+    let mut terminal = terminal(10, 5);
+    let size = Extent::new(1, 1).unwrap();
+    let root = terminal.place_at(1, 0, 0, size);
+    terminal.assert_apc(
+        b"\x1b_Oa=T,i=2,p=1,P=1,Q=1,H=1,V=1,c=1,r=1;YQ==\x1b\\",
+        b"\x1b_Oi=2,p=1;OK\x1b\\",
+    );
+    let child = terminal.placements()[1].id.clone();
+    for _ in 0..4096 {
+        terminal.remount(1, 1, 0, size);
+    }
+    assert_eq!(terminal.placements().len(), 2);
+    terminal.write(DELETE_VISIBLE);
+    assert!(terminal.placements().is_empty());
+    assert!(terminal.apc_document(&root).is_none());
+    assert!(terminal.apc_document(&child).is_none());
+    terminal.assert_apc(
+        b"\x1b_Oa=p,i=2,p=1,c=1,r=1,C=1\x1b\\",
+        b"\x1b_Oi=2,p=1;OK\x1b\\",
     );
 }
 
@@ -468,21 +514,16 @@ fn compaction_does_not_split_child_eviction_from_unmount_all() {
 fn alternate_line_edits_move_only_anchors_inside_the_scroll_margins() {
     use crate::control_strings::ControlStrings;
 
-    let (mut native, outside) = terminal(10, 10);
-    let moved = instance(2);
-    let evicted = instance(3);
-    assert!(native.register(moved));
-    assert!(native.register(evicted));
+    let native = terminal(10, 10);
     let mut screen = Screen::new(Size::new(10, 10).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
     controls.advance(&mut screen, b"\x1b[?1049h\x1b[3;8r\x1b[5;1HM");
     let terminal = &mut screen.ghostty;
     let extent = Extent::new(3, 2).unwrap();
-    terminal.mount(outside, 0, 0, extent).unwrap();
-    terminal.mount(moved, 0, 4, extent).unwrap();
-    terminal.mount(evicted, 0, 7, extent).unwrap();
-    terminal.take_changes();
+    let outside = terminal.place_at(1, 0, 0, extent);
+    let moved = terminal.place_at(2, 0, 4, extent);
+    let evicted = terminal.place_at(3, 0, 7, extent);
 
     for byte in b"\x1b[5;1H\x1b[2L" {
         controls.advance(&mut screen, &[*byte]);
@@ -497,13 +538,8 @@ fn alternate_line_edits_move_only_anchors_inside_the_scroll_margins() {
         [0, 6]
     );
     assert_eq!(frame.cells[60].text, "M");
-    let terminal = &mut screen.ghostty;
-    assert_eq!(
-        terminal.take_changes(),
-        [WebviewChange::Evicted {
-            instances: vec![evicted.as_str().to_owned()]
-        }]
-    );
+    assert_eq!(frame.webviews[1].id, moved);
+    assert!(screen.ghostty.apc_document(&evicted).is_none());
 
     controls.advance(&mut screen, b"\x1b[5;1H\x1b[2M");
     assert_eq!(screen.frame().webviews[1].row, 4);
@@ -517,9 +553,9 @@ fn alternate_line_edits_move_only_anchors_inside_the_scroll_margins() {
 fn alternate_partial_scroll_up_down_respects_the_active_margins() {
     use crate::control_strings::ControlStrings;
 
-    let (mut native, id) = terminal(10, 10);
+    let mut native = terminal(10, 10);
     native.write(b"\x1b[?1049h\x1b[3;8r\x1b[5;1HM");
-    native.mount(id, 0, 4, Extent::new(3, 2).unwrap()).unwrap();
+    native.place_at(1, 0, 4, Extent::new(3, 2).unwrap());
     let mut screen = Screen::new(Size::new(10, 10).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
@@ -535,13 +571,11 @@ fn alternate_partial_scroll_up_down_respects_the_active_margins() {
 fn alternate_partial_reverse_index_and_linefeed_retire_the_dropped_row() {
     use crate::control_strings::ControlStrings;
 
-    let (mut native, id) = terminal(10, 10);
-    let outside = instance(2);
-    assert!(native.register(outside));
+    let mut native = terminal(10, 10);
     native.write(b"\x1b[?1049h\x1b[3;8r\x1b[3;1HM");
     let extent = Extent::new(3, 2).unwrap();
-    native.mount(outside, 0, 1, extent).unwrap();
-    native.mount(id, 0, 2, extent).unwrap();
+    let outside = native.place_at(2, 0, 1, extent);
+    let id = native.place_at(1, 0, 2, extent);
     let mut screen = Screen::new(Size::new(10, 10).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
@@ -553,22 +587,20 @@ fn alternate_partial_reverse_index_and_linefeed_retire_the_dropped_row() {
     assert_eq!(screen.frame().cells[20].text, "M");
     controls.advance(&mut screen, b"\n");
     assert_eq!(screen.frame().webviews.len(), 1);
-    assert_eq!(screen.frame().webviews[0].id, outside.as_str());
+    assert_eq!(screen.frame().webviews[0].id, outside);
+    assert!(screen.ghostty.apc_document(&id).is_none());
 }
 
 #[test]
 fn primary_partial_insert_delete_carry_actual_native_text_under_the_view() {
     use crate::control_strings::ControlStrings;
 
-    let (native, id) = terminal(14, 10);
+    let native = terminal(14, 10);
     let mut screen = Screen::new(Size::new(14, 10).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
     controls.advance(&mut screen, b"\x1b[3;8r\x1b[5;5HM");
-    screen
-        .ghostty
-        .mount(id, 4, 4, Extent::new(2, 1).unwrap())
-        .unwrap();
+    let id = screen.ghostty.place_at(1, 4, 4, Extent::new(2, 1).unwrap());
 
     for chunk in [b"\x1b[5;1H\x1b[".as_slice(), b"L"] {
         controls.advance(&mut screen, chunk);
@@ -581,16 +613,14 @@ fn primary_partial_insert_delete_carry_actual_native_text_under_the_view() {
     assert_eq!(screen.frame().webviews[0].row, 4);
     controls.advance(&mut screen, b"\x1b[M");
     assert!(screen.frame().webviews.is_empty());
-    assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
+    assert!(screen.ghostty.apc_document(&id).is_none());
 }
 
 #[test]
 fn alternate_linefeed_inside_left_right_margins_carries_only_affected_cells() {
     use crate::control_strings::ControlStrings;
 
-    let (mut native, id) = terminal(14, 10);
-    let outside = instance(2);
-    assert!(native.register(outside));
+    let native = terminal(14, 10);
     let mut screen = Screen::new(Size::new(14, 10).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
@@ -600,8 +630,8 @@ fn alternate_linefeed_inside_left_right_margins_carries_only_affected_cells() {
     );
     let terminal = &mut screen.ghostty;
     let extent = Extent::new(2, 1).unwrap();
-    terminal.mount(outside, 0, 4, extent).unwrap();
-    terminal.mount(id, 4, 4, extent).unwrap();
+    let outside = terminal.place_at(2, 0, 4, extent);
+    let id = terminal.place_at(1, 4, 4, extent);
 
     controls.advance(&mut screen, b"\x1b[8;5H\n");
     let frame = screen.frame();
@@ -616,22 +646,19 @@ fn alternate_linefeed_inside_left_right_margins_carries_only_affected_cells() {
     assert_eq!(frame.cells[3 * 14 + 4].text, "M");
     controls.advance(&mut screen, b"\x1bD\x1bE");
     assert_eq!(screen.frame().webviews[0].id, outside.as_str());
-    assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
+    assert!(screen.ghostty.apc_document(&id).is_none());
 }
 
 #[test]
 fn ignored_or_explicit_zero_row_commands_never_reposition_anchors() {
     use crate::control_strings::ControlStrings;
 
-    let (native, id) = terminal(14, 10);
+    let native = terminal(14, 10);
     let mut screen = Screen::new(Size::new(14, 10).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
     controls.advance(&mut screen, b"\x1b[?1049h\x1b[5;1HM\x1b[5;1H");
-    screen
-        .ghostty
-        .mount(id, 0, 4, Extent::new(2, 1).unwrap())
-        .unwrap();
+    screen.ghostty.place_at(1, 0, 4, Extent::new(2, 1).unwrap());
     for command in [
         b"\x1b[1;2T".as_slice(),
         b"\x1b[1:2S",
@@ -651,44 +678,30 @@ fn ignored_or_explicit_zero_row_commands_never_reposition_anchors() {
 
 #[test]
 fn alternate_width_clipping_does_not_move_the_anchor_column() {
-    let (mut terminal, id) = terminal(8, 6);
+    let mut terminal = terminal(8, 6);
     terminal.write(b"\x1b[?1049h\x1b[HabcdeXYM");
-    terminal
-        .mount(id, 7, 0, Extent::new(2, 1).unwrap())
-        .unwrap();
-    terminal.take_changes();
+    let id = terminal.place_at(1, 7, 0, Extent::new(2, 1).unwrap());
     terminal.resize(Size::new(6, 6).unwrap()).unwrap();
-    assert_eq!(terminal.state(id), WebviewState::Hidden);
+    assert!(terminal.apc_document(&id).is_some());
     assert!(terminal.placements().is_empty());
-    assert!(terminal.take_changes().is_empty());
     terminal.resize(Size::new(8, 6).unwrap()).unwrap();
     assert_eq!(terminal.visible_origin(), Some((7, 0)));
-    assert!(terminal.take_changes().is_empty());
 }
 
 #[test]
 fn an_alternate_shrink_evicts_placements_below_the_new_height() {
-    let (mut terminal, id) = terminal(8, 6);
+    let mut terminal = terminal(8, 6);
     terminal.write(b"\x1b[?1049h\x1b[H");
-    terminal
-        .mount(id, 0, 5, Extent::new(2, 1).unwrap())
-        .unwrap();
-    terminal.take_changes();
+    let id = terminal.place_at(1, 0, 5, Extent::new(2, 1).unwrap());
     terminal.resize(Size::new(8, 4).unwrap()).unwrap();
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
-    assert_eq!(
-        terminal.take_changes(),
-        [WebviewChange::Evicted {
-            instances: vec![id.as_str().to_owned()]
-        }]
-    );
+    assert!(terminal.apc_document(&id).is_none());
     terminal.resize(Size::new(8, 6).unwrap()).unwrap();
-    assert_eq!(terminal.state(id), WebviewState::Unplaced);
+    assert!(terminal.apc_document(&id).is_none());
 }
 
 #[test]
 fn background_provenance_is_preserved_when_compositing() {
-    let (mut terminal, _) = terminal(8, 6);
+    let mut terminal = terminal(8, 6);
     terminal.write(b"\x1b[7mI\x1b[27mN\x1b[48;2;20;22;26mE\x1b[49mD");
     let frame = terminal
         .frame(&Screen::new(Size::new(8, 6).unwrap()).unwrap())
@@ -709,7 +722,7 @@ fn background_provenance_is_preserved_when_compositing() {
 fn synchronized_output_freezes_cells_geometry_and_lifecycle_in_the_middle_of_a_read() {
     use crate::control_strings::ControlStrings;
 
-    let (native, id) = terminal(10, 6);
+    let native = terminal(10, 6);
     let mut screen = Screen::new(Size::new(10, 6).unwrap()).unwrap();
     screen.ghostty = native;
     let mut controls = ControlStrings::default();
@@ -717,8 +730,7 @@ fn synchronized_output_freezes_cells_geometry_and_lifecycle_in_the_middle_of_a_r
         b"A".as_slice(),
         MOUNT,
         b"\x1b[?2026h\x1b[HB\x1b[3;5H",
-        UNMOUNT,
-        MOUNT,
+        PLACE,
     ]
     .concat();
     controls.advance(&mut screen, &first);
@@ -727,42 +739,25 @@ fn synchronized_output_freezes_cells_geometry_and_lifecycle_in_the_middle_of_a_r
     assert_eq!((frame.webviews[0].col, frame.webviews[0].row), (1, 0));
     let native = &mut screen.ghostty;
     assert_eq!(native.placements(), frame.webviews);
-    let instance = id.as_str().to_owned();
-    let mounted = WebviewChange::Mounted {
-        instance: instance.clone(),
-        rows: 3,
-        cols: 4,
-    };
-    assert_eq!(native.take_changes(), std::slice::from_ref(&mounted));
+    let id = frame.webviews[0].id.clone();
+    assert_eq!(screen.take_replies(), [b"\x1b_Oi=1,p=1;OK\x1b\\"; 2]);
 
     controls.advance(&mut screen, b"\x1b[?2026l\x1b[?2026h\x1b[HC");
     let frame = screen.frame();
     assert_eq!(frame.cells[0].text, "B");
     assert_eq!((frame.webviews[0].col, frame.webviews[0].row), (4, 2));
-    let native = &mut screen.ghostty;
-    assert_eq!(
-        native.take_changes(),
-        [
-            WebviewChange::Unmounted {
-                instance: Some(instance)
-            },
-            mounted
-        ]
-    );
-    assert!(native.release_render_hold());
+    assert_eq!(frame.webviews[0].id, id);
+    assert!(screen.ghostty.release_render_hold());
     assert_eq!(screen.frame().cells[0].text, "C");
 }
 
 #[test]
 fn synchronized_output_preserves_the_fractional_row_and_its_webview_hit_geometry() {
-    let (terminal, id) = terminal(10, 3);
+    let terminal = terminal(10, 3);
     let mut screen = Screen::new(Size::new(10, 3).unwrap()).unwrap();
     screen.ghostty = terminal;
     screen.write_output(b"A");
-    screen
-        .ghostty
-        .mount(id, 0, 0, Extent::new(2, 1).unwrap())
-        .unwrap();
+    let id = screen.ghostty.place_at(1, 0, 0, Extent::new(2, 1).unwrap());
     screen.write_output(b"\r\nB\r\nC\r\nD");
     screen.scroll_fraction = 0.25;
     let before = screen.frame_with_overscan(true);
@@ -772,8 +767,7 @@ fn synchronized_output_preserves_the_fractional_row_and_its_webview_hit_geometry
 
     let mut controls = crate::control_strings::ControlStrings::default();
     controls.advance(&mut screen, b"\x1b[?2026h\x1b[1;1HZ\x1b[1;5H");
-    controls.advance(&mut screen, UNMOUNT);
-    controls.advance(&mut screen, MOUNT);
+    controls.advance(&mut screen, PLACE);
     let held = screen.frame_with_overscan(true);
     assert_eq!(held.preceding.as_ref().unwrap().cells[0].text, "A");
     assert_eq!(held.cells[0].text, "B");
@@ -791,6 +785,7 @@ fn synchronized_output_preserves_the_fractional_row_and_its_webview_hit_geometry
         (committed.webviews[0].col, committed.webviews[0].row),
         (4, 0)
     );
+    assert_eq!(committed.webviews[0].id, id);
 }
 
 #[test]

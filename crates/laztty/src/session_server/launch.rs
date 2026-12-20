@@ -1,10 +1,10 @@
 use super::{
     NAMED_PANE_ENV, Wake,
-    clipboard::Clipboard,
+    clipboard::{Clipboard, Source},
     dnd::DndOutbox,
     resume::Hook,
     session::ShellImage,
-    surface::{Source, Surfaces},
+    surface::Surfaces,
 };
 use crate::{
     session_frame::MAX_FRAME_CELLS,
@@ -16,7 +16,6 @@ use laztty_core::{
 };
 use laztty_core::{read_or_recover, write_or_recover};
 use laztty_session::{PaneId, PaneProgram, SshHost};
-use laztty_surface::PANE_IPC_ENV;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -91,7 +90,6 @@ struct Launcher {
     panic_next_shell: std::sync::atomic::AtomicBool,
     wake: Wake,
     resume: Arc<super::resume::Policy>,
-    offline_apc: bool,
     clipboard: Clipboard,
     dnd: DndOutbox,
     env: Vec<(String, String)>,
@@ -125,7 +123,6 @@ impl SpawnContext {
         clipboard: Clipboard,
         dnd: DndOutbox,
         resume: Arc<super::resume::Policy>,
-        offline_apc: bool,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         let mut env = environment(launch.env)?;
@@ -145,7 +142,6 @@ impl SpawnContext {
                     panic_next_shell: Default::default(),
                     wake,
                     resume,
-                    offline_apc,
                     clipboard,
                     dnd,
                     env,
@@ -160,7 +156,7 @@ impl SpawnContext {
                 default_command: launch.default_command,
                 directory: PathBuf::from(launch.cwd),
                 shell_events,
-                surfaces: Surfaces::new(offline_apc),
+                surfaces: Surfaces::default(),
             },
             launch.argv,
             geometry,
@@ -374,8 +370,8 @@ impl Launcher {
         let shell_event_filter = self.shell_event_filter.clone();
         let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
-        let source = Source::new(self.clipboard.source(), &wake, &mut env);
-        let clipboard = source.clipboard.clone();
+        let source = self.clipboard.source();
+        let clipboard = source.clone();
         let backend = clipboard.backend();
         let dnd = self.dnd.clone();
         let (color, kitty_graphics) = {
@@ -433,7 +429,7 @@ impl Launcher {
                 clipboard: backend,
                 kitty_graphics: kitty_graphics.for_local_pty(ssh_host.is_none()),
                 frame_mode: laztty_core::FrameMode::OnDemand,
-                offline_orzma_apc: self.offline_apc,
+                offline_orzma_apc: true,
             },
         )
         .context("launch terminal process")?;
@@ -461,10 +457,8 @@ fn environment(caller: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
         );
         result.insert(key.to_ascii_uppercase(), (key, value));
     }
-    // Inherited Surface credentials belong to the originating pane.
-    for key in PANE_IPC_ENV
+    for key in NAMED_PANE_ENV
         .into_iter()
-        .chain(NAMED_PANE_ENV)
         .chain([laztty_core::RESUME_TOKEN_ENV])
     {
         result.remove(&key.to_ascii_uppercase());
@@ -497,12 +491,6 @@ mod tests {
     #[test]
     fn named_launch_drops_inherited_pane_variables_case_insensitively() {
         let inherited = [
-            "laztty_surface_pipe",
-            "laztty_surface_token",
-            "orzma_sock",
-            "orzma_token",
-            "laztty_orzma_ext",
-            "laztty_orzma_ext_sock",
             "laztty_exe",
             "laztty_session",
             "laztty_session_id",
@@ -519,7 +507,7 @@ mod tests {
             [("PATH".to_owned(), "new".to_owned())]
         );
         assert_eq!(
-            environment(vec![("orzma_sock".into(), "bad\0value".into())])
+            environment(vec![("invalid".into(), "bad\0value".into())])
                 .unwrap_err()
                 .to_string(),
             "invalid launch environment entry"

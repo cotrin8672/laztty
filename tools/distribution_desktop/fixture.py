@@ -5,9 +5,6 @@ import ctypes as ct
 import json
 import os
 from pathlib import Path
-import re
-import socket
-import struct
 import sys
 import time
 import traceback
@@ -72,40 +69,12 @@ class Console:
             raise RuntimeError(f"ConPTY wrote {written.value} of {units} UTF-16 units")
 
 
-def connect_control():
-    # Windows CPython lacks AF_UNIX connect address conversion. Use Winsock on its socket.
-    encoded = os.fsencode(os.environ["ORZMA_SOCK"])
-    if len(encoded) >= 108:
-        raise RuntimeError("ORZMA_SOCK exceeds the Windows AF_UNIX path limit")
-    address = struct.pack("H108s", 1, encoded)
-    winsock = ct.WinDLL("ws2_32")
-    connect = api(winsock, "connect", ct.c_int, ct.c_size_t, ct.c_char_p, ct.c_int)
-    wire = socket.socket(1, socket.SOCK_STREAM)
-    if connect(wire.fileno(), address, len(address)):
-        error = winsock.WSAGetLastError()
-        wire.close()
-        raise OSError(error, "Connect to the pane's Orzma socket")
-    wire.settimeout(10)
-    return wire
-
-
-def mount(console, control, *, cols=VIEW_COLS, rows=VIEW_ROWS):
-    def send(message):
-        control.sendall(json.dumps(message).encode("utf-8") + b"\n")
-
-    send({"op": "hello", "token": os.environ["ORZMA_TOKEN"]})
-    send({"op": "register", "kind": "dir", "root": str(PAGE.parent), "entry": PAGE.name, "interactive": True})
-    with control.makefile("rb") as source:
-        for line in source:
-            reply = json.loads(line)
-            if "ok" in reply:
-                break
-        else:
-            raise RuntimeError("The Orzma socket closed before registering the page")
-    if not reply["ok"] or not re.fullmatch(r"[0-9a-f]{32}", reply.get("instance", "")):
-        raise RuntimeError(f"The Orzma registration failed: {reply}")
+def mount(console, *, cols=VIEW_COLS, rows=VIEW_ROWS):
+    encoded = base64.b64encode(PAGE.read_bytes()).decode("ascii")
+    if len(encoded) > 4096:
+        raise RuntimeError("The desktop fixture must fit in one Orzma V2 APC chunk")
     console.send(cup(MARKER_ROW, VIEW_COL)
-                 + f"{ESC}_Omount;n={reply['instance']},r={rows},c={cols}{ST}")
+                 + f"{ESC}_Oa=T,i=7,r={rows},c={cols},C=1,q=2;{encoded}{ST}")
 
 
 def claim_pane(case):
@@ -127,7 +96,6 @@ def mark_ready(pane):
 
 def child(case, *, history_lines=None):
     pane = claim_pane(case)
-    control = None
     try:
         console = Console()
         color = GRID if pane.name == "left" else COLORS["stationary_sibling"]
@@ -145,17 +113,13 @@ def child(case, *, history_lines=None):
             ink = cup(MARKER_ROW, 13) + f"{ESC}[38;2;{red};{green};{blue}mHHH{ESC}[0m"
             history = cup(ROWS - 1, 0) + "\r\n".join(history_lines or [""] * 25)
             console.send(history + mark(MARKER_ROW, 0, COLORS["cell_bg"], 2) + image(height) + ink)
-            control = connect_control()
-            mount(console, control)
+            mount(console)
             console.send(cup(ROWS - 1, 0))
-        # The socket and the normal terminal session stay live until the driver closes the window.
+        # Keep the terminal session live until the driver closes the window.
         time.sleep(120)
     except Exception:
         (pane / "child-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         raise
-    finally:
-        if control is not None:
-            control.close()
 
 
 def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):

@@ -52,23 +52,18 @@ impl WindowReply {
     }
 }
 
-fn subscribe(
+fn subscribe_webviews(
     pipe: &Pipe,
     writer: &Arc<Mutex<Pipe>>,
     codec: WireCodec,
     attachment: &Attachment,
-    access: Access,
     large_views: bool,
-) -> Result<Option<PushSink>> {
+) -> Result<()> {
     if !large_views {
-        return Ok(None);
+        return Ok(());
     }
     let sink = push_sink(pipe, writer, codec)?;
-    if access == Access::Guest {
-        return Ok(Some(sink));
-    }
-    attachment.session.subscribe_webviews(attachment.id, sink)?;
-    Ok(None)
+    attachment.session.subscribe_webviews(attachment.id, sink)
 }
 
 impl Server {
@@ -89,7 +84,7 @@ impl Server {
         let output_wake = wake.clone();
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
-        let push = subscribe(pipe, &writer, codec, attachment, access, large_views)?;
+        subscribe_webviews(pipe, &writer, codec, attachment, large_views)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
@@ -189,7 +184,6 @@ impl Server {
             &polls,
             &feedback,
             wake.as_deref(),
-            push,
         );
         pipe.cancel();
         if let Some(wake) = &wake {
@@ -208,7 +202,6 @@ impl Server {
         polls: &mpsc::SyncSender<ViewPoll>,
         feedback: &Arc<Mutex<Feedback>>,
         wake: Option<&ViewWake>,
-        mut push: Option<PushSink>,
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
@@ -224,11 +217,6 @@ impl Server {
                 continue;
             }
             let reply = match request {
-                Request::EnableWebviews => {
-                    let sink = push.take().context("unexpected WebView subscription")?;
-                    attachment.session.subscribe_webviews(attachment.id, sink)?;
-                    continue;
-                }
                 Request::Webview(request) => attachment
                     .session
                     .webview(attachment.id, request)

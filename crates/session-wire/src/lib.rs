@@ -29,8 +29,6 @@ pub const FEATURE_KITTY_DND: &str = "kitty-dnd";
 pub const FEATURE_ADJUST_PANE: &str = "adjust-pane";
 pub const FEATURE_HISTORY: &str = "history-actions-v1";
 pub const FEATURE_LOCAL_PASTE: &str = "local-clipboard-paste-v1";
-/// The local owner can separately consent to an offline APC page in one pane.
-pub const FEATURE_ORZMA_APC: &str = "orzma-apc-offline-v2";
 /// Local owners can address the attached session from another connection.
 pub const FEATURE_LOCAL_SESSION: &str = "local-session";
 /// The peer negotiates binary CBOR framing after the JSON hello handshake.

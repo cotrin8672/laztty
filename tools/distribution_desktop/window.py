@@ -89,6 +89,7 @@ client_to_screen = api(user32, "ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt
 client_rect = api(user32, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
 map_key = api(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
 gui_info = api(user32, "GetGUIThreadInfo", wt.BOOL, wt.DWORD, ct.POINTER(GuiThreadInfo))
+is_child = api(user32, "IsChild", wt.BOOL, wt.HWND, wt.HWND)
 attach_thread = api(user32, "AttachThreadInput", wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
 set_active = api(user32, "SetActiveWindow", wt.HWND, wt.HWND)
 set_focus = api(user32, "SetFocus", wt.HWND, wt.HWND)
@@ -295,9 +296,7 @@ def capture_client(hwnd):
 
 
 def private_environment(case, port, *, webview_profile_override=True):
-    inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
-    env = {key: value for key, value in os.environ.items()
-           if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("WEBVIEW2_")}
     env["LOCALAPPDATA"] = str(case)
     if webview_profile_override:
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(case / "profile")
@@ -409,8 +408,10 @@ class PrivateWindow:
         return messages
 
     @contextmanager
-    def aligned_click(self, enabled):
+    def aligned_click(self, enabled, *, after=None):
         if not use_hosted_cursor_alignment(enabled):
+            if after is not None:
+                raise RuntimeError("A hosted click callback requires the isolated input desktop")
             yield self.click
             return
         self.require_owner()
@@ -449,7 +450,12 @@ class PrivateWindow:
                 # Keep the original native button path. A fake move on a
                 # non-input desktop can let WM_MOUSELEAVE beat the press.
                 print(f"Aligned hosted cursor to owned window at {point}", flush=True)
-                return self.click(point)
+                messages = self.click(point)
+                if after is not None:
+                    # Focus belongs to this desktop and can be queried only
+                    # by the worker attached to it, not from the caller.
+                    after()
+                return messages
 
             with ThreadPoolExecutor(max_workers=1) as worker:
                 yield lambda point: worker.submit(align_and_post, point).result()
@@ -472,13 +478,25 @@ class PrivateWindow:
                 finally:
                     check(close_desktop(original))
 
-    def key(self, vk):
+    def owned_focus(self):
         self.require_owner()
+        state = GuiThreadInfo(ct.sizeof(GuiThreadInfo))
+        check(gui_info(self.thread_id, ct.byref(state)))
+        if state.focus == self.hwnd or (state.focus and is_child(self.hwnd, state.focus)):
+            return state.focus
+        return None
+
+    def key(self, vk, *, focused_child=False):
+        self.require_owner()
+        hwnd = self.hwnd
+        if focused_child:
+            hwnd = self.owned_focus()
+            if not hwnd or hwnd == self.hwnd:
+                raise RuntimeError("The owned WebView child is not focused")
         scan = check(map_key(vk, 0))
-        # Queue keys with the other input. A synchronous send can overtake
-        # pending focus changes on the newly attached window.
-        check(post(self.hwnd, 0x0100, vk, 1 | (scan << 16)))
-        check(post(self.hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
+        # Queue keys with other input without switching the input desktop.
+        check(post(hwnd, 0x0100, vk, 1 | (scan << 16)))
+        check(post(hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
 
     def wheel(self, point, delta):
         self.require_owner()
