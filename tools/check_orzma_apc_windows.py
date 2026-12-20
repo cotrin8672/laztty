@@ -303,8 +303,8 @@ return {{
                     if hello["build"] != build:
                         raise RuntimeError("The SSH bridge Hello did not come from the owned server")
                     features = set(hello["features"])
-                    guest_required = {"history-actions-v1", "binary-wire", "cell-deltas-v1"}
-                    owner_only = {"local-session", "adjust-pane", "kitty-dnd", "local-clipboard-paste-v1",
+                    guest_required = {"history-actions-v1", "binary-wire", "cell-deltas-v1", "adjust-pane"}
+                    owner_only = {"local-session", "kitty-dnd", "local-clipboard-paste-v1",
                                   "workspace-recovery-v1", "workspace-storage-unavailable-v1",
                                   "program-resume-v1"}
                     if not guest_required <= features or owner_only & features:

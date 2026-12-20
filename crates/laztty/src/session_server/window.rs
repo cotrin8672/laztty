@@ -1,11 +1,8 @@
-use super::{
-    Attachment, GUEST_REQUEST_DENIED, Server, guest_can_request, session::PollOutcome,
-    view::ViewWake,
-};
+use super::{Attachment, Server, session::PollOutcome, view::ViewWake};
 use crate::lock_or_recover;
 use crate::{
     session_frame::{WireImageMetaCache, WireImageSent},
-    session_pipe::{Access, Pipe},
+    session_pipe::Pipe,
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -71,7 +68,6 @@ impl Server {
         &self,
         pipe: &mut Pipe,
         attachment: &Attachment,
-        access: Access,
         large_views: bool,
         codec: WireCodec,
     ) -> Result<()> {
@@ -176,15 +172,8 @@ impl Server {
                 }
             })?;
 
-        let result = self.receive_window(
-            pipe,
-            attachment,
-            access,
-            codec,
-            &polls,
-            &feedback,
-            wake.as_deref(),
-        );
+        let result =
+            self.receive_window(pipe, attachment, codec, &polls, &feedback, wake.as_deref());
         pipe.cancel();
         if let Some(wake) = &wake {
             wake.close();
@@ -192,12 +181,10 @@ impl Server {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn receive_window(
         &self,
         pipe: &mut Pipe,
         attachment: &Attachment,
-        access: Access,
         codec: WireCodec,
         polls: &mpsc::SyncSender<ViewPoll>,
         feedback: &Arc<Mutex<Feedback>>,
@@ -209,13 +196,6 @@ impl Server {
         let mut clipboard_reply = ClipboardParts::default();
         loop {
             let request = wire::read_with(pipe, codec)?;
-            if access == Access::Guest && !guest_can_request(&request) {
-                lock_or_recover(feedback).notice = Some(GUEST_REQUEST_DENIED.into());
-                if let Some(wake) = wake {
-                    wake.notify();
-                }
-                continue;
-            }
             let reply = match request {
                 Request::Webview(request) => attachment
                     .session

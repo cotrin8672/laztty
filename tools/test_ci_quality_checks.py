@@ -34,7 +34,7 @@ class QualityPlanTest(unittest.TestCase):
         pending = {
             "check_distribution_desktop", "check_session_e2e", "check_program_resume_windows",
             "check_workspace_recovery_windows", "check_ordinary_launch_windows",
-            "check_orzma_apc_windows", "check_neovim_resume_windows",
+            "check_orzma_apc_windows", "check_neovim_resume_windows", "check_ssh_share_parity_windows",
             "program_resume_mixed",  # imported only in the mixed scenario
         }
         pending.update(m for m in modules if m.startswith("distribution_desktop."))

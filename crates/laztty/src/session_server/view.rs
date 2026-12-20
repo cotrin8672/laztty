@@ -1,4 +1,4 @@
-use super::{Access, SessionMux, input::InputState, launch::Geometry};
+use super::{SessionMux, input::InputState, launch::Geometry};
 use crate::lock_or_recover;
 use crate::session_frame::{CellEpoch, EncodedCells};
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
@@ -39,7 +39,7 @@ pub(super) struct EncodedViewCells {
 pub(super) type EncodedPaneCells = Arc<Mutex<EncodedViewCells>>;
 
 pub(super) struct View {
-    pub access: Access,
+    pub host_desktop: bool,
     pub focus_epoch: Option<u64>,
     pub history: super::session::history::History,
     pub location: Location,
@@ -58,9 +58,9 @@ pub(super) struct View {
 }
 
 impl View {
-    pub fn new(location: Location, preferred: Geometry, access: Access) -> Self {
+    pub fn new(location: Location, preferred: Geometry, host_desktop: bool) -> Self {
         Self {
-            access,
+            host_desktop,
             focus_epoch: None,
             location,
             encoded_cells: EncodedPaneCells::default(),

@@ -170,7 +170,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         program_resume: bool,
     },
-    // Force attach-only access for a stdio bridge running in the owner's logon.
+    // Select the SSH-stdio transport without changing the authenticated pipe identity.
     BridgeHello {
         version: u32,
         build: String,

@@ -127,15 +127,19 @@ laztty session new work --ssh-share
 ```powershell
 laztty session list --via-ssh desktop-home
 laztty session attach work --via-ssh desktop-home --take-size
+laztty session panes work --via-ssh desktop-home
+laztty session close work --via-ssh desktop-home
 ```
 
-`attach` と `list` では従来の `--ssh` も `--via-ssh` の別名として使えます。
+既存の共有セッションへの `list`、`attach`、`panes`、`split`、`new-tab`、`control --stdio`、`close` は、手元から `--via-ssh`、接続先では `--ssh-share` で操作できます。この2つのオプションは同時には指定できません。分割・新規タブで指定するプログラムと作業フォルダーは接続先 PC のものです。
+
+**0.6 への移行:** 以前 `session attach work --ssh desktop-home` や `session list --ssh desktop-home` と書いていた場合は、`--ssh` を `--via-ssh` に置き換えてください。`--via-ssh HOST` は接続先で動く laztty を操作します。`laztty --ssh HOST` と `laztty session new work --ssh HOST` は、従来どおり手元の laztty に SSH を実行するペインを開きます。
 
 手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元の laztty は同じプロトコル版に対応していれば接続できます。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 
-手元の GUI を閉じても接続先の端末は動き続けます。セッションを作ったログオンからは、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
+手元の GUI を閉じても接続先の端末は動き続けます。接続先では、`laztty session attach work --ssh-share` で開き、`laztty session close work --ssh-share` で終了できます。共有セッションのローカル一覧は `laztty session list --ssh-share` で確認できます。
 
-ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
+ペイン境界のドラッグは共有セッションでも使えます。端末の HTTPS/HTTP リンクはクリックした方の PC で開きます。ローカルでは、通常起動と `session attach` のどちらでも履歴検索、選択コピー、コマンドパレット、[ペイン内 WebView](docs/session-server/surface.md) を使えます。
 
 `--via-ssh` で他の PC の共有セッションにつないでも、ペイン内 WebView を同じように表示できます。ページ内の操作は接続した GUI で完結します。ローカルのペイン内で通常の `ssh` を実行して APC そのものを運ぶ場合は、通信路が対応している必要があります。[二つの SSH 経路と再接続](docs/session-server/surface.md)
 

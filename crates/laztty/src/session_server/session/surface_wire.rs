@@ -154,33 +154,3 @@ fn local_and_ssh_windows_get_the_same_offline_pages_and_assets() {
         h.ok(&mut view, Request::Close { name: name.into() });
     }
 }
-
-#[test]
-fn guest_asset_requests_do_not_grant_other_host_commands() {
-    use crate::{
-        session_server::guest_can_request,
-        session_wire::{Command, LinkPoint},
-    };
-    assert!(guest_can_request(&Request::Webview(PageRequest {
-        pane: 1,
-        id: 2,
-        generation: 3,
-        action: PageAction::Asset { request: 4 }
-    })));
-    assert!(!guest_can_request(&Request::Command {
-        layout: Some(1),
-        command: Command::PasteClipboard,
-    }));
-    assert!(!guest_can_request(&Request::PaneCommand {
-        pane_id: 2,
-        command: Command::PasteClipboard,
-    }));
-    assert!(!guest_can_request(&Request::LinkAt(LinkPoint {
-        pane: 2,
-        col: 0,
-        row: 0,
-        offset: 0,
-        revision: 1,
-        preceding: false,
-    })));
-}

@@ -307,14 +307,15 @@ def private_environment(case, port, *, webview_profile_override=True):
 
 class PrivateWindow:
     def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None,
-                 input_trace=None, webview_profile_override=True):
+                 input_trace=None, webview_profile_override=True, environment=None):
         self.process = ProcessInfo()
         self.hwnd = None
         # CreateDesktopW opens another handle when the server already owns this desktop.
         self.desktop_name = desktop_name or f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            env = private_environment(case, port, webview_profile_override=webview_profile_override)
+            env = (private_environment(case, port, webview_profile_override=webview_profile_override)
+                   if environment is None else dict(environment))
             if input_trace is not None:
                 enable_native_pointer_log(env, input_trace)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
@@ -407,12 +408,15 @@ class PrivateWindow:
             check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
 
-    @contextmanager
     def aligned_click(self, enabled, *, after=None):
+        return self.aligned_pointer(enabled, self.click, after=after)
+
+    @contextmanager
+    def aligned_pointer(self, enabled, gesture, *, after=None):
         if not use_hosted_cursor_alignment(enabled):
             if after is not None:
-                raise RuntimeError("A hosted click callback requires the isolated input desktop")
-            yield self.click
+                raise RuntimeError("A hosted pointer callback requires the isolated input desktop")
+            yield gesture
             return
         self.require_owner()
         original_name = input_desktop_name()
@@ -446,16 +450,15 @@ class PrivateWindow:
                 check(set_cursor(screen.x, screen.y))
                 check(get_cursor(ct.byref(cursor)))
                 if (cursor.x, cursor.y) != (screen.x, screen.y) or root(from_point(cursor), 2) != self.hwnd:
-                    raise RuntimeError("Windows cursor did not reach the owned WebView test point")
+                    raise RuntimeError("Windows cursor did not reach the owned test point")
                 # Keep the original native button path. A fake move on a
                 # non-input desktop can let WM_MOUSELEAVE beat the press.
                 print(f"Aligned hosted cursor to owned window at {point}", flush=True)
-                messages = self.click(point)
+                result = gesture(point)
                 if after is not None:
-                    # Focus belongs to this desktop and can be queried only
-                    # by the worker attached to it, not from the caller.
+                    # Only this worker is attached to the input desktop.
                     after()
-                return messages
+                return result
 
             with ThreadPoolExecutor(max_workers=1) as worker:
                 yield lambda point: worker.submit(align_and_post, point).result()

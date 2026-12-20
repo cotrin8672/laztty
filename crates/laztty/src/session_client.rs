@@ -935,7 +935,7 @@ impl WindowConnection {
     /// Called after presenting the pane. Ordinary frame replacements don't
     /// consume a prompt and a prompt-only response wakes the window too.
     pub fn link_at(&self, point: wire::LinkPoint) -> bool {
-        self.local.is_some() && self.try_send(Request::LinkAt(point)).is_ok()
+        self.try_send(Request::LinkAt(point)).is_ok()
     }
 
     pub fn take_link(&self) -> Option<wire::LinkResult> {

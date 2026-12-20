@@ -104,38 +104,41 @@ fn pane_commands_and_history_respect_tab_changes_and_late_search_close() {
 
 #[test]
 fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste() {
-    let (h, mut view, _, initial) = start(Scope::SshShare);
-    let pane = initial.active;
     let url = "https://example.org/index";
-    let ack = format!("ACK[{url}]");
-    h.enter_line(&mut view, pane, url);
-    let point = h.wait(&mut view, |snapshot| {
-        let revision = snapshot.panes[0].screen_revision?;
-        let row = screen(snapshot).iter().position(|line| line == &ack)?;
-        Some(wire::LinkPoint {
-            pane,
-            col: 4,
-            row: row as i32,
-            offset: 0,
-            revision,
-            preceding: false,
-        })
-    });
-    for access in [Access::Guest, Access::Owner] {
+    let file_uri = "file:///C:/not-a-web-page";
+    // NewTab updates the session's last selected tab. Start each transport
+    // on its own session so attaching does not inherit the other view's tab.
+    for host_desktop in [false, true] {
+        let (h, mut view, _, initial) = start(Scope::SshShare);
+        let pane = initial.active;
+        let ack = format!("ACK[{url}]");
+        let file_ack = format!("ACK[{file_uri}]");
+        h.enter_line(&mut view, pane, url);
+        h.enter_line(&mut view, pane, file_uri);
+        let (point, file_point) = h.wait(&mut view, |snapshot| {
+            let revision = snapshot.panes[0].screen_revision?;
+            let lines = screen(snapshot);
+            let position = |text: &str| {
+                let row = lines.iter().position(|line| line == text)?;
+                Some(wire::LinkPoint {
+                    pane,
+                    col: 4,
+                    row: row as i32,
+                    offset: 0,
+                    revision,
+                    preceding: false,
+                })
+            };
+            Some((position(&ack)?, position(&file_ack)?))
+        });
         let server = &h.server;
         let attachment = server
-            .attach_as(server.get(NAME).unwrap(), false, access)
+            .attach_as(server.get(NAME).unwrap(), false, host_desktop)
             .unwrap();
         thread::scope(|scope| {
             let (mut pipe, mut client) = session_pipe::tests::window_test_pair();
             scope.spawn(move || {
-                let _ = server.serve_window(
-                    &mut pipe,
-                    &attachment,
-                    access,
-                    true,
-                    wire::WireCodec::Json,
-                );
+                let _ = server.serve_window(&mut pipe, &attachment, true, wire::WireCodec::Json);
             });
             let mut query = |request| {
                 wire::write(&mut client, &request).unwrap();
@@ -147,12 +150,6 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
                 command: Command::PasteClipboard,
             });
             let link = query(Request::LinkAt(point));
-            if access == Access::Guest {
-                assert_eq!(paste.notice.as_deref(), Some(GUEST_REQUEST_DENIED));
-                assert_eq!(link.notice.as_deref(), Some(GUEST_REQUEST_DENIED));
-                assert!(link.link.is_none());
-                return;
-            }
             assert_eq!(
                 paste.notice.as_deref(),
                 Some("desktop clipboard paste is local only")
@@ -163,6 +160,12 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
             assert_eq!(
                 result.link,
                 Some((url.into(), start..=start + url.len() - 1))
+            );
+            let file = query(Request::LinkAt(file_point)).link.unwrap();
+            assert_eq!(file.point, file_point);
+            assert!(
+                file.link.is_none(),
+                "a file URI must not open on the client"
             );
             let stale = wire::LinkPoint {
                 revision: initial.panes[0].screen_revision.unwrap(),
@@ -184,8 +187,8 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
             let original = view.as_ref().unwrap();
             assert!(original.session.link_at(original.id, point).is_some());
         });
+        h.ok(&mut view, Request::Close { name: NAME.into() });
     }
-    h.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
 #[test]

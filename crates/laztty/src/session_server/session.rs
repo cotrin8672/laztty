@@ -12,7 +12,7 @@ mod shutdown;
 mod surface_wire;
 
 use super::{
-    Access, PaneSlot, SessionKey, SessionMux, Wake,
+    PaneSlot, SessionKey, SessionMux, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
     input,
@@ -245,14 +245,14 @@ impl Session {
         Ok(reply)
     }
 
-    pub fn attach(&self, id: u64, supports_recovery: bool, access: Access) -> Result<()> {
+    pub fn attach(&self, id: u64, supports_recovery: bool, host_desktop: bool) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let mut view = View::new(live.last, live.geometry, access);
+        let mut view = View::new(live.last, live.geometry, host_desktop);
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
