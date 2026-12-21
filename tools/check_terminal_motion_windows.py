@@ -110,6 +110,8 @@ local config = laztty.config_builder()
 config.default_prog = {{{launch}}}
 config.font = laztty.font('Consolas')
 config.font_size = 12
+config.start_maximized = false
+config.win32_system_backdrop = 'Disable'
 config.window_background_opacity = 1
 config.default_cursor_style = 'SteadyBlock'
 config.colors = {{background='#17283f',foreground='#efefef',cursor_bg='#fd3fa9',

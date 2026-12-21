@@ -260,6 +260,11 @@ return {{
                 USER.SendMessageW(hwnd, 0x07, 0, 0)  # WM_SETFOCUS
         elif foreground:
             activate(hwnd)
+        # A maximized window intentionally has no native resize grips. Restore
+        # the real window before testing them (also when a partial profile was used).
+        if USER.IsZoomed(hwnd):
+            assert USER.PostMessageW(hwnd, 0x0112, 0xF120, 0)  # WM_SYSCOMMAND / SC_RESTORE
+            wait_until(lambda: not USER.IsZoomed(hwnd), 5, f"{label} restored window")
         geometry = frame_geometry(hwnd)
         # The RESIZE profile exposes native resize grips on all three top targets.
         assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP
