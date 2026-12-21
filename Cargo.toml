@@ -110,7 +110,7 @@ opt-level = 2
 portable-pty = { path = "vendor/portable-pty" }
 # Cargo reads patches only from the root. Use Rune's own revision for its
 # GPU shader, window-system and font fixes as well as the renderer.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7ef18eff12cd8e255715015061509fa46f07d5f1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7ef18eff12cd8e255715015061509fa46f07d5f1" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "7ef18eff12cd8e255715015061509fa46f07d5f1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7ef18eff12cd8e255715015061509fa46f07d5f1" }

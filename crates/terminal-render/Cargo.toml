@@ -15,8 +15,8 @@ laztty-display.workspace = true
 laztty-geometry.workspace = true
 lru.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314", default-features = false, features = ["embedded-fonts", "png"] }
-rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7ef18eff12cd8e255715015061509fa46f07d5f1", default-features = false, features = ["embedded-fonts", "png"] }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "7ef18eff12cd8e255715015061509fa46f07d5f1", default-features = false }
 wgpu = "=30.0.1"
 pollster = "1"
 qwertty-term-sprite = "=0.4.0"
