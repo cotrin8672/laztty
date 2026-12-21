@@ -10,13 +10,7 @@ pub(crate) struct LocalSession {
 
 impl SessionClient {
     pub(super) fn attached_session(&mut self) -> Result<Option<LocalSession>> {
-        if !self.local_pipe
-            || self.window_started
-            || !self
-                .features
-                .iter()
-                .any(|f| f == wire::FEATURE_LOCAL_SESSION)
-        {
+        if !self.local_pipe || self.window_started {
             return Ok(None);
         }
         let Reply::AttachedSession {

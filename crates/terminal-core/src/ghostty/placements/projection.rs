@@ -1,5 +1,5 @@
 use super::{Anchor, AnchorBase, GridSpace, InlineTicket, Terminal};
-use crate::{WebviewPlacement, WebviewState};
+use crate::WebviewPlacement;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -58,37 +58,12 @@ impl Anchor {
             parent_offset_x: inherited.0,
             parent_offset_y: inherited.1,
             viewport_fixed: origin.fixed,
-            interactive: self.layout.interactive,
+            interactive: Some(true),
         })
     }
 }
 
 impl Terminal {
-    #[cfg(test)]
-    pub(crate) fn state(&self, id: InlineTicket) -> WebviewState {
-        self.state_with_fraction(id, 0.)
-    }
-
-    pub(crate) fn state_with_fraction(&self, id: InlineTicket, fraction: f64) -> WebviewState {
-        if !self.registrations.contains(&id) {
-            return WebviewState::Unregistered;
-        }
-        if let Some(held) = &self.hold {
-            return held.state(id, self.cell_size);
-        }
-        if !self.anchors.iter().any(|a| a.id == id) {
-            return WebviewState::Unplaced;
-        }
-        if self.live_placements(fraction > 0.).iter().any(|view| {
-            view.id == id.as_str()
-                && view.intersects(self.native.grid_size(), self.cell_size, fraction)
-        }) {
-            WebviewState::Visible
-        } else {
-            WebviewState::Hidden
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn placements(&self) -> Vec<WebviewPlacement> {
         self.placements_with_overscan(false)

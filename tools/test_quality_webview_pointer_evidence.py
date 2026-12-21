@@ -1,17 +1,14 @@
 """Verify recorded pointer failures cannot become successful gestures."""
 
-import json
 import os
-from pathlib import Path
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
 from ci_quality_checks import desktop_required, required_jobs
 from distribution_desktop.pointer_evidence import (
-    enable_native_pointer_log, use_hosted_cursor_alignment, verify_click, verify_placement_hits,
+    enable_native_pointer_log, record_fixture_click, use_hosted_cursor_alignment, verify_click,
 )
 
 
@@ -125,40 +122,6 @@ class PointerEvidence(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "document changed"):
             self.click()
 
-    def test_placement_keeps_negative_parent_and_still_requires_the_correct_order(self):
-        child = {"x": 63, "y": 57, "n": 1}
-        again = {"x": 63, "y": 57, "n": 2}
-        parent = {"x": -1, "y": -1, "n": 1, "pointer_events": [self.down, self.up]}
-        record = Mock()
-        with self.assertRaises(AssertionError):
-            verify_placement_hits(record, [child, parent, again])
-        record.assert_called_once_with("placement DOM replies", hits=[child, parent, again])
-        verify_placement_hits(record, [child, parent | {"x": 83, "y": 98}, again])
-
-    def test_bootstrap_fixture_runs_under_its_isolated_python_flags(self):
-        script = Path(__file__).resolve().with_name("check_shared_webview_windows.py")
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            python = sys._base_executable
-            # A second Python stands in for laztty: "session attach" emits
-            # the expected rejection and "view" returns immediately.
-            (root / "session").write_text(
-                "import sys; print('session is unavailable', file=sys.stderr); sys.exit(1)\n",
-                encoding="utf-8",
-            )
-            (root / "view").touch()
-            (root / "window-ready").touch()
-            result = subprocess.run(
-                [python, "-I", "-S", script, "--fixture", python, "--read-keys"],
-                cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
-            )
-            launch = root / "launch.json"
-            self.assertTrue(launch.is_file(), result.stderr)
-            status, diagnostic = json.loads(launch.read_text(encoding="utf-8"))
-            self.assertEqual((status, diagnostic.strip()), (1, "session is unavailable"))
-            # EOF on the fixture terminal input stops the subprocess promptly.
-            self.assertIn("EOFError", result.stderr)
-
     def test_native_trace_is_narrow_and_ci_runs_both_users_of_the_helper(self):
         env = {"unrelated": "unchanged", "LAZTTY_LOG_FILE": "previous"}
         enable_native_pointer_log(env, Path("owned") / "window.log", "laztty::webview=debug")
@@ -170,6 +133,37 @@ class PointerEvidence(unittest.TestCase):
         for event in ("pull_request", "merge_group"):
             self.assertTrue(desktop_required(event, candidate))
             self.assertIn("host-coverage", required_jobs("all", event, candidate))
+
+
+class OrzmaEvidence(unittest.TestCase):
+    def test_failure_keeps_original_error_and_only_this_private_gesture(self):
+        with TemporaryDirectory() as root:
+            output = Path(root)
+            native = output / "owner-client.log"
+            native.write_text("older laztty::webview_input: from a prior gesture\n")
+            window, report = Mock(), {}
+            failure = TimeoutError("owner final page state")
+            with patch("builtins.print"), self.assertRaises(TimeoutError) as raised:
+                with record_fixture_click(window, output, report, "owner", (11, 22), (1, 2, 21, 42)):
+                    with native.open("a") as log:
+                        log.write("other: unrelated\nUTC laztty::webview_input: left_down\n")
+                    raise failure
+            self.assertIs(raised.exception, failure)
+            row = report["click_evidence"]["owner"]
+            self.assertEqual(row["native_events"], ["UTC laztty::webview_input: left_down"])
+            self.assertEqual((row["client_px"], row["placement_px"]), ((11, 22), (1, 2, 21, 42)))
+            window.capture.return_value.save.assert_called_once_with(output / row["failure_image"])
+
+    def test_success_never_captures_and_a_failed_capture_does_not_mask_the_failure(self):
+        with TemporaryDirectory() as root:
+            output, window = Path(root), Mock()
+            with record_fixture_click(window, output, {}, "guest", (1, 1), (0, 0, 2, 2)):
+                pass
+            window.capture.assert_not_called()
+            window.capture.side_effect = RuntimeError("window already gone")
+            with patch("builtins.print"), self.assertRaisesRegex(ValueError, "original"):
+                with record_fixture_click(window, output, {}, "guest", (1, 1), (0, 0, 2, 2)):
+                    raise ValueError("original")
 
 
 if __name__ == "__main__":

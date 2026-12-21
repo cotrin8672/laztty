@@ -110,19 +110,20 @@ mod tests {
 
         let default = build_subscriber(None, Some(&path));
         tracing::subscriber::with_default(default, || {
-            webview_bootstrap(instance, "cli_registered");
+            webview_bootstrap(instance, "apc_server_projected");
         });
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
 
         let filter = format!("warn,{WEBVIEW_BOOTSTRAP_TARGET}=debug");
         let enabled = build_subscriber(Some(&filter), Some(&path));
         tracing::subscriber::with_default(enabled, || {
-            webview_bootstrap(instance, "cli_registered");
+            webview_bootstrap(instance, "apc_server_projected");
         });
         let trace = fs::read_to_string(&path).unwrap();
+        assert!(!trace.contains("cli_registered"), "{trace:?}");
         assert!(
             trace.contains(&format!(
-                "{WEBVIEW_BOOTSTRAP_TARGET}: WebView startup stage=\"cli_registered\" instance={instance}"
+                "{WEBVIEW_BOOTSTRAP_TARGET}: WebView startup stage=\"apc_server_projected\" instance={instance}"
             )),
             "{trace:?}"
         );

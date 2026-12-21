@@ -45,6 +45,52 @@ fn clean_snapshot_supersedes_pending_changes_and_retains_pending_exit() {
 }
 
 #[test]
+fn failed_save_and_exit_retries_without_reopening_the_writer_for_ordinary_commands() {
+    let (_root, store, writer, records) = setup();
+    let before = store.saved(NAME);
+    let blocker = block_index(&store);
+    assert!(
+        writer
+            .seal(layout(()), records.clone(), true)
+            .unwrap()
+            .wait_until(deadline())
+            .is_err()
+    );
+    assert!(!writer.clean());
+    assert_eq!(store.saved(NAME), before);
+    // A failed seal may only transition to another seal. Layout updates,
+    // deletion, resume choices and queued reports must not change the disk.
+    writer.save_report(layout(()), Candidates::new()).unwrap();
+    for blocked in [
+        writer.save(Some(layout(())), true),
+        writer.save(None, true),
+        writer.claim(layout(()), records.clone(), 0),
+        writer.discard(layout(()), records.clone(), 0),
+    ] {
+        assert_eq!(
+            blocked.unwrap().wait().unwrap_err().to_string(),
+            "workspace is frozen pending another save"
+        );
+        assert_eq!(store.saved(NAME), before);
+    }
+    assert!(!writer.report_pending());
+    drop(blocker);
+    let mut latest = layout(());
+    latest.panes[0].start_dir = store.root.clone();
+    writer
+        .seal(latest, records.clone(), true)
+        .unwrap()
+        .wait_until(deadline())
+        .unwrap();
+    let saved = store.saved(NAME);
+    assert_eq!(saved.shutdown_state, ShutdownState::Clean);
+    assert_eq!(saved.saved_generation, before.saved_generation + 1);
+    let pane = &saved.layout.unwrap().panes[0];
+    assert_eq!(pane.data.resume.as_ref(), Some(records[&0].as_ref()));
+    assert_eq!(pane.start_dir, store.root);
+}
+
+#[test]
 fn clean_queued_behind_claim_cannot_resurrect_the_consumed_candidate() {
     let (_root, store, writer, records) = setup();
     let (writing, resume) = writer.pause_choice();
@@ -52,12 +98,17 @@ fn clean_queued_behind_claim_cannot_resurrect_the_consumed_candidate() {
     writing.recv_timeout(Duration::from_secs(15)).unwrap();
     let clean = writer.shutdown(layout(()), records).unwrap();
     let late_close = writer.save(None, true).unwrap();
+    writer.save_report(layout(()), Candidates::new()).unwrap();
+    assert!(writer.report_pending());
     let before = store.saved(NAME);
     assert!(before.layout.unwrap().panes[0].data.last_attempt.is_none());
     resume.send(()).unwrap();
     claim.wait().unwrap();
     clean.wait_until(deadline()).unwrap();
     assert!(late_close.wait().is_err());
+    assert!(!writer.report_pending());
+    assert!(writer.save_report(layout(()), Candidates::new()).is_err());
+    assert!(!writer.report_pending());
     let saved = store.saved(NAME);
     assert_eq!(saved.shutdown_state, ShutdownState::Clean);
     assert_eq!(saved.saved_generation, before.saved_generation + 2);

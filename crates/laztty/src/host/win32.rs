@@ -98,6 +98,34 @@ fn trace_webview_pointer(hwnd: HWND, message: u32, lp: LPARAM) {
         "WebView native pointer ingress");
 }
 
+fn release_point(lp: LPARAM) -> POINT {
+    POINT {
+        x: lp as i16 as i32,
+        y: (lp >> 16) as i16 as i32,
+    }
+}
+
+fn release_button(id: u32, wp: WPARAM) -> winit::event::MouseButton {
+    use winit::event::MouseButton;
+    match id {
+        WM_LBUTTONUP => MouseButton::Left,
+        WM_RBUTTONUP => MouseButton::Right,
+        WM_MBUTTONUP => MouseButton::Middle,
+        WM_XBUTTONUP => match (wp >> 16) as u16 {
+            1 => MouseButton::Back,
+            2 => MouseButton::Forward,
+            other => MouseButton::Other(other),
+        },
+        _ => MouseButton::Other(0),
+    }
+}
+
+// ReleaseCapture synchronously notifies this HWND while winit handles the last
+// button-up. It isn't external loss. A transfer to a different HWND still is.
+fn lost_capture(same_window: bool, released_to_none: bool, forwarding_up: bool) -> bool {
+    !(same_window || released_to_none && forwarding_up)
+}
+
 // winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
 // Keep native handling for terminal input details absent from its public events:
 // physical control-key scans/repeats, IMM target clauses, legacy file drops,
@@ -115,14 +143,19 @@ pub(super) unsafe extern "system" fn window_proc(
         let dispatch = &*(reference as *const WindowDispatch);
         trace_webview_pointer(hwnd, id, lp);
         match id {
+            WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => {
+                // winit may buffer events. Retain the point, not a second button event.
+                dispatch
+                    .release_points
+                    .borrow_mut()
+                    .push_back((release_button(id, wp), release_point(lp)));
+                let previous = dispatch.forwarding_mouse_up.replace(true);
+                let result = DefSubclassProc(hwnd, id, wp, lp);
+                dispatch.forwarding_mouse_up.set(previous);
+                return result;
+            }
             id if dispatch.taskbar.is_button_created(id) => {
                 dispatch.enqueue(WindowEvent::TaskbarButtonCreated);
-            }
-            WM_DROPFILES => {
-                if let Some((point, paths)) = crate::dnd::medium::take_drop(wp as isize) {
-                    dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
-                }
-                return 0;
             }
             WM_ERASEBKGND => {
                 use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject};
@@ -245,7 +278,14 @@ pub(super) unsafe extern "system" fn window_proc(
                 dispatch.deliver(id, 0, 0);
                 return 0;
             }
-            WM_CAPTURECHANGED if lp as HWND != hwnd => {
+            WM_CAPTURECHANGED
+                if lost_capture(
+                    lp as HWND == hwnd,
+                    lp == 0,
+                    dispatch.forwarding_mouse_up.get(),
+                ) =>
+            {
+                dispatch.release_points.borrow_mut().clear();
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
             _ => (),
@@ -336,6 +376,30 @@ impl crate::session_window::AttachedWindow {
                     above = GetWindow(above, GW_HWNDPREV);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_buttons_own_release_is_not_capture_loss() {
+        for forwarding in [false, true] {
+            assert!(!lost_capture(true, false, forwarding)); // Own HWND retained.
+            assert!(lost_capture(false, false, forwarding)); // Other HWND took capture.
+        }
+        assert!(lost_capture(false, true, false)); // Cancelled independent of button-up.
+        assert!(!lost_capture(false, true, true)); // winit's synchronous ReleaseCapture.
+    }
+
+    #[test]
+    fn native_release_point_keeps_signed_client_coordinates() {
+        for (x, y) in [(30i16, 17i16), (-2, 31), (35, -9), (-1, -1)] {
+            let lp = (u32::from(y.cast_unsigned()) << 16) | u32::from(x.cast_unsigned());
+            let p = release_point(lp as LPARAM);
+            assert_eq!((p.x, p.y), (i32::from(x), i32::from(y)));
         }
     }
 }

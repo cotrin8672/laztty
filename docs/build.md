@@ -10,9 +10,9 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 `uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
 
-フォームとデモの起動には同じ実行ファイルの `laztty view` と `laztty test` を使う。PowerShell が回答まで待機し、終了コードとリダイレクトした標準出力を取得できるように、コンソール形式でビルドする。対話シェルから通常のウィンドウを開く場合は別プロセスで起動してプロンプトを返す。名前付きの `session new`、`session attach`、`session recover` でウィンドウを開く場合は、表示開始を待って終了コード 0 を返す。起動に失敗した場合は標準エラーに理由を出力し、非ゼロで終了する。Windows 11 24H2 以降では [consoleAllocationPolicy](https://learn.microsoft.com/en-us/windows/console/console-allocation-policy) により、エクスプローラーからの起動時にコンソールを作らない。それ以前の Windows では起動時にコンソールが一瞬表示されることがある。
+WebView のデモには `laztty test webview` を使う。対話シェルから通常のウィンドウを開く場合は別プロセスで起動してプロンプトを返す。名前付きの `session new`、`session attach`、`session recover` でウィンドウを開く場合は、表示開始を待って終了コード 0 を返す。起動に失敗した場合は標準エラーに理由を出力し、非ゼロで終了する。Windows 11 24H2 以降では [consoleAllocationPolicy](https://learn.microsoft.com/en-us/windows/console/console-allocation-policy) により、エクスプローラーからの起動時にコンソールを作らない。それ以前の Windows では起動時にコンソールが一瞬表示されることがある。
 
-`cargo test --locked -p laztty --test view_command` は PowerShell 7 とテスト用の Orzma ソケットを使い、直接実行、変数代入、パイプ、ファイル出力での回答と終了コードを調べる。実画面の配置確認には配布用の ConPTY が必要になる。
+実画面で Orzma v2 を確認するには、配布用の ConPTY と WebView2 Runtime が必要になる。[Windows での確認](validation.md#orzma-v2-の検証)
 
 ### 起動中のセッションを保った更新
 
@@ -43,7 +43,7 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
 
-Windows の Cargo 取得物は `Cargo.lock` 単位で共有する。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
+Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・版・チェックサム）単位で共有する。ビルド済み依存のキーは Cargo が解決した外部依存の機能、プロファイル、vendor の内容も含む。内部クレート名だけの変更はキーを変えない。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
 
 `dev` への push と自動マージの後は [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI がビルド済み依存を保存する。別の作業ブランチに向けた子 PR も既定の `main` にあるキャッシュを参照できる。このため、週 2 回 `main` の取得物とビルド済み依存を確認し、不足分を補う。手動で補充するときは `Windows Cargo sources`、`Windows build cache` の順で対象ブランチを選んで実行する。PR の効果測定では、実行作成から必須の `check` が完了するまでを測り、再実行の有無と各ジョブのキャッシュ復元結果を併記する。
 

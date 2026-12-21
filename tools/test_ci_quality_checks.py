@@ -17,8 +17,8 @@ class QualityPlanTest(unittest.TestCase):
             "crates/terminal-api/src/input.rs", "crates/terminal-core/src/lib.rs", "crates/terminal-display/src/lib.rs",
             "crates/terminal-render/src/lib.rs", "crates/session-wire/src/codec.rs",
             "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
-            "crates/surface-ipc/src/lib.rs", "vendor/ghostty/build.zig", "Cargo.lock",
-            "tools/package_windows.py",
+            "crates/laztty/src/session_server/surface/apc.rs", "vendor/ghostty/build.zig", "Cargo.lock",
+            "tools/package_windows.py", "tools/session_wire_probe.py",
             "integrations/neovim/lua/laztty/resume.lua",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
             ".github/actions/windows-build/action.yml", ".github/workflows/windows.yml",
@@ -34,7 +34,7 @@ class QualityPlanTest(unittest.TestCase):
         pending = {
             "check_distribution_desktop", "check_session_e2e", "check_program_resume_windows",
             "check_workspace_recovery_windows", "check_ordinary_launch_windows",
-            "check_shared_webview_windows", "check_neovim_resume_windows",
+            "check_orzma_apc_windows", "check_neovim_resume_windows", "check_ssh_share_parity_windows",
             "program_resume_mixed",  # imported only in the mixed scenario
         }
         pending.update(m for m in modules if m.startswith("distribution_desktop."))
@@ -52,7 +52,7 @@ class QualityPlanTest(unittest.TestCase):
         modules, imports = tool_imports()
         pending = {
             "check_session_protocol_windows", "check_coverage_panes",
-            "check_shared_webview_windows", "check_ssh_webview_windows", "quality_coverage_trace",
+            "check_orzma_apc_windows", "quality_coverage_trace",
         }
         seen = set()
         while pending:
@@ -123,6 +123,12 @@ class QualityPlanTest(unittest.TestCase):
                 self.assertEqual(required_jobs("all", "pull_request", [path]),
                                  [*expected, "complexity", "changed-coverage", "extended-mutations"])
 
+    def test_key_sequence_proofs_run_on_implementation_adapter_and_harness_changes(self):
+        for path in ("keyboard/replay.rs", "keyboard/replay/sequence.rs", "keyboard/replay/kani_tests.rs",
+                     "keyboard/shortcuts.rs", "session_window/keyboard.rs"):
+            for event in ("pull_request", "merge_group"):
+                self.assertIn("kani", required_jobs("all", event, [f"crates/laztty/src/{path}"]))
+
     def test_wire_changes_run_portable_and_host_coverage_and_mutation_sampling(self):
         jobs = required_jobs("all", "pull_request", ["crates/session-wire/src/frame/cells.rs"])
         for job in ("coverage", "host-coverage", "changed-coverage", "extended-mutations"):
@@ -148,7 +154,7 @@ class QualityPlanTest(unittest.TestCase):
 
     def test_shear_runs_for_rust_sources_and_cargo_manifests_without_forcing_cargo_deny(self):
         self.assertEqual(
-            required_jobs("all", "pull_request", ["crates/surface-ipc/src/lib.rs"]),
+            required_jobs("all", "pull_request", ["crates/laztty/src/session_server/surface/apc.rs"]),
             ["mutation", "geometry", "host-coverage", "shear", "complexity", "changed-coverage"],
         )
         self.assertIn("shear", required_jobs("all", "pull_request", ["crates/ghostty/build.rs"]))
@@ -162,7 +168,7 @@ class QualityPlanTest(unittest.TestCase):
             required_jobs("all", "pull_request", ["deny.toml"]),
             ["mutation", "geometry", "dependencies", "complexity"],
         )
-        for path in ("crates/laztty/README.md", "vendor/orzma-vt-host-0.6.1/src/lib.rs"):
+        for path in ("crates/laztty/README.md", "vendor/ghostty/README.md"):
             with self.subTest(path=path):
                 self.assertNotIn("shear", required_jobs("all", "pull_request", [path]))
         self.assertEqual(required_jobs("shear", "workflow_dispatch", None), ["shear"])

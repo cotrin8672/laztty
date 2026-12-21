@@ -15,7 +15,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
-| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --bin laztty host::webview::tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
+| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
 | VT セル・カーソル | `cargo test --locked -p laztty-core --lib common_vt_recordings` | 共通 VT の文字とカーソルが保存した期待値に一致する。fixture を変えたら独立エミュレータでも `uv run tools/check_vt_reference.py` を実行する |
 | 通知の集約・再通知 | `cargo test --locked -p laztty --test output_wake_loom` | 子の終了と drain が競合しても、今回または次回の通知で終了を観測できる |
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
@@ -31,6 +31,12 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 コア側の Rust コード、依存関係、関連する検査設定の変更時は [追加の変異検査](../.github/workflows/extended-mutations.yml) が `activate`、`clear_immediately`、`reset`、`unhook`、`count` を検査する。固定範囲ではビルド可能な変異の生存を許さない。各対象は `python tools/check_quality_mutants.py session` の最後の引数を `cursors`、`control`、`search` に替えて再現できる。
 
 同じジョブで `python tools/check_quality_mutants.py diff --base <SHA> --limit 6` を実行し、コア・Ghostty・セッション・幾何計算の変更行に重なる変異を最大 6 件調べる。週次・手動の全検査では `explore --limit 30` で追加対象のファイルを広く調べる。探索範囲の生存は警告とし、固定範囲の集計には混ぜない。選択結果とログは `changed-lines-<SHA>` 成果物を参照する。
+
+Orzma v2 は通常の 6 件の探索とは別に、`orzma_v2/` と `ghostty/orzma.rs` の製品コード変更行を全件検査する。テストだけを変える PR や、変異検査の設定を変える PR では、同じ範囲の製品コード全体を再検査する。CI は 4 台に分け、ローカルでは `python tools/check_quality_mutants.py orzma-diff --base <比較元SHA>` で通し、必要なら `--shard 0/4` のように分担できる。cargo-mutants 27.1.0 と cargo-nextest 0.9.152 を使う。基準版はコアの全単体テストを通す。変異版は実際のテスト失敗をログで確認し、タイムアウトは捕捉に含めない。生存を許すのは [同等と説明できる変異](../tools/orzma_mutant_equivalents.json) に完全一致した場合だけ。
+
+キー列は Linux で `kani --output-format terse crates/laztty/src/keyboard/replay.rs`。3 打鍵までの保留中の最長一致、途中で不一致になったキーの再判定、タイムアウト、Lua が nil に相当する結果を返したときの再送を、独立した参照結果と照合する。別の証明は 3 個までの物理イベントの順序と内容を検査する。証明は Windows と共通の状態遷移が対象で、Windows の入力取得・IME・実際の Lua 呼び出し・PTY 符号化は対象外。これらの配線はネイティブテストと配布版のデスクトップ E2E で確かめる。
+
+Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing`。ID と座標表は全値、表示矩形は小さなグリッドですべてのパターンを検証する。Windows の画面側は `python tools/check_orzma_apc_windows.py <laztty.exe> <出力先> --unicode` で、登録だけでは表示されず、マーカー後に描画され、削除で消えることを確認する。
 
 `cargo-mutants` はまず変更していない状態でテストを通し、実装に変異を1件ずつ入れて同じテストを繰り返す。例えば `cargo mutants --list -p laztty-core -f crates/terminal-core/src/fractional_scroll.rs --re '\bscroll_position\b'` で対象を列挙できる。ローカルでテストしたい1件を選ぶか、下記の CI でまとめて実行する。
 
@@ -73,12 +79,10 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - Windows の復旧処理は `uv run tools/check_quality_mutants.py recovery` で、可視タブの判定、起動の再試行、閉じたペインの除外を検査する。`--mode sample` で代表的な 3 件に絞れる。実ウィンドウの確認には `uv run --script tools/check_workspace_recovery_windows.py` を使う。
 - Windows の `debug` ジョブで `python tools/check_quality_mutants.py program-resume --mode sample --in-place` を実行する。候補が保存されない、破棄に応答しても処理しない、保存結果を別の状態に適用する、破棄済みの候補を復活させる、の 4 件を対象とする。2 ファイルの候補を照合し、正常版を 1 回検証してから 4 件すべての検出を要求する。手元で実行する場合は `--in-place` を外す。
 - 通常起動の検査は `uv run --script tools/check_ordinary_launch_windows.py`。作業ディレクトリと環境の異なる 2 つの自動命名セッションで、GUI の強制終了後に同じ子プロセスへ接続できることを確認する。
-- 共有 WebView の検査では計装した実行ファイルを使い、隔離デスクトップで `uv run --script tools/check_shared_webview_windows.py` と同じコマンドに `--placement` を付けたものを実行する。再接続後に新しいフォームから一度だけ送信できること、層の変更とクリック先、親を外したときの子の消去を確認する。`uv run --script tools/check_ssh_webview_windows.py --recovery` はテスト用 SSH アダプターで実際のブリッジに接続し、許可・拒否と接続単位の分離、異常終了時の回収を確認する。
-- 共有 WebView 計装試験は `--trace-bootstrap` を付ける。この変更を含む同じバイナリで再現を調べる場合は、このオプションと `--binary` を指定し、実行ごとに異なる `--out` で繰り返す。各試行の `session.log` に登録から初回描画通知までのイベントが、`result.json` に対象インスタンス ID と最初に記録されなかった段階が残る。異なるプロセスからの記録順は保証されない。診断は元の失敗と待機時間を変更しない。
-- `--blur` と `--split-blur` ではドラッグを解除し、WebView の入力欄で Ctrl+V を受け取る。F6 の `ReleaseWebViewFocus` で端末に戻した後、同じキーで Lua の割り当てが動くことを確認する。
+- [Orzma v2 の Windows 検査](../tools/check_orzma_apc_windows.py)では、配布用 ConPTY を通した APC 応答・描画・ページ内クリック・削除を検査する。共有サーバーでも同じ登録・配置・仮想配置で同じ WebView を受信することを、ローカルと SSH ブリッジの接続で比較する。端末内での親子配置・スクロール・代替画面は端末コアでも検査する。
 - Desktop E2E の CI は GitHub ホストの Windows ランナー専用。標準ユーザーを一時的に作成するため、自己ホストのランナーではアカウント作成前に復旧試験が失敗し、必須の `check` も通らない。手元の通常権限での検証には以下のスクリプトを使う。
 - Desktop E2E では `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe>` を実行する。CI では `--managed-server` で同じジョブ内にサーバーを起動し、PID とビルドを照合する。管理者権限のランナーでは `ask` と `off` の両方で実子に報告用の環境変数が渡らず、GUI 再接続後も同じ子に入力でき、保存データが作られず復旧を明示的に拒否することを確認する。通常権限の Windows では署名付き報告、削除、再登録、停止後の復旧、保留、キャンセル、明示的な破棄、シェルの応答まで実行する。実際に通った経路は `program-resume/*/result.json` に残る。管理者権限での成功は通常権限での復旧試験の代わりにはならない。
-- 通常権限の試験は同じ ZIP を使って 4 台で並列に実行する。1 台でスクロールとペイン入力、ワークスペース、通常起動、共有 WebView、Neovim を検証し、残り 3 台でプログラム復旧の全ケースを分担する。管理者の検査も別途実行する。`check` では全ジョブの成否と結果ファイルを確認し、`windows-desktop-e2e` にまとめる。手元で再現するには `uv run --python 3.13 --script tools/check_session_e2e.py <展開したlaztty.exe> target/session-e2e` を使う。出力先には毎回新しいパスを指定する。手元では通常権限の端末から起動する。CI は GitHub ホストランナー内に試験用の標準ユーザーを作り、実行後に削除する。サーバーと同じ非昇格の判定を通らなければ失敗する。PowerShell と Nushell での再開とシェルへの復帰、再開の取り消し、混在レイアウト、通常起動、ワークスペース復旧、WebView のフォーカス移動を検査する。CI はサーバーを先に起動するため、GUI からのサーバー起動は手元で `--managed-server` なしで確認する。最後に配布 exe とは別に Neovim プラグイン単体を ConPTY で検査する。CI のログは `standard-user/run.log` に残る。
+- 通常権限の試験は同じ ZIP を使って 4 台で並列に実行する。1 台でスクロールとペイン入力、ワークスペース、通常起動、WebView、Neovim を検証し、残り 3 台でプログラム復旧の全ケースを分担する。管理者の検査も別途実行する。`check` では全ジョブの成否と結果ファイルを確認し、`windows-desktop-e2e` にまとめる。手元で再現するには `uv run --python 3.13 --script tools/check_session_e2e.py <展開したlaztty.exe> target/session-e2e` を使う。出力先には毎回新しいパスを指定する。手元では通常権限の端末から起動する。CI は GitHub ホストランナー内に試験用の標準ユーザーを作り、実行後に削除する。サーバーと同じ非昇格の判定を通らなければ失敗する。PowerShell と Nushell での再開とシェルへの復帰、再開の取り消し、混在レイアウト、通常起動、ワークスペース復旧、オフライン WebView の描画とページ内クリックを確認する。CI はサーバーを先に起動するため、GUI からのサーバー起動は手元で `--managed-server` なしで確認する。最後に配布 exe とは別に Neovim プラグイン単体を ConPTY で検査する。CI のログは `standard-user/run.log` に残る。
 - 通常権限で `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe> --case mixed` を実行すると、アプリと通常シェルが混在する 2 タブ・3 ペインをまとめて検査できる。サーバーを強制終了して復旧し、表示中のシェルにはすぐ入力でき、隣のアプリは承認後、非表示タブのシェルはタブ選択後にそれぞれ一度だけ起動することを確認する。分割、ペイン ID、作業ディレクトリと空文字・日本語を含む引数を照合する。
 - Windows の待機ペインでは、[通常ビルド](build.md)と同じ Ghostty 環境を準備し、`uv run tools/check_quality_mutants.py dormant --mode sample` を実行する。保存した作業先の有無、フォーカス通知、クリック先と文字入力の抑止を変える 5 件が対象。実際の子プロセスを使うため、対象は `laztty` のバイナリテスト。これはローカルの追加検査で、Ubuntu の既存の必須検査とは分ける。実ウィンドウでの確認は `uv run --script tools/check_dormant_window_windows.py` を使う。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。

@@ -41,6 +41,7 @@ pub(crate) struct DropOffer {
 }
 
 impl DropOffer {
+    #[cfg(test)]
     pub(crate) const FILES: Self = Self {
         files: true,
         text: false,

@@ -4,7 +4,6 @@ members = [
     "crates/laztty",
     "crates/session",
     "crates/session-wire",
-    "crates/surface-ipc",
     "crates/terminal-api",
     "crates/terminal-core",
     "crates/terminal-display",
@@ -13,7 +12,7 @@ members = [
     "crates/window-geometry",
 ]
 default-members = ["crates/laztty"]
-exclude = ["vendor/libghostty-vt", "vendor/orzma-vt-host-0.6.1", "vendor/portable-pty"]
+exclude = ["vendor/libghostty-vt", "vendor/portable-pty"]
 resolver = "3"
 
 [workspace.package]
@@ -23,7 +22,6 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.23"
-cap-std = "4"
 clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
 data-encoding = "2.11.1"
@@ -34,7 +32,6 @@ laztty-geometry = { path = "crates/window-geometry" }
 laztty-ghostty = { path = "crates/ghostty" }
 laztty-render = { path = "crates/terminal-render" }
 laztty-session = { path = "crates/session", default-features = false }
-laztty-surface = { path = "crates/surface-ipc" }
 laztty-wire = { path = "crates/session-wire" }
 laztty-win-ipc = { path = "crates/win-ipc" }
 lru = { version = "0.19.2", default-features = false }
@@ -43,7 +40,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smol_str = "0.2"
-subtle = "2.6"
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
@@ -118,8 +114,3 @@ wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e7357
 naga = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
 winit = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }
-
-[patch."https://github.com/not-elm/orzma"]
-# The host uses five VT types. The full VT pins unicode-width 0.2.0,
-# which conflicts with swc_common. See vendor/orzma-vt-host-0.6.1/README.md.
-orzma_vt = { path = "vendor/orzma-vt-host-0.6.1" }

@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod status;
+use status::Report;
+
 type Layout = MuxSnapshot<()>;
 const COALESCE: Duration = Duration::from_millis(250);
 // Keep a closed session reserved through short outages. Once these retries
@@ -33,20 +36,28 @@ struct Save {
     ack: Option<Ack>,
 }
 
+impl Save {
+    fn finish(self, result: Result<()>) {
+        if let Some(ack) = self.ack {
+            ack.finish(result);
+        }
+    }
+}
+
 enum Ack {
     Caller(Sender<Result<()>>),
-    Report,
+    Report(Report),
     Decision(PaneId, Outcome, Sender<Result<()>>),
-    Clean(Sender<Result<()>>),
+    Clean(Sender<Result<()>>, bool),
 }
 
 impl Ack {
-    fn finish(self, result: Result<()>, status: &Status) {
+    fn finish(self, result: Result<()>) {
         match self {
-            Self::Caller(tx) | Self::Decision(_, _, tx) | Self::Clean(tx) => {
+            Self::Caller(tx) | Self::Decision(_, _, tx) | Self::Clean(tx, _) => {
                 let _ = tx.send(result);
             }
-            Self::Report => status.finish_report(),
+            Self::Report(report) => drop(report),
         }
     }
 }
@@ -69,17 +80,6 @@ struct Status {
 }
 
 impl Status {
-    fn finish_report(&self) {
-        self.report_pending.store(false, Ordering::Release);
-        self.notify();
-    }
-
-    fn notify(&self) {
-        if let Some(wake) = self.wake.get() {
-            wake.ready();
-        }
-    }
-
     #[cfg(test)]
     fn before_save(&self, save: &Save) {
         assert!(
@@ -156,11 +156,10 @@ impl Writer {
             .spawn(move || {
                 // A terminal panic releases the lease and queue before waking the server.
                 if catch_unwind(AssertUnwindSafe(|| run(lease, rx, &shared))).is_err() {
-                    shared.stopped.store(true, Ordering::Release);
                     tracing::error!(
                         "workspace writer stopped unexpectedly; retaining the last confirmed save"
                     );
-                    shared.notify();
+                    shared.record_exit(false);
                 }
             })?;
         Ok(Self {
@@ -227,11 +226,10 @@ impl Writer {
     }
 
     pub(crate) fn save_report(&self, layout: Layout, candidates: Candidates) -> Result<()> {
-        self.status.report_pending.store(true, Ordering::Release);
         self.enqueue(Save {
             layout: Some(layout),
             candidates,
-            ack: Some(Ack::Report),
+            ack: Some(Ack::Report(Report::new(&self.status))),
         })
     }
 
@@ -302,11 +300,20 @@ impl Writer {
     }
 
     pub(crate) fn shutdown(&self, layout: Layout, candidates: Candidates) -> Result<Pending> {
+        self.seal(layout, candidates, false)
+    }
+
+    pub(crate) fn seal(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+        may_retry: bool,
+    ) -> Result<Pending> {
         let (tx, rx) = mpsc::channel();
         self.enqueue(Save {
             layout: Some(layout),
             candidates,
-            ack: Some(Ack::Clean(tx)),
+            ack: Some(Ack::Clean(tx, may_retry)),
         })?;
         Ok(Pending(Some(rx)))
     }
@@ -341,12 +348,7 @@ fn coalesce(mut save: Save, mut receive: impl FnMut(Instant) -> Option<Save>) ->
 // A new snapshot or deletion supersedes a failed layout. Only another
 // deletion may supersede a failed deletion. Late writes neither consume
 // retries nor extend the deadline, even under a continuous stream.
-fn next_save(
-    rx: &Receiver<Save>,
-    failed: Option<Save>,
-    delay: Duration,
-    status: &Status,
-) -> Option<(Save, bool)> {
+fn next_save(rx: &Receiver<Save>, failed: Option<Save>, delay: Duration) -> Option<(Save, bool)> {
     let Some(failed) = failed else {
         return rx.recv().ok().map(|save| (save, false));
     };
@@ -356,7 +358,7 @@ fn next_save(
         match rx.recv_timeout(remaining) {
             Ok(newer) if failed.layout.is_none() && newer.layout.is_some() => {
                 if let Some(ack) = newer.ack {
-                    ack.finish(Err(anyhow::anyhow!("workspace deletion pending")), status);
+                    ack.finish(Err(anyhow::anyhow!("workspace deletion pending")));
                 }
                 remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
@@ -374,13 +376,21 @@ enum Phase {
     Unpublished,
     Published,
     Deleting(usize),
-    Shutdown,
+    Shutdown(bool),
 }
 
 impl Phase {
+    fn rejects_after_failed_seal(&self, save: &Save) -> bool {
+        matches!(self, Self::Shutdown(true)) && !matches!(save.ack, Some(Ack::Clean(_, _)))
+    }
+
+    fn keeps_failed_seal(&self, result: &Result<()>) -> bool {
+        matches!(self, Self::Shutdown(true)) && result.is_err()
+    }
+
     fn begin(&mut self, save: &Save) {
-        if matches!(save.ack, Some(Ack::Clean(_))) {
-            *self = Self::Shutdown;
+        if let Some(Ack::Clean(_, may_retry)) = &save.ack {
+            *self = Self::Shutdown(*may_retry);
         } else if save.layout.is_none() && !matches!(self, Self::Deleting(_)) {
             // An unpublished writer can already own a saved workspace.
             // A deletion must retire that binding even as its first request.
@@ -391,7 +401,7 @@ impl Phase {
     fn retry(&mut self, lease: &Lease, save: &Save, error: &anyhow::Error, retrying: bool) -> bool {
         match self {
             // Never advance the generation after save_initial fails.
-            Self::Unpublished | Self::Shutdown | Self::Deleting(0) => false,
+            Self::Unpublished | Self::Shutdown(_) | Self::Deleting(0) => false,
             Self::Published => {
                 (!retrying || super::disk::should_retry(error)) && lease.can_retry(save)
             }
@@ -411,10 +421,10 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
         serve(&mut lease, &rx, status, &mut phase)
     })) {
         Ok(finished) => finished,
-        Err(panic) if matches!(phase, Phase::Shutdown) => resume_unwind(panic),
+        Err(panic) if matches!(phase, Phase::Shutdown(_)) => resume_unwind(panic),
         Err(_) => {
             tracing::error!("workspace writer interrupted");
-            status.finish_report();
+            status.notify();
             serve(&mut lease, &rx, status, &mut phase)
         }
     };
@@ -424,20 +434,51 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
     let Some((ack, result)) = finished else {
         return;
     };
-    if matches!(phase, Phase::Shutdown) {
+    if matches!(phase, Phase::Shutdown(_)) {
         status.clean.store(result.is_ok(), Ordering::Release);
     } else {
-        if result.is_ok() {
-            status.deleted.store(true, Ordering::Release);
-        } else {
-            status.stopped.store(true, Ordering::Release);
-        }
-        status.notify();
+        status.record_exit(result.is_ok());
     }
     drop(rx);
     if let Some(ack) = ack {
-        ack.finish(result, status);
+        ack.finish(result);
     }
+}
+
+/// Enforce the terminal save barrier, independent of the ordinary write
+/// queue, coalescing and retry policy. A failed explicit seal remains parked
+/// here until another seal arrives; late reports never advance the epoch.
+fn perform_write(
+    lease: &mut Lease,
+    status: &Status,
+    phase: &mut Phase,
+    save: Save,
+) -> Option<(Save, Result<()>)> {
+    #[cfg(not(test))]
+    let _ = status;
+    if phase.rejects_after_failed_seal(&save) {
+        save.finish(Err(anyhow::anyhow!(
+            "workspace is frozen pending another save"
+        )));
+        return None;
+    }
+    phase.begin(&save);
+    #[cfg(test)]
+    assert!(
+        !status.stop_worker.swap(false, Ordering::AcqRel),
+        "injected writer exit"
+    );
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        status.before_save(&save);
+        lease.save_layout(&save)
+    }))
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
+    if phase.keeps_failed_seal(&result) {
+        save.finish(result);
+        return None;
+    }
+    Some((save, result))
 }
 
 fn serve(
@@ -453,34 +494,23 @@ fn serve(
         ack: None,
     });
     let mut delay = COALESCE;
-    while let Some((mut save, retrying)) = next_save(rx, retry.take(), delay, status) {
+    while let Some((mut save, retrying)) = next_save(rx, retry.take(), delay) {
         if !retrying {
             save = coalesce(save, |deadline| {
                 let remaining = deadline.checked_duration_since(Instant::now())?;
                 rx.recv_timeout(remaining).ok()
             });
         }
-        phase.begin(&save);
-        #[cfg(test)]
-        assert!(
-            !status.stop_worker.swap(false, Ordering::AcqRel),
-            "injected writer exit"
-        );
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            #[cfg(test)]
-            status.before_save(&save);
-            lease.save_layout(&save)
-        }))
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
-        // The clean snapshot is a terminal barrier. A late close or output
-        // report must never replace it, even when the final write failed.
-        if matches!(phase, Phase::Shutdown) || (result.is_ok() && save.layout.is_none()) {
+        let Some((mut save, result)) = perform_write(lease, status, phase, save) else {
+            continue;
+        };
+        if matches!(phase, Phase::Shutdown(_)) || (result.is_ok() && save.layout.is_none()) {
             return Some((save.ack, result));
         }
         let Err(error) = result else {
             *phase = Phase::Published;
             if let Some(ack) = save.ack {
-                ack.finish(Ok(()), status);
+                ack.finish(Ok(()));
             }
             continue;
         };
@@ -502,11 +532,9 @@ fn serve(
         };
         tracing::error!("workspace save failed: {error:#}");
         if let Some(ack) = save.ack.take() {
-            ack.finish(
-                Err(error
-                    .context("workspace save unconfirmed; in-memory changes may already apply")),
-                status,
-            );
+            ack.finish(Err(error.context(
+                "workspace save unconfirmed; in-memory changes may already apply",
+            )));
         }
         if reschedule {
             retry = Some(save);
@@ -553,7 +581,7 @@ impl Lease {
         // taken before retry, so a delayed retry only saves the original tree.
         if let Some(Ack::Decision(pane, outcome, _)) = &save.ack {
             next.decide(self.decision(save, *pane)?, *outcome)?;
-        } else if matches!(save.ack, Some(Ack::Clean(_))) {
+        } else if matches!(save.ack, Some(Ack::Clean(_, _))) {
             next.shutdown_state = ShutdownState::Clean;
         }
         self.commit(next)
@@ -623,7 +651,6 @@ mod tests {
     #[test]
     fn queued_deletion_supersedes_a_failed_layout_and_disconnect_cancels_retry() {
         let (tx, rx) = mpsc::channel();
-        let status = Status::default();
         let failed = || {
             Some(Save {
                 layout: Some(super::super::tests::layout(())),
@@ -637,18 +664,17 @@ mod tests {
             ack: None,
         })
         .unwrap();
-        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO, &status).unwrap();
+        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO).unwrap();
         assert!(!retrying && next.layout.is_none());
-        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO, &status).unwrap();
+        let (next, retrying) = next_save(&rx, failed(), Duration::ZERO).unwrap();
         assert!(retrying && next.layout.is_some());
         drop(tx);
-        assert!(next_save(&rx, failed(), Duration::ZERO, &status).is_none());
+        assert!(next_save(&rx, failed(), Duration::ZERO).is_none());
     }
 
     #[test]
     fn deletion_retry_rejects_late_layout_decision_report_and_clean_without_losing_its_deadline() {
-        let status = Status::default();
-        status.report_pending.store(true, Ordering::Release);
+        let status = Arc::new(Status::default());
         let (tx, rx) = mpsc::channel();
         let (ack, replies) = mpsc::channel();
         let deletion = || Save {
@@ -659,8 +685,8 @@ mod tests {
         for reply in [
             Ack::Caller(ack.clone()),
             Ack::Decision(0, Outcome::Claimed, ack.clone()),
-            Ack::Report,
-            Ack::Clean(ack),
+            Ack::Report(Report::new(&status)),
+            Ack::Clean(ack, false),
         ] {
             tx.send(Save {
                 layout: Some(super::super::tests::layout(())),
@@ -671,10 +697,9 @@ mod tests {
         }
         tx.send(deletion()).unwrap();
         // An expired deadline must win even while late writes are queued.
-        let (retry, retrying) = next_save(&rx, Some(deletion()), Duration::ZERO, &status).unwrap();
+        let (retry, retrying) = next_save(&rx, Some(deletion()), Duration::ZERO).unwrap();
         assert!(retrying && retry.layout.is_none());
-        let (next, retrying) =
-            next_save(&rx, Some(retry), Duration::from_secs(15), &status).unwrap();
+        let (next, retrying) = next_save(&rx, Some(retry), Duration::from_secs(15)).unwrap();
         assert!(!retrying && next.layout.is_none());
         for _ in 0..3 {
             let error = replies.try_recv().unwrap().unwrap_err();
@@ -743,7 +768,7 @@ mod tests {
     #[test]
     fn report_acknowledgement_reopens_the_queue_and_wakes_on_success_and_failure() {
         use crate::output_wake::SessionKey;
-        let status = Status::default();
+        let status = Arc::new(Status::default());
         let (tx, rx) = mpsc::channel();
         let wake = Wake::new(
             SessionKey {
@@ -754,8 +779,7 @@ mod tests {
         );
         assert!(status.wake.set(wake).is_ok());
         for result in [Ok(()), Err(anyhow::anyhow!("injected error"))] {
-            status.report_pending.store(true, Ordering::Release);
-            Ack::Report.finish(result, &status);
+            Ack::Report(Report::new(&status)).finish(result);
             let ready = rx.try_recv().unwrap();
             ready.drain(|key| {
                 assert_eq!(key.id, 7);
@@ -787,7 +811,7 @@ mod tests {
             assert_eq!(*first.get_or_insert(deadline), deadline);
             Some(stream.next().expect("must stop at urgent save"))
         });
-        last.ack.unwrap().finish(Ok(()), &Status::default());
+        last.ack.unwrap().finish(Ok(()));
         rx.recv().unwrap().unwrap();
     }
 

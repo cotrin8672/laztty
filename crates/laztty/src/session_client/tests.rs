@@ -11,7 +11,7 @@ mod resume;
 fn write_reply(server: &mut TcpStream, reply: &impl serde::Serialize) -> Result<()> {
     wire::write_window(
         &Mutex::new(server),
-        WireCodec::Json,
+        WireCodec::Binary,
         wire::Lane::View,
         reply,
     )
@@ -22,19 +22,21 @@ impl SessionClient {
         pipe: session_pipe::Pipe,
         scope: Option<Scope>,
         name: &str,
-    ) -> (WindowConnection, mpsc::Receiver<()>) {
+    ) -> (WindowConnection, mpsc::Receiver<()>, bool) {
         let mut client = Self::handshake(
             pipe.clone(),
             pipe.clone(),
             move || pipe.cancel(),
-            Some("test"),
+            "test",
             scope,
         )
         .unwrap();
         client
             .execute(Request::Attach { name: name.into() })
             .unwrap();
-        start_window(client)
+        let reports_owner = client.host_desktop();
+        let (window, ready) = start_window(client);
+        (window, ready, reports_owner)
     }
 }
 
@@ -62,7 +64,7 @@ fn connected_streams() -> (TcpStream, TcpStream) {
     (peer, server)
 }
 
-fn negotiate(scope: Option<Scope>, features: Vec<String>) -> (SessionClient, TcpStream) {
+fn test_connection(scope: Option<Scope>, host_desktop: bool) -> (SessionClient, TcpStream) {
     let (peer, mut server) = connected_streams();
     wire::write(
         &mut server,
@@ -71,204 +73,91 @@ fn negotiate(scope: Option<Scope>, features: Vec<String>) -> (SessionClient, Tcp
             build: "test".into(),
             instance: "instance".into(),
             server_pid: 1,
-            features,
+            host_desktop,
         },
     )
     .unwrap();
-    let client =
-        SessionClient::handshake(peer.try_clone().unwrap(), peer, || {}, Some("test"), scope)
-            .unwrap();
-    let Request::Hello {
-        workspace_recovery,
-        program_resume,
-        ..
-    } = wire::read(&mut server).unwrap()
-    else {
-        panic!("expected Hello");
-    };
-    assert_eq!(workspace_recovery, scope == Some(Scope::Logon));
-    assert_eq!(program_resume, scope == Some(Scope::Logon));
+    let shutdown = peer.try_clone().unwrap();
+    let client = SessionClient::handshake(
+        peer.try_clone().unwrap(),
+        peer,
+        move || {
+            let _ = shutdown.shutdown(Shutdown::Both);
+        },
+        "test",
+        scope,
+    )
+    .unwrap();
+    assert!(
+        matches!(wire::read(&mut server).unwrap(), Request::Hello {version:wire::VERSION, build} if build=="test")
+    );
     (client, server)
 }
 
+fn prepared_test_connection() -> (SessionClient, TcpStream) {
+    let (mut client, mut server) = test_connection(None, false);
+    write_control(&mut server, &Reply::Ok).unwrap();
+    client.prepare_window().unwrap();
+    assert!(matches!(
+        read_request(&mut server).unwrap(),
+        Request::StartWindow
+    ));
+    (client, server)
+}
+
+fn read_request(server: &mut TcpStream) -> Result<Request> {
+    wire::read_with(server, WireCodec::Binary)
+}
+
+fn write_control(server: &mut TcpStream, reply: &Reply) -> Result<()> {
+    wire::write_with(server, reply, WireCodec::Binary)
+}
+
 #[test]
-fn workspace_recovery_requires_both_local_logon_and_server_support() {
-    for (scope, offered, allowed) in [
-        (Some(Scope::Logon), true, true),
-        (Some(Scope::Logon), false, false),
-        (Some(Scope::SshShare), true, false),
+fn external_stream_never_grants_host_desktop() {
+    for (scope, claimed, allowed) in [
         (None, true, false),
+        (None, false, false),
+        (Some(Scope::Logon), true, true),
+        (Some(Scope::SshShare), false, false),
     ] {
-        let features = if offered {
-            vec![
-                wire::FEATURE_WORKSPACE_RECOVERY.into(),
-                wire::FEATURE_PROGRAM_RESUME.into(),
-            ]
-        } else {
-            Vec::new()
-        };
-        let (mut client, mut server) = negotiate(scope, features);
-        assert_eq!(client.supports_program_resume(), allowed);
-        if allowed {
-            wire::write(&mut server, &Reply::Recoverable(Vec::new())).unwrap();
-            assert!(matches!(
-                client.request(Request::ListRecoverable),
-                Ok(Reply::Recoverable(_))
-            ));
-            assert!(matches!(
-                wire::read(&mut server).unwrap(),
-                Request::ListRecoverable
-            ));
-        } else {
-            // The rejected request must not consume the next ordinary reply.
-            wire::write(&mut server, &Reply::Sessions(Vec::new())).unwrap();
-            assert!(client.request(Request::ListRecoverable).is_err());
-            assert!(matches!(
-                client.request(Request::List),
-                Ok(Reply::Sessions(_))
-            ));
-            assert!(matches!(wire::read(&mut server).unwrap(), Request::List));
-        }
-    }
-}
-
-fn resume_launch(program_resume: bool) -> wire::Launch {
-    wire::Launch {
-        argv: Vec::new(),
-        program_resume,
-        ssh_host: None,
-        resume_rules: Vec::new(),
-        default_command: vec!["pwsh".into()],
-        cwd: r"C:\work".into(),
-        env: Vec::new(),
-        grid: (80, 24),
-        cell_px: (9, 18),
-        color: laztty_terminal_api::ColorOutput::Auto,
-        kitty_graphics: Default::default(),
-        style: None,
+        let (client, _server) = test_connection(scope, claimed);
+        assert_eq!(client.host_desktop(), allowed);
     }
 }
 
 #[test]
-fn unavailable_storage_disables_only_new_local_program_launches() {
-    let launch = || {
-        let mut launch = resume_launch(true);
-        launch.resume_rules.push(wire::ProgramRule {
-            image: "C:/app.exe".into(),
-            cwd_under: "C:/".into(),
-            args: vec![],
-        });
-        launch
-    };
-    for scope in [Some(Scope::Logon), Some(Scope::SshShare), None] {
-        let (mut client, mut server) =
-            negotiate(scope, vec![wire::FEATURE_STORAGE_UNAVAILABLE.into()]);
-        assert!(
-            client
-                .execute(Request::Recover {
-                    target: wire::RecoveryTarget {
-                        name: "saved".into(),
-                        id: "id".into(),
-                        generation: 1
-                    },
-                    launch: launch(),
-                })
-                .is_err()
-        );
-        for request in [
-            Request::Create {
-                name: "new".into(),
-                launch: launch(),
+fn client_refuses_a_mismatched_version_or_build_before_writing_commands() {
+    use std::io::Read;
+    for (version, build, why) in [
+        (wire::VERSION - 1, "test", "protocol version"),
+        (wire::VERSION, "other", "session build"),
+    ] {
+        let (peer, mut server) = connected_streams();
+        wire::write(
+            &mut server,
+            &Reply::Hello {
+                version,
+                build: build.into(),
+                instance: "peer".into(),
+                server_pid: 2,
+                host_desktop: false,
             },
-            Request::CreateAuto { launch: launch() },
-        ] {
-            if scope != Some(Scope::Logon) {
-                assert!(client.execute(request).is_err());
-                continue;
-            }
-            wire::write(&mut server, &Reply::Ok).unwrap();
-            let auto = matches!(request, Request::CreateAuto { .. });
-            client.execute(request).unwrap();
-            let sent = wire::read(&mut server).unwrap();
-            assert_eq!(matches!(sent, Request::CreateAuto { .. }), auto);
-            let (Request::Create { launch, .. } | Request::CreateAuto { launch }) = sent else {
-                panic!("expected a new session");
-            };
-            assert!(!launch.program_resume && launch.resume_rules.is_empty());
-            assert_eq!(launch.default_command, ["pwsh"]);
-        }
-    }
-}
-
-#[test]
-fn program_resume_requires_its_own_feature_before_create_or_recover_is_written() {
-    for supported in [false, true] {
-        let mut features = vec![wire::FEATURE_WORKSPACE_RECOVERY.into()];
-        if supported {
-            features.push(wire::FEATURE_PROGRAM_RESUME.into());
-        }
-        let (mut client, mut server) = negotiate(Some(Scope::Logon), features);
-        for request in [
-            Request::Create {
-                name: "new".into(),
-                launch: resume_launch(true),
-            },
-            Request::Recover {
-                target: wire::RecoveryTarget {
-                    name: "saved".into(),
-                    id: "id".into(),
-                    generation: 1,
-                },
-                launch: resume_launch(true),
-            },
-        ] {
-            if supported {
-                wire::write(&mut server, &Reply::Ok).unwrap();
-                let expected = serde_json::to_value(&request).unwrap();
-                client.execute(request).unwrap();
-                assert_eq!(
-                    wire::read::<serde_json::Value>(&mut server).unwrap(),
-                    expected
-                );
-            } else {
-                assert!(
-                    client
-                        .execute(request)
-                        .unwrap_err()
-                        .to_string()
-                        .contains("program resume")
-                );
-            }
-        }
-        for layout in [None, Some(3)] {
-            let decision = Request::Command {
-                layout,
-                command: Command::UseShell(7),
-            };
-            assert_eq!(
-                check_program_resume(&decision, supported).is_ok(),
-                layout.is_some() && supported
-            );
-            assert!(client.execute(decision).is_err());
-        }
+        )
+        .unwrap();
+        let result = SessionClient::from_stream(peer.try_clone().unwrap(), peer, || {}, "test");
         assert!(
-            client
-                .execute(Request::PaneCommand {
-                    pane_id: 7,
-                    command: Command::UseShell(7)
-                })
-                .is_err()
+            result
+                .err()
+                .expect("incompatible peer")
+                .to_string()
+                .contains(why),
+            "{why}"
         );
-        wire::write(&mut server, &Reply::Ok).unwrap();
-        client
-            .execute(Request::Create {
-                name: "ordinary".into(),
-                launch: resume_launch(false),
-            })
-            .unwrap();
         assert!(
-            matches!(wire::read(&mut server).unwrap(), Request::Create { name, .. } if name == "ordinary")
+            matches!(wire::read(&mut server).unwrap(),Request::Hello {version:wire::VERSION,build} if build=="test")
         );
+        assert_eq!(server.read(&mut [0]).unwrap(), 0, "no post-hello request");
     }
 }
 
@@ -294,29 +183,32 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
                 build: "test".into(),
                 instance: "window-client-test".into(),
                 server_pid: 1,
-                features: Vec::new(),
+                host_desktop: false,
             },
         )
         .unwrap();
         assert!(matches!(
-            wire::read(&mut server).unwrap(),
+            read_request(&mut server).unwrap(),
             Request::Attach { .. }
         ));
-        wire::write(&mut server, &Reply::Ok).unwrap();
+        write_control(&mut server, &Reply::Ok).unwrap();
         assert!(matches!(
-            wire::read(&mut server).unwrap(),
+            read_request(&mut server).unwrap(),
             Request::StartWindow
         ));
-        wire::write(&mut server, &Reply::Ok).unwrap();
+        write_control(&mut server, &Reply::Ok).unwrap();
         assert!(matches!(
-            wire::read(&mut server).unwrap(),
-            Request::Poll { after: None }
+            read_request(&mut server).unwrap(),
+            Request::PollCells {
+                resync: false,
+                after: None
+            }
         ));
         poll_seen.send(()).unwrap();
 
         // Keep the original Poll pending until focus and both inputs arrive.
         assert!(matches!(
-            wire::read(&mut server).unwrap(),
+            read_request(&mut server).unwrap(),
             Request::WindowFocus {
                 focused: true,
                 epoch: 1,
@@ -324,7 +216,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             }
         ));
         for expected in ["first", "second"] {
-            let request = wire::read(&mut server).unwrap();
+            let request = read_request(&mut server).unwrap();
             assert!(matches!(request, Request::Command {
                 layout: None,
                 command: Command::Input {
@@ -335,7 +227,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             } if text == expected));
         }
         assert!(matches!(
-            wire::read(&mut server).unwrap(),
+            read_request(&mut server).unwrap(),
             Request::PaneCommand {
                 pane_id: 7,
                 command: Command::NewTab
@@ -371,7 +263,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         move || {
             let _ = shutdown.shutdown(Shutdown::Both);
         },
-        Some("test"),
+        "test",
     )
     .unwrap();
     assert!(client.watch_view(123).unwrap().is_none());
@@ -408,22 +300,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
 
 #[test]
 fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
-    let (peer, mut server) = connected_streams();
-    let shutdown = peer.try_clone().unwrap();
-    let client = SessionClient {
-        window_started: true,
-        local_pipe: false,
-        features: Vec::new(),
-        codec: WireCodec::Json,
-        reader: Box::new(peer.try_clone().unwrap()),
-        writer: Box::new(peer),
-        lifetime: ConnectionLifetime(Arc::new(Disconnect {
-            stopped: AtomicBool::new(false),
-            cancel: Box::new(move || {
-                let _ = shutdown.shutdown(Shutdown::Both);
-            }),
-        })),
-    };
+    let (client, mut server) = prepared_test_connection();
     let (window, ready) = start_window(client);
 
     let mut expected_after = None;
@@ -440,8 +317,8 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
     };
     for (revision, events) in [(1, 0..split), (2, split..SHELL_EVENT_QUEUE_CAPACITY + 1)] {
         assert!(matches!(
-            wire::read(&mut server).unwrap(),
-            Request::Poll { after } if after == expected_after
+            read_request(&mut server).unwrap(),
+            Request::PollCells { resync: false, after } if after == expected_after
         ));
         let snapshot = Snapshot {
             surfaces: Vec::new(),
@@ -494,13 +371,13 @@ fn attached_window(
     peer: TcpStream,
     server: &mut TcpStream,
 ) -> (WindowConnection, mpsc::Receiver<()>) {
-    // Supply the v1 replies up front. The test still checks the client's
+    // Supply the handshake and control replies up front. The test still checks the client's
     // requests and exercises the same handshake path as an attachment.
     wire::write(
         server,
         &serde_json::json!({"Hello": {
             "version": wire::VERSION, "build": "test",
-            "instance": "clipboard-client-test", "server_pid": 1
+            "instance": "clipboard-client-test", "server_pid": 1, "host_desktop":false
         }}),
     )
     .unwrap();
@@ -511,13 +388,16 @@ fn attached_window(
         move || {
             let _ = shutdown.shutdown(Shutdown::Both);
         },
-        Some("test"),
+        "test",
     )
     .unwrap();
     assert!(matches!(wire::read(server).unwrap(), Request::Hello { .. }));
-    wire::write(server, &Reply::Ok).unwrap();
+    write_control(server, &Reply::Ok).unwrap();
     client.prepare_window().unwrap();
-    assert!(matches!(wire::read(server).unwrap(), Request::StartWindow));
+    assert!(matches!(
+        read_request(server).unwrap(),
+        Request::StartWindow
+    ));
     start_window(client)
 }
 
@@ -530,8 +410,8 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     // Answer each poll with one reply, skipping focus updates.
     let mut reply = |clipboard: Option<ClipboardWrite>, clipboard_read| {
         loop {
-            match wire::read(&mut server).unwrap() {
-                Request::Poll { .. } => break,
+            match read_request(&mut server).unwrap() {
+                Request::PollCells { .. } => break,
                 Request::WindowFocus {
                     clipboard_transfer, ..
                 } => assert!(clipboard_transfer),
@@ -577,7 +457,7 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     window.answer_clipboard_read(9, Some(text.clone()));
     let mut parts = ClipboardParts::default();
     let received = loop {
-        match wire::read(&mut server).unwrap() {
+        match read_request(&mut server).unwrap() {
             Request::ClipboardReply {
                 id: 9,
                 text: Some(slice),
@@ -588,20 +468,20 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
                     break whole;
                 }
             }
-            Request::Poll { .. } | Request::WindowFocus { .. } => {}
+            Request::PollCells { .. } | Request::WindowFocus { .. } => {}
             _ => panic!("unexpected request"),
         }
     };
     assert_eq!(received, text);
     window.answer_clipboard_read(10, None);
     loop {
-        match wire::read(&mut server).unwrap() {
+        match read_request(&mut server).unwrap() {
             Request::ClipboardReply {
                 id: 10,
                 text: None,
                 part: None,
             } => break,
-            Request::Poll { .. } | Request::WindowFocus { .. } => {}
+            Request::PollCells { .. } | Request::WindowFocus { .. } => {}
             _ => panic!("unexpected request"),
         }
     }
@@ -609,22 +489,7 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
 
 #[test]
 fn selection_stays_pending_until_a_poll_written_after_it_replies() {
-    let (peer, mut server) = connected_streams();
-    let shutdown = peer.try_clone().unwrap();
-    let client = SessionClient {
-        window_started: true,
-        local_pipe: false,
-        features: Vec::new(),
-        codec: WireCodec::Json,
-        reader: Box::new(peer.try_clone().unwrap()),
-        writer: Box::new(peer),
-        lifetime: ConnectionLifetime(Arc::new(Disconnect {
-            stopped: AtomicBool::new(false),
-            cancel: Box::new(move || {
-                let _ = shutdown.shutdown(Shutdown::Both);
-            }),
-        })),
-    };
+    let (client, mut server) = prepared_test_connection();
     let (window, ready) = start_window(client);
     let snapshot = |revision| Snapshot {
         surfaces: Vec::new(),
@@ -652,14 +517,17 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     };
 
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::Poll { after: None }
+        read_request(&mut server).unwrap(),
+        Request::PollCells {
+            resync: false,
+            after: None
+        }
     ));
     assert!(!window.selection_pending());
     window.send(Command::FocusTab(0)).unwrap();
     assert!(window.selection_pending());
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
+        read_request(&mut server).unwrap(),
         Request::Command {
             command: Command::FocusTab(0),
             ..
@@ -673,8 +541,11 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
 
     // A pending snapshot from a later poll ends it once the window takes it.
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::Poll { after: Some(1) }
+        read_request(&mut server).unwrap(),
+        Request::PollCells {
+            resync: false,
+            after: Some(1)
+        }
     ));
     write_reply(&mut server, &reply(Reply::Snapshot(snapshot(2)))).unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
@@ -685,15 +556,18 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     // An unchanged view also confirms a rejected selection change. Answer the
     // poll already written so the next one follows the command.
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::Poll { after: Some(2) }
+        read_request(&mut server).unwrap(),
+        Request::PollCells {
+            resync: false,
+            after: Some(2)
+        }
     ));
     window
         .send(Command::FocusDirection(laztty_session::Direction::Left))
         .unwrap();
     assert!(window.selection_pending());
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
+        read_request(&mut server).unwrap(),
         Request::Command {
             command: Command::FocusDirection(_),
             ..
@@ -703,8 +577,11 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(window.selection_pending());
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::Poll { after: Some(2) }
+        read_request(&mut server).unwrap(),
+        Request::PollCells {
+            resync: false,
+            after: Some(2)
+        }
     ));
     write_reply(&mut server, &reply(Reply::Unchanged)).unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
@@ -713,7 +590,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
 }
 
 #[test]
-fn stalled_gui_limits_assets_without_losing_the_session_or_resync() {
+fn a_stalled_gui_rejects_large_assets_but_preserves_close_order() {
     use wire::{PagePush, WindowPush};
     let mut state = WindowState {
         push_bytes: 96 << 20,
@@ -725,106 +602,51 @@ fn stalled_gui_limits_assets_without_losing_the_session_or_resync() {
         generation: 3,
         action,
     };
-    state
-        .queue_webview(push(PagePush::Asset {
-            request: 7,
-            status: 200,
-            mime: "image/png".into(),
-            bytes: vec![1, 2],
-        }))
-        .unwrap();
-    assert!(state.queue_webview(push(PagePush::Resync)).unwrap());
-    assert!(!state.take_event_gap());
-    assert!(matches!(state.pushes.pop_front().unwrap().action,
-        PagePush::Asset{request:7,status:503,bytes,..} if bytes.is_empty()));
-    assert!(state.take_event_gap());
-    assert!(!state.take_event_gap());
-}
-
-#[test]
-fn stalled_window_coalesces_event_loss_and_preserves_replies() {
-    use wire::{PagePush, WindowPush};
-    let mut state = WindowState::default();
-    let push = |action| WindowPush {
-        pane: 1,
-        id: 2,
-        generation: 3,
-        action,
-    };
-    let event = || {
-        push(PagePush::Event {
-            event: "changed".into(),
-            payload: serde_json::Value::Null,
-        })
-    };
-    for _ in 0..1024 {
-        state.queue_webview(event()).unwrap();
-    }
-    assert_eq!(state.pushes.len(), 256);
-    assert!(!state.take_event_gap());
-    state
-        .queue_webview(push(PagePush::Reply {
-            page_req: "o1".into(),
-            outcome: Ok(serde_json::Value::Null),
-        }))
-        .unwrap();
-    assert!(matches!(
-        state.pushes.back().unwrap().action,
-        PagePush::Reply { .. }
-    ));
-    assert!(!state.needs_page_drain());
-    for _ in 0..128 {
+    assert!(
         state
-            .queue_webview(push(PagePush::Navigate(laztty_surface::Navigation::Back)))
-            .unwrap();
-    }
+            .queue_webview(push(PagePush::Asset {
+                request: 7,
+                status: 200,
+                mime: "text/html".into(),
+                bytes: vec![1, 2],
+            }))
+            .unwrap()
+    );
+    assert!(state.queue_webview(push(PagePush::Closed)).unwrap());
     assert!(state.needs_page_drain());
-    while let Some(item) = state.pushes.pop_front() {
-        state.push_bytes -= item.cost();
-    }
-    assert_eq!(state.push_bytes, 0);
-    assert!(!state.needs_page_drain());
-    assert!(state.take_event_gap());
-    assert!(!state.take_event_gap());
-    assert!(state.queue_webview(event()).unwrap());
-    assert_eq!(state.pushes.len(), 1);
+    assert!(matches!(state.pushes.pop_front().unwrap().action,
+        PagePush::Asset { request: 7, status: 503, bytes, .. } if bytes.is_empty()));
+    assert!(matches!(
+        state.pushes.pop_front().unwrap().action,
+        PagePush::Closed
+    ));
 }
 
 #[test]
-fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume() {
-    let (peer, mut server) = connected_streams();
-    let shutdown = peer.try_clone().unwrap();
+fn full_input_queue_delivers_latest_focus_when_writes_resume() {
+    let (mut client, mut server) = test_connection(None, false);
     let (resume, paused) = mpsc::sync_channel(1);
-    let client = SessionClient {
-        window_started: false,
-        local_pipe: false,
-        features: Vec::new(),
-        codec: WireCodec::Json,
-        reader: Box::new(peer.try_clone().unwrap()),
-        writer: Box::new(PausePollFlush {
-            peer,
-            start_written: false,
-            resume: Some(paused),
-        }),
-        lifetime: ConnectionLifetime(Arc::new(Disconnect {
-            stopped: AtomicBool::new(false),
-            cancel: Box::new(move || {
-                let _ = shutdown.shutdown(Shutdown::Both);
-            }),
-        })),
-    };
+    let transport = std::mem::replace(&mut client.writer, Box::new(std::io::sink()));
+    client.writer = Box::new(PausePollFlush {
+        peer: transport,
+        start_written: false,
+        resume: Some(paused),
+    });
     let (window, ready) = start_window(client);
 
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
+        read_request(&mut server).unwrap(),
         Request::StartWindow
     ));
-    wire::write(&mut server, &Reply::Ok).unwrap();
+    write_control(&mut server, &Reply::Ok).unwrap();
     // Once the first poll is visible, flush holds the writer in place until
     // resume is signaled. Every queued command therefore occupies a slot.
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::Poll { after: None }
+        read_request(&mut server).unwrap(),
+        Request::PollCells {
+            resync: false,
+            after: None
+        }
     ));
     for index in 0..INPUT_QUEUE_CAPACITY {
         window
@@ -839,11 +661,9 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
         window.send(Command::TakeSize).unwrap_err().to_string(),
         "session input queue is full"
     );
-    window.enable_webviews().unwrap();
     for focused in [true, false, true, true] {
         window.focus(focused).unwrap();
     }
-
     write_reply(
         &mut server,
         &WindowReply {
@@ -867,21 +687,17 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
 
     resume.send(()).unwrap();
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
+        read_request(&mut server).unwrap(),
         Request::WindowFocus {
             focused: true,
             epoch: 3,
             clipboard_transfer: true,
         }
     ));
-    assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::EnableWebviews
-    ));
     let mut index = 0;
     let mut polled = false;
     while index < INPUT_QUEUE_CAPACITY || !polled {
-        match wire::read(&mut server).unwrap() {
+        match read_request(&mut server).unwrap() {
             Request::Command {
                 layout: None,
                 command:
@@ -894,7 +710,10 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
                 assert_eq!(text, index.to_string());
                 index += 1;
             }
-            Request::Poll { after: None } if !polled => polled = true,
+            Request::PollCells {
+                resync: false,
+                after: None,
+            } if !polled => polled = true,
             _ => panic!("unexpected request while draining the input queue"),
         }
     }
@@ -902,7 +721,7 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
 }
 
 struct PausePollFlush {
-    peer: TcpStream,
+    peer: Box<dyn Write + Send>,
     start_written: bool,
     resume: Option<mpsc::Receiver<()>>,
 }
@@ -926,7 +745,7 @@ impl Write for PausePollFlush {
 }
 
 #[test]
-fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
+fn fixed_binary_stream_hydrates_cached_images() {
     use laztty_terminal_api::{Image, ImageLayer, ImagePlacement};
     use std::sync::Arc;
 
@@ -955,7 +774,6 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
     let mock = thread::spawn(move || {
         let Request::Hello {
             version: wire::VERSION,
-            binary_wire: true,
             ..
         } = wire::read(&mut server).unwrap()
         else {
@@ -968,7 +786,7 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
                 build: "test".into(),
                 instance: "binary-client-test".into(),
                 server_pid: 1,
-                features: vec![wire::FEATURE_BINARY_WIRE.into()],
+                host_desktop: false,
             },
         )
         .unwrap();
@@ -986,7 +804,10 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         let mut confirmed = crate::session_frame::WireImageMetaCache::default();
         assert!(matches!(
             wire::read_with(&mut server, WireCodec::Binary).unwrap(),
-            Request::Poll { after: None }
+            Request::PollCells {
+                resync: false,
+                after: None
+            }
         ));
         let mut budget = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
         let mut sent_1 = Vec::new();
@@ -1039,7 +860,10 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         // Client only advances `after = Some(10)` after resolving Frame 1's pixels.
         assert!(matches!(
             wire::read_with(&mut server, WireCodec::Binary).unwrap(),
-            Request::Poll { after: Some(10) }
+            Request::PollCells {
+                resync: false,
+                after: Some(10)
+            }
         ));
         confirmed.touch_or_confirm(&sent_1);
 
@@ -1093,7 +917,10 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
 
         assert!(matches!(
             wire::read_with(&mut server, WireCodec::Binary).unwrap(),
-            Request::Poll { after: Some(11) }
+            Request::PollCells {
+                resync: false,
+                after: Some(11)
+            }
         ));
         wire::write_window(
             &Mutex::new(&mut server),
@@ -1119,10 +946,9 @@ fn v2_handshake_upgrades_window_stream_to_binary_and_hydrates_cached_images() {
         move || {
             let _ = shutdown.shutdown(Shutdown::Both);
         },
-        None,
+        "test",
     )
     .unwrap();
-    assert_eq!(client.codec, WireCodec::Binary);
     client
         .execute(Request::Attach { name: "bin".into() })
         .unwrap();

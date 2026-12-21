@@ -3,12 +3,14 @@ use laztty_display::{Cursor, CursorShape, ExtraCursor, Frame};
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(40);
+const TRAIL_DURATION: Duration = Duration::from_millis(75);
 
 /// Logical cursors in a focused pane, before applying the blink phase.
 #[derive(Clone, Debug)]
 pub struct CursorAnimation {
     pub pane: u64,
     pub cursor: Option<Cursor>,
+    pub jump_trail: bool,
     pub extra_cursors: Vec<ExtraCursor>,
     pub frame_interval: Duration,
 }
@@ -26,6 +28,7 @@ struct BaseSpace {
 #[derive(Clone, Copy)]
 struct MainTarget {
     space: BaseSpace,
+    jump_trail: bool,
     shape: CursorShape,
     position: [f32; 2],
 }
@@ -73,6 +76,7 @@ impl Target {
                 let (x, y) = placement.cell_pixel((c.col.into(), c.row.into()), cell_size);
                 MainTarget {
                     space,
+                    jump_trail: animation.jump_trail,
                     shape: c.shape,
                     position: [x as f32, y as f32],
                 }
@@ -100,6 +104,14 @@ impl Target {
 struct Transition {
     from: [f32; 2],
     end: Instant,
+    trail: Option<[f32; 2]>,
+}
+
+/// Visual offset in pixels and remaining opacity, independent of the input caret.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Trail {
+    pub offset: [f32; 2],
+    pub strength: f32,
 }
 
 trait TrackTarget: Clone {
@@ -109,7 +121,12 @@ trait TrackTarget: Clone {
     fn compatible(old: &Self, target: &Self) -> bool;
     fn same_positions(old: &Self, target: &Self) -> bool;
     fn can_transition(old: &Self, target: &Self, shown: &Self::Shown) -> bool;
-    fn start_transition(from: &Self::Shown, end: Instant) -> Self::Transition;
+    fn start_transition(
+        &self,
+        from: &Self::Shown,
+        now: Instant,
+        lead: Duration,
+    ) -> Self::Transition;
     fn transition_end(transition: &Self::Transition) -> Instant;
     fn transition_differs(transition: &Self::Transition, target: &Self) -> bool;
     fn transition_shown(transition: &Self::Transition, target: &Self, now: Instant) -> Self::Shown;
@@ -121,7 +138,9 @@ impl TrackTarget for MainTarget {
     type Shown = [f32; 2];
 
     fn compatible(old: &Self, target: &Self) -> bool {
-        old.space == target.space && old.shape == target.shape
+        old.space == target.space
+            && old.shape == target.shape
+            && old.jump_trail == target.jump_trail
     }
 
     fn same_positions(old: &Self, target: &Self) -> bool {
@@ -132,8 +151,30 @@ impl TrackTarget for MainTarget {
         true
     }
 
-    fn start_transition(from: &Self::Shown, end: Instant) -> Self::Transition {
-        Transition { from: *from, end }
+    fn start_transition(
+        &self,
+        from: &Self::Shown,
+        now: Instant,
+        lead: Duration,
+    ) -> Self::Transition {
+        let trail = if self.jump_trail {
+            let delta = [from[0] - self.position[0], from[1] - self.position[1]];
+            let (w, h) = self.space.cell_size;
+            let cells = (delta[0] / w.max(1) as f32).hypot(delta[1] / h.max(1) as f32);
+            (cells >= 6.).then(|| delta.map(|v| 3. * v / cells))
+        } else {
+            None
+        };
+        let end = if trail.is_some() {
+            now + TRAIL_DURATION
+        } else {
+            now + DURATION - lead
+        };
+        Transition {
+            from: *from,
+            end,
+            trail,
+        }
     }
 
     fn transition_end(transition: &Self::Transition) -> Instant {
@@ -145,7 +186,11 @@ impl TrackTarget for MainTarget {
     }
 
     fn transition_shown(transition: &Self::Transition, target: &Self, now: Instant) -> Self::Shown {
-        interpolate(transition.from, target.position, transition.end, now)
+        if transition.trail.is_some() {
+            target.position
+        } else {
+            interpolate(transition.from, target.position, transition.end, now)
+        }
     }
 
     fn settled_shown(&self) -> Self::Shown {
@@ -181,10 +226,15 @@ impl TrackTarget for ExtraGroupTarget {
         has_common_delta(&old.items, &target.items) && shown.len() == target.items.len()
     }
 
-    fn start_transition(from: &Self::Shown, end: Instant) -> Self::Transition {
+    fn start_transition(
+        &self,
+        from: &Self::Shown,
+        now: Instant,
+        lead: Duration,
+    ) -> Self::Transition {
         ExtraTransition {
             from: from.clone(),
-            end,
+            end: now + DURATION - lead,
         }
     }
 
@@ -258,7 +308,7 @@ impl<T: TrackTarget> TrackMotion<T> {
                 } else if T::can_transition(old, &target, &self.shown) {
                     // Give the first present a small head start.
                     let lead = (interval / 4).min(DURATION / 4);
-                    Some(T::start_transition(&self.shown, now + DURATION - lead))
+                    Some(target.start_transition(&self.shown, now, lead))
                 } else {
                     None
                 }
@@ -342,6 +392,17 @@ impl Motion {
         self.main.active_shown().copied()
     }
 
+    pub(crate) fn trail(&self, now: Instant) -> Option<Trail> {
+        let transition = self.main.transition?;
+        let offset = transition.trail?;
+        let remaining = transition.end.saturating_duration_since(now).as_secs_f32()
+            / TRAIL_DURATION.as_secs_f32();
+        (remaining > 0.).then(|| Trail {
+            offset: offset.map(|v| v * remaining),
+            strength: remaining,
+        })
+    }
+
     pub(crate) fn extra_positions(&self) -> Option<&[[f32; 2]]> {
         self.extras.active_shown().map(Vec::as_slice)
     }
@@ -382,6 +443,7 @@ mod tests {
         Target {
             main: Some(MainTarget {
                 space: base_space(),
+                jump_trail: false,
                 shape: CursorShape::Block,
                 position: [x, 0.],
             }),
@@ -403,6 +465,7 @@ mod tests {
         Target {
             main: main_cell.map(|(col, row)| MainTarget {
                 space,
+                jump_trail: false,
                 shape: CursorShape::Block,
                 position: [f32::from(col) * 10., f32::from(row) * 20.],
             }),
@@ -486,6 +549,75 @@ mod tests {
         let moved = pinned.sample(scrolled, start + 2 * INTERVAL, INTERVAL);
         assert_eq!(moved.position(), None);
         assert_eq!(moved.main.shown, [10., 48.]);
+    }
+
+    #[test]
+    fn jump_trail_snaps_only_long_moves_in_cell_space_and_retargets_without_queueing() {
+        let start = Instant::now();
+        let at = |x, y| {
+            let mut t = target(x);
+            let m = t.main.as_mut().unwrap();
+            m.jump_trail = true;
+            m.position[1] = y;
+            t
+        };
+        let base = Motion::default().sample(at(0., 0.), start, INTERVAL);
+        for (x, y) in [(50., 0.), (0., 100.), (30., 80.)] {
+            let short = base.sample(at(x, y), start, INTERVAL);
+            assert_ne!(short.position(), Some([x, y]));
+            assert!(short.position().is_some() && short.trail(start).is_none());
+        }
+        for (x, y) in [(60., 0.), (0., 120.), (60., 160.)] {
+            let moved = base.sample(at(x, y), start, INTERVAL);
+            assert_eq!(moved.position(), Some([x, y]));
+            let t = moved.trail(start).unwrap();
+            assert!(((t.offset[0] / 10.).hypot(t.offset[1] / 20.) - 3.).abs() < 0.0001);
+            let mid = start + TRAIL_DURATION / 2;
+            let fading = moved.sample(at(x, y), mid, INTERVAL);
+            let f = fading.trail(mid).unwrap();
+            assert_eq!(f.strength, 0.5);
+            assert_eq!(f.offset, t.offset.map(|v| v / 2.));
+            let end = fading.sample(at(x, y), start + TRAIL_DURATION, INTERVAL);
+            assert_eq!(end.deadline, None);
+            assert_eq!(end.trail(start + TRAIL_DURATION), None);
+            let next = fading.sample(at(x + 10., y), mid, INTERVAL);
+            assert_eq!(next.trail(mid), None);
+            assert_eq!(next.position(), Some([x + 2., y]));
+        }
+
+        let legacy = Motion::default().sample(target(0.), start, INTERVAL);
+        let legacy = legacy.sample(target(80.), start, INTERVAL);
+        assert_ne!(legacy.position(), Some([80., 0.]));
+        assert_eq!(legacy.trail(start), None);
+    }
+
+    #[test]
+    fn a_new_pane_or_viewport_never_inherits_the_old_trail() {
+        let now = Instant::now();
+        let mut source = target(0.);
+        source.main.as_mut().unwrap().jump_trail = true;
+        let base = Motion::default().sample(source.clone(), now, INTERVAL);
+        source.main.as_mut().unwrap().position[0] = 60.;
+        let moving = base.sample(source.clone(), now, INTERVAL);
+        let mut variants = vec![source.clone(); 6];
+        variants[0].main.as_mut().unwrap().space.pane += 1;
+        variants[1]
+            .main
+            .as_mut()
+            .unwrap()
+            .space
+            .placement
+            .viewport
+            .0 += 1;
+        variants[2].main.as_mut().unwrap().space.scroll_offset += 1;
+        variants[3].main.as_mut().unwrap().space.alternate_screen = true;
+        variants[4].main.as_mut().unwrap().jump_trail = false;
+        variants[5].main = None;
+        for target in variants {
+            let reset = moving.sample(target, now, INTERVAL);
+            assert_eq!(reset.trail(now), None);
+            assert_eq!(reset.deadline, None);
+        }
     }
 
     #[test]

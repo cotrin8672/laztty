@@ -1,4 +1,4 @@
-use super::{AttachedWindow, Id, PageAction, Scene, Surfaces, WebView, WebViewLayer};
+use super::{AttachedWindow, Id, Scene, Surfaces, WebViewLayer};
 use crate::{
     host::{
         split_motion::{PanePixels, SplitFrame},
@@ -6,7 +6,6 @@ use crate::{
     },
     webview::Placement,
 };
-use anyhow::Result;
 use laztty_geometry::{GridPlacement, place_surface, surface::SurfaceOffset};
 use laztty_terminal_api::WebviewPlacement;
 use std::collections::HashMap;
@@ -59,23 +58,15 @@ fn projected(
     })
 }
 
-fn stack_order(targets: &mut [Target], configured: bool) -> Vec<(Option<Id>, WebViewLayer)> {
+fn stack_order(targets: &mut [Target]) -> Vec<(Id, WebViewLayer)> {
     // Terminal frames already break ties by mount sequence. Stable sorting
-    // retains it while interleaving panes. Configured always goes last.
+    // retains it while interleaving panes.
     targets.sort_by_key(|t| t.zindex);
-    targets
-        .iter()
-        .map(|t| (Some(t.id), t.layer()))
-        .chain(configured.then_some((None, WebViewLayer::Overlay)))
-        .collect()
+    targets.iter().map(|t| (t.id, t.layer())).collect()
 }
 
 impl Surfaces {
-    pub(in crate::session_window) fn stage(
-        &mut self,
-        targets: &mut Vec<Target>,
-        configured: Option<&WebView>,
-    ) -> Result<()> {
+    pub(in crate::session_window) fn stage(&mut self, targets: &mut Vec<Target>) {
         let visible: HashMap<_, _> = targets.iter().map(|t| (t.id, t.placement)).collect();
         for (&id, page) in &mut self.pages {
             if let Err(error) = page.view.place(visible.get(&id).copied()) {
@@ -88,39 +79,33 @@ impl Surfaces {
                 .is_some_and(|p| p.view.placement().is_some())
                 && !self.errors.iter().any(|(id, _)| *id == t.id)
         });
-        let order = stack_order(targets, configured.is_some());
+        let order = stack_order(targets);
         if order == self.order {
-            return Ok(());
+            return;
         }
         // Reordering changes the composition tree incrementally. A failure
-        // (including an early return for the configured view) can leave
-        // neither the old nor the requested order in effect.
+        // can leave neither the old nor the requested order in effect.
         self.invalidate_order();
         let mut previous = None;
         for &(id, layer) in &order {
             let below = previous
                 .filter(|&(_, prior_layer)| prior_layer == layer)
                 .map(|(id, _)| id);
-            if let Some(id) = id {
-                let result = self.pages[&id].view.set_layer(layer).and_then(|()| {
-                    if let Some(below) = below {
-                        self.pages[&id].view.place_above(&self.pages[&below].view)?;
-                    }
-                    Ok(())
-                });
-                if let Err(error) = result {
-                    self.errors.push((id, error));
-                    continue;
+            let result = self.pages[&id].view.set_layer(layer).and_then(|()| {
+                if let Some(below) = below {
+                    self.pages[&id].view.place_above(&self.pages[&below].view)?;
                 }
-                previous = Some((id, layer));
-            } else if let (Some(view), Some(below)) = (configured, below) {
-                view.place_above(&self.pages[&below].view)?;
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.errors.push((id, error));
+                continue;
             }
+            previous = Some((id, layer));
         }
         if self.errors.is_empty() {
             self.order = order;
         }
-        Ok(())
     }
 
     pub(super) fn accepts(&self, id: Id) -> bool {
@@ -171,8 +156,7 @@ impl AttachedWindow {
                         id,
                         placement,
                         zindex: anchor.zindex,
-                        interactive: surface.spec.interactive()
-                            && anchor.interactive.unwrap_or(true),
+                        interactive: surface.interactive && anchor.interactive.unwrap_or(true),
                     });
                 }
             }
@@ -198,22 +182,16 @@ impl AttachedWindow {
         for target in &self.visual.surfaces.targets {
             let page = self.visual.surfaces.pages.get_mut(&target.id).unwrap();
             if !page.projected {
-                match page.send(&self.client, target.id, PageAction::Ready) {
-                    Ok(()) => {
-                        page.projected = true;
-                        if tracing::enabled!(
-                            target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
-                            tracing::Level::DEBUG
-                        ) && let Some(surface) = self.scene.as_ref().and_then(|scene| {
-                            scene.surfaces.iter().find(|s| (s.pane, s.id) == target.id)
-                        }) {
-                            crate::logging::webview_bootstrap(&surface.instance, "gui_ready_sent");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!("project Orzma WebView2: {error:#}");
-                        self.window.request_redraw();
-                    }
+                page.projected = true;
+                if tracing::enabled!(
+                    target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
+                    tracing::Level::DEBUG
+                ) && let Some(surface) = self
+                    .scene
+                    .as_ref()
+                    .and_then(|scene| scene.surfaces.iter().find(|s| (s.pane, s.id) == target.id))
+                {
+                    crate::logging::webview_bootstrap(&surface.instance, "gui_presented");
                 }
             }
         }
@@ -267,18 +245,20 @@ mod tests {
             },
         });
         use WebViewLayer::*;
-        let order = stack_order(&mut targets, true);
+        let order = stack_order(&mut targets);
         assert_eq!(
             order,
             [
-                (Some((5, 1)), Inline),
-                (Some((5, 3)), Inline),
-                (Some((5, 2)), Inline),
-                (Some((5, 4)), Overlay),
-                (None, Overlay),
+                ((5, 1), Inline),
+                ((5, 3), Inline),
+                ((5, 2), Inline),
+                ((5, 4), Overlay),
             ]
         );
         targets[2].zindex = 0;
-        assert_eq!(stack_order(&mut targets, true)[2], (Some((5, 2)), Overlay));
+        assert_eq!(stack_order(&mut targets)[2], ((5, 2), Overlay));
     }
 }
+
+#[cfg(test)]
+mod projection_tests;

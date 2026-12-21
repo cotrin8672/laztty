@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>laztty コード品質</title>
-<meta name="claude:search" content="laztty のコード品質を一枚にまとめた統計ページ。行カバレッジ、認知的複雑度、変異テスト、CI の検査結果を大きな数字とグラフで示す。クレート別のカバレッジ、テストを通らない行が多いファイル、複雑な関数の一覧も載せる。品質ダッシュボード、コード品質レポート。">
+<meta name="claude:search" content="laztty のコード品質を一枚にまとめた統計ページ。proptest、変異テスト、Kani、fuzz、Loom、実機テストの役割と CI の実績を区別して示す。クレート別のカバレッジ、テストを通らない行が多いファイル、複雑な関数の一覧も載せる。品質ダッシュボード、コード品質レポート。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@700;800&display=swap">
@@ -77,6 +77,12 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 13px; margin-top: 12px; }
 .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--k); vertical-align: -1px; }
 
+/* Methods are readable in source order, including without JavaScript. */
+.methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 16px 28px; margin: 20px 0; }
+.methods > div { border-top: 1px solid var(--line); padding-top: 8px; }
+.methods dt { font-weight: 600; }
+.methods dd { margin: 4px 0 0; font-size: 14px; }
+
 /* Key figures */
 .figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 0 clamp(16px, 3vw, 28px); }
 .fig { border-top: 2px solid var(--ink); padding: 14px 0 22px; }
@@ -144,6 +150,22 @@ footer.band { color: var(--muted); font-size: 13px; }
   <p class="meta" id="meta"></p>
 </div></header>
 
+<section class="band" id="methods"><div class="wrap">
+  <h2>どう確かめているか</h2>
+  <p>行カバレッジは「その行を通ったか」の指標です。たとえば WebView なら、座標が合うことと、配布したアプリでその位置をクリックできることは別々に確かめます。</p>
+  <dl class="methods">
+    <div><dt>単体・統合テスト</dt><dd>セルや通信メッセージを往復させ、値やバイト列を期待値と照合。</dd></div>
+    <div><dt>proptest（状態モデル）</dt><dd>Orzma の登録・配置・削除を組み合わせ、操作ごとの返答と残った配置を参照モデルと比較。</dd></div>
+    <div><dt>変異テスト（cargo-mutants）</dt><dd>対象の条件や演算を書き換え、間違った実装でテストが落ちるかを確認。</dd></div>
+    <div><dt>Kani（有界モデル検査）</dt><dd>座標のクリップや Unicode マーカーの継承・矩形判定を、ハーネスで定めた範囲内で証明。</dd></div>
+    <div><dt>fuzz・回帰入力の再生</dt><dd>APC や圧縮文書の新しい入力を探索。PR で保存済み入力を再生する検査とは別。</dd></div>
+    <div><dt>Loom（並行処理）</dt><dd>通知と終了の順番を入れ替え、再描画や保存の通知を取りこぼさないかを検査。</dd></div>
+    <div><dt>Miri・AddressSanitizer</dt><dd>選んだ Rust コールバックや端末コアのテストで、実行した経路のメモリ操作を検査。</dd></div>
+    <div><dt>Windows Desktop E2E</dt><dd>配布 ZIP の実ウィンドウを操作し、スクロール位置や WebView のクリック先を確認。</dd></div>
+  </dl>
+  <p class="meta">全手法を毎回実行するわけではありません。<a href="#checks">このコミットの CI</a> · <a href="#other-runs">定期・手動検査と配布 ZIP の実績</a> · <a href="../quality-methods/">検査の対象と限界</a></p>
+</div></section>
+
 <section class="band"><div class="wrap hero">
   <div>
     <div class="cap">ワークスペースの行カバレッジ</div>
@@ -190,8 +212,9 @@ footer.band { color: var(--muted); font-size: 13px; }
 
 <section class="band" id="checks"><div class="wrap">
   <h2>今回の CI 検査</h2>
+  <p>この欄は対象コミットで選ばれたジョブです。カバレッジは「行を通ったか」、変異テストは「条件を変えるとテストが失敗するか」を測ります。未実行は成功ではありません。</p>
   <div class="chips" id="jobs"></div>
-  <h3 style="margin-top:36px">別の実行で確認した結果</h3>
+  <h3 id="other-runs" style="margin-top:36px">別の実行で確認した結果</h3>
   <p>集計時点で完了した最新の Runtime quality を定期・手動に分けて表示します。定期検査の対象は dev です。PR での保存済み入力の再生は含みません。Desktop E2E は直近10件の完了済み Windows 実行から、配布 ZIP を実際に検証した最新の結果を示します。</p>
   <div class="chips" id="history"></div>
   <div class="charts" style="margin-top:36px">
@@ -295,9 +318,10 @@ function figures() {
   }
   const jobs = Object.entries(S.checks || {}).filter(([n]) => n !== "source");
   if (jobs.length) {
-    const failed = jobs.filter(([, r]) => r === "failure" || r === "cancelled").length;
-    const ran = jobs.filter(([, r]) => r !== "skipped").length;
-    fig("CI の検査", `${num(ran - failed)}<small> / ${num(ran)}</small>`, chip(failed ? "bad" : "good", failed ? `${num(failed)} 件が失敗` : "すべて成功"));
+    const ran = jobs.filter(([, r]) => r !== "skipped");
+    const ok = ran.filter(([, r]) => r === "success").length;
+    const result = !ran.length ? chip("skip", "実行なし") : ok === ran.length ? chip("good", "すべて成功") : chip("bad", "成功以外の結果あり");
+    fig("CI の検査", `${num(ok)}<small> / ${num(ran.length)}</small>`, result);
   }
   const d = M.dependencies;
   if (d) {
@@ -390,13 +414,13 @@ function mutationCharts() {
 }
 
 const JOBS = {
-  complexity: "認知的複雑度", "extended-mutations": "セッション・カーソル・制御列・検索の変異テスト",
+  complexity: "認知的複雑度", kani: "Kani（有界モデル検査）", "extended-mutations": "セッション・カーソル・制御列・検索の変異テスト",
   coverage: "Linux のカバレッジ", "host-coverage": "Windows のカバレッジ", mutation: "スクロールと APC の変異テスト",
   geometry: "ジオメトリの変異テスト", documentation: "ガイドのビルド", dependencies: "依存クレートの方針",
   shear: "使われていない依存", miri: "Miri (Ghostty コールバック)", actions: "GitHub Actions の lint",
   timings: "履歴検索のテスト時間",
 };
-const RESULTS = { success: ["good", "成功"], failure: ["bad", "失敗"], cancelled: ["bad", "取り消し"], skipped: ["skip", "変更なしで省略"] };
+const RESULTS = { success: ["good", "成功"], failure: ["bad", "失敗"], cancelled: ["bad", "取り消し"], skipped: ["skip", "スキップ"] };
 const DENY = { advisories: "脆弱性", licenses: "ライセンス", bans: "禁止クレート", sources: "取得元" };
 
 function historyStatus(result) {

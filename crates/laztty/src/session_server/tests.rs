@@ -1,5 +1,7 @@
+mod control_layout;
 mod dormant;
 mod history;
+mod parity;
 mod recovery;
 mod saved_workspace;
 
@@ -22,8 +24,6 @@ fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() 
     let occupied = h.server.reserve("session-test-2".into()).unwrap();
     let mut view = None;
     let create = Request::CreateAuto { launch: fixture() };
-    assert!(!guest_can_request(&create));
-    assert!(!guest_can_request(&Request::AttachedSession));
     h.ok(&mut view, create);
     let Reply::AttachedSession {
         name,
@@ -202,6 +202,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             clipboard: None,
             kitty_graphics: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
+            offline_orzma_apc: false,
         },
     )
     .unwrap();
@@ -272,7 +273,7 @@ fn configured_style_matches_direct_and_named_sessions() {
     let mut first = None;
     harness.ok(&mut first, wire::read(&mut request.as_slice()).unwrap());
     let original = harness.wait(&mut first, ready_pid);
-    // A guest can own the PTY size after detach but never the shared settings.
+    // The older remote attachment inherits shared colors after detach.
     let mut guest = None;
     harness
         .server
@@ -280,8 +281,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             &mut guest,
             Request::Attach { name: NAME.into() },
             std::process::id(),
-            RecoveryFeatures::default(),
-            Access::Guest,
+            false,
         )
         .unwrap();
     let mut next = None;
@@ -326,10 +326,6 @@ fn configured_style_matches_direct_and_named_sessions() {
             filter: Default::default(),
         }))
     };
-    assert!(!guest_can_request(&Request::Command {
-        layout: None,
-        command: reload(true)
-    }));
     let Command::Reload(mut invalid) = reload(true) else {
         unreachable!()
     };
@@ -359,7 +355,12 @@ fn configured_style_matches_direct_and_named_sessions() {
         .unwrap();
     assert_eq!(unchanged.default_fg, rgb(0x13, 0x2f, 0x47));
     drop(first);
-    harness.command(&mut next, None, reload(true));
+    let Command::Reload(mut remote_display) = reload(true) else {
+        unreachable!()
+    };
+    // These fields describe the remote GUI, not the host's launch defaults.
+    remote_display.default_command.clear();
+    harness.command(&mut guest, None, Command::Reload(remote_display));
     let wait_for_color = |view: &mut Option<Attachment>| {
         harness.wait(view, |snapshot| {
             let frame = snapshot
@@ -377,7 +378,8 @@ fn configured_style_matches_direct_and_named_sessions() {
     harness.command(&mut next, Some(layout), Command::NewTab);
     wait_for_color(&mut next);
     drop(next);
-    // A later local attachment inherits control even if only guests remained.
+    // Only the oldest live view can change shared settings.
+    drop(guest);
     let mut returning = None;
     harness.ok(&mut returning, Request::Attach { name: NAME.into() });
     let Command::Reload(mut reset) = reload(true) else {
@@ -395,7 +397,6 @@ fn configured_style_matches_direct_and_named_sessions() {
             .unwrap();
         (frame.default_fg == rgb(0x13, 0x2f, 0x47)).then_some(())
     });
-    drop(guest);
     harness.ok(&mut returning, Request::Close { name: NAME.into() });
 }
 
@@ -601,7 +602,14 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let mut refresh = || {
         let Reply::Snapshot(snapshot) = harness
             .server
-            .request(&mut view, Request::Poll { after: None }, std::process::id())
+            .request(
+                &mut view,
+                Request::PollCells {
+                    resync: false,
+                    after: None,
+                },
+                std::process::id(),
+            )
             .unwrap()
         else {
             panic!("expected a full view");
@@ -811,7 +819,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             .server
             .request(
                 &mut view,
-                Request::Poll {
+                Request::PollCells {
+                    resync: false,
                     after: Some(fg_rev)
                 },
                 std::process::id(),
@@ -866,7 +875,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             .server
             .request(
                 &mut view,
-                Request::Poll {
+                Request::PollCells {
+                    resync: false,
                     after: Some(fg_after_switch.revision),
                 },
                 std::process::id(),
@@ -945,7 +955,8 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
             .server
             .request(
                 &mut view,
-                Request::Poll {
+                Request::PollCells {
+                    resync: false,
                     after: Some(rev_before),
                 },
                 std::process::id(),
@@ -1059,7 +1070,14 @@ impl Harness {
     pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
         match self
             .server
-            .request(view, Request::Poll { after: None }, std::process::id())
+            .request(
+                view,
+                Request::PollCells {
+                    resync: false,
+                    after: None,
+                },
+                std::process::id(),
+            )
             .unwrap()
         {
             Reply::Snapshot(snapshot) => snapshot,
@@ -1186,12 +1204,7 @@ pub(crate) fn window_client() -> Result<crate::session_client::SessionClient> {
             let _ = session.close();
         }
     });
-    crate::session_client::SessionClient::from_stream(
-        pipe.clone(),
-        pipe.clone(),
-        move || pipe.cancel(),
-        Some("test"),
-    )
+    crate::session_client::SessionClient::from_local_pipe(pipe, Scope::Logon, "test")
 }
 
 pub(crate) fn drop_fixture(
@@ -1206,7 +1219,11 @@ pub(crate) fn drop_fixture(
         name: NAME.into(),
         launch,
     })?;
-    let Reply::Snapshot(before) = client.request(Request::Poll { after: None })? else {
+    let Reply::Snapshot(before) = client.request(Request::PollCells {
+        resync: false,
+        after: None,
+    })?
+    else {
         bail!("initial pane missing")
     };
     client.execute(Request::Command {
@@ -1217,7 +1234,11 @@ pub(crate) fn drop_fixture(
             cwd: Some(right.to_string_lossy().into_owned()),
         },
     })?;
-    let Reply::Snapshot(after) = client.request(Request::Poll { after: None })? else {
+    let Reply::Snapshot(after) = client.request(Request::PollCells {
+        resync: false,
+        after: None,
+    })?
+    else {
         bail!("split pane missing")
     };
     Ok((client, before.active, after.active))

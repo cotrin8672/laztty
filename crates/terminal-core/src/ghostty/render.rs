@@ -1,15 +1,20 @@
 #![forbid(unsafe_code)]
 
 use super::Terminal;
+use crate::orzma_v2::{
+    placeholder::{BASE, Colors, Marker, Shape},
+    wire::Placement,
+};
 use crate::{
     Cell, Cursor, Frame, PrecedingRow, Screen, SizedText, SizedTextClip, SmolStr, Underline,
 };
+use crate::{InlineTicket, WebviewPlacement};
 use laztty_ghostty::{
     CellContent, CellWidth, GridSpace, Overscan, PackedCell, RenderCell, RenderColors, RenderRow,
     RenderSnapshot, Rgb, Style, StyleId,
 };
-use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::{collections::HashMap, ops::RangeInclusive};
 
 struct Viewport {
     cells: Vec<Cell>,
@@ -179,6 +184,155 @@ fn viewport_cells(
         preceding,
         sized_rows,
     })
+}
+
+struct VirtualCandidate {
+    placement: Placement,
+    shape: Shape,
+    cells: Vec<(i32, usize)>,
+}
+
+fn mark_virtual_row(
+    native: &mut RenderRow<'_>,
+    row: i32,
+    cells: &[Cell],
+    term: &Terminal,
+    candidates: &mut HashMap<InlineTicket, VirtualCandidate>,
+) -> Option<()> {
+    if !cells.iter().any(|cell| cell.text.starts_with(BASE)) {
+        return Some(());
+    }
+    let mut native = native.cells()?;
+    let mut left = None;
+    for (col, cell) in cells.iter().enumerate() {
+        let marker = decode_virtual_cell(&mut native, col, cell, left);
+        left = marker;
+        let Some(marker) = marker else { continue };
+        let Some((id, placement)) = term.apc_virtual_target(marker.content, marker.placement)
+        else {
+            continue;
+        };
+        if marker.col >= placement.cols || marker.row >= placement.rows {
+            continue;
+        }
+        let candidate = candidates.entry(id).or_insert_with(|| VirtualCandidate {
+            placement,
+            shape: Shape::default(),
+            cells: Vec::new(),
+        });
+        candidate.shape.add((i32::try_from(col).ok()?, row), marker);
+        candidate.cells.push((row, col));
+    }
+    Some(())
+}
+
+fn decode_virtual_cell(
+    native: &mut laztty_ghostty::RenderCells<'_>,
+    col: usize,
+    cell: &Cell,
+    left: Option<Marker>,
+) -> Option<Marker> {
+    if !cell.text.starts_with(BASE) || cell.wide || cell.wide_spacer {
+        return None;
+    }
+    let (foreground, underline) = native
+        .select(u16::try_from(col).ok()?)?
+        .style()?
+        .placeholder_colors();
+    Marker::decode(
+        &cell.text,
+        Colors {
+            foreground,
+            underline,
+        },
+        left,
+    )
+}
+
+fn virtual_candidates(
+    snapshot: &mut RenderSnapshot<'_>,
+    viewport: &Viewport,
+    cols: u16,
+    term: &Terminal,
+) -> Option<HashMap<InlineTicket, VirtualCandidate>> {
+    let mut candidates = HashMap::new();
+    let mut native = snapshot.rows()?;
+    if let Some(preceding) = &viewport.preceding {
+        mark_virtual_row(
+            &mut native.next_row()?,
+            -1,
+            &preceding.cells,
+            term,
+            &mut candidates,
+        )?;
+    }
+    for (row, cells) in viewport.cells.chunks_exact(usize::from(cols)).enumerate() {
+        mark_virtual_row(
+            &mut native.next_row()?,
+            i32::try_from(row).ok()?,
+            cells,
+            term,
+            &mut candidates,
+        )?;
+    }
+    Some(candidates)
+}
+
+fn project_virtual(
+    viewport: &mut Viewport,
+    cols: u16,
+    rows: u16,
+    candidates: HashMap<InlineTicket, VirtualCandidate>,
+    background: Rgb,
+    webviews: &mut Vec<WebviewPlacement>,
+) {
+    let preceding = viewport.preceding.is_some();
+    // Stable order even when the native viewport returns different hash seeds.
+    let mut candidates: Vec<_> = candidates.into_iter().collect();
+    candidates.sort_unstable_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
+    for (id, candidate) in candidates {
+        let p = candidate.placement;
+        let Some((col, row)) = candidate
+            .shape
+            .rectangle(cols, rows, preceding, (p.cols, p.rows))
+        else {
+            continue;
+        };
+        // Pixel offsets can move the hit region past marked cells.
+        if p.offset != (0, 0) {
+            continue;
+        }
+        webviews.push(WebviewPlacement {
+            id: id.as_str().to_owned(),
+            col,
+            row,
+            cols: p.cols,
+            rows: p.rows,
+            zindex: p.z,
+            ..WebviewPlacement::default()
+        });
+        for (row, col) in candidate.cells {
+            let cell = if row == -1 {
+                viewport
+                    .preceding
+                    .as_mut()
+                    .and_then(|row| row.cells.get_mut(col))
+            } else {
+                usize::try_from(row)
+                    .ok()
+                    .and_then(|row| viewport.cells.get_mut(row * usize::from(cols) + col))
+            };
+            if let Some(cell) = cell {
+                cell.text = SmolStr::default();
+                cell.bg = background;
+                cell.default_background = true;
+                cell.bold = false;
+                cell.italic = false;
+                cell.underline = None;
+                cell.strikeout = false;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -449,7 +603,13 @@ impl Terminal {
             if !include_preceding {
                 frame.omit_preceding();
             }
-            frame.webviews = self.placements_with_overscan(frame.preceding.is_some());
+            let preceding = frame.preceding.is_some();
+            let mut placements = self.placements_with_overscan(preceding);
+            placements.extend(frame.webviews.into_iter().filter(|placement| {
+                self.is_apc_virtual(&placement.id)
+                    && placement.candidate(frame.cols, frame.rows, preceding)
+            }));
+            frame.webviews = placements;
             return Some(frame);
         }
         let request = include_preceding
@@ -484,6 +644,19 @@ impl Terminal {
                 preceding,
                 self.used_text_sizing(),
             )?;
+            let mut webviews = self.placements_with_overscan(preceding);
+            if self.apc_virtual_active()
+                && let Some(candidates) = virtual_candidates(snapshot, &viewport, cols, self)
+            {
+                project_virtual(
+                    &mut viewport,
+                    cols,
+                    rows,
+                    candidates,
+                    default_bg,
+                    &mut webviews,
+                );
+            }
             let (cursor, preceding_cursor) = self.copy_cursor(cursor, preceding);
             if let Some(row) = &mut viewport.preceding {
                 row.cursor = preceding_cursor;
@@ -537,11 +710,179 @@ impl Terminal {
                 default_fg,
                 default_bg,
                 modes,
-                webviews: self.placements_with_overscan(preceding),
+                webviews,
                 images: snapshot.images(),
                 sized_text: self.collect_sized_text(&viewport.sized_rows, scroll_offset),
                 next_image_frame: None,
             })
         })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn virtual_place_requires_every_visible_cell_and_preserves_other_text() {
+    let mut screen = Screen::new(crate::Size::new(10, 4).unwrap()).unwrap();
+    assert!(screen.ghostty.enable_apc_v2());
+    screen
+        .ghostty
+        .write(b"\x1b_Oa=T,i=42,p=2,U=1,c=2,r=1,q=2;YQ==\x1b\\");
+    screen.ghostty.write(
+        "\x1b[2;3H\x1b[38;5;42;58;5;2m\u{10eeef}\u{305}\u{305}\u{10eeef}\x1b[0mX".as_bytes(),
+    );
+    let frame = screen.frame();
+    assert_eq!(frame.webviews.len(), 1);
+    let placed = &frame.webviews[0];
+    assert_eq!(
+        (placed.col, placed.row, placed.cols, placed.rows),
+        (2, 1, 2, 1)
+    );
+    assert!(frame.cells[12].text.is_empty() && frame.cells[13].text.is_empty());
+    assert_eq!(frame.cells[14].text, "X");
+    screen.ghostty.write(b"\x1b[2;4HY");
+    let frame = screen.frame();
+    assert!(frame.webviews.is_empty());
+    assert_eq!(frame.cells[13].text, "Y");
+}
+
+#[cfg(test)]
+mod virtual_regressions {
+    use super::*;
+    use std::num::NonZeroU32;
+
+    fn preview() -> Screen {
+        let mut screen = Screen::new(crate::Size::new(12, 4).unwrap()).unwrap();
+        assert!(screen.ghostty.enable_apc_v2());
+        screen
+    }
+
+    fn register(screen: &mut Screen, id: u32, cols: u16, rows: u16) -> InlineTicket {
+        screen.ghostty.write(
+            format!("\x1b_Oa=T,i={id},p=1,U=1,c={cols},r={rows},z=-3,q=2;YQ==\x1b\\").as_bytes(),
+        );
+        screen
+            .ghostty
+            .apc_virtual_target(NonZeroU32::new(id).unwrap(), NonZeroU32::new(1))
+            .unwrap()
+            .0
+    }
+
+    fn assert_view(frame: &Frame, id: InlineTicket, at: (i32, i32), size: (u16, u16)) {
+        assert_eq!(frame.webviews.len(), 1);
+        let view = &frame.webviews[0];
+        assert_eq!(view.id, id.as_str());
+        assert_eq!((view.col, view.row), at);
+        assert_eq!((view.cols, view.rows), size);
+        assert_eq!(view.zindex, -3);
+    }
+
+    #[test]
+    fn out_of_range_marker_cannot_make_up_for_a_hole_in_a_two_row_view() {
+        let mut screen = preview();
+        let id = register(&mut screen, 42, 2, 2);
+        screen.ghostty.write(
+            concat!(
+                "\x1b[1;1H\x1b[38;5;42;58;5;1m\u{10eeef}\u{305}\u{305}\u{10eeef}",
+                "\x1b[2;1H\u{10eeef}\u{30d}\u{305}\x1b[2;3H\u{10eeef}\u{30d}\u{30e}\x1b[0m",
+            )
+            .as_bytes(),
+        );
+        assert!(screen.frame().webviews.is_empty());
+        // Only fill the omitted interior cell. The out-of-range marker remains.
+        screen
+            .ghostty
+            .write("\x1b[2;2H\x1b[38;5;42;58;5;1m\u{10eeef}\u{30d}\u{30d}\x1b[0m".as_bytes());
+        assert_view(&screen.frame(), id, (0, 0), (2, 2));
+    }
+
+    #[test]
+    fn preceding_history_row_is_part_of_the_same_rectangle() {
+        let mut screen = preview();
+        let id = register(&mut screen, 42, 2, 2);
+        screen.write_output(
+            concat!(
+                "\x1b[1;2H\x1b[38;5;42;58;5;1m\u{10eeef}\u{305}\u{305}\u{10eeef}",
+                "\x1b[2;2H\u{10eeef}\u{30d}\u{305}\u{10eeef}\x1b[0m",
+            )
+            .as_bytes(),
+        );
+        assert_view(&screen.frame(), id, (1, 0), (2, 2));
+        screen.write_output(b"\x1b[4;1H\r\n");
+        screen.scroll_fraction = 0.25;
+        let overscan = screen.frame_with_overscan(true);
+        assert!(overscan.preceding.is_some());
+        assert_view(&overscan, id, (1, -1), (2, 2));
+        assert!(overscan.preceding.unwrap().cells[1].text.is_empty());
+        assert_view(&screen.frame_with_overscan(false), id, (1, -1), (2, 2));
+    }
+
+    #[test]
+    fn wide_cells_and_their_spacer_break_high_id_inheritance() {
+        let mut screen = preview();
+        let high = register(&mut screen, 0x0200_002a, 1, 1);
+        let low = register(&mut screen, 42, 1, 1);
+        screen.ghostty.write(
+            "\x1b[1;2H\x1b[38;5;42;58;5;1m\u{10eeef}\u{305}\u{305}\u{30e}界\u{10eeef}\x1b[0m"
+                .as_bytes(),
+        );
+        let frame = screen.frame();
+        let sites: Vec<_> = frame
+            .webviews
+            .iter()
+            .map(|v| (v.id.as_str(), v.col))
+            .collect();
+        assert_eq!(sites, [(high.as_str(), 1), (low.as_str(), 4)]);
+        assert!(frame.cells[2].wide && frame.cells[3].wide_spacer);
+        assert_eq!(frame.cells[2].text, "界");
+    }
+
+    #[test]
+    fn truecolor_white_id_does_not_turn_into_a_palette_or_default_color() {
+        let mut screen = preview();
+        let id = register(&mut screen, 0x00ff_ffff, 2, 1);
+        screen.ghostty.write(
+            "\x1b[2;2H\x1b[38;2;255;255;255;58;5;1m\u{10eeef}\u{305}\u{305}\u{10eeef}\x1b[0m"
+                .as_bytes(),
+        );
+        assert_view(&screen.frame(), id, (1, 1), (2, 1));
+    }
+
+    #[test]
+    fn synchronized_output_keeps_the_previous_virtual_geometry_until_release() {
+        let mut screen = preview();
+        assert!(!screen.ghostty.apc_virtual_active());
+        assert!(!screen.ghostty.is_apc_virtual("arbitrary"));
+        let id = register(&mut screen, 42, 2, 1);
+        assert!(screen.ghostty.apc_virtual_active());
+        assert!(screen.ghostty.is_apc_virtual(id.as_str()));
+        screen.write_output(
+            "\x1b[2;2H\x1b[38;5;42;58;5;1m\u{10eeef}\u{305}\u{305}\u{10eeef}\x1b[0m".as_bytes(),
+        );
+        assert_view(&screen.frame(), id, (1, 1), (2, 1));
+        let mut controls = crate::control_strings::ControlStrings::default();
+        controls.advance(&mut screen, b"\x1b[?2026h\x1b[2;3HX");
+        assert_view(&screen.frame(), id, (1, 1), (2, 1));
+        controls.advance(&mut screen, b"\x1b[?2026l");
+        assert!(screen.frame().webviews.is_empty());
+        controls.advance(&mut screen, b"\x1b_Oa=d,d=I,i=42\x1b\\");
+        assert!(!screen.ghostty.apc_virtual_active());
+        assert!(!screen.ghostty.is_apc_virtual(id.as_str()));
+    }
+
+    #[test]
+    fn exiting_alternate_screen_forgets_its_virtual_placements() {
+        let mut screen = preview();
+        screen.ghostty.write(b"\x1b[?1049h");
+        let id = register(&mut screen, 42, 1, 1);
+        let marker = "\x1b[2;2H\x1b[38;5;42;58;5;1m\u{10eeef}\x1b[0m";
+        screen.ghostty.write(marker.as_bytes());
+        assert_view(&screen.frame(), id, (1, 1), (1, 1));
+        screen.ghostty.write(b"\x1b[?1049l");
+        screen.ghostty.write(marker.as_bytes());
+        assert!(screen.frame().webviews.is_empty());
+        assert!(screen.ghostty.apc_document(id.as_str()).is_none());
+        screen.ghostty.write(b"\x1b[?1049h");
+        screen.ghostty.write(marker.as_bytes());
+        assert!(screen.frame().webviews.is_empty());
     }
 }

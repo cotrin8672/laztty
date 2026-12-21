@@ -36,8 +36,8 @@ pub struct SessionClient {
     lifetime: ConnectionLifetime,
     window_started: bool,
     local_pipe: bool,
-    features: Vec<String>,
-    codec: WireCodec,
+    local_logon: bool,
+    host_desktop: bool,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -76,7 +76,7 @@ impl SessionClient {
             pipe.clone(),
             pipe,
             move || shutdown.cancel(),
-            Some(&expected),
+            &expected,
             Some(scope),
         )
     }
@@ -85,16 +85,32 @@ impl SessionClient {
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         cancel: impl Fn() + Send + Sync + 'static,
-        expected_build: Option<&str>,
+        expected_build: &str,
     ) -> Result<Self> {
         Self::handshake(reader, writer, cancel, expected_build, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_local_pipe(
+        pipe: session_pipe::Pipe,
+        scope: Scope,
+        expected_build: &str,
+    ) -> Result<Self> {
+        let shutdown = pipe.clone();
+        Self::handshake(
+            pipe.clone(),
+            pipe,
+            move || shutdown.cancel(),
+            expected_build,
+            Some(scope),
+        )
     }
 
     fn handshake(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         cancel: impl Fn() + Send + Sync + 'static,
-        expected_build: Option<&str>,
+        expected_build: &str,
         scope: Option<Scope>,
     ) -> Result<Self> {
         let mut client = Self {
@@ -106,53 +122,44 @@ impl SessionClient {
             })),
             window_started: false,
             local_pipe: scope.is_some(),
-            features: Vec::new(),
-            codec: WireCodec::Json,
+            local_logon: scope == Some(Scope::Logon),
+            host_desktop: false,
         };
-        match client.request(Request::Hello {
-            version: wire::VERSION,
-            build: expected_build.unwrap_or_default().into(),
-            large_views: true,
-            binary_wire: true,
-            workspace_recovery: scope == Some(Scope::Logon),
-            program_resume: scope == Some(Scope::Logon),
-        })? {
+        wire::write(
+            &mut client.writer,
+            &Request::Hello {
+                version: wire::VERSION,
+                build: expected_build.into(),
+            },
+        )?;
+        match wire::read(&mut client.reader)? {
+            Reply::Error(message) => bail!("{message}"),
             Reply::Hello {
                 version,
                 build,
                 instance,
                 server_pid,
-                mut features,
-            } if version == wire::VERSION
-                && expected_build.is_none_or(|expected| build == expected)
-                && !build.is_empty()
-                && !instance.is_empty()
-                && server_pid != 0 =>
-            {
+                host_desktop,
+            } => {
+                wire::check_protocol(version, &build, expected_build)?;
+                ensure!(
+                    !instance.is_empty() && server_pid != 0,
+                    "incompatible session server"
+                );
                 if scope == Some(Scope::Logon) {
                     session_pipe::generations::check_instance(&instance)?;
                 }
-                if features
-                    .iter()
-                    .any(|feature| feature == wire::FEATURE_BINARY_WIRE)
-                {
-                    client.codec = WireCodec::Binary;
-                }
-                if scope != Some(Scope::Logon) {
-                    features.retain(|feature| {
-                        !matches!(
-                            feature.as_str(),
-                            wire::FEATURE_WORKSPACE_RECOVERY
-                                | wire::FEATURE_PROGRAM_RESUME
-                                | wire::FEATURE_STORAGE_UNAVAILABLE
-                        )
-                    });
-                }
-                client.features = features;
+                // External transports (such as SSH) never grant local host desktop rights.
+                client.host_desktop = scope.is_some() && host_desktop;
                 Ok(client)
             }
             _ => bail!("incompatible session server"),
         }
+    }
+
+    #[cfg(test)]
+    pub fn host_desktop(&self) -> bool {
+        self.host_desktop
     }
 
     pub fn request(&mut self, request: Request) -> Result<Reply> {
@@ -162,52 +169,23 @@ impl SessionClient {
         }
     }
 
-    pub(crate) fn exchange(&mut self, mut request: Request) -> Result<Reply> {
-        // Only an explicit storage failure permits a downgrade. A missing
-        // feature on an older peer must not silently change recovery policy.
-        if let Request::Create { launch, .. } | Request::CreateAuto { launch } = &mut request
-            && launch.program_resume
-            && self
-                .features
-                .iter()
-                .any(|f| f == wire::FEATURE_STORAGE_UNAVAILABLE)
-        {
-            tracing::warn!("workspace storage unavailable; starting without program resume");
-            launch.program_resume = false;
-            launch.resume_rules.clear();
-        }
-        ensure!(
-            !matches!(
-                request,
-                Request::Command { ref command, .. } if command.is_program_resume()
-            ),
-            "program resume decisions require a session window"
-        );
-        check_program_resume(&request, self.supports_program_resume())?;
-        if matches!(
-            request,
-            Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. }
-        ) {
-            ensure!(
-                !self
-                    .features
-                    .iter()
-                    .any(|f| f == wire::FEATURE_STORAGE_UNAVAILABLE),
-                "workspace storage unavailable; check the local workspace directory and restart the server"
-            );
-            ensure!(
-                self.features
-                    .iter()
-                    .any(|feature| feature == wire::FEATURE_WORKSPACE_RECOVERY),
-                "workspace recovery requires a compatible local session server"
-            );
-        }
-        wire::write_with(&mut self.writer, &request, self.codec)?;
-        match request {
-            Request::Poll { .. } | Request::Scroll { .. } => {
-                wire::read_view_with(&mut self.reader, self.codec)
+    pub(crate) fn exchange(&mut self, request: Request) -> Result<Reply> {
+        let program_resume = match &request {
+            Request::Command { command, .. } | Request::PaneCommand { command, .. } => {
+                command.is_program_resume()
             }
-            _ => wire::read_with(&mut self.reader, self.codec),
+            _ => false,
+        };
+        ensure!(
+            !program_resume,
+            "program decisions require a session window"
+        );
+        wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
+        match request {
+            Request::PollCells { .. } | Request::Scroll { .. } => {
+                wire::read_view_with(&mut self.reader, WireCodec::Binary)
+            }
+            _ => wire::read_with(&mut self.reader, WireCodec::Binary),
         }
     }
 
@@ -226,7 +204,7 @@ impl SessionClient {
     }
 
     pub fn watch_view(&mut self, hwnd: u64) -> Result<Option<String>> {
-        if !self.local_pipe {
+        if !self.host_desktop {
             return Ok(None);
         }
         ensure!(
@@ -242,21 +220,7 @@ impl SessionClient {
 
     /// The server exchanges kitty drag and drop requests with this owner.
     pub fn supports_kitty_dnd(&self) -> bool {
-        self.features
-            .iter()
-            .any(|feature| feature == wire::FEATURE_KITTY_DND)
-    }
-
-    pub fn supports_adjust_pane(&self) -> bool {
-        self.features
-            .iter()
-            .any(|feature| feature == wire::FEATURE_ADJUST_PANE)
-    }
-
-    fn supports_program_resume(&self) -> bool {
-        self.features
-            .iter()
-            .any(|feature| feature == wire::FEATURE_PROGRAM_RESUME)
+        self.host_desktop
     }
 
     /// Start streaming. Drag and drop events go to `dnd` from the receive
@@ -266,31 +230,21 @@ impl SessionClient {
         wake: impl Fn() + Send + Sync + 'static,
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
-        let remote = !self.local_pipe;
         let local = self.attached_session()?;
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
-        let adjust_pane = self.supports_adjust_pane();
-        let history = self.features.iter().any(|f| f == wire::FEATURE_HISTORY);
-        let local_paste = self.features.iter().any(|f| f == wire::FEATURE_LOCAL_PASTE);
-        let program_resume = self.supports_program_resume();
-        let cell_deltas = self.codec == WireCodec::Binary
-            && self
-                .features
-                .iter()
-                .any(|feature| feature == wire::FEATURE_CELL_DELTAS);
+        let local_paste = self.host_desktop;
+        let program_resume = self.local_logon && self.host_desktop;
         let Self {
             reader,
             writer,
             lifetime,
             window_started,
-            codec,
             ..
         } = self;
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (dnd_data, pending_dnd) = mpsc::sync_channel(8);
         let window = Arc::new(WindowWorker {
             program_resume,
-            cell_deltas,
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
             wake: Box::new(wake),
@@ -300,24 +254,20 @@ impl SessionClient {
         let refresh = commands.clone();
         thread::Builder::new()
             .name("session window receive".into())
-            .spawn(move || {
-                receiving.finish(receiving.read(reader, codec, window_started, refresh))
-            })?;
+            .spawn(move || receiving.finish(receiving.read(reader, window_started, refresh)))?;
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())
             .spawn(move || {
-                sending.finish(sending.write(writer, codec, pending, pending_dnd, window_started))
+                sending.finish(sending.write(writer, pending, pending_dnd, window_started))
             })?;
         Ok(WindowConnection {
-            remote,
             local,
             commands,
             window,
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
-            adjust_pane,
-            history,
+            history: true,
             local_paste,
             _lifetime: lifetime,
             dnd_data,
@@ -334,13 +284,11 @@ pub(crate) enum WindowUpdate {
 struct WindowState {
     pushes: std::collections::VecDeque<wire::WindowPush>,
     push_bytes: usize,
-    missed_events: bool,
     after: Option<u64>,
     resync_cells: bool,
     polling: bool,
     refresh_after_poll: bool,
     focus: (bool, u64),
-    enable_webviews: bool,
     /// Selection commands written before the poll in flight.
     polled_selections: u64,
     /// Selection commands reflected by `latest`.
@@ -380,19 +328,6 @@ impl WindowState {
             };
             cost = push.cost();
         }
-        // A modal dialog can suspend GUI dispatch indefinitely. Reserve room
-        // for replies, assets and lifecycle operations. After a gap, withhold
-        // deltas until the GUI has drained older updates and can resynchronize.
-        if matches!(push.action, wire::PagePush::Resync)
-            || matches!(push.action, wire::PagePush::Event { .. })
-                && (self.missed_events
-                    || self.pushes.len() >= 256
-                    || self.push_bytes + cost > 32 << 20)
-        {
-            let notify = !self.missed_events;
-            self.missed_events = true;
-            return Ok(notify);
-        }
         ensure!(
             self.pushes.len() < 512 && cost <= (128 << 20) - self.push_bytes,
             "session page delivery queue overflow"
@@ -406,10 +341,6 @@ impl WindowState {
         // Navigation history and RPC responses must stay ordered. Leave the
         // modal loop with headroom for messages in flight until the next tick.
         self.pushes.len() >= 384 || self.push_bytes >= 96 << 20
-    }
-
-    fn take_event_gap(&mut self) -> bool {
-        self.pushes.is_empty() && std::mem::take(&mut self.missed_events)
     }
 
     fn record_view_reply(&mut self, received: ReceivedView) {
@@ -468,30 +399,20 @@ struct ReceivedView {
     resync: Option<u64>,
 }
 
+#[derive(Default)]
 struct WindowReceiver {
-    images: Option<WireImagePixelCache>,
-    cells: Option<ReceivedCells>,
+    images: WireImagePixelCache,
+    cells: ReceivedCells,
     deferred_shell_events: Vec<wire::PaneEvent>,
 }
 
 impl WindowReceiver {
-    fn new(codec: WireCodec, cell_deltas: bool) -> Self {
-        Self {
-            images: (codec == WireCodec::Binary).then(WireImagePixelCache::default),
-            cells: cell_deltas.then(ReceivedCells::default),
-            deferred_shell_events: Vec::new(),
-        }
-    }
-
     fn resolve(&mut self, view: Reply) -> Result<ReceivedView> {
         match view {
             Reply::Snapshot(snapshot) => self.resolve_snapshot(snapshot),
             Reply::Unchanged => {
                 ensure!(
-                    !self
-                        .cells
-                        .as_ref()
-                        .is_some_and(ReceivedCells::awaiting_full),
+                    !self.cells.awaiting_full(),
                     "expected full cells after session resync"
                 );
                 Ok(ReceivedView::default())
@@ -506,17 +427,13 @@ impl WindowReceiver {
     }
 
     fn resolve_snapshot(&mut self, mut snapshot: Snapshot) -> Result<ReceivedView> {
-        if let Some(cache) = &mut self.images {
-            for pane in &mut snapshot.panes {
-                pane.frame.touch_cached_images(cache)?;
-            }
-            for pane in &mut snapshot.panes {
-                pane.frame.commit_uncached_images(cache)?;
-            }
+        for pane in &mut snapshot.panes {
+            pane.frame.touch_cached_images(&mut self.images)?;
         }
-        if let Some(cells) = &mut self.cells
-            && !cells.apply(&mut snapshot)?
-        {
+        for pane in &mut snapshot.panes {
+            pane.frame.commit_uncached_images(&mut self.images)?;
+        }
+        if !self.cells.apply(&mut snapshot)? {
             // The server already drained these occurrences. Keep their
             // order across a full-cell resynchronization.
             append_shell_events(&mut self.deferred_shell_events, &mut snapshot);
@@ -538,7 +455,6 @@ impl WindowReceiver {
 
 struct WindowWorker {
     program_resume: bool,
-    cell_deltas: bool,
     state: Mutex<WindowState>,
     disconnect: Arc<Disconnect>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -557,18 +473,17 @@ impl WindowWorker {
     fn read(
         &self,
         mut reader: impl Read,
-        codec: WireCodec,
         window_started: bool,
         commands: mpsc::SyncSender<Request>,
     ) -> Result<()> {
         if !window_started {
-            match wire::read_with(&mut reader, codec)? {
+            match wire::read_with(&mut reader, WireCodec::Binary)? {
                 Reply::Ok => (),
                 Reply::Error(message) => bail!("{message}"),
                 _ => bail!("unexpected session window handshake response"),
             }
         }
-        let mut receiver = WindowReceiver::new(codec, self.cell_deltas);
+        let mut receiver = WindowReceiver::default();
         let mut stream = wire::WindowReader::default();
         loop {
             let WindowReply {
@@ -580,7 +495,9 @@ impl WindowWorker {
                 program_prompt,
                 copied,
                 notice,
-            } = stream.read(&mut reader, codec, |push| self.receive_webview(push))?;
+            } = stream.read(&mut reader, WireCodec::Binary, |push| {
+                self.receive_webview(push)
+            })?;
             ensure!(
                 program_prompt.is_none() || self.program_resume,
                 "unexpected program prompt"
@@ -639,7 +556,10 @@ impl WindowWorker {
             }
             if refresh {
                 // The notification arrived while the previous poll was in flight.
-                let _ = commands.try_send(Request::Poll { after: None });
+                let _ = commands.try_send(Request::PollCells {
+                    after: None,
+                    resync: false,
+                });
             }
         }
     }
@@ -647,24 +567,23 @@ impl WindowWorker {
     fn write(
         &self,
         mut writer: impl Write,
-        codec: WireCodec,
         commands: mpsc::Receiver<Request>,
         dnd_data: mpsc::Receiver<Request>,
         window_started: bool,
     ) -> Result<()> {
         if !window_started {
-            wire::write_with(&mut writer, &Request::StartWindow, codec)?;
+            wire::write_with(&mut writer, &Request::StartWindow, WireCodec::Binary)?;
         }
         let mut deadline = Instant::now();
         let mut sent_focus_epoch = 0;
         let mut written_selections = 0u64;
         while !self.disconnect.closed() {
-            self.write_clipboard_reply(&mut writer, codec)?;
+            self.write_clipboard_reply(&mut writer)?;
             let now = Instant::now();
             if now >= deadline {
-                self.write_window_state(&mut writer, codec, &mut sent_focus_epoch)?;
+                self.write_window_state(&mut writer, &mut sent_focus_epoch)?;
                 if let Some(poll) = self.begin_poll(written_selections) {
-                    wire::write_with(&mut writer, &poll, codec)?;
+                    wire::write_with(&mut writer, &poll, WireCodec::Binary)?;
                 }
                 deadline = now + POLL_INTERVAL;
             }
@@ -677,7 +596,7 @@ impl WindowWorker {
                 }),
             };
             match next {
-                Ok(Request::Poll { .. }) => {
+                Ok(Request::PollCells { .. }) => {
                     // A queued refresh takes the latest revision when it is sent.
                     let mut state = lock_or_recover(&self.state);
                     if state.polling {
@@ -687,7 +606,7 @@ impl WindowWorker {
                     }
                 }
                 Ok(request) => {
-                    self.write_window_state(&mut writer, codec, &mut sent_focus_epoch)?;
+                    self.write_window_state(&mut writer, &mut sent_focus_epoch)?;
                     if matches!(
                         request,
                         Request::Scroll { .. } | Request::PaneCommand { .. }
@@ -697,7 +616,7 @@ impl WindowWorker {
                     if changes_selection(&request) {
                         written_selections = written_selections.wrapping_add(1);
                     }
-                    wire::write_with(&mut writer, &request, codec)?;
+                    wire::write_with(&mut writer, &request, WireCodec::Binary)?;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -713,26 +632,14 @@ impl WindowWorker {
         }
         state.polling = true;
         state.polled_selections = written_selections;
-        Some(if self.cell_deltas {
-            Request::PollCells {
-                after: state.after,
-                resync: std::mem::take(&mut state.resync_cells),
-            }
-        } else {
-            Request::Poll { after: state.after }
+        Some(Request::PollCells {
+            after: state.after,
+            resync: std::mem::take(&mut state.resync_cells),
         })
     }
 
-    fn write_window_state(
-        &self,
-        writer: &mut impl Write,
-        codec: WireCodec,
-        sent_epoch: &mut u64,
-    ) -> Result<()> {
-        let ((focused, epoch), enable_webviews) = {
-            let mut state = lock_or_recover(&self.state);
-            (state.focus, std::mem::take(&mut state.enable_webviews))
-        };
+    fn write_window_state(&self, writer: &mut impl Write, sent_epoch: &mut u64) -> Result<()> {
+        let (focused, epoch) = lock_or_recover(&self.state).focus;
         if epoch != *sent_epoch {
             wire::write_with(
                 writer,
@@ -741,19 +648,16 @@ impl WindowWorker {
                     epoch,
                     clipboard_transfer: true,
                 },
-                codec,
+                WireCodec::Binary,
             )?;
             *sent_epoch = epoch;
-        }
-        if enable_webviews {
-            wire::write_with(writer, &Request::EnableWebviews, codec)?;
         }
         Ok(())
     }
 
     /// Send the decision about an offered read. Text larger than one message
     /// goes in consecutive parts on this writer, ahead of later requests.
-    fn write_clipboard_reply(&self, writer: &mut impl Write, codec: WireCodec) -> Result<()> {
+    fn write_clipboard_reply(&self, writer: &mut impl Write) -> Result<()> {
         let Some((id, text)) = lock_or_recover(&self.state).clipboard_reply.take() else {
             return Ok(());
         };
@@ -765,7 +669,7 @@ impl WindowWorker {
                     text: None,
                     part: None,
                 },
-                codec,
+                WireCodec::Binary,
             );
         };
         let mut offset = 0;
@@ -778,7 +682,7 @@ impl WindowWorker {
                     text: Some(slice.to_owned()),
                     part,
                 },
-                codec,
+                WireCodec::Binary,
             )?;
             offset += slice.len();
             if offset >= text.len() {
@@ -870,14 +774,12 @@ fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Requ
 }
 
 pub struct WindowConnection {
-    remote: bool,
     pub(crate) local: Option<local::LocalSession>,
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
-    adjust_pane: bool,
     pub history: bool,
     pub local_paste: bool,
     _lifetime: ConnectionLifetime,
@@ -892,12 +794,8 @@ impl Drop for WindowConnection {
     }
 }
 
-fn check_program_resume(request: &Request, supported: bool) -> Result<()> {
+fn validate_window_command(request: &Request) -> Result<()> {
     match request {
-        Request::Create { launch, .. }
-        | Request::CreateAuto { launch }
-        | Request::Recover { launch, .. }
-            if launch.program_resume || !launch.resume_rules.is_empty() => {}
         Request::Command { command, layout } if command.is_program_resume() => {
             ensure!(
                 !command.needs_layout() || layout.is_some(),
@@ -907,12 +805,8 @@ fn check_program_resume(request: &Request, supported: bool) -> Result<()> {
         Request::PaneCommand { command, .. } if command.is_program_resume() => {
             bail!("program decisions require a session window")
         }
-        _ => return Ok(()),
+        _ => (),
     }
-    ensure!(
-        supported,
-        "program resume requires a compatible local session server with workspace storage"
-    );
     Ok(())
 }
 
@@ -925,28 +819,10 @@ fn changes_selection(request: &Request) -> bool {
 }
 
 impl WindowConnection {
-    pub fn is_remote(&self) -> bool {
-        self.remote
-    }
-
-    /// Only an explicit decision in the local window starts SSH page delivery.
-    pub fn enable_webviews(&self) -> Result<()> {
-        ensure!(self.remote, "local WebViews already enabled");
-        ensure!(!self.window.disconnect.closed(), "session disconnected");
-        // Consent is a one-off decision. The next input or poll carries it
-        // even if every slot in the bounded input queue is occupied.
-        lock_or_recover(&self.window.state).enable_webviews = true;
-        Ok(())
-    }
-
     pub fn webview(&self, request: wire::PageRequest) -> Result<()> {
         self.commands
             .try_send(Request::Webview(request))
             .map_err(|_| anyhow::anyhow!("session page request queue unavailable"))
-    }
-
-    pub fn take_event_gap(&self) -> bool {
-        lock_or_recover(&self.window.state).take_event_gap()
     }
 
     pub fn take_webview(&self) -> Option<wire::WindowPush> {
@@ -958,7 +834,10 @@ impl WindowConnection {
 
     pub fn refresh(&self) {
         // A full queue still reaches the next scheduled poll.
-        let _ = self.commands.try_send(Request::Poll { after: None });
+        let _ = self.commands.try_send(Request::PollCells {
+            after: None,
+            resync: false,
+        });
     }
 
     pub fn take_copied_output(&self) -> Option<String> {
@@ -981,7 +860,7 @@ impl WindowConnection {
     /// Called after presenting the pane. Ordinary frame replacements don't
     /// consume a prompt and a prompt-only response wakes the window too.
     pub fn link_at(&self, point: wire::LinkPoint) -> bool {
-        self.local.is_some() && self.try_send(Request::LinkAt(point)).is_ok()
+        self.try_send(Request::LinkAt(point)).is_ok()
     }
 
     pub fn take_link(&self) -> Option<wire::LinkResult> {
@@ -1065,7 +944,7 @@ impl WindowConnection {
 
     /// Whether the server can move one pane's divider directly.
     pub fn supports_adjust_pane(&self) -> bool {
-        self.adjust_pane
+        true
     }
 
     pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {
@@ -1095,7 +974,7 @@ impl WindowConnection {
 
     fn try_send(&self, request: Request) -> Result<()> {
         ensure!(!self.window.disconnect.closed(), "session disconnected");
-        check_program_resume(&request, self.window.program_resume)?;
+        validate_window_command(&request)?;
         let selects = changes_selection(&request);
         match self.commands.try_send(request) {
             Ok(()) => {

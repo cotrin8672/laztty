@@ -1,8 +1,7 @@
 use super::*;
-use crate::{InlineTicket, Size, WebviewChange, WebviewState};
+use crate::Size;
 
-const INSTANCE: &[u8] = b"0123456789abcdef0123456789abcdef";
-const MOUNT: &[u8] = b"\x1b_Omount;n=0123456789abcdef0123456789abcdef,r=1,c=2\x1b\\";
+const MOUNT: &[u8] = b"\x1b_Oa=T,i=1,p=1,r=1,c=2,C=1;YQ==\x1b\\";
 
 #[test]
 fn program_status_reports_and_queries_wait_for_the_complete_terminator() {
@@ -294,32 +293,23 @@ fn alternate_exit_retires_the_mount_before_reentry_across_pty_splits() {
         b"\x1b[?47s\x1b[?47h\x1b[2;3H".as_slice(),
         MOUNT,
         b"\x1b[?47r\x1b[?47hleft and right",
+        // A relative placement needs a live parent with the indicated name.
+        b"\x1b_Oa=T,i=2,p=1,P=1,Q=1,r=1,c=1;YQ==\x1b\\",
     ]
     .concat();
     let size = Size::new(20, 8).unwrap();
-    let id = InlineTicket::parse(INSTANCE).unwrap();
     for split in 0..=output.len() {
         let mut screen = Screen::new(size).unwrap();
-        assert!(screen.ghostty.register(id));
+        assert!(screen.ghostty.enable_apc_v2());
         let mut controls = ControlStrings::default();
         controls.advance(&mut screen, &output[..split]);
         controls.advance(&mut screen, &output[split..]);
+        assert!(screen.frame().webviews.is_empty(), "split {split}");
         assert_eq!(
-            screen.ghostty.state(id),
-            WebviewState::Unplaced,
-            "split {split}"
-        );
-        assert_eq!(
-            screen.ghostty.take_changes(),
+            screen.take_replies(),
             [
-                WebviewChange::Mounted {
-                    instance: id.as_str().to_owned(),
-                    rows: 1,
-                    cols: 2
-                },
-                WebviewChange::Evicted {
-                    instances: vec![id.as_str().to_owned()]
-                },
+                b"\x1b_Oi=1,p=1;OK\x1b\\".as_slice(),
+                b"\x1b_Oi=2,p=1;ENOENT\x1b\\"
             ],
             "split {split}"
         );
@@ -327,9 +317,8 @@ fn alternate_exit_retires_the_mount_before_reentry_across_pty_splits() {
 }
 
 #[test]
-fn late_registration_retains_history_and_accepts_the_next_complete_apc() {
+fn late_apc_enable_retains_history_and_accepts_only_the_next_complete_apc() {
     let size = Size::new(24, 3).unwrap();
-    let id = InlineTicket::parse(INSTANCE).unwrap();
     let mut screen = Screen::new(size).unwrap();
     let mut controls = ControlStrings::default();
     controls.advance(
@@ -337,14 +326,17 @@ fn late_registration_retains_history_and_accepts_the_next_complete_apc() {
         b"early output\r\nsecond\r\nthird\r\nfourth\r\n",
     );
     controls.advance(&mut screen, &MOUNT[..MOUNT.len() - 1]);
-    assert!(screen.ghostty.register(id));
+    assert!(screen.ghostty.enable_apc_v2());
     assert_eq!(screen.ghostty.native().history_rows(), 2);
     controls.advance(&mut screen, b"\\");
-    assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
+    assert!(screen.frame().webviews.is_empty());
+    assert!(screen.take_replies().is_empty());
     controls.advance(&mut screen, &MOUNT[..MOUNT.len() - 1]);
-    assert_eq!(screen.ghostty.state(id), WebviewState::Unplaced);
+    assert!(screen.frame().webviews.is_empty());
+    assert!(screen.take_replies().is_empty());
     controls.advance(&mut screen, b"\\");
-    assert_eq!(screen.ghostty.state(id), WebviewState::Visible);
+    assert_eq!(screen.frame().webviews.len(), 1);
+    assert_eq!(screen.take_replies(), [b"\x1b_Oi=1,p=1;OK\x1b\\"]);
 }
 
 #[test]

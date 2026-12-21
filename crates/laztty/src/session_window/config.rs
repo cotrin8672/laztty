@@ -116,9 +116,7 @@ impl AttachedWindow {
         let palette_changed = new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
             || new.palette.ansi != self.options.palette.ansi;
-        if self.client.local.is_some()
-            && let Err(error) = self.apply_session_config(&new, palette_changed)
-        {
+        if let Err(error) = self.apply_session_config(&new, palette_changed) {
             if old_acrylic != acrylic {
                 let _ = set_acrylic(hwnd, old_acrylic);
             }
@@ -140,7 +138,6 @@ impl AttachedWindow {
         }
         apply_render_options(&mut self.visual.renderer, &new);
         self.zoom = zoom;
-        let webview_changed = self.options.webview != new.webview;
         if palette_changed && let Some(scene) = &mut self.scene {
             scene.clear_waiting();
         }
@@ -149,7 +146,7 @@ impl AttachedWindow {
         self.shell_events.clear();
         self.modal.close_palette();
         *self.shortcut.borrow_mut() = ShortcutState::new(self.options.keys.clone());
-        self.reload_webview_config(webview_changed, force);
+        self.update_surface_shortcuts();
         self.displayed_layout = None;
         self.resize()
     }

@@ -54,11 +54,11 @@ impl AttachedWindow {
     }
 
     fn link_point(&self) -> Option<LinkPoint> {
-        if self.client.local.is_none() || self.modal.is_active() {
+        if self.modal.is_active() {
             return None;
         }
         let position = self.pointer.position?;
-        if self.surface_target(position).is_some() || self.configured_point(position).is_some() {
+        if self.surface_target(position).is_some() {
             return None;
         }
         let hit = self.hit(None)?;

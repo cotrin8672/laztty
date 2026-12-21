@@ -10,14 +10,14 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 
 | 領域 | 方針 | 現在地 |
 | --- | --- | --- |
-| HTML | `webview2-com`、`windows`、DirectComposition | 設定で指定した固定表示、`laztty view` を含む Orzma の WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
+| HTML | `webview2-com`、`windows`、DirectComposition | Orzma v2 の WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
 | ウィンドウ・入力管理 | `winit` 0.30.13 | 通常起動は `Window` と `ApplicationHandler` を使用。生成・イベントループ・再描画要求・DPI・フォーカス・マウス捕捉・全画面の切り替えを winit に任せる |
 | 合成 | wgpu/DX12、DirectComposition | 端末と WebView2 を同じ HWND に合成する。端末だけの経路はプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末のサーフェスと WebView の位置を同じ `Commit` に載せる。背景の透過と Desktop Acrylic を維持する |
 | 文字描画 | Rune の端末グリッド | Ghostty のセルを Rune の行に変換し、本文・カーソル・サイドバーとホバータイトルバーを既存の DirectComposition 描画先に合成する。[描画](../crates/terminal-render/src/frame_render.rs) |
 | 幾何・レイアウト | `laztty-geometry` | グリッド座標、Surface 配置・クリップ、ペインカード余白、スクロール補間曲線などの OS・GPU 非依存の幾何計算をまとめる。[幾何](../crates/window-geometry/src/lib.rs) |
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
 | セッションの IPC | 名前付きパイプ、SSH ブリッジ | 接続時は JSON。双方の対応に応じて CBOR やセル差分を使う。[接続処理](../crates/laztty/src/session_client.rs) |
-| ペイン内の IPC | AF_UNIX、NDJSON、APC | HTML の登録とフォーム応答にはペインのソケットを使う。配置は APC またはソケットで受け付ける。[Surface プロトコル](protocol.md) |
+| ペイン内の WebView | Orzma v2 APC | 端末出力から文書と配置を管理する。操作はページ内で完結する。[プロトコル](protocol.md) |
 | 設定 | Lua 5.4（`mlua`） | ファイルを評価して共通の設定に変換し、CLI の上書きと再読み込みを適用。[Lua 設定ガイド](../guide/docs/index.md) |
 
 フォント処理、設定ファイル監視、クリップボード、URL、キー入力、履歴検索を既存クレートに任せられる範囲は、[クレート選定の調査](library-choices.md) に記録している。
@@ -33,21 +33,20 @@ flowchart LR
     App[CLI / TUI] <-->|ConPTY| VT[Ghostty]
     subgraph Server[セッションサーバー]
         VT -->|画面・履歴| Session[セッション]
-        VT -->|出力中のアンカー| Surface[Surface 登録・配置]
+        VT -->|APC の文書・配置| Surface[Orzma v2]
         Surface <--> Session
     end
-    App <-->|Orzma ソケット| Surface
     Session <-->|セッション接続| Client[表示状態・入力]
     subgraph GUI[接続ごとの GUI]
         Client -->|表示セル・カーソル| Render[Rune / wgpu]
-        Client <-->|ページ・操作| Web[WebView2]
+        Client <-->|配置・資産| Web[WebView2]
         Render --> DComp[DirectComposition]
         Web --> DComp
         DComp --> Window[ウィンドウ]
     end
 ```
 
-サーバーはペインごとに Ghostty の端末を持ち、シェルや TUI への応答と画面の更新を処理する。GUI は受信した表示状態を描画する。`laztty view` は Orzma のソケットで登録し、APC が届いた位置に配置する。[登録と配置はサーバー](../crates/laztty/src/session_server/surface.rs)、[ページとクリップは各 GUI](../crates/laztty/src/session_window/surfaces.rs) が管理する。GUI を接続し直すとページは再生成され、未送信の入力は引き継がれない。[WebView2 Composition Controller](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2compositioncontroller)
+サーバーはペインごとに Ghostty の端末を持ち、シェルや TUI への応答と画面の更新を処理する。GUI は受信した表示状態を描画する。ペインの端末出力に含まれる Orzma v2 APC が文書と配置を決める。[登録と配置はサーバー](../crates/laztty/src/session_server/surface.rs)、[ページとクリップは各 GUI](../crates/laztty/src/session_window/surfaces.rs) が管理する。GUI を接続し直すとページは再生成され、未送信の入力は引き継がれない。[WebView2 Composition Controller](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2compositioncontroller)
 
 履歴検索は Ghostty からセルを取得し、画面ロックを解除して正規表現を照合する。vi コピーの移動は Ghostty のセルを読み、カーソルと選択範囲を同じ端末の追跡参照で保持する。[VT エンジンと端末コアの計測](vt-engines.md)
 
@@ -68,7 +67,7 @@ Rust の `keyframe` は始点・終点・経過時間から値を求められる
 ## 入力、座標、寿命
 
 - ホストの予約ショートカットを先に判定し、残りのキーと IME はフォーカス先の端末または Surface に一度だけ送る。WebView から端末へ戻る操作を常に用意し、フォーカス中の Surface を閉じた場合も同じ経路で端末へ戻す。
-- 合成順はペイン背景、inline の WebView、端末セルの明示背景と文字、overlay の WebView と設定による固定表示。既定色と同じ RGB を明示したセルも、セルの下にある HTML を覆う。クリックはクリップ後のインタラクティブな矩形で判定し、手前に文字が描かれてもページ内の座標は変わらない。ドラッグ中は開始先を保持する。ポインター下の WebView がフォーカスを持つ場合に縦横のホイール入力を転送する。
+- 合成順はペイン背景、inline の WebView、端末セルの明示背景と文字、overlay の WebView。既定色と同じ RGB を明示したセルも、セルの下にある HTML を覆う。クリックはクリップ後のインタラクティブな矩形で判定し、手前に文字が描かれてもページ内の座標は変わらない。ドラッグ中は開始先を保持する。ポインター下の WebView がフォーカスを持つ場合に縦横のホイール入力を転送する。
 - セル座標からペイン原点、スクロール量、DPI を使って物理ピクセルへ変換する。同じ変換結果から描画矩形、WebView ローカル入力座標、IME 候補位置を求める。
 - 初回の HTML 要求で WebView2 Environment を初期化する。同じ信頼範囲で Environment を共有し、Surface ごとに Controller を作る。非表示時は描画を止め、必要に応じて休止し、破棄時はイベント購読と Controller を解放する。複数の HTML 部品は一つのページにまとめられる。
 

@@ -8,49 +8,6 @@ fn decode<T: serde::de::DeserializeOwned>(message: &impl Serialize, codec: WireC
 }
 
 #[test]
-fn only_local_hello_can_opt_in_to_recovery() {
-    for codec in [WireCodec::Json, WireCodec::Binary] {
-        let legacy = json!({"Hello": {
-            "version": 1, "build": "abc", "large_views": true, "binary_wire": true
-        }});
-        let request: Request = decode(&legacy, codec);
-        assert!(matches!(
-            request,
-            Request::Hello {
-                workspace_recovery: false,
-                program_resume: false,
-                ..
-            }
-        ));
-        assert_eq!(decode::<serde_json::Value>(&request, codec), legacy);
-        let enabled = Request::Hello {
-            version: VERSION,
-            build: "abc".into(),
-            large_views: true,
-            binary_wire: true,
-            workspace_recovery: true,
-            program_resume: true,
-        };
-        assert!(matches!(
-            decode(&enabled, codec),
-            Request::Hello {
-                workspace_recovery: true,
-                program_resume: true,
-                ..
-            }
-        ));
-        let bridge = json!({"BridgeHello": {
-            "version": 1, "build": "abc", "workspace_recovery": true, "program_resume": true
-        }});
-        let request: Request = decode(&bridge, codec);
-        assert!(matches!(request, Request::BridgeHello { .. }));
-        let forwarded: serde_json::Value = decode(&request, codec);
-        assert!(forwarded["BridgeHello"].get("workspace_recovery").is_none());
-        assert!(forwarded["BridgeHello"].get("program_resume").is_none());
-    }
-}
-
-#[test]
 fn listing_recovery_and_discard_preserve_the_exact_generation() {
     let entry = RecoveryEntry {
         target: RecoveryTarget {
@@ -136,6 +93,7 @@ fn program_details_are_redacted_and_only_the_decision_id_and_action_return() {
         source: "secret".into(),
         reason: Some("secret".into()),
         job: false,
+        policy_eligible: false,
     };
     assert!(!format!("{prompt:?}").contains("secret"));
     for codec in [WireCodec::Json, WireCodec::Binary] {

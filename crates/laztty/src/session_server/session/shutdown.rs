@@ -30,6 +30,26 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::session_server) fn seed_exit_candidate(
+        &self,
+        pane: laztty_session::PaneId,
+        candidate: std::sync::Arc<crate::persistence::Resume>,
+    ) {
+        self.freeze();
+        lock_or_recover(&self.frozen_records)
+            .as_mut()
+            .unwrap()
+            .insert(pane, candidate);
+    }
+
+    #[cfg(test)]
+    pub(in crate::session_server) fn lock_live_for_exit_test(&self, run: impl FnOnce()) {
+        let guard = self.lock_live();
+        assert!(guard.is_some(), "the fixture session stopped");
+        run();
+    }
+
     fn shutdown_candidates(&self, live: &Live) -> Candidates {
         // Child exits and reports after the query cannot clear, replace or
         // introduce a running program. Dormant choices remain owned by Live.
@@ -47,7 +67,20 @@ impl Session {
         candidates
     }
 
+    /// Drop terminals and wake attached views after a successful save. An
+    /// ordinary close would mark this workspace deleted in the writer.
+    pub(in crate::session_server) fn release_saved(&self) {
+        let live = self.lock_live().take();
+        if let Some(live) = live {
+            live.wake_all();
+        }
+    }
+
     pub(in crate::session_server) fn shutdown(&self, deadline: Instant) -> Result<()> {
+        self.seal(deadline, false)
+    }
+
+    pub(in crate::session_server) fn seal(&self, deadline: Instant, may_retry: bool) -> Result<()> {
         self.freeze();
         let Some(writer) = &self.writer else {
             return Ok(());
@@ -72,7 +105,12 @@ impl Session {
                 let layout = live
                     .mux
                     .snapshot((live.last.tab, live.last.pane), |_, _| ());
-                break writer.shutdown(layout, self.shutdown_candidates(live))?;
+                let candidates = self.shutdown_candidates(live);
+                break if may_retry {
+                    writer.seal(layout, candidates, true)?
+                } else {
+                    writer.shutdown(layout, candidates)?
+                };
             }
             // A close took Live before the freeze. Never reinterpret it as
             // a clean workspace. Let its durable deletion finish instead.

@@ -13,18 +13,19 @@ config.window_background_opacity = 0.85
 
 | 項目 | 値 | 効果 |
 | --- | --- | --- |
-| `font` | `laztty.font('ファミリー名')` | インストール済みのフォントを指定。ファイル内省略時は端末の既定フォント |
-| `font_size` | 0 より大きく 256 以下の数値 | ポイント単位。ファイル内省略時は 12 pt（設定ファイルなしの組み込みプロファイルは 11 pt） |
+| `font` | `laztty.font('ファミリー名')` | 既定は UDEV Gothic 35NFLG。未インストールなら代替フォントを使う |
+| `font_size` | 0 より大きく 256 以下の数値 | ポイント単位。既定は 11 pt |
 | `win32_system_backdrop` | `'Acrylic'`、`'Disable'` | Windows 11 の Desktop Acrylic を使うと、背景が外周とペイン間の余白に透け、角丸ペインには薄い色が重なる |
-| `window_background_opacity` | 0〜1 の数値 | 低いほどデスクトップが透け、1 で不透明。Acrylic 省略時は 0.55、Acrylic なしで 1 未満にすると透過背景 |
+| `window_background_opacity` | 0〜1 の数値 | 低いほどデスクトップが透け、1 で不透明。既定は Acrylic で 0、Disable で 1（不透明）。Disable でも 1 未満を指定すると透過背景。Acrylic 非対応の環境では不透明表示 |
 
-Acrylic で起動したウィンドウでは、`ToggleBackdrop`（[アクション一覧](actions.md#appearance-window)）で背景を切り替えても、角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の不透明度は `backdrop_toggle_opacity`（既定 `0.7`）で変更できます。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
+Acrylic で起動したウィンドウでは、`toggle_backdrop()`（[アクション一覧](actions.md#appearance-window)）で背景を切り替えても、角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の不透明度は `backdrop_toggle_opacity`（既定 `0.7`）で変更できます。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
 
 ## カーソルの形と点滅
 
 ```lua
 config.default_cursor_style = 'BlinkingBar'
 config.cursor_blink_rate = 500
+config.cursor_jump_trail = true  -- 任意。長距離移動の着地点に短い残像を表示
 ```
 
 | 形 | 点灯したまま | 点滅 |
@@ -34,6 +35,9 @@ config.cursor_blink_rate = 500
 | 下線 | `SteadyUnderline` | `BlinkingUnderline` |
 
 `default_cursor_style` は端末の初期形状です。アプリが形状を指定したときはそちらを使います。`cursor_blink_rate` は点滅の切り替え間隔（1 以上の整数ミリ秒、既定は 500）です。常時点灯にするには上の表から `Steady` で始まる値を選びます。コマンド結果などに応じてウィンドウのカーソル色を一時変更する例は [キーマップとイベント（コマンドの終了通知）](keys.md#command-finished) にあります。
+
+`cursor_jump_trail` は既定で無効です。有効にすると、表示中の主カーソルが同じペイン内で6セル以上移動したとき、縦・横・斜めとも即座に着地し、移動方向を示す短い残像が75 msで消えます。短い移動は従来と同じ40 msの補間です。アプリが隠したカーソルは表示しません。Windowsのアニメーション効果をオフにすると、どちらも無効になります。
+
 
 ## 端末・カーソル・ペインの色 { #colors }
 
@@ -81,6 +85,6 @@ config.status_line = {
 }
 ```
 
-- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーが開き、Windows 11 標準と同じ見た目のウィンドウボタンを表示。最大化ボタンではスナップレイアウトを選べる）または `'TITLE | RESIZE'`（別名 `'TITLE|RESIZE'`・`'FULL'`）を選べます。
-- タブ一覧は左サイドバーに表示されます。`status_line` でサイドバーと上端ホバーのタイトルバーの配色・幅を調整します（`show_status_line` は互換性のために受理されますが、下部ステータスバー廃止に伴い現在の描画では使用されません）。
+- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーが開き、Windows 11 標準と同じ見た目のウィンドウボタンを表示。最大化ボタンではスナップレイアウトを選べる）または `'TITLE|RESIZE'`を選べます。
+- タブ一覧は左サイドバーに表示されます。`status_line` でサイドバーと上端ホバーのタイトルバーの配色・幅を調整します。
 - 起動時のウィンドウ寸法や最大化は `initial_cols`・`initial_rows`・`start_maximized` で指定できます（[設定項目リファレンス](reference.md#launch-terminal)）。

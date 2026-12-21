@@ -5,65 +5,70 @@ use std::path::PathBuf;
 mod recovery;
 
 #[test]
-fn host_asset_requests_are_wire_events_not_page_messages() {
-    let url = "orzma://demo/index.html";
-    let forged = serde_json::json!({"kind":"Asset", "request":9, "url":url});
-    assert!(serde_json::from_value::<NativePageEvent>(forged).is_err());
-    let request = PageAction::Protocol(NativePageEvent::Asset {
-        request: 9,
-        url: url.into(),
-    });
-    let encoded = serde_json::to_vec(&request).unwrap();
-    assert!(matches!(
-        serde_json::from_slice::<PageAction>(&encoded).unwrap(),
-        PageAction::Protocol(NativePageEvent::Asset { request: 9, url: actual }) if actual == url
-    ));
-}
-
-#[test]
-fn page_commands_keep_the_origin_on_both_codecs() {
-    for codec in [WireCodec::Json, WireCodec::Binary] {
-        let message = Request::Webview(PageRequest {
-            pane: 4,
-            id: 7,
-            generation: 8,
-            action: PageAction::Protocol(NativePageEvent::Emit {
-                event: "submit".into(),
-                payload: "日本語".into(),
-            }),
-        });
-        let mut bytes = Vec::new();
-        write_with(&mut bytes, &message, codec).unwrap();
+fn window_asset_requests_cannot_name_resources_or_send_page_messages() {
+    for input in [
+        r#"{"Protocol":{"Emit":["submit","text"]}}"#,
+        r#"{"Asset":{"request":9,"url":"other"}}"#,
+    ] {
         assert!(
-            matches!(read_with::<Request>(&mut bytes.as_slice(),codec).unwrap(),
-          Request::Webview(PageRequest{pane:4,id:7,generation:8,action:PageAction::Protocol(NativePageEvent::Emit{event,payload})}) if event=="submit" && payload=="日本語")
+            serde_json::from_str::<PageAction>(input).is_err(),
+            "{input}"
         );
     }
 }
 
 #[test]
-fn original_v1_handshakes_do_not_enable_large_views() {
-    let local =
-        serde_json::from_str::<Request>(r#"{"Hello":{"version":1,"build":"abc"}}"#).unwrap();
-    let bridge =
-        serde_json::from_str::<Request>(r#"{"BridgeHello":{"version":1,"build":"abc"}}"#).unwrap();
-    assert!(matches!(
-        local,
+fn page_commands_keep_origin_and_request_on_both_codecs() {
+    for codec in [WireCodec::Json, WireCodec::Binary] {
+        let message = Request::Webview(PageRequest {
+            pane: 4,
+            id: 7,
+            generation: 8,
+            action: PageAction::Asset { request: 9 },
+        });
+        let mut bytes = Vec::new();
+        write_with(&mut bytes, &message, codec).unwrap();
+        assert!(matches!(
+            read_with::<Request>(&mut bytes.as_slice(), codec).unwrap(),
+            Request::Webview(PageRequest {
+                pane: 4,
+                id: 7,
+                generation: 8,
+                action: PageAction::Asset { request: 9 },
+            })
+        ));
+    }
+}
+
+#[test]
+fn version_three_handshake_is_one_fixed_json_frame() {
+    fn golden<T: Serialize + serde::de::DeserializeOwned>(value: T, json: &[u8]) {
+        let mut expected = (json.len() as u32).to_le_bytes().to_vec();
+        expected.extend_from_slice(json);
+        let mut bytes = Vec::new();
+        write(&mut bytes, &value).unwrap();
+        assert_eq!(bytes, expected);
+        let mut input = expected.as_slice();
+        let decoded: T = read(&mut input).unwrap();
+        assert!(input.is_empty());
+        assert_eq!(serde_json::to_vec(&decoded).unwrap(), json);
+    }
+    golden(
         Request::Hello {
-            large_views: false,
-            binary_wire: false,
-            workspace_recovery: false,
-            ..
-        }
-    ));
-    assert!(matches!(
-        bridge,
+            version: VERSION,
+            build: "abc".into(),
+        },
+        br#"{"Hello":{"version":3,"build":"abc"}}"#,
+    );
+    golden(
         Request::BridgeHello {
-            large_views: false,
-            binary_wire: false,
-            ..
-        }
-    ));
+            version: VERSION,
+            build: "abc".into(),
+        },
+        br#"{"BridgeHello":{"version":3,"build":"abc"}}"#,
+    );
+    golden(Reply::Hello { version: VERSION, build: "abc".into(), instance: "session".into(), server_pid: 7, host_desktop:true },
+        br#"{"Hello":{"version":3,"server_pid":7,"build":"abc","instance":"session","host_desktop":true}}"#);
 }
 
 #[test]

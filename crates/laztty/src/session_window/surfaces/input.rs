@@ -1,4 +1,4 @@
-use super::{AttachedWindow, Id, PageAction, Surfaces, Target};
+use super::{AttachedWindow, Id, Surfaces, Target};
 use crate::{
     host::webview::{
         input::{button_message, mouse_keys, mouse_message, wheel_events},
@@ -39,13 +39,31 @@ impl Surfaces {
 }
 
 impl AttachedWindow {
+    pub(in crate::session_window) fn focus_terminal_hwnd(&self) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetActiveWindow, GetFocus, SetFocus,
+        };
+        if let Ok(hwnd) = crate::session_window::hwnd(&self.window) {
+            // SAFETY: The HWND is live on this thread. Preserve another app's focus.
+            unsafe {
+                let focused = GetFocus();
+                if GetActiveWindow() == hwnd && focused != hwnd {
+                    // The composition controller owns its own IME context.
+                    // End preedit while that child still has keyboard focus.
+                    if windows_sys::Win32::UI::WindowsAndMessaging::IsChild(hwnd, focused) != 0 {
+                        crate::keyboard::cancel_ime_composition(focused);
+                    }
+                    SetFocus(hwnd);
+                }
+            }
+        }
+    }
+
     pub(in crate::session_window) fn surface_target(
         &self,
         point: POINT,
     ) -> Option<(Target, POINT)> {
-        if !self.show_surfaces()
-            || (self.visual.surfaces.buttons == 0
-                && (self.chrome.covers(point) || self.configured_point(point).is_some()))
+        if !self.show_surfaces() || (self.visual.surfaces.buttons == 0 && self.chrome.covers(point))
         {
             return None;
         }
@@ -103,7 +121,6 @@ impl AttachedWindow {
             && let Some(page) = self.visual.surfaces.pages.get(&id)
         {
             page.view.set_input_focus(false);
-            let _ = page.send(&self.client, id, PageAction::Focus(false));
             self.shortcut.borrow_mut().leader_deadline = None;
             if page.view.has_native_focus() {
                 self.focus_terminal_hwnd();
@@ -121,7 +138,7 @@ impl AttachedWindow {
             return Ok(());
         }
         self.release_keys();
-        self.restore_terminal_focus();
+        self.blur_surface();
         if self.active_pane() != Some(id.0) {
             self.send(Command::FocusPane(id.0));
         }
@@ -131,9 +148,6 @@ impl AttachedWindow {
         page.view.focus()?;
         page.view.set_input_focus(true);
         self.visual.surfaces.focused = Some(id);
-        if let Err(error) = page.send(&self.client, id, PageAction::Focus(true)) {
-            tracing::warn!("notify Orzma focus: {error:#}");
-        }
         Ok(())
     }
 
@@ -155,7 +169,6 @@ impl AttachedWindow {
             return true;
         }
         if self.visual.surfaces.hover != Some(target.id) {
-            self.visual.configured.leave();
             self.surface_leave();
             self.visual.surfaces.hover = Some(target.id);
         }

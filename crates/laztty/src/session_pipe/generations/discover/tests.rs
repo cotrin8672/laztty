@@ -288,11 +288,18 @@ fn list_follows_only_the_registered_real_pipe_peer() -> Result<()> {
                 build: fresh.owner.build,
                 instance: fresh.owner.instance,
                 server_pid: fresh.owner.pid,
-                features: Vec::new(),
+                host_desktop: true,
             },
         )?;
-        assert!(matches!(wire::read(&mut server)?, Request::List));
-        wire::write(&mut server, &Reply::Sessions(vec!["old session".into()]))
+        assert!(matches!(
+            wire::read_with(&mut server, wire::WireCodec::Binary)?,
+            Request::List
+        ));
+        wire::write_with(
+            &mut server,
+            &Reply::Sessions(vec!["old session".into()]),
+            wire::WireCodec::Binary,
+        )
     });
     let names = list_registered(&endpoint, &make_entry()?, |endpoint, pipe| {
         endpoint.authenticate_server(pipe, PeerImage::Legacy(build))

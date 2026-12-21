@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod app_dir;
+#[cfg(windows)]
 mod cell_row;
 #[cfg(all(windows, feature = "client"))]
 mod chrome;
@@ -30,6 +32,9 @@ mod page_asset;
 mod palette;
 #[cfg(windows)]
 mod persistence;
+#[cfg(all(test, not(windows)))]
+#[path = "keyboard/replay.rs"]
+mod replay;
 #[cfg(all(windows, feature = "server"))]
 use std::sync as output_sync;
 #[cfg(all(windows, feature = "client"))]
@@ -56,8 +61,6 @@ mod status_line;
 mod terminal_input;
 #[cfg(all(windows, feature = "client"))]
 mod test_command;
-#[cfg(all(windows, feature = "client"))]
-mod view_cli;
 #[cfg(all(windows, feature = "client"))]
 mod watch;
 #[cfg(all(windows, feature = "client"))]
@@ -105,7 +108,6 @@ pub mod client {
             Entry::Window => launch_window(args),
             Entry::Session => session_cli::run(args),
             Entry::SessionWindow => session_cli::launch::child(args),
-            Entry::View => view_cli::run(args),
             Entry::Test => test_command::run(args),
             #[cfg(feature = "server")]
             Entry::Server => run_server(args),

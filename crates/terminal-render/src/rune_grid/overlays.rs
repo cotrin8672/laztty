@@ -218,9 +218,37 @@ impl Overlays {
         decorations: usize,
     ) {
         self.prepare_cursors(cells, cursors, m);
+        self.push_trail(cursors, m);
         self.collect_multi_block_inversions(glyphs, decorations);
         self.push_inactive_cursors(cells, cursors, m);
         self.draw_prepared_cursors(glyphs, decorations);
+    }
+
+    fn push_trail(&mut self, cursors: GridCursors<'_>, m: OverlayMetrics) {
+        let (Some(trail), Some(active)) = (cursors.trail, cursors.active) else {
+            return;
+        };
+        if !active.focused || active.cursor.col >= m.grid.0 || active.cursor.row >= m.grid.1 {
+            return;
+        }
+        // The valid primary caret is prepared last. Reuse its pane/viewport scissor.
+        let Some(caret) = self.prepared_cursors.last() else {
+            return;
+        };
+        let [x, y, _, _] = caret.bounds;
+        let [w, h] = m.cell;
+        let ink = color(active.border, true);
+        for fraction in [1., 0.65, 0.32] {
+            let scale = 0.62 - 0.32 * fraction;
+            let left = x + (1. - scale) * w / 2. + trail.offset[0] * fraction;
+            let top = y + (1. - scale) * h / 2. + trail.offset[1] * fraction;
+            rect(
+                &mut self.top,
+                [left, top, w * scale, h * scale],
+                ink.premul_srgb((0.35 - 0.18 * fraction) * trail.strength),
+                caret.scope,
+            );
+        }
     }
 
     fn prepare_cursors(&mut self, cells: &[Cell], cursors: GridCursors<'_>, m: OverlayMetrics) {

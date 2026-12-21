@@ -11,7 +11,13 @@ impl Terminal {
     }
 
     pub(crate) fn take_events(&mut self) -> Vec<NativeEvent> {
-        self.native.take_events()
+        let native = self.native.take_events();
+        if self.apc_events.is_empty() {
+            return native;
+        }
+        let mut events = std::mem::take(&mut self.apc_events);
+        events.extend(native);
+        events
     }
 
     pub(crate) fn mouse_bytes(
@@ -287,6 +293,22 @@ mod tests {
         assert_eq!(
             terminal.mouse_bytes(event, 4, 2, plain, None).unwrap(),
             b"\x1b[<0;36;40M"
+        );
+    }
+
+    #[test]
+    fn trailing_escape_is_a_complete_key_only_when_win32_input_is_negotiated() {
+        let mut terminal = Terminal::new(Size::new(20, 8).unwrap()).unwrap();
+        let complete = "\x1b[15~";
+        let mapped = format!("{complete}seq\x1b\x1b");
+        assert_eq!(terminal.text_bytes(&mapped), mapped.as_bytes());
+        terminal.set_win32_input(true);
+        let escape = b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
+        assert_eq!(terminal.text_bytes("\x1b"), escape);
+        assert_eq!(terminal.text_bytes(complete), complete.as_bytes());
+        assert_eq!(
+            terminal.text_bytes(&mapped),
+            [b"\x1b[15~seq".as_slice(), escape, escape].concat()
         );
     }
 

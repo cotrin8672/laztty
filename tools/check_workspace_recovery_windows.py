@@ -130,16 +130,15 @@ def split_profile(check, shell, default, *, ask=False):
     profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
     profile.parent.mkdir(exist_ok=True)
     argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [str(shell), *default])
-    profile.write_text(f"""local act = require('laztty').action
+    profile.write_text(f"""local l = require 'laztty'
+local act, map = l.action, l.keymap
+map.set('n', '<F2>', act.split_pane {{ direction = 'Right' }})
+map.set('n', '<F4>', act.spawn_tab())
+map.set('n', '<F5>', act.activate_tab(0))
+map.set('n', '<F6>', act.activate_tab(1))
 return {{
   default_prog = {{ {argv} }},
   {'program_resume = { mode = "ask" },' if ask else ''}
-  keys = {{
-    {{ key = 'F2', action = act.SplitPane {{ direction = 'Right' }} }},
-    {{ key = 'F4', action = act.SpawnTab }},
-    {{ key = 'F5', action = act.activate_tab(0) }},
-    {{ key = 'F6', action = act.activate_tab(1) }},
-  }}
 }}
 """, encoding="utf-8")
     return profile
@@ -176,9 +175,11 @@ def run(check):
     assert conflict.returncode != 0 and f"session attach {name}" in conflict.stderr, conflict
     check.record("saved name protected and duplicate recovery redirected to attach")
     visible = shells(server, shell, 2)
-    for fraction, expected in ((.25, left), (.75, right)):
-        click_fraction(restored, fraction)
-        assert ready_pane(check, restored, f"restored-{expected}", split=expected == right) == expected
+    for fraction, expected in ((.4, left), (.75, right)):
+        assert ready_pane(
+            check, restored, f"restored-{expected}", split=expected == right,
+            before_input=lambda f=fraction: click_fraction(restored, f),
+        ) == expected
     assert set(shells(server, shell, 2)) == set(visible)
     assert all(p.cmdline()[1:] == default for p in visible)
     check.record("only split tab started with fresh defaults", pids=[p.pid for p in visible])

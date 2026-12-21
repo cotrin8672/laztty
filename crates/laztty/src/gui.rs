@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
-use std::{marker::PhantomData, path::PathBuf, rc::Rc, time::Instant};
+use std::{marker::PhantomData, rc::Rc, time::Instant};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Dwm::{
@@ -29,7 +29,6 @@ const APP_ICON_RESOURCE: u16 = 1;
 pub(crate) enum Wake {
     Output,
     ConfigChanged,
-    WebAssetsChanged,
     WebView,
     Exit,
     PointerCancelled,
@@ -44,9 +43,10 @@ pub(crate) enum WindowEvent {
     CheckDeadlines,
     TaskbarButtonCreated,
     Message(u32, WPARAM, LPARAM),
-    FilesDropped(POINT, Vec<PathBuf>),
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
+    /// Win32 button-up carries its own client coordinates, even after CursorLeft.
+    MouseReleased(winit::event::MouseButton, POINT),
     NonClientLeave,
     /// A click released on the Maximize button reported as `HTMAXBUTTON`.
     MaximizeButton,
@@ -94,7 +94,7 @@ where
     };
     let result = event_loop.run_app(&mut app);
     drop(app.state.take());
-    crate::webview::finish_ssh_shutdown();
+    crate::webview::finish_offline_shutdown();
     result.context("run winit event loop")?;
     app.error.map_or(Ok(()), Err)
 }
