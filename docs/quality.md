@@ -15,7 +15,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
-| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --bin laztty host::webview::tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
+| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
 | VT セル・カーソル | `cargo test --locked -p laztty-core --lib common_vt_recordings` | 共通 VT の文字とカーソルが保存した期待値に一致する。fixture を変えたら独立エミュレータでも `uv run tools/check_vt_reference.py` を実行する |
 | 通知の集約・再通知 | `cargo test --locked -p laztty --test output_wake_loom` | 子の終了と drain が競合しても、今回または次回の通知で終了を観測できる |
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
