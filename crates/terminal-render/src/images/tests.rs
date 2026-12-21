@@ -484,3 +484,58 @@ fn kitty_filter_preserves_native_pixels_and_tile_edges() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn kitty_forwards_the_selected_filter_to_rune() {
+    let (device, queue) = crate::test_support::warp_device();
+    let mut renderer = ImageRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+    let mut img = picture(1, [0; 4]);
+    img.placement.image.width = 4;
+    img.placement.image.height = 4;
+    img.placement.image.rgba = [255; 64].into();
+
+    let mut linear_flags = None;
+    let mut check = |r: &mut ImageRenderer, im: &PaneImage, expected_nearest: bool| {
+        r.prepare(&device, &queue, (16, 16), std::slice::from_ref(im));
+        assert!(
+            !r.scene.instances.is_empty(),
+            "must actually submit an image"
+        );
+        for tile in &r.scene.state.tiles {
+            assert_eq!(
+                matches!(tile.filter, ImageFilter::Nearest),
+                expected_nearest
+            );
+        }
+        // Compare Rune's actual encoded draw flag to the first, 1:1 Linear case.
+        for instance in &r.scene.instances {
+            let flags = instance.params[2];
+            let linear = *linear_flags.get_or_insert(flags);
+            assert_eq!(
+                flags != linear,
+                expected_nearest,
+                "source {:?}, destination {:?}",
+                im.placement.source,
+                im.placement.size
+            );
+        }
+    };
+    for (crop, size, nearest) in [
+        ([0, 0, 4, 4], [4, 4], false),
+        ([0, 0, 4, 4], [8, 8], false),
+        ([1, 0, 2, 4], [1, 8], false),
+        ([1, 0, 2, 4], [8, 4], true),
+        ([0, 1, 4, 2], [4, 8], true),
+    ] {
+        img.placement.source = crop;
+        img.placement.size = size;
+        check(&mut renderer, &img, nearest);
+    }
+    img.placement.source = [0, 0, 4, 4];
+    img.placement.size = [8, 8];
+    renderer.textures.iter_mut().next().unwrap().1.tiles =
+        Tile::from_image(&img.placement.image, 3);
+    renderer.cache_changed = true;
+    check(&mut renderer, &img, true);
+    assert_eq!(renderer.scene.instances.len(), 4);
+}
