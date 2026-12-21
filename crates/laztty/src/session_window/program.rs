@@ -87,18 +87,50 @@ impl AttachedWindow {
         }
     }
 
+    // Inspect lazily as a recovered pane becomes active; never steal focus to inspect hidden tabs.
+    fn inspect_recovery_policy(&mut self) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let pane = scene.active;
+        if self.resume_review.is_some()
+            && self.focused
+            && self.layout_displayed()
+            && scene.reviewing(pane, scene.layout_revision)
+            && hwnd(&self.window).is_ok_and(owns_focus)
+            && self
+                .resume_review
+                .as_mut()
+                .is_some_and(|r| r.first_inspection(pane))
+        {
+            self.send(Command::InspectProgram(pane));
+        }
+    }
+
     pub(super) fn present_program_prompt(&mut self) {
         let Some(prompt) = self.program_prompt.take() else {
+            self.inspect_recovery_policy();
             return;
         };
         let action = if self.can_review(&prompt)
             && let Ok(owner) = hwnd(&self.window)
         {
-            // Key-up may go to the dialog. The subsequent stale blur must not
-            // have to release these keys or change the PTY focus.
-            self.release_keys();
-            let action = dialog::ask(owner, &self.client, &prompt);
-            self.review_focus.finish(action, owns_focus(owner))
+            if self
+                .resume_review
+                .as_mut()
+                .is_some_and(|r| r.skips(&prompt))
+            {
+                if owns_focus(owner) {
+                    ProgramAction::Shell
+                } else {
+                    ProgramAction::Cancel
+                }
+            } else {
+                // Key-up may go to the dialog. Only a modal review can cause the delayed blur.
+                self.release_keys();
+                let action = dialog::ask(owner, &self.client, &prompt);
+                self.review_focus.finish(action, owns_focus(owner))
+            }
         } else {
             ProgramAction::Cancel
         };
@@ -238,6 +270,7 @@ mod tests {
             source: "report".into(),
             reason: None,
             job: true,
+            policy_eligible: false,
         };
         let text = details(&prompt);
         assert!(can_resume(&prompt));

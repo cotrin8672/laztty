@@ -52,6 +52,7 @@ pub struct Options {
     pub blink_rate: u32,
     pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     pub(crate) shell_handlers: config::ShellHandlers,
+    pub(crate) resume_review: Option<config::ResumeReview>,
     parsed: ParsedArgs,
 }
 
@@ -241,6 +242,7 @@ impl Options {
             blink_rate: cfg.cursor_blink_rate,
             kitty_graphics: cfg.kitty_graphics,
             shell_handlers: cfg.shell_handlers,
+            resume_review: None,
             parsed,
         })
     }
