@@ -31,6 +31,10 @@ def measure(host, command, window_class, directory):
     setup.write_text(f"set mouse=\nnormal! 120Gzz\ncall writefile([v:servername], '{server_path}')\n",
                      encoding="utf-8")
     args = [nvim, "-u", "NONE", "-i", "NONE", "-n", "-S", setup, lines]
+    if host == "laztty auxiliary enabled":
+        config = directory / "auxiliary.lua"
+        config.write_text("return {report_unmodified_auxiliary_buttons = true}", encoding="utf-8")
+        command = [*command, "--config-file", str(config)]
     proc = subprocess.Popen([*command, "--", *args], cwd=directory)
     rpc = []
     try:
@@ -76,7 +80,7 @@ def measure(host, command, window_class, directory):
             user.PostMessageW(hwnd, up, 0, (80 << 16) | 80)
             time.sleep(.15)
             pos = int(expr("line('.')"))
-            if name == "LeftMouse" or host == "laztty --no-config":
+            if name == "LeftMouse" or host == "laztty auxiliary enabled":
                 expected += distance
             assert pos == expected, f"{host} {name}: expected {expected}, got {pos}"
         if host.startswith("laztty"):
@@ -111,6 +115,7 @@ if __name__ == "__main__":
         ("WezTerm", wezterm_start('LazttyWheelCompare'), "LazttyWheelCompare"),
         ("laztty", [args.binary.resolve()], "LazttyWindow"),
         ("laztty --no-config", [args.binary.resolve(), "--no-config"], "LazttyWindow"),
+        ("laztty auxiliary enabled", [args.binary.resolve()], "LazttyWindow"),
     ]
     results = []
     for host, command, window_class in hosts:

@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use laztty_terminal_api::Rgb;
 use serde::Deserialize;
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Colors {
     foreground: Option<String>,
@@ -17,6 +17,30 @@ pub struct Colors {
     selection_fg: Option<String>,
     selection_bg: Option<String>,
     compose_cursor: Option<String>,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        let mut ansi = [
+            "#16181a", "#ff6e5e", "#5eff6c", "#f1ff5e", "#5ea1ff", "#bd5eff", "#5ef1ff", "#ffffff",
+        ];
+        let normal = ansi.map(String::from);
+        ansi[0] = "#3c4048";
+        Self {
+            foreground: Some("#ffffff".into()),
+            background: Some("#16181a".into()),
+            split: Some("#7b8496".into()),
+            pane_focus_glow: None,
+            ansi: Some(normal),
+            brights: Some(ansi.map(String::from)),
+            cursor_fg: Some("#16181a".into()),
+            cursor_bg: Some("#ffffff".into()),
+            cursor_border: Some("#ffffff".into()),
+            compose_cursor: Some("#ffbd5e".into()),
+            selection_fg: Some("#ffffff".into()),
+            selection_bg: Some("#3c4048".into()),
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]

@@ -136,7 +136,7 @@ fn named_key_tables_preserve_removals_and_reject_leader_chords() {
 
 #[test]
 fn shortcuts_are_opt_in() {
-    let cfg = bundled().unwrap();
+    let cfg = Config::default();
     let map = KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables).unwrap();
     assert!(map.bindings.is_empty() && map.tables.is_empty() && map.leader.is_none());
     let guide = include_str!("../../../../guide/docs/config/keys.md");

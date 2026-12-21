@@ -427,17 +427,17 @@ fn appearance_recipe_uses_the_terminal_config() {
     source.push_str("return config");
     let cfg = super::super::evaluate(Path::new("laztty.lua"), &source).unwrap();
     assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
-    assert_eq!(cfg.font_size, Some(13.5));
+    assert_eq!(cfg.font_size, 13.5);
     assert_eq!(cfg.window_background_opacity, Some(0.85));
     assert!(matches!(
         cfg.win32_system_backdrop,
-        Some(super::super::Backdrop::Acrylic)
+        super::super::Backdrop::Acrylic
     ));
     assert_eq!(
         cfg.default_cursor_style.terminal(),
         (laztty_terminal_api::CursorShape::Beam, true)
     );
-    assert_eq!(cfg.cursor_blink_rate, Some(500));
+    assert_eq!(cfg.cursor_blink_rate, 500);
     let palette = cfg.colors.palette().unwrap();
     let color = |hex| Some(super::super::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));
