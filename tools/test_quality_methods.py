@@ -1,0 +1,163 @@
+"""Tests for the verification method results shown in the quality summary."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import quality_methods  # noqa: E402
+import quality_page  # noqa: E402
+import quality_summary  # noqa: E402
+
+KANI_TERSE = """\
+Checking harness replay::kani_tests::bounded_sequence...
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.8s
+Checking harness replay::kani_tests::native_input...
+VERIFICATION:- FAILED
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+"""
+KANI_SUMMARY_ONLY = "Complete - 7 successfully verified harnesses, 0 failures, 7 total.\n"
+LIBTEST = """\
+running 3 tests
+test a ... ok
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 12 filtered out; finished in 0.1s
+
+running 2 tests
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s
+"""
+LIBFUZZER = """\
+INFO: Seed: 1
+#2\tINITED cov: 50 ft: 60 corp: 2/10b exec/s: 0 rss: 30Mb
+#2000\tNEW    cov: 140 ft: 300 corp: 40/900b lim: 32 exec/s: 1000 rss: 40Mb
+#2000\tDONE   cov: 141 ft: 301 corp: 41/920b lim: 32 exec/s: 1000 rss: 40Mb
+Done 2000 runs in 2 second(s)
+"""
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write(self, name, text):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class ParserTest(Fixture):
+    def test_kani_counts_each_harness_verdict(self):
+        self.assertEqual(quality_methods.kani_results(KANI_TERSE), {"verified": 1, "failed": 1})
+        self.assertEqual(quality_methods.kani_results(KANI_SUMMARY_ONLY), {"verified": 7, "failed": 0})
+        self.assertIsNone(quality_methods.kani_results("error: could not compile\n"))
+
+    def test_libtest_totals_add_up_every_binary(self):
+        self.assertEqual(quality_methods.test_results("\x1b[32m" + LIBTEST),
+                         {"passed": 4, "failed": 1, "ignored": 1})
+        self.assertIsNone(quality_methods.test_results("error[E0425]\n"))
+
+    def test_libfuzzer_end_of_run(self):
+        result = quality_methods.fuzz_results(LIBFUZZER)
+        self.assertEqual(result, {"executions": 2000, "cov": 141, "ft": 301, "corpus": 41,
+                                  "runs": 2000, "seconds": 2, "crashed": False})
+        crash = quality_methods.fuzz_results(LIBFUZZER + "==12== ERROR: libFuzzer: deadly signal\n")
+        self.assertTrue(crash["crashed"])
+
+    def test_runtime_logs_by_file_name(self):
+        self.write("a/loom.log", LIBTEST)
+        self.write("a/corpus-replay.log", LIBTEST)
+        self.write("a/grid-placement-fuzz.log", LIBFUZZER)
+        self.write("a/orzma_wire-fuzz.log", LIBFUZZER)
+        self.write("b/address-sanitizer.log", "build failed\n")
+        methods = quality_methods.runtime_methods(self.dir)
+        self.assertEqual(methods["loom"]["failed"], 1)
+        self.assertEqual(set(methods["fuzz"]), {"grid_placement", "orzma_wire"})
+        self.assertNotIn("asan", methods)
+
+
+class ProptestInventoryTest(Fixture):
+    def test_counts_functions_of_each_block(self):
+        source = """
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn first(x in 0u8..4) {
+        let text = "fn not_a_property() { {";
+        let brace = '{';
+        fn helper() {}
+        prop_assert!(x < 4);
+    }
+
+    // fn commented_out() {}
+    #[test]
+    fn second(v in proptest::collection::vec(any::<u8>(), 1..4)) {}
+}
+fn outside() {}
+#[test]
+fn manual() {
+    let mut runner = TestRunner::new(Config::default());
+}
+"""
+        self.assertEqual(quality_methods.property_names(source), ["first", "second"])
+        root = self.dir / "repo"
+        self.write("repo/crates/demo/src/lib.rs", source)
+        self.write("repo/crates/other/src/lib.rs", "fn main() {}\n")
+        self.assertEqual(quality_methods.proptest_metric(root),
+                         {"proptest": {"properties": 3, "crates": {"demo": 3}}})
+
+
+class SummaryTest(Fixture):
+    def build(self, sha, previous=None, kani=None, miri=None, checks=None):
+        args = argparse.Namespace(
+            sha=sha, ref="dev", event="push", run_url="", complexity=self.write(f"{sha}.json", "{}"),
+            core_coverage=None, windows_coverage=None, mutations=None, previous=previous,
+            kani_log=kani, miri_log=miri, source_root=self.dir / "repo", checks=checks)
+        return quality_summary.build(args)
+
+    def test_kani_and_miri_are_measured_then_carried_over(self):
+        self.write("repo/crates/demo/src/lib.rs", "proptest! {\n    #[test]\n    fn p(x in 0..1) {}\n}\n")
+        kani = self.dir / "kani"
+        self.write("kani/geometry.log", KANI_SUMMARY_ONLY)
+        self.write("kani/keyboard-replay.log", KANI_TERSE)
+        self.write("miri/laztty-ghostty-checked_apc.log", LIBTEST)
+        head = self.build("a" * 40, kani=kani, miri=self.dir / "miri",
+                          checks=json.dumps({"kani": {"result": "success"}}))
+        metrics = head["metrics"]
+        self.assertEqual((metrics["kani"]["verified"], metrics["kani"]["failed"]), (8, 1))
+        self.assertEqual(metrics["kani"]["steps"]["geometry"], {"verified": 7, "failed": 0})
+        self.assertEqual(metrics["miri"]["passed"], 4)
+        self.assertEqual(metrics["proptest"]["properties"], 1)
+
+        later = self.build("b" * 40, previous=self.write("prev.json", json.dumps(head)))
+        self.assertFalse(later["metrics"]["kani"]["measured"])
+        self.assertEqual(later["metrics"]["kani"]["sha"], "a" * 40)
+        self.assertTrue(later["metrics"]["proptest"]["measured"])
+
+        text = quality_summary.report(later, head, {}, None, "品質", "dev")
+        self.assertIn("| Kani の証明 | 8 成功 / 1 失敗 | 8 成功 / 1 失敗 ※ | +0 ハーネス |", text)
+        self.assertIn("| Miri のテスト |", text)
+        self.assertIn("| proptest の性質 | 1 | 1 | +0 |", text)
+
+    def test_page_embeds_method_results(self):
+        self.write("repo/crates/demo/src/lib.rs", "")
+        self.write("kani/geometry.log", KANI_SUMMARY_ONLY)
+        head = self.build("c" * 40, kani=self.dir / "kani")
+        head["history"] = {"runtime": {"run": 1, "date": "2026-12-01T00:00:00Z", "result": "success",
+                                       "event": "schedule", "methods": {"fuzz": {"apc_stream": {"runs": 9}}}}}
+        html = quality_page.render(head, "o/r", False)
+        data = json.loads(html.split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual(data["summary"]["metrics"]["kani"]["verified"], 7)
+        self.assertEqual(data["summary"]["history"]["runtime"]["methods"]["fuzz"]["apc_stream"]["runs"], 9)
+        self.assertNotIn("どう確かめているか", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

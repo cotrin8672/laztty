@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>laztty コード品質</title>
-<meta name="claude:search" content="laztty のコード品質を一枚にまとめた統計ページ。proptest、変異テスト、Kani、fuzz、Loom、実機テストの役割と CI の実績を区別して示す。クレート別のカバレッジ、テストを通らない行が多いファイル、複雑な関数の一覧も載せる。品質ダッシュボード、コード品質レポート。">
+<meta name="claude:search" content="laztty のコード品質を一枚にまとめた統計ページ。行カバレッジ、複雑度、変異テスト、Kani、Miri、proptest、Loom、fuzz、AddressSanitizer、実機テストの結果と CI の実績を示す。品質ダッシュボード、コード品質レポート。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@700;800&display=swap">
@@ -77,12 +77,6 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 13px; margin-top: 12px; }
 .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--k); vertical-align: -1px; }
 
-/* Methods are readable in source order, including without JavaScript. */
-.methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 16px 28px; margin: 20px 0; }
-.methods > div { border-top: 1px solid var(--line); padding-top: 8px; }
-.methods dt { font-weight: 600; }
-.methods dd { margin: 4px 0 0; font-size: 14px; }
-
 /* Key figures */
 .figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 0 clamp(16px, 3vw, 28px); }
 .fig { border-top: 2px solid var(--ink); padding: 14px 0 22px; }
@@ -150,22 +144,6 @@ footer.band { color: var(--muted); font-size: 13px; }
   <p class="meta" id="meta"></p>
 </div></header>
 
-<section class="band" id="methods"><div class="wrap">
-  <h2>どう確かめているか</h2>
-  <p>行カバレッジは「その行を通ったか」の指標です。たとえば WebView なら、座標が合うことと、配布したアプリでその位置をクリックできることは別々に確かめます。</p>
-  <dl class="methods">
-    <div><dt>単体・統合テスト</dt><dd>セルや通信メッセージを往復させ、値やバイト列を期待値と照合。</dd></div>
-    <div><dt>proptest（状態モデル）</dt><dd>Orzma の登録・配置・削除を組み合わせ、操作ごとの返答と残った配置を参照モデルと比較。</dd></div>
-    <div><dt>変異テスト（cargo-mutants）</dt><dd>対象の条件や演算を書き換え、間違った実装でテストが落ちるかを確認。</dd></div>
-    <div><dt>Kani（有界モデル検査）</dt><dd>座標のクリップや Unicode マーカーの継承・矩形判定を、ハーネスで定めた範囲内で証明。</dd></div>
-    <div><dt>fuzz・回帰入力の再生</dt><dd>APC や圧縮文書の新しい入力を探索。PR で保存済み入力を再生する検査とは別。</dd></div>
-    <div><dt>Loom（並行処理）</dt><dd>通知と終了の順番を入れ替え、再描画や保存の通知を取りこぼさないかを検査。</dd></div>
-    <div><dt>Miri・AddressSanitizer</dt><dd>選んだ Rust コールバックや端末コアのテストで、実行した経路のメモリ操作を検査。</dd></div>
-    <div><dt>Windows Desktop E2E</dt><dd>配布 ZIP の実ウィンドウを操作し、スクロール位置や WebView のクリック先を確認。</dd></div>
-  </dl>
-  <p class="meta">全手法を毎回実行するわけではありません。<a href="#checks">このコミットの CI</a> · <a href="#other-runs">定期・手動検査と配布 ZIP の実績</a> · <a href="../quality-methods/">検査の対象と限界</a></p>
-</div></section>
-
 <section class="band"><div class="wrap hero">
   <div>
     <div class="cap">ワークスペースの行カバレッジ</div>
@@ -208,6 +186,13 @@ footer.band { color: var(--muted); font-size: 13px; }
   <div class="rows" id="mutants"></div>
   <div class="legend"><span style="--k:var(--good)">捕捉</span><span style="--k:var(--skip)">コンパイル不可</span><span style="--k:var(--bad)">生存・タイムアウト</span></div>
   <div id="survivors"></div>
+</div></section>
+
+<section class="band" id="methods"><div class="wrap">
+  <h2>検査手法ごとの結果</h2>
+  <div class="scroll"><table class="stack" id="method-table"></table></div>
+  <div id="fuzz-box"></div>
+  <p class="meta"><a href="../quality-methods/">各検査の対象と限界</a></p>
 </div></section>
 
 <section class="band" id="checks"><div class="wrap">
@@ -255,6 +240,96 @@ function bar(label, parts, max, value, title, goal) {
 
 const coverage = M["coverage.workspace"] || M["coverage.core"];
 const files = coverage ? Object.entries(coverage.files || {}) : [];
+
+// The newer of the scheduled and manual Runtime quality runs that left readable logs.
+function runtimeEntry() {
+  const entries = [S.history?.runtime, S.history?.manual].filter((e) => e && e.date);
+  const withLogs = entries.filter((e) => e.methods && Object.keys(e.methods).length);
+  return (withLogs.length ? withLogs : entries).sort((a, b) => b.date.localeCompare(a.date))[0];
+}
+
+function methods() {
+  const date = (iso) => new Date(iso).toLocaleDateString("ja-JP", { dateStyle: "medium" });
+  const commit = (sha) => (sha ? `<a href="https://github.com/${esc(DATA.repo)}/commit/${esc(sha)}"><code>${esc(short(sha))}</code></a>` : "");
+  const fromSummary = (m) => (m ? `${commit(m.sha)}${m.measured ? " 今回" : " 前回の値"}` : "");
+  const rt = runtimeEntry();
+  const rtSource = rt ? `<a href="https://github.com/${esc(DATA.repo)}/actions/runs/${esc(rt.run)}">Runtime quality ${esc(rt.event === "schedule" ? "定期" : "手動")}</a> ${esc(date(rt.date))}` : "";
+  const rtStep = (job, step) => rt?.jobs?.[job]?.steps?.[step];
+  const tests = (m, unit = "件") => {
+    if (!m) return "";
+    const total = m.passed + m.failed;
+    const rate = total ? `${esc(f1(pct(m.passed, total)))}%` : "—";
+    const extra = [rate, m.ignored ? `無視 ${num(m.ignored)}` : ""].filter(Boolean).join("・");
+    return `${num(m.passed)} / ${num(total)} ${unit}成功（${extra}）`;
+  };
+  const verdict = (m, good, bad, result) => {
+    if (m) {
+      const total = (m[good] || 0) + (m[bad] || 0);
+      if (!total) return chip("skip", "実行なし");
+      return m[bad] ? chip("bad", "失敗あり") : chip("good", "成功");
+    }
+    return result ? historyStatus(result) : chip("skip", "記録なし");
+  };
+  const fuzzFallback = () => {
+    const steps = Object.entries(rt?.jobs?.["loom-and-fuzz"]?.steps || {}).filter(([k]) => k.startsWith("fuzz · "));
+    if (!steps.length) return rt?.jobs?.["loom-and-fuzz"]?.result;
+    const vals = steps.map(([, v]) => v);
+    if (vals.some((v) => v === "failure" || v === "timed_out" || v === "cancelled")) return "failure";
+    if (vals.every((v) => v === "success")) return "success";
+    if (vals.every((v) => v === "skipped")) return "skipped";
+    return null;
+  };
+  const rows = [];
+  const row = (name, status, scale, source) => rows.push(`<tr><td>${name}</td><td>${status}</td><td>${scale || "—"}</td><td>${source || "—"}</td></tr>`);
+
+  const p = M.proptest, hc = S.checks?.["host-coverage"];
+  const propStatus = !p ? chip("skip", "記録なし")
+    : hc === "failure" ? chip("bad", "失敗")
+    : hc === "success" ? chip("good", "今回通過")
+    : chip("skip", "単体テスト内で実行");
+  row("proptest", propStatus,
+    p ? `<span title="${esc(Object.entries(p.crates).map(([n, c]) => `${n}: ${c}`).join("、"))}">${num(p.properties)} 個の性質（${num(Object.keys(p.crates).length)} クレート）</span>` : "",
+    fromSummary(p));
+  const muts = Object.values(Object.fromEntries(Object.entries(M).filter(([k]) => k.startsWith("mutation."))));
+  if (muts.length) {
+    const caught = muts.reduce((a, v) => a + (v.caught || 0), 0), missed = muts.reduce((a, v) => a + (v.missed || 0) + (v.timeout || 0), 0);
+    row(`<a href="#mutation">変異テスト</a>`, chip(missed ? "bad" : "good", missed ? `${num(missed)} 個が生存` : "すべて捕捉"),
+      `捕捉率 ${esc(f1(pct(caught, caught + missed)))}%（${num(caught)} / ${num(caught + missed)}）`, [...new Set(muts.map((v) => fromSummary(v)))].join("、"));
+  }
+  const k = M.kani;
+  const kTotal = k ? k.verified + k.failed : 0;
+  row("Kani（有界モデル検査）", verdict(k, "verified", "failed", S.checks?.kani),
+    k ? `<span title="${esc(Object.entries(k.steps || {}).map(([n, s]) => `${n}: ${s.verified}/${s.verified + s.failed}`).join("、"))}">${num(k.verified)} / ${num(kTotal)} ハーネスを証明${kTotal ? `（${esc(f1(pct(k.verified, kTotal)))}%）` : ""}</span>` : "",
+    fromSummary(k));
+  const mi = M.miri;
+  row("Miri", verdict(mi, "passed", "failed", S.checks?.miri),
+    mi ? `<span title="${esc(Object.entries(mi.steps || {}).map(([n, s]) => `${n}: ${s.passed}/${s.passed + s.failed}`).join("、"))}">${tests(mi)}</span>` : "", fromSummary(mi));
+  const m = rt?.methods || {};
+  row("Loom（並行処理）", verdict(m.loom, "passed", "failed", rtStep("loom-and-fuzz", "Loom")), tests(m.loom, "モデル"), rtSource);
+  row("AddressSanitizer", verdict(m.asan, "passed", "failed", rtStep("address-sanitizer", "ASan")), tests(m.asan), rtSource);
+  row("回帰入力の再生", verdict(m.corpus, "passed", "failed", rtStep("loom-and-fuzz", "Corpus")), tests(m.corpus), rtSource);
+  const fuzz = Object.entries(m.fuzz || {});
+  const crashed = fuzz.filter(([, t]) => t.crashed).length;
+  row("fuzz", fuzz.length ? chip(crashed ? "bad" : "good", crashed ? `${num(crashed)} ターゲットで異常` : "異常なし") : verdict(null, "", "", fuzzFallback()),
+    fuzz.length ? `${num(fuzz.length)} ターゲット、計 ${num(fuzz.reduce((a, [, t]) => a + (t.executions ?? t.runs ?? 0), 0))} 回実行` : "", rtSource);
+  const d = S.history?.desktop;
+  row("Windows Desktop E2E", d?.result ? historyStatus(d.result) : chip("skip", "記録なし"), "配布 ZIP の実ウィンドウ",
+    d?.run ? `<a href="https://github.com/${esc(DATA.repo)}/actions/runs/${esc(d.run)}">Windows ${esc(d.branch || "")}</a> ${esc(date(d.date))}` : "");
+  $("method-table").innerHTML = `<thead><tr><th>手法</th><th>結果</th><th>規模</th><th>計測元</th></tr></thead><tbody>`
+    + rows.join("") + "</tbody>";
+  $("method-table").querySelectorAll("tbody tr").forEach((tr) => {
+    ["手法", "結果", "規模", "計測元"].forEach((label, i) => tr.children[i]?.setAttribute("data-l", label));
+  });
+  if (fuzz.length) {
+    $("fuzz-box").innerHTML = `<h3 style="margin-top:28px">fuzz ターゲット</h3><div class="scroll"><table class="stack"><thead><tr>`
+      + `<th>ターゲット</th><th class="n">実行回数</th><th class="n">秒</th><th class="n">カバレッジ (cov)</th><th class="n">特徴 (ft)</th><th class="n">コーパス</th><th>結果</th></tr></thead><tbody>`
+      + fuzz.map(([name, t]) => `<tr><td data-l="ターゲット"><code>${esc(name)}</code></td>`
+        + `<td class="n" data-l="実行回数">${num(t.executions ?? t.runs ?? 0)}</td><td class="n" data-l="秒">${t.seconds ?? "—"}</td>`
+        + `<td class="n" data-l="cov">${t.cov != null ? num(t.cov) : "—"}</td><td class="n" data-l="ft">${t.ft != null ? num(t.ft) : "—"}</td>`
+        + `<td class="n" data-l="コーパス">${t.corpus != null ? num(t.corpus) : "—"}</td>`
+        + `<td data-l="結果">${t.crashed ? chip("bad", "異常あり") : chip("good", "異常なし")}</td></tr>`).join("") + "</tbody></table></div>";
+  }
+}
 
 function header() {
   const date = S.created_at ? new Date(S.created_at).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" }) : "";
@@ -315,6 +390,30 @@ function figures() {
     const caught = sum("caught"), missed = sum("missed") + sum("timeout");
     const p = pct(caught, caught + missed);
     fig("変異テストの捕捉率", `${esc(f1(p))}<small>%</small>`, chip(missed ? "bad" : "good", missed ? `${num(missed)} 個が生存` : `${num(caught)} 個すべて捕捉`));
+  }
+  const ratio = (label, m, good, bad, unit) => {
+    if (!m) return;
+    const total = m[good] + m[bad];
+    if (!total) return;
+    fig(label, `${num(m[good])}<small> / ${num(total)}</small>`,
+      chip(m[bad] ? "bad" : "good", m[bad] ? `${num(m[bad])} ${unit}が失敗` : `${esc(f1(pct(m[good], total)))}% 成功`));
+  };
+  ratio("Kani で証明したハーネス", M.kani, "verified", "failed", "個");
+  ratio("Miri を通ったテスト", M.miri, "passed", "failed", "件");
+  if (M.proptest) {
+    const hc = S.checks?.["host-coverage"], crates = `${num(Object.keys(M.proptest.crates).length)} クレート`;
+    const st = hc === "failure" ? chip("bad", "テスト失敗")
+      : hc === "success" ? chip("good", `${crates} · 通過`)
+      : chip("skip", `${crates} · 単体テスト内`);
+    fig("proptest の性質", num(M.proptest.properties), st);
+  }
+  const rt = runtimeEntry()?.methods;
+  ratio("Loom のモデル", rt?.loom, "passed", "failed", "件");
+  ratio("ASan を通ったテスト", rt?.asan, "passed", "failed", "件");
+  if (rt?.fuzz) {
+    const targets = Object.values(rt.fuzz), crashed = targets.filter((t) => t.crashed).length;
+    const execs = targets.reduce((a, t) => a + (t.executions ?? t.runs ?? 0), 0);
+    fig("fuzz の実行回数", num(execs), chip(crashed ? "bad" : "good", crashed ? `${num(crashed)} ターゲットで異常` : `${num(targets.length)} ターゲット · 異常なし`));
   }
   const jobs = Object.entries(S.checks || {}).filter(([n]) => n !== "source");
   if (jobs.length) {
@@ -478,7 +577,7 @@ function checks() {
 }
 
 function sources() {
-  const names = { "coverage.core": "Linux のカバレッジ", "coverage.host": "Windows のホストのカバレッジ", "coverage.workspace": "Windows のワークスペースのカバレッジ", complexity: "複雑度", dependencies: "cargo-deny", timings: "テスト時間" };
+  const names = { "coverage.core": "Linux のカバレッジ", "coverage.host": "Windows のホストのカバレッジ", "coverage.workspace": "Windows のワークスペースのカバレッジ", complexity: "複雑度", dependencies: "cargo-deny", timings: "テスト時間", kani: "Kani", miri: "Miri", proptest: "proptest" };
   const rows = Object.entries(M).map(([key, v]) => {
     const name = names[key] || key.replace(/^mutation\./, "変異テスト ");
     return `${esc(name)} <a href="https://github.com/${esc(DATA.repo)}/commit/${esc(v.sha)}"><code>${esc(short(v.sha))}</code></a>${v.measured ? "" : " (前回の値)"}`;
@@ -486,7 +585,7 @@ function sources() {
   $("sources").innerHTML = `計測したコミット: ${rows.join(" · ")}`;
 }
 
-for (const draw of [header, hero, figures, coverageCharts, complexityCharts, mutationCharts, checks, sources]) {
+for (const draw of [header, hero, figures, coverageCharts, complexityCharts, mutationCharts, methods, checks, sources]) {
   try { draw(); } catch (error) { console.error(draw.name, error); }
 }
 }
