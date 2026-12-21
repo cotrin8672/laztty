@@ -29,6 +29,7 @@ from unittest.mock import patch
 
 from build_windows import binary_arch, install, stage_conpty
 from distribution_desktop import bundle, fixture, pane_input
+from distribution_desktop.orzma_geometry import complete_placements
 from distribution_desktop.pointer_evidence import use_hosted_cursor_alignment
 from distribution_desktop.window import (
     PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
@@ -175,31 +176,24 @@ def probe(windows, case, output, report, *, hosted, unicode):
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
         return frames
 
-    def shown(name, color, *, moved_from=None):
-        # A DSR from the server does not acknowledge either GUI's next paint.
-        # Score the same geometry invariant, after all views actually show it.
+    def shown(name, phase, cells):
+        # DSR confirms APC processing, not a completed WebView composition.
         last = {}
+        frames = {}
+
         def projected():
             for label, window in windows.items():
                 require_no_modal(window)
-                last[label] = bounds(window.capture(), color)
-            rect = last["owner"]
-            if not rect or any(other != rect for other in last.values()):
-                return None
-            if moved_from:
-                old = moved_from["owner"]
-                # Initial 22x7 and replacement 12x3 must occupy whole cells.
-                if ((rect[2] - rect[0]) * 22 != (old[2] - old[0]) * 12 or
-                        (rect[3] - rect[1]) * 7 != (old[3] - old[1]) * 3):
-                    return None
-            return last.copy()
+                frame = frames[label] = window.capture()
+                last[label] = bounds(frame, MARKERS[phase]), bounds(frame, PAGE)
+            return complete_placements(last, cells)
 
         try:
             locations = windows["owner"].until(projected, f"{name} matching rendered rectangles", timeout=20)
         except RuntimeError as error:
-            raise RuntimeError(f"{name}: last rendered locations: {last}") from error
-        for label, window in windows.items():
-            window.capture().save(output / f"{label}-{name}.png")
+            raise RuntimeError(f"{name}: last (grid marker, page) rectangles: {last}") from error
+        for label, frame in frames.items():
+            frame.save(output / f"{label}-{name}.png")
         if not private_webviews(case):
             raise RuntimeError(f"{name}: rendered page did not use a private browser profile")
         report.setdefault("placements", {})[name] = locations
@@ -212,9 +206,9 @@ def probe(windows, case, output, report, *, hosted, unicode):
         windows["owner"].until(lambda: not private_webviews(case), f"{name}: private browser closed")
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
-    mounted = shown("page", PAGE)
+    mounted = shown("page", 0, (3, 3, 22, 7))
     send(1, "placed-again", ["i=3,p=1;OK"])
-    moved = shown("moved", PAGE, moved_from=mounted)
+    moved = shown("moved", 1, (12, 10, 12, 3))
     if mounted["owner"] == moved["owner"]:
         raise RuntimeError("a=p did not move or resize the presentation")
 
@@ -259,7 +253,7 @@ def probe(windows, case, output, report, *, hosted, unicode):
         if any(bounds(frame, PAGE) for frame in registered.values()) or private_webviews(case):
             raise RuntimeError("A virtual Orzma template rendered before its marker cells arrived")
         send(4, "unicode-markers", [])
-        shown("unicode-page", PAGE)
+        shown("unicode-page", 4, (4, 2, 4, 2))
         send(5, "unicode-deleted", ["i=4;OK"])
         removed("Unicode-marker page removed", PAGE)
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
