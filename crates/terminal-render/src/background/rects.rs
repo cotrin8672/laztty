@@ -23,11 +23,18 @@ impl BackgroundRects {
                 label: Some("pane backgrounds"),
                 source: rune_gpu::ShaderSource::Wgsl(SHADER.into()),
             });
+        let layout = surface
+            .device
+            .create_pipeline_layout(&rune_gpu::PipelineLayoutDescriptor {
+                label: Some("pane backgrounds"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
         let pipeline = surface
             .device
             .create_render_pipeline(&rune_gpu::RenderPipelineDescriptor {
                 label: Some("pane backgrounds"),
-                layout: None,
+                layout: Some(&layout),
                 vertex: rune_gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vertex"),

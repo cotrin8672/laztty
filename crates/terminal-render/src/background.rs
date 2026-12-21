@@ -250,3 +250,18 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use crate::test_support::HiddenWindow;
+    use windows::core::{Result, w};
+
+    #[test]
+    fn pane_background_pipeline_initializes_on_dx12() -> Result<()> {
+        let window = HiddenWindow::new(w!("pane background pipeline"))?;
+        let surface = GpuSurface::new(window.0, 80, 60)?;
+        let _rects = BackgroundRects::new(&surface);
+        surface.check_device()
+    }
+}

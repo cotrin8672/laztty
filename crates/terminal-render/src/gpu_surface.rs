@@ -349,7 +349,7 @@ impl GpuSurface {
         Ok(true)
     }
 
-    fn check_device(&self) -> Result<()> {
+    pub(super) fn check_device(&self) -> Result<()> {
         self.poll_device(None).map(drop)
     }
 
