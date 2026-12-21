@@ -280,19 +280,14 @@ fn clipboard_read_defaults_to_asking_and_accepts_explicit_policies() {
 }
 
 #[test]
-fn show_status_line_remains_accepted_for_lua_compatibility() {
-    let path = Path::new("compat.lua");
-    assert!(
-        evaluate(path, "return { show_status_line = true }")
-            .unwrap()
-            .show_status_line
-    );
-    assert!(
-        !evaluate(path, "return { show_status_line = false }")
-            .unwrap()
-            .show_status_line
-    );
-    assert!(evaluate(path, "return { show_status_line = 'yes' }").is_err());
+fn removed_show_status_line_is_an_unknown_setting() {
+    for value in ["true", "false"] {
+        let source = format!("return {{show_status_line={value}}}");
+        let error = evaluate(Path::new("removed.lua"), &source)
+            .err()
+            .expect("removed setting must fail");
+        assert!(format!("{error:#}").contains("unknown field `show_status_line`"));
+    }
 }
 
 #[test]

@@ -79,7 +79,6 @@
 ---@field clipboard_read? laztty.ClipboardReadPolicy # OSC 52 によるクリップボード読み取り方針（既定は 'ask'）
 ---@field report_unmodified_auxiliary_buttons? boolean # マウス報告有効時に修飾なしの左以外ボタンを送るか（既定は false）
 ---@field start_maximized? boolean # 最大化して起動するか（既定は true）
----@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
 ---@field status_line? laztty.StatusLineOptions # サイドバーとホバータイトルバーの配色・最大幅
 ---@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置
 ---@field initial_cols? integer # 初期列数 (2〜32767、既定は 80)

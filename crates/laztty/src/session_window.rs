@@ -14,7 +14,6 @@ mod scene;
 mod surfaces;
 mod wheel;
 
-use crate::host::dropped_files::DropHost;
 use crate::host::{
     motion::{SplitTransition, client_animations_enabled},
     split_motion::SplitFrame,
@@ -297,10 +296,6 @@ impl AttachedWindow {
                     self.poll_shell_events();
                 }
                 ended
-            }
-            GuiEvent::FilesDropped(point, paths) => {
-                self.legacy_file_drop(point, paths)?;
-                false
             }
             GuiEvent::NonClientMove(point) => {
                 self.chrome_pointer(Some(point));

@@ -101,16 +101,12 @@ impl Live {
         } else {
             (argv, None)
         };
-        let pane_id = self
-            .open_pane(argv, ssh_host, cwd, split)?
+        let location = self
+            .open_pane(None, argv, ssh_host, cwd, split)?
             .context("insufficient space to split pane")?;
-        self.mux.record_focus(pane_id);
-        let tab_id = self
-            .mux
-            .tab_for_pane(pane_id)
-            .expect("created pane has a tab")
-            .get();
-        self.layout_changed();
-        Ok(ControlReply::Created { tab_id, pane_id })
+        Ok(ControlReply::Created {
+            tab_id: location.tab.get(),
+            pane_id: location.pane,
+        })
     }
 }

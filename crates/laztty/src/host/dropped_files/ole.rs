@@ -8,7 +8,6 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    path::PathBuf,
     rc::{Rc, Weak},
 };
 use windows::Win32::{
@@ -53,14 +52,6 @@ pub(crate) trait DropHost {
         let operation = dropped?;
         end?;
         Ok(operation)
-    }
-
-    fn legacy_file_drop(&mut self, point: POINT, paths: Vec<PathBuf>) -> anyhow::Result<()> {
-        let data = DropData {
-            paths,
-            ..Default::default()
-        };
-        self.drop_at(point, DropOffer::FILES, 1, data).map(|_| ())
     }
 }
 

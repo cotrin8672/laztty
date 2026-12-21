@@ -12,6 +12,7 @@ import argparse
 import base64
 from contextlib import ExitStack
 import ctypes as ct
+import csv
 from ctypes import wintypes as wt
 from hashlib import sha256
 import json
@@ -264,6 +265,33 @@ def probe(windows, case, output, report, *, hosted, unicode):
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
 
 
+
+def application_parent_evidence(case):
+    """Observe the real profile parent without modifying its owner or ACL."""
+    user_rows = list(csv.reader(subprocess.check_output(
+        ["whoami.exe", "/user", "/fo", "csv", "/nh"]
+    ).decode("ascii", errors="replace").splitlines()))
+    if len(user_rows) != 1 or len(user_rows[0]) != 2:
+        raise RuntimeError("Cannot identify the fixture user's SID")
+    integrity = set(re.findall(
+        rb"S-1-16-[0-9]+", subprocess.check_output(["whoami.exe", "/groups", "/fo", "csv", "/nh"])
+    ))
+    if len(integrity) != 1:
+        raise RuntimeError("Cannot identify the fixture process's integrity level")
+    env = dict(os.environ, LAZTTY_TEST_PARENT=str(case / "laztty"))
+    owner_sid = subprocess.check_output(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "[IO.Directory]::GetAccessControl($env:LAZTTY_TEST_PARENT, [Security.AccessControl.AccessControlSections]::Owner)"
+         ".GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
+        env=env, text=True, timeout=15,
+    ).strip()
+    evidence = {"user_sid": user_rows[0][1], "owner_sid": owner_sid,
+                "integrity": integrity.pop().decode("ascii")}
+    if evidence["owner_sid"] != evidence["user_sid"]:
+        raise RuntimeError(f"New profile parent must be owned by the token user: {evidence}")
+    return evidence
+
+
 def run(args, output, case, report, *, ssh_share):
     data = args.binary.read_bytes()
     binary = case / "stage" / "laztty.exe"
@@ -298,6 +326,8 @@ return {{
     env = {"RUST_LOG": "warn,laztty::webview_bootstrap=debug"}
     if ssh_share:
         env["PATH"] = str(binary.parent) + ";" + os.environ["PATH"]
+    if (case / "laztty").exists():
+        raise RuntimeError("Orzma ownership fixture requires a fresh application parent")
     with patch.dict("os.environ", env):
         name = "orzma-apc-share" if ssh_share else None
         owner_args = ("session", "new", name, "--ssh-share") if name else ()
@@ -347,6 +377,11 @@ return {{
                     report["ssh_attachment_features"] = sorted(features)
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
                 probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
+                evidence = application_parent_evidence(case)
+                print("application_parent", json.dumps(evidence), flush=True)
+                if args.hosted and evidence["integrity"] != "S-1-16-12288":
+                    raise RuntimeError("Hosted ownership regression must use High integrity")
+                report["application_parent"] = evidence
 
 
 def main():
