@@ -110,9 +110,13 @@ impl CommandPalette {
                 shortcut: keys.shortcut(action).unwrap_or_default(),
             })
             .collect();
-        entries.extend(keys.descriptions().map(|(name, lhs, action)| Entry {
+        entries.extend(keys.descriptions().map(|(name, mode, lhs, action)| Entry {
             name: name.into(),
-            shortcut: lhs.into(),
+            shortcut: if mode == "n" {
+                lhs.into()
+            } else {
+                format!("{mode}: {lhs}")
+            },
             action: action.clone(),
         }));
         Self {

@@ -134,6 +134,8 @@ local function bytes(chord)
     local param,final=s:match('^.%[(%d*)(.)$')
     return ('\27[%s;%d%s'):format(param=='' and 1 or param,flag,final)
   end
+  assert(m & 1 == 0 or not key:match('^[%d%p]$'),
+    'ambiguous shifted symbol in key string: use the resulting character literally')
   s = s or key
   if m & 8 ~= 0 then return ('\27[%d;%du'):format(utf8.codepoint(s),flag) end
   if m & 1 ~= 0 then s=s:upper() end

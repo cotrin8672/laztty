@@ -66,9 +66,17 @@ fn maps_replace_delete_and_describe_per_mode_and_decode_rhs() {
     );
     let entries: Vec<_> = map
         .descriptions()
-        .map(|(desc, lhs, _)| (desc, lhs))
+        .map(|(desc, mode, lhs, _)| (desc, mode, lhs))
         .collect();
-    assert_eq!(entries, [("send keys", "<F8>")]);
+    assert_eq!(entries, [("send keys", "resize", "<F8>")]);
+}
+
+#[test]
+fn rhs_uses_literal_symbols_without_assuming_a_keyboard_layout() {
+    let map = keymap("set('n','<S-1>','<S-a>!?<lt>あ<S-Tab><F1>')");
+    assert!(
+        matches!(map.matching("n", &[(0x31, 1)]).0, Some(Action::SendString(s)) if s == "A!?<あ\x1b[Z\x1bOP")
+    );
 }
 
 #[test]

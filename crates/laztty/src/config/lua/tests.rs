@@ -398,6 +398,18 @@ fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
             "expected a Lua function or laztty action",
         ),
         (
+            "local s=require('laztty').keymap.set;s('n','a',function() end);s('n','b',{kind='KeyCallback',value=999});return {}",
+            "expected a laztty action",
+        ),
+        (
+            "require('laztty').keymap.set('n','a','<S-1>');return {}",
+            "use the resulting character literally",
+        ),
+        (
+            "require('laztty').keymap.set('n','a','<S-/>');return {}",
+            "use the resulting character literally",
+        ),
+        (
             "require('laztty').keymap.set('n','a',{kind='KeyCallback',value=0});return {}",
             "expected a laztty action",
         ),

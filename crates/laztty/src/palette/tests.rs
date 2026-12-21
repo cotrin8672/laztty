@@ -101,15 +101,16 @@ fn empty_and_single_cell_frames_have_no_partial_rows() {
 fn keymap_description_exposes_the_actual_mapping_in_the_palette() {
     let cfg = crate::config::evaluate(
         std::path::Path::new("palette-keys.lua"),
-        "local l=require'laztty'; l.keymap.set('n','ab','<CR>',{desc='Submit panel'});return {}",
+        "local set=require'laztty'.keymap.set; local opts={desc='Submit panel'}
+        set('resize','ab','X',opts); set('n','ab','<CR>',opts); return {}",
     )
     .unwrap();
     let palette = CommandPalette::new(&cfg.keymap);
-    let item = palette
-        .entries
-        .iter()
-        .find(|e| e.name == "Submit panel")
-        .unwrap();
-    assert_eq!(item.shortcut, "ab");
-    assert!(matches!(&item.action,Action::SendString(s) if s=="\r"));
+    let mut entries = palette.entries.iter().filter(|e| e.name == "Submit panel");
+    for (shortcut, output) in [("ab", "\r"), ("resize: ab", "X")] {
+        let entry = entries.next().unwrap();
+        assert_eq!(entry.shortcut, shortcut);
+        assert!(matches!(&entry.action, Action::SendString(s) if s == output));
+    }
+    assert!(entries.next().is_none());
 }

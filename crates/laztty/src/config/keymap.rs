@@ -170,12 +170,17 @@ impl KeyMap {
         self.matching(name, &[chord_pressed(vk, mods)]).0
     }
 
-    pub(crate) fn descriptions(&self) -> impl Iterator<Item = (&str, &str, &Action)> {
+    pub(crate) fn descriptions(&self) -> impl Iterator<Item = (&str, &str, &str, &Action)> {
         let mut rows: Vec<_> = self
-            .bindings()
-            .filter_map(|b| Some((b.desc.as_deref()?, b.lhs.as_str(), &b.action)))
+            .tables
+            .iter()
+            .flat_map(|(mode, bindings)| {
+                bindings.values().filter_map(move |b| {
+                    Some((b.desc.as_deref()?, mode.as_str(), b.lhs.as_str(), &b.action))
+                })
+            })
             .collect();
-        rows.sort_by_key(|(desc, lhs, _)| (*desc, *lhs));
+        rows.sort_by_key(|(desc, mode, lhs, _)| (*desc, *mode, *lhs));
         rows.into_iter()
     }
     pub fn shortcut(&self, action: &Action) -> Option<String> {
