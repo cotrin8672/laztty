@@ -1,144 +1,196 @@
-use super::keymap::{HYPER, META};
 use super::*;
 use laztty_terminal_api::KeyModifiers;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F6, VK_F7, VK_F8, VK_F9};
 
+fn keymap(source: &str) -> KeyMap {
+    let source = format!(
+        "local l=require 'laztty'; local set=l.keymap.set; local del=l.keymap.del; {source}\nreturn {{}}"
+    );
+    evaluate(Path::new("keys.lua"), &source).unwrap().keymap
+}
+
 #[test]
 fn direct_clipboard_bindings_remain_terminal_only() {
-    let keys = KeyMap::new(
-        vec![
-            Binding {
-                key: "c".into(),
-                mods: "Ctrl".into(),
-                action: Action::CopyOrInterrupt,
-            },
-            Binding {
-                key: "p".into(),
-                mods: String::new(),
-                action: Action::PasteFrom,
-            },
-            Binding {
-                key: "g".into(),
-                mods: String::new(),
-                action: Action::SendString("!".into()),
-            },
-        ],
-        None,
-    )
-    .unwrap();
+    let map = keymap(
+        "set('n','<C-c>',l.action.copy_or_interrupt()); set('n','p',l.action.paste_from('Clipboard')); set('n','g','!')",
+    );
+    let plain = KeyModifiers::default();
     let ctrl = KeyModifiers {
         ctrl: true,
-        ..KeyModifiers::default()
+        ..plain
     };
-    assert!(matches!(
-        keys.lookup(u16::from(b'C'), ctrl),
-        Some(Action::CopyOrInterrupt)
-    ));
-    assert!(keys.webview_lookup(u16::from(b'C'), ctrl).is_none());
-    assert!(
-        keys.webview_lookup(u16::from(b'P'), KeyModifiers::default())
-            .is_none()
-    );
-    let captured = keys.printable_shortcuts(&[]);
+    for (key, mods, capture) in [
+        (b'C', ctrl, false),
+        (b'P', plain, false),
+        (b'G', plain, true),
+    ] {
+        assert_eq!(
+            direct_over_webview(map.lookup(key.into(), mods).unwrap()),
+            capture
+        );
+    }
+    let captured = map.printable_shortcuts(&[]);
     assert!(captured.iter().any(|chord| chord.vk == u16::from(b'G')));
     assert!(!captured.iter().any(|chord| chord.vk == u16::from(b'P')));
 }
 
 #[test]
-fn shortcut_modifiers_remain_distinct_from_alt_and_leader() {
-    let cfg = evaluate(
-        Path::new("modifiers.lua"),
-        r#"local laztty = require 'laztty'
-            local opt, keymap, action = {}, laztty.keymap, laztty.action
-            opt.leader = { key = 'g', mods = 'WIN|SHIFT' };
-            keymap.set('x', action.SendString('plain'));
-            keymap.set('<M-x>', action.SendString('alt'));
-            keymap.set('<Meta-x>', action.SendString('meta'));
-            keymap.set('<Hyper-x>', action.SendString('hyper'));
-            keymap.set('<Win-x>', action.SendString('super'));
-            keymap.set('<C-A-S-Super-x>', action.SendString('all'));
-            keymap.set('<leader><Super-x>', action.SendString('leader-super'));
-            return opt
-            "#,
-    )
-    .unwrap();
-    let keys = KeyMap::new(cfg.keys, cfg.leader).unwrap();
-    let plain = KeyModifiers::default();
-    let alt = KeyModifiers { alt: true, ..plain };
-    let win = KeyModifiers {
-        super_key: true,
-        ..plain
-    };
-    let all = KeyModifiers {
-        ctrl: true,
-        alt: true,
-        shift: true,
-        ..win
-    };
-    let x = u16::from(b'X');
-    for (mods, text) in [(plain, "plain"), (alt, "alt"), (win, "super"), (all, "all")] {
-        let result = keys.lookup(x, mods);
-        assert!(matches!(result, Some(Action::SendString(value)) if value == text));
-        assert!(keys.webview_lookup(x, mods) == result);
-    }
-    for (mask, text) in [(META, "meta"), (HYPER, "hyper")] {
-        assert!(
-            matches!(keys.bindings.get(&(x, mask)), Some(Action::SendString(value)) if value == text)
-        );
-    }
-
-    let prefix = u16::from(b'G');
-    let shift_win = KeyModifiers { shift: true, ..win };
-    assert!(keys.leader_timeout(prefix, win).is_none());
-    assert!(keys.leader_timeout(prefix, shift_win).is_some());
-    assert!(
-        matches!(keys.with_leader(x, win), Some(Action::SendString(value)) if value == "leader-super")
+fn notation_canonicalizes_modifiers_and_expands_each_leader_at_definition_time() {
+    let map = keymap(
+        r#"l.g.mapleader='g'
+        set('n','<M-x>','alt'); set('n','<A-x>','replaced')
+        set('n','<D-x>','super'); set('n','<C-A-S-D-x>','all')
+        set('n','<Leader><d-x>','first'); l.g.mapleader='h'
+        set('n','<leader><D-x>','second')"#,
     );
-    assert!(keys.printable_shortcuts(&[]).contains(&PrintableShortcut {
-        vk: prefix,
-        shift: true,
-        super_key: true,
-    }));
+    for (seq, s) in [
+        (&[(88, 2)][..], "replaced"),
+        (&[(88, 8)], "super"),
+        (&[(88, 15)], "all"),
+        (&[(71, 0), (88, 8)], "first"),
+        (&[(72, 0), (88, 8)], "second"),
+    ] {
+        assert!(matches!(map.matching("n",seq).0,Some(Action::SendString(text)) if text==s));
+    }
 }
 
 #[test]
-fn named_key_tables_preserve_removals_and_reject_leader_chords() {
-    let binding = |mods: &str, action| Binding {
-        key: "F8".to_owned(),
-        mods: mods.to_owned(),
-        action,
-    };
-    let bindings = || {
-        vec![
-            binding("", Action::ReloadConfiguration),
-            binding("", Action::DisableDefaultAssignment),
-        ]
-    };
-    let tables = HashMap::from([("resize".to_owned(), bindings())]);
-    let map = KeyMap::new_with_tables(bindings(), None, tables).unwrap();
+fn maps_replace_delete_and_describe_per_mode_and_decode_rhs() {
+    let map = keymap(
+        r#"set({'','resize'},'<F8>','<CR><Esc><C-c>',{desc='send keys'})
+        set('n','<f8>','new'); del('','<F8>')"#,
+    );
     assert!(map.lookup(VK_F8, KeyModifiers::default()).is_none());
     assert!(
-        map.table_lookup("resize", VK_F8, KeyModifiers::default())
-            .is_none()
+        matches!(map.table_lookup("resize",VK_F8,KeyModifiers::default()),Some(Action::SendString(s)) if s=="\r\x1b\x03")
     );
-    let tables = HashMap::from([(
-        "resize".to_owned(),
-        vec![binding("LEADER", Action::DisableDefaultAssignment)],
-    )]);
-    let error = KeyMap::new_with_tables(Vec::new(), None, tables)
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.to_string(),
-        "key table bindings cannot require LEADER"
+    let entries: Vec<_> = map
+        .descriptions()
+        .map(|(desc, lhs, _)| (desc, lhs))
+        .collect();
+    assert_eq!(entries, [("send keys", "<F8>")]);
+}
+
+#[test]
+fn all_named_keys_and_modifiers_reach_their_virtual_key() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    let mut names: Vec<(String, u16)> = [
+        ("CR", VK_RETURN),
+        ("eSc", VK_ESCAPE),
+        ("BS", VK_BACK),
+        ("Del", VK_DELETE),
+        ("Tab", VK_TAB),
+        ("Space", VK_SPACE),
+        ("up", VK_UP),
+        ("down", VK_DOWN),
+        ("Left", VK_LEFT),
+        ("Right", VK_RIGHT),
+        ("Home", VK_HOME),
+        ("End", VK_END),
+        ("PageUp", VK_PRIOR),
+        ("PageDown", VK_NEXT),
+        ("Insert", VK_INSERT),
+    ]
+    .into_iter()
+    .map(|(name, vk)| (name.to_owned(), vk))
+    .collect();
+    names.extend((1..=24).map(|n| (format!("F{n}"), VK_F1 + n - 1)));
+    for (name, vk) in names {
+        let map = keymap(&format!("set('n','<{name}>','ok')"));
+        assert!(
+            matches!(map.lookup(vk,KeyModifiers::default()),Some(Action::SendString(s)) if s=="ok"),
+            "{name}"
+        );
+    }
+    for (notation, mask) in [("c", 4), ("s", 1), ("A", 2), ("M", 2), ("d", 8)] {
+        let map = keymap(&format!("set('n','<{notation}-x>','ok')"));
+        assert!(
+            matches!(map.matching("n",&[(88,mask)]).0,Some(Action::SendString(s)) if s=="ok"),
+            "{notation}"
+        );
+    }
+    let map = keymap(
+        r#"set('n','<F1>','<lt><Bslash><Bar>'); set('n','<F2>',l.action.send_string('<CR>'))"#,
     );
+    assert!(
+        matches!(map.lookup(VK_F1,Default::default()),Some(Action::SendString(s)) if s=="<\\|")
+    );
+    assert!(
+        matches!(map.lookup(VK_F2,Default::default()),Some(Action::SendString(s)) if s=="<CR>")
+    );
+}
+
+#[test]
+fn invalid_key_notation_and_removed_config_spellings_are_rejected() {
+    let path = Path::new("reject.lua");
+    for key in [
+        "<Ctrl-x>",
+        "<Control-x>",
+        "<Alt-x>",
+        "<Shift-x>",
+        "<Super-x>",
+        "<Win-x>",
+        "<Windows-x>",
+        "<UpArrow>",
+        "<Return>",
+        "<Hyper-x>",
+        "<F25>",
+        "<C-C-x>",
+    ] {
+        assert!(
+            evaluate(
+                path,
+                &format!("require('laztty').keymap.set('n','{key}','x');return {{}}")
+            )
+            .is_err(),
+            "{key}"
+        );
+    }
+    for mode in ["i", "v", "x", "s", "o", "t", "c"] {
+        assert!(
+            evaluate(
+                path,
+                &format!("require('laztty').keymap.set('{mode}','a','x');return {{}}")
+            )
+            .is_err(),
+            "{mode}"
+        );
+    }
+    for setup in [
+        "s('n','<CR>','x',{table='n'})",
+        "s('n','a','x',false)",
+        "s('n','a','x');s('n','a','y',{unique=true})",
+        "l.o.timeoutlen=-1",
+        "l.keymap.del('n','b')",
+        "s('n','a',l.action.SpawnTab)",
+    ] {
+        assert!(
+            evaluate(
+                path,
+                &format!("local l=require'laztty'; local s=l.keymap.set; {setup};return {{}}")
+            )
+            .is_err(),
+            "{setup}"
+        );
+    }
+    for attr in [
+        "keys={}",
+        "key_tables={}",
+        "leader={}",
+        "window_decorations='FULL'",
+    ] {
+        assert!(
+            evaluate(path, &format!("return {{{attr}}}")).is_err(),
+            "{attr}"
+        );
+    }
 }
 
 #[test]
 fn shortcuts_are_opt_in() {
     let cfg = bundled().unwrap();
-    let map = KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables).unwrap();
-    assert!(map.bindings.is_empty() && map.tables.is_empty() && map.leader.is_none());
+    let map = cfg.keymap;
+    assert!(map.bindings().next().is_none());
     let guide = include_str!("../../../../guide/docs/config/keys.md");
     let source = guide
         .split_once("```lua")
@@ -148,8 +200,8 @@ fn shortcuts_are_opt_in() {
         .unwrap()
         .0;
     let cfg = evaluate(Path::new("keys.lua"), source).unwrap();
-    let map = KeyMap::new(cfg.keys, cfg.leader).unwrap();
-    assert_eq!(map.bindings.len(), 3);
+    let map = cfg.keymap;
+    assert_eq!(map.bindings().count(), 3);
     assert!(matches!(
         map.lookup(
             u16::from(b'T'),
@@ -185,12 +237,12 @@ fn ssh_profile_actions_keep_the_host_alias_in_keymaps() {
     let cfg = evaluate(
         Path::new("ssh.lua"),
         r#"local l = require 'laztty'
-            l.keymap.set('<F6>', l.action.SpawnSshInNewTab { host = 'tab-host' })
-            l.keymap.set('<F7>', l.action.spawn_ssh_in_new_window { host = 'window-host' })
+            l.keymap.set('n','<F6>', l.action.spawn_ssh_in_new_tab { host = 'tab-host' })
+            l.keymap.set('n','<F7>', l.action.spawn_ssh_in_new_window { host = 'window-host' })
             return {}"#,
     )
     .unwrap();
-    let keys = KeyMap::new(cfg.keys, cfg.leader).unwrap();
+    let keys = cfg.keymap;
     assert!(matches!(
         keys.lookup(VK_F6, KeyModifiers::default()),
         Some(Action::SpawnSshInNewTab(launch)) if launch.host.as_str() == "tab-host"

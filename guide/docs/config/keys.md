@@ -7,45 +7,42 @@ local laztty = require 'laztty'
 local config = laztty.config_builder()
 local act = laztty.action
 
-config.keys = {
-  { key = 't', mods = 'CTRL|SHIFT', action = act.spawn_tab() },
-  { key = 'F8', action = act.split_pane { direction = 'right' } },
-  { key = 'F9', action = act.reload_configuration() },
-}
-
+laztty.keymap.set('n', '<C-S-t>', act.spawn_tab())
+laztty.keymap.set('n', '<F8>', act.split_pane { direction = 'right' })
+laztty.keymap.set('n', '<F9>', act.reload_configuration())
 return config
 ```
 
-同じ割り当てを Neovim 形式の `keymap.set` でも書けます。`<M-x>` は Alt+X、`<Super-y>` は Windows キー+Y です。Alt+F4 は未設定ならウィンドウを閉じ、割り当てればその操作を実行します。
+## キーとモードの指定
+
+`keymap.set(mode, lhs, rhs, opts?)` の `lhs` は押すキー、`rhs` は実行する操作です。たとえば `'<C-x>t'` は Ctrl+X の後に T を押す **2 打鍵**です。
+
+| 指定 | 意味 |
+| --- | --- |
+| モード | `'n'` または `''` は通常の割り当て。名前（例: `'resize'`）を指定すると、そのキーテーブルが有効な間だけ使える。モードの配列で複数に登録できる。Neovim の `i/v/x/s/o/t/c` モードには対応しない |
+| 修飾キー | `<C-x>` は Ctrl、`<S-x>` は Shift、`<A-x>` と `<M-x>` は Alt、`<D-x>` は Windows キー |
+| 特殊キー | 例: `<CR>`、`<Esc>`、`<BS>`、`<Del>`、`<Tab>`、`<Space>`、`<Up>`、`<F1>`〜`<F24>`。山括弧内は大小文字を区別しない。`<lt>` は `<`、`<Bslash>` はバックスラッシュ、`<Bar>` は縦線 |
+| 操作 | アクション、[Lua 関数](#key-functions)、またはペインへ送るキー列。たとえば文字列 `'<CR>'` は Enter を送り、`act.send_string('<CR>')` は 4 文字をそのまま送る |
+| オプション | `desc` はコマンドパレットに表示する説明。`unique = true` は同じモードにすでに割り当てがあればエラー。指定しなければ後の割り当てで置き換える |
+
+削除は `laztty.keymap.del('n', '<F9>')` のようにモードとキーを指定します。Alt+F4 は未設定ならウィンドウを閉じ、割り当てればその操作を実行します。WebView にフォーカスがあるとき、コピーと貼り付けは WebView に渡します。
+
+### Leader と名前付きキーテーブル
+
+`<leader>` は**割り当てを登録した時点**の `mapleader` に展開されるので、必ず先に設定します。既定はバックスラッシュです。キー列の次の打鍵を待つ時間は `timeoutlen`（ミリ秒、既定は 1000）です。
 
 ```lua
 local laztty = require 'laztty'
-local config = laztty.config_builder()
 local act, map = laztty.action, laztty.keymap
-config.leader = { key = 'Space', mods = 'CTRL', timeout_milliseconds = 1000 }
-map.set('<C-S-t>', act.spawn_tab())
-map.set('<leader>h', act.split_pane { direction = 'right' })
-map.set('<Super-y>', act.send_string('hello'))
-map.set('<leader>r', act.activate_key_table { name = 'resize', one_shot = true })
-map.set('h', act.adjust_pane_size('left', 2), { table = 'resize' })
-map.set('-', act.adjust_sidebar_width(-2), { table = 'resize' })
-return config
+laztty.g.mapleader = '<C-Space>'
+laztty.o.timeoutlen = 700
+map.set('resize', 'h', act.adjust_pane_size('left', 2))
+map.set('n', '<leader>r', act.activate_key_table { name = 'resize', one_shot = true },
+  { desc = 'ペイン幅を調整' })
+return {}
 ```
 
-## 書き方・優先順位・修飾キーの制約
-
-- `map.set(lhs, action)` は通常の割り当て、第 3 引数の `{ table = '名前' }` は名前付きキーテーブル内の割り当てです。`map.set` は設定ファイルの読み込み中に登録した内容を、返されたテーブルの `config.keys` / `config.key_tables` の末尾へ追加するため、同じキーでは `config.keys` より `map.set` が優先します。
-- 先に登録した同じキーの割り当てを打ち消すには `act.disable_default_assignment()` を使えます（laztty 自体に既定のキー割り当てはないため、自分の設定内の先行割り当てを取り除く動作になります）。
-- 設定した WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`copy_to`・`copy_or_interrupt`・`paste_from` は WebView 側の標準クリップボード操作へ、[関数を割り当てたキー](#key-functions)は WebView へ渡します。
-
-| 項目 | 指定できる値 |
-| --- | --- |
-| 有効な修飾キー（`mods`） | `CTRL`（`CONTROL`）、`SHIFT`、`ALT`（`M`）、`SUPER`（`WIN`・`WINDOWS`）、`LEADER`（`keys` のみ。`key_tables` 内と `leader` 自体には指定不可）、`NONE` |
-| 有効な修飾キー（`keymap.set`） | `<C-...>` / `<Ctrl-...>` / `<Control-...>`、`<A-...>` / `<M-...>` / `<Alt-...>`、`<S-...>` / `<Shift-...>`、`<Super-...>` / `<Win-...>` / `<Windows-...>`、先頭の `<leader>` |
-| 対応するキー名（大文字小文字不問） | 英数字 `A`〜`Z`・`0`〜`9`、`F1`〜`F24`、`Enter`、`Tab`、`Esc`（`Escape`）、`Space`、`Insert`、`Delete`、`Home`、`End`、`Backspace`、`PageUp`、`PageDown`、`Up`（`UpArrow`）、`Down`（`DownArrow`）、`Left`（`LeftArrow`）、`Right`（`RightArrow`）、`+`、`=`、`-`、`Add`、`Subtract`、`Numpad0`（`keymap.set` では `<CR>`・`<Return>`・`<BS>`・`<Del>`・`<Ins>` も可） |
-
-!!! warning "`HYPER` と `META` の制約"
-    `mods` の `HYPER`・`META` や `keymap.set` の `<Hyper-...>`・`<Meta-...>` は構文上エラーにならず受理されますが、現行の Windows GUI キー入力が判定する修飾キーは **Ctrl・Shift・Alt・Super（Win）** の 4 種のみです。`HYPER` または `META` を要求する割り当てや `leader` は現行の GUI 入力では発火しません。
+Ctrl+Space → R → H の順に押すとペイン幅が変わり、通常の割り当てに戻ります。
 
 ## Leader で分割し、Alt でペインを移動する
 
@@ -55,20 +52,20 @@ return config
 local laztty = require 'laztty'
 local config = laztty.config_builder()
 local act, map = laztty.action, laztty.keymap
-config.leader = { key = 'q', mods = 'CTRL', timeout_milliseconds = 1000 }
+laztty.g.mapleader = '<C-q>'
 config.colors = { compose_cursor = '#ffbd5e' }
 
 for key, direction in pairs({ h = 'left', j = 'down', k = 'up', l = 'right' }) do
-  map.set('<leader>' .. key, act.split_pane { direction = direction })
-  map.set('<M-' .. key .. '>', act.activate_pane_direction(direction))
+  map.set('n', '<leader>' .. key, act.split_pane { direction = direction })
+  map.set('n', '<M-' .. key .. '>', act.activate_pane_direction(direction))
 end
-map.set('<C-S-t>', act.spawn_tab())
+map.set('n', '<C-S-t>', act.spawn_tab())
 return config
 ```
 
 ## キーに関数を割り当てる { #key-functions }
 
-`config.keys`・`config.key_tables` の `action` と `map.set` の第 2 引数には、アクションの代わりに関数も指定できます。キーを押すたびに、**フォーカス中のウィンドウで選択しているペイン**の状態を受け取って呼び出されます。引数には整数の `event.pane_id` と、ペインのユーザー変数を名前から値へ引ける表 `event.user_vars` が渡ります。関数は実行するアクションを返すか、`nil` を返してキーをそのままペインへ送ります。
+`map.set` の第 3 引数（`rhs`）には、アクションの代わりに関数も指定できます。キーを押すたびに、**フォーカス中のウィンドウで選択しているペイン**の状態を受け取って呼び出されます。引数には整数の `event.pane_id` と、ペインのユーザー変数を名前から値へ引ける表 `event.user_vars` が渡ります。関数は実行するアクションを返すか、`nil` を返してキーをそのままペインへ送ります。
 
 次の設定では、Neovim が動いているペインでは Ctrl+h / j / k / l を Neovim に渡し、それ以外のペインでは laztty のペインを移動します。Neovim 側では [smart-splits.nvim 連携](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) が `IS_NVIM` を設定し、Neovim のウィンドウの端で laztty のペインへ移ります。
 
@@ -78,7 +75,7 @@ local config = laztty.config_builder()
 local act, map = laztty.action, laztty.keymap
 
 for key, direction in pairs({ h = 'left', j = 'down', k = 'up', l = 'right' }) do
-  map.set('<C-' .. key .. '>', function(event)
+  map.set('n', '<C-' .. key .. '>', function(event)
     if event.user_vars.IS_NVIM == 'true' then
       return nil
     end
@@ -130,9 +127,9 @@ return config
 local laztty = require 'laztty'
 local config = laztty.config_builder()
 local act, map = laztty.action, laztty.keymap
-map.set('<C-S-1>', act.spawn_ssh_in_new_tab { host = 'devbox' })
-map.set('<C-S-2>', act.spawn_ssh_in_new_window { host = 'devbox' })
-map.set('<F8>', act.split_pane { direction = 'right' })
+map.set('n', '<C-S-1>', act.spawn_ssh_in_new_tab { host = 'devbox' })
+map.set('n', '<C-S-2>', act.spawn_ssh_in_new_window { host = 'devbox' })
+map.set('n', '<F8>', act.split_pane { direction = 'right' })
 return config
 ```
 
@@ -157,8 +154,8 @@ end)
 
 ## 全アクションとイベントの仕様を引く
 
-全 **39 アクション**（`set_cursor_color` を含む）の引数・範囲・動作およびイベント 2 API の契約は、専用ページに用途別でまとめています。
+全 **38 アクション**（`set_cursor_color` を含む）の引数・範囲・動作およびイベント 2 API の契約は、専用ページに用途別でまとめています。
 
-- [アクション・イベント一覧（全 39 種 + イベント 2 API）](actions.md)
-- [設定項目リファレンス（`keys`・`key_tables`・`leader`）](reference.md#keymaps)
+- [アクション・イベント一覧（全 38 種 + イベント 2 API）](actions.md)
+- [設定項目リファレンス（キーマップ）](reference.md#keymaps)
 - [エディター補完（LuaLS）](editor.md)

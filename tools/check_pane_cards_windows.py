@@ -101,8 +101,8 @@ config.font = laztty.font({json.dumps(profile['font'])})
 config.font_size = {profile['font_size']}
 config.window_background_opacity = {profile['window_background_opacity']}
 config.colors = {{foreground={json.dumps(profile['foreground'])}, background={json.dumps(profile['background'])}{glow}}}
-laztty.keymap.set('<F9>', laztty.action.SplitPane({{direction='Left'}}))
-laztty.keymap.set('<F10>', laztty.action.SplitPane({{direction='Down'}}))
+laztty.keymap.set('n', '<F9>', laztty.action.split_pane({{direction='Left'}}))
+laztty.keymap.set('n', '<F10>', laztty.action.split_pane({{direction='Down'}}))
 {key_bindings}
 return config
 """, encoding="utf-8")

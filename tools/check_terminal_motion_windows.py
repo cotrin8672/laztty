@@ -114,8 +114,8 @@ config.window_background_opacity = 1
 config.default_cursor_style = 'SteadyBlock'
 config.colors = {{background='#17283f',foreground='#efefef',cursor_bg='#fd3fa9',
     cursor_border='#fd3fa9'}}
-laztty.keymap.set('<F9>', laztty.action.SplitPane({{ direction='{"Left" if mirror else "Right"}' }}))
-laztty.keymap.set('<F10>', laztty.action.SplitPane({{ direction='{"Up" if mirror else "Down"}' }}))
+laztty.keymap.set('n', '<F9>', laztty.action.split_pane({{ direction='{"Left" if mirror else "Right"}' }}))
+laztty.keymap.set('n', '<F10>', laztty.action.split_pane({{ direction='{"Up" if mirror else "Down"}' }}))
 return config
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))

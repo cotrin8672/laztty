@@ -252,11 +252,11 @@ def run(args, output, case, report, *, ssh_share):
     mode = "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
-    (case / "laztty.lua").write_text(f"""local action = require("laztty").action
+    (case / "laztty.lua").write_text(f"""local l = require "laztty"
+l.keymap.set('n', '<F6>', l.action.release_webview_focus())
 return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12,
-  keys = {{ {{ key = 'F6', action = action.ReleaseWebViewFocus }} }},
 }}
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))

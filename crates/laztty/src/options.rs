@@ -250,8 +250,7 @@ impl Options {
                 decorations.or(cfg.window_decorations),
                 Some(config::Decorations::Full)
             ),
-            keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
-                .with_context(location)?,
+            keys: cfg.keymap,
             clipboard_read: cfg.clipboard_read,
             report_unmodified_auxiliary_buttons: cfg
                 .report_unmodified_auxiliary_buttons

@@ -130,16 +130,15 @@ def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
     backdrop = "  win32_system_backdrop = 'Acrylic',\n" if acrylic_cards else ""
     opacity = 0 if acrylic_cards else 1
     focus_bindings = """
-    { key = 'F2', action = laztty.action.ActivatePaneDirection 'Left' },
-    { key = 'F3', action = laztty.action.ActivatePaneDirection 'Right' },
+map.set('n', '<F2>', act.activate_pane_direction 'left')
+map.set('n', '<F3>', act.activate_pane_direction 'right')
 """ if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-return {{
+local act, map = laztty.action, laztty.keymap
+map.set('n', '<F9>', act.split_pane {{ direction = 'right' }})
+{focus_bindings}return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
 {backdrop}  colors = {{ background = '#17283f', foreground = '#efefef' }},
-  keys = {{
-    {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }},
-{focus_bindings}  }},
 }}
 """, encoding="utf-8")

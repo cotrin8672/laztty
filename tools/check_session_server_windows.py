@@ -214,17 +214,16 @@ class Check:
         fixture = [sys.executable, str(Path(__file__).resolve()), "--fixture", str(root)]
         self.profile = root / "test.lua"
         argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
-        self.profile.write_text(f"""local act = require('laztty').action
+        self.profile.write_text(f"""local l = require 'laztty'
+local act, map = l.action, l.keymap
+map.set('n', '<F2>', act.split_pane {{ direction = 'Right' }})
+map.set('n', '<F4>', act.spawn_tab())
+map.set('n', '<F5>', act.activate_tab(0))
+map.set('n', '<F6>', act.activate_tab(1))
+map.set('n', '<F7>', act.scroll_by_line(-30))
+map.set('n', '<F8>', act.scroll_by_line(30))
 return {{
   default_prog = {{ {argv} }}, font = 'Cascadia Mono', font_size = 12,
-  keys = {{
-    {{ key = 'F2', action = act.SplitPane {{ direction = 'Right' }} }},
-    {{ key = 'F4', action = act.SpawnTab }},
-    {{ key = 'F5', action = act.activate_tab(0) }},
-    {{ key = 'F6', action = act.activate_tab(1) }},
-    {{ key = 'F7', action = act.scroll_by_line(-30) }},
-    {{ key = 'F8', action = act.scroll_by_line(30) }},
-  }}
 }}
 """, encoding="utf-8")
 

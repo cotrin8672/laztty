@@ -127,7 +127,7 @@ fn user_var_handlers_receive_each_event_and_reload_from_config() {
 }
 
 #[test]
-fn keymap_factories_match_both_spellings_and_decode_every_action() {
+fn snake_case_factories_decode_every_action_without_pascal_aliases() {
     let source = r#"
             local api = require 'laztty'
             local act = api.action
@@ -148,20 +148,21 @@ fn keymap_factories_match_both_spellings_and_decode_every_action() {
                     local values = args[name] or {}
                     local action = factory(table.unpack(values))
                     local pascal = name:gsub('^%l',string.upper):gsub('_(%l)',string.upper):gsub('Webview','WebView')
-                    assert(action.kind == pascal and act[pascal](table.unpack(values)).kind == pascal)
-                    api.keymap.set('F1', action)
+                    assert(action.kind == pascal and act[pascal] == nil)
+                    api.keymap.set('n','key'..count, action)
                     count = count + 1
                 end
             end
-            assert(count == 39)
-            return {key_tables={resize={}}}
+            assert(count == 38)
+            api.keymap.set('resize','q',act.pop_key_table())
+            return {}
         "#;
     let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
-    assert_eq!(cfg.keys.len(), 39);
+    assert_eq!(cfg.keymap.bindings().count(), 39);
 }
 
 #[test]
-fn lua_profile_applies_settings_and_legacy_bindings() {
+fn lua_profile_applies_settings_and_named_mode_bindings() {
     use crate::{
         config::Action,
         options::{Background, Options},
@@ -186,7 +187,7 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             config.font_zoom_factor = 1.125
             config.synthetic_bold = true
             config.win32_system_backdrop = 'Acrylic'
-            config.window_decorations = 'FULL'
+            config.window_decorations = 'TITLE|RESIZE'
             config.window_background_opacity = 0.625
             config.backdrop_toggle_opacity = 0.75
             config.colors = {
@@ -204,19 +205,16 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             config.default_cursor_style = 'SteadyBar'
             config.cursor_blink_rate = 420
             config.webview = {html='probe.html', columns=10, rows=6}
-            config.leader = {key='Space', mods='CTRL', timeout_milliseconds=1000}
-            config.keys = {
-                {key='F12', action=act.ToggleFullScreen},
-                {key='C', mods='CTRL', action=act.CopyOrInterrupt},
-            }
-            config.key_tables = {resize={
-                {key='LeftArrow', action=act.AdjustPaneSize {'Left', 1}},
-                {key='RightArrow', action=act.adjust_pane_size('right', 2)},
-                {key='=', action=act.AdjustSidebarWidth(2)},
-                {key='-', action=act.adjust_sidebar_width(-3)},
-                {key='Escape', action=act.PopKeyTable},
-            }}
-            laztty.keymap.set('<F9>', act.ActivateKeyTable {name='resize', one_shot=false})
+            local set = laztty.keymap.set
+            laztty.g.mapleader='<C-Space>'; laztty.o.timeoutlen=1000
+            set('n','<F12>',act.toggle_full_screen())
+            set('n','<C-c>',act.copy_or_interrupt())
+            set('resize','<Left>',act.adjust_pane_size('left',1))
+            set('resize','<Right>',act.adjust_pane_size('right',2))
+            set('resize','=',act.adjust_sidebar_width(2))
+            set('resize','-',act.adjust_sidebar_width(-3))
+            set('resize','<Esc>',act.pop_key_table())
+            set('n','<F9>',act.activate_key_table {name='resize',one_shot=false})
             return config
         "#;
     std::fs::write(&path, source).unwrap();
@@ -299,37 +297,33 @@ fn key_functions_read_pane_user_vars_and_return_an_action_or_nil() {
         r#"
             local laztty = require 'laztty'
             local act = laztty.action
-            laztty.keymap.set('<C-h>', function(event)
+            laztty.keymap.set('n','<C-h>', function(event)
                 assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
                 if event.user_vars.IS_NVIM == 'true' then return nil end
                 return act.activate_pane_direction('left')
             end)
-            laztty.keymap.set('x', function() while true do end end, { table = 'modal' })
-            local config = laztty.config_builder()
-            config.keys = {
-                { key = 'l', mods = 'CTRL', action = function() return act.spawn_tab() end },
-                { key = 'k', mods = 'CTRL', action = function() return 'Up' end },
-                { key = 'j', mods = 'CTRL', action = function()
-                    return { kind = 'KeyCallback', value = 0 }
-                end },
-            }
-            config.key_tables = {
-                direct = { { key = 'y', action = function() return act.pop_key_table() end } },
-            }
-            return config
+            local set=laztty.keymap.set
+            set('modal','x',function() while true do end end)
+            set('n','<C-l>',function() return act.spawn_tab() end)
+            set('n','<C-k>',function() return 'Up' end)
+            set('n','<C-j>',function() return {kind='KeyCallback',value=0} end)
+            set('direct','y',function() return act.pop_key_table() end)
+            return {}
             "#,
     )
     .unwrap();
     let index = |key: &str, mods: &str, table: Option<&str>| {
-        let bindings = table.map_or(&cfg.keys, |name| &cfg.key_tables[name]);
-        let binding = bindings
-            .iter()
-            .find(|b| b.key == key && b.mods == mods)
-            .unwrap();
-        let Action::KeyCallback(index) = binding.action else {
+        let mods = laztty_terminal_api::KeyModifiers {
+            ctrl: mods == "CTRL",
+            ..Default::default()
+        };
+        let vk = u16::from(key.as_bytes()[0].to_ascii_uppercase());
+        let Some(Action::KeyCallback(index)) =
+            cfg.keymap.table_lookup(table.unwrap_or("n"), vk, mods)
+        else {
             panic!("{key} is not bound to a function");
         };
-        index
+        *index
     };
     let vars = |entries: &[(&str, &str)]| {
         UserVars::from_entries(entries.iter().map(|&(k, v)| (k.into(), v.into()))).unwrap()
@@ -380,11 +374,11 @@ fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
             "initial_cols must be between 2 and 32767",
         ),
         (
-            "local a = require('laztty').action; a.AdjustPaneSize {'Left', 0}; return {}",
+            "local a = require('laztty').action; a.adjust_pane_size {'Left', 0}; return {}",
             "expected positive cell count",
         ),
         (
-            "local a = require('laztty').action; a.AdjustPaneSize {'Left', 1, 2}; return {}",
+            "local a = require('laztty').action; a.adjust_pane_size {'Left', 1, 2}; return {}",
             "adjust_pane_size expects direction and cell count",
         ),
         (
@@ -404,8 +398,8 @@ fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
             "expected a Lua function or laztty action",
         ),
         (
-            "return {keys={{key='a', action={kind='KeyCallback', value=0}}}}",
-            "unknown action kind KeyCallback",
+            "require('laztty').keymap.set('n','a',{kind='KeyCallback',value=0});return {}",
+            "expected a laztty action",
         ),
         (
             "require('laztty').on_user_var_set('test', {kind='KeyCallback', value=0}); return {}",

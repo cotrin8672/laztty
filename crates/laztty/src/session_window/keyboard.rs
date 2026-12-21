@@ -258,6 +258,7 @@ impl AttachedWindow {
                 }
             },
         );
+        self.run_deferred_keys();
         if let Some(error) = callback_error {
             self.show_notice(format!("{error:#}"));
         }
@@ -279,6 +280,15 @@ impl AttachedWindow {
             ShortcutDecision::Route(route) => return Ok(route),
         }
         Ok(KeyRoute::Consumed)
+    }
+
+    pub(super) fn run_deferred_keys(&mut self) {
+        let actions = std::mem::take(&mut self.shortcut.borrow_mut().deferred);
+        for action in actions {
+            if let Err(error) = self.perform(action, None) {
+                self.show_notice(format!("{error:#}"));
+            }
+        }
     }
 
     fn note_key_input(&mut self) {
@@ -469,7 +479,22 @@ impl AttachedWindow {
                 self.restore_terminal_focus();
                 return Ok(());
             }
-            Action::DisableDefaultAssignment | Action::KeyCallback(_) => return Ok(()),
+            Action::KeyCallback(index) => {
+                if !self.webview_focused()
+                    && let Some(scene) = &self.scene
+                {
+                    let empty_vars = Default::default();
+                    let vars = scene
+                        .active_frame()
+                        .map_or(&empty_vars, |frame| &frame.user_vars);
+                    if let Some(action) =
+                        self.options.shell_handlers.key(index, scene.active, vars)?
+                    {
+                        self.perform(action, source_pane)?;
+                    }
+                }
+                return Ok(());
+            }
         };
         if let Some(pane) = source_pane {
             self.client.send_from_pane(pane, command)?;

@@ -1,7 +1,7 @@
 ---@meta laztty
 
 ---@alias laztty.ColorOutput 'auto'|'always'|'never'
----@alias laztty.WindowDecorations 'RESIZE'|'TITLE | RESIZE'|'TITLE|RESIZE'|'FULL'
+---@alias laztty.WindowDecorations 'RESIZE'|'TITLE|RESIZE'
 ---@alias laztty.SystemBackdrop 'Acrylic'|'Disable'
 ---@alias laztty.ClipboardReadPolicy 'ask'|'allow'|'deny'
 ---@alias laztty.CursorStyle 'BlinkingBlock'|'SteadyBlock'|'BlinkingBar'|'SteadyBar'|'BlinkingUnderline'|'SteadyUnderline'
@@ -58,27 +58,14 @@
 
 ---@class laztty.Action
 
----@class laztty.UnitAction: laztty.Action
----@overload fun(): laztty.Action
-
 ---@class (exact) laztty.PaneResize
 ---@field [1] laztty.Direction
 ---@field [2] integer # 変更するセル数 (1〜65535)
 
----@class (exact) laztty.Leader
----@field key string # 前置キー名
----@field mods? string # CTRL、SHIFT、ALT、SUPER を | で区切る（LEADER は不可。HYPER・META は受理されるが現行 GUI 入力で発火しない）
----@field timeout_milliseconds? integer # 待機時間 (ms、既定は 1000)
-
----@class (exact) laztty.KeyBinding
----@field key string # キー名（英数字、F1〜F24、Enter・Space・矢印・+・=・- 等）
----@field mods? string # CTRL、SHIFT、ALT、SUPER、LEADER を | で区切る（key_tables 内は LEADER 不可。HYPER・META は受理されるが現行 GUI 入力で発火しない）
----@field action laztty.Action|fun(event: laztty.KeyEvent): laztty.Action? # 関数は nil を返すとキーをペインへ送る
-
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
 ---@field program_resume? laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
----@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補
+---@field launch_menu? laztty.LaunchCommand[] # show_launcher() の起動候補
 ---@field color_output? laztty.ColorOutput # 端末出力の色方針（ファイル内省略時は 'auto'）
 ---@field font? string # フォントファミリー（ファイル内省略時は端末の既定フォント）
 ---@field font_size? number # ポイント (0 < pt <= 256、ファイル内省略時は 12)
@@ -86,13 +73,10 @@
 ---@field synthetic_bold? boolean # 合成太字（ファイル内省略時は false）
 ---@field window_decorations? laztty.WindowDecorations # ウィンドウ枠（ファイル内省略時は 'RESIZE' 相当）
 ---@field window_background_opacity? number # 既定背景の不透明度 (0〜1。Acrylic 省略時は 0.55、通常は 1)
----@field backdrop_toggle_opacity? number # ToggleBackdrop で透過へ切り替えたときの不透明度 (0〜1、既定は 0.7)
+---@field backdrop_toggle_opacity? number # toggle_backdrop() で透過へ切り替えたときの不透明度 (0〜1、既定は 0.7)
 ---@field win32_system_backdrop? laztty.SystemBackdrop # Windows の背景素材（'Acrylic' または 'Disable'）
 ---@field colors? laztty.Colors # 端末・カーソル・選択・分割線の配色
 ---@field clipboard_read? laztty.ClipboardReadPolicy # OSC 52 によるクリップボード読み取り方針（既定は 'ask'）
----@field keys? laztty.KeyBinding[] # 通常のキー割り当て（既定は空）
----@field key_tables? table<string, laztty.KeyBinding[]> # 名前付きキーテーブルの割り当て
----@field leader? laztty.Leader # Leader 前置キーと待機時間
 ---@field report_unmodified_auxiliary_buttons? boolean # マウス報告有効時に修飾なしの左以外ボタンを送るか（ファイル内省略時は true）
 ---@field start_maximized? boolean # 最大化して起動するか（ファイル内省略時は false）
 ---@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
@@ -106,83 +90,43 @@
 
 ---@class (exact) laztty.Actions
 ---@field show_launcher fun(): laztty.Action # ランチャーを開く
----@field ShowLauncher laztty.UnitAction # ランチャーを開く
 ---@field spawn_tab fun(): laztty.Action # 既定シェルで新しいタブを開く
----@field SpawnTab laztty.UnitAction # 既定シェルで新しいタブを開く
 ---@field spawn_command_in_new_tab fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいタブを開く
----@field SpawnCommandInNewTab fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいタブを開く
 ---@field spawn_ssh_in_new_tab fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいタブを開く
----@field SpawnSshInNewTab fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいタブを開く
 ---@field spawn_window fun(): laztty.Action # 既定シェルで新しいウィンドウを開く
----@field SpawnWindow laztty.UnitAction # 既定シェルで新しいウィンドウを開く
 ---@field spawn_command_in_new_window fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く
----@field SpawnCommandInNewWindow fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く
 ---@field spawn_ssh_in_new_window fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く
----@field SpawnSshInNewWindow fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く
 ---@field search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く
----@field Search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く
 ---@field clear_scrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する
----@field ClearScrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する
 ---@field activate_command_palette fun(): laztty.Action # コマンドパレットを開く
----@field ActivateCommandPalette laztty.UnitAction # コマンドパレットを開く
 ---@field activate_copy_mode fun(): laztty.Action # コピーモードを開始する
----@field ActivateCopyMode laztty.UnitAction # コピーモードを開始する
 ---@field copy_to fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする
----@field CopyTo fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする
 ---@field paste_from fun(target: 'Clipboard'): laztty.Action # クリップボードから貼り付ける
----@field PasteFrom fun(target: 'Clipboard'): laztty.Action # クリップボードから貼り付ける
 ---@field scroll_by_prompt fun(prompts: integer): laztty.Action # プロンプト単位で移動 (-32768〜32767、負数で上)
----@field ScrollByPrompt fun(prompts: integer): laztty.Action # プロンプト単位で移動 (-32768〜32767、負数で上)
 ---@field scroll_by_page fun(pages: integer): laztty.Action # ページ単位で移動 (-32768〜32767、負数で上)
----@field ScrollByPage fun(pages: integer): laztty.Action # ページ単位で移動 (-32768〜32767、負数で上)
 ---@field scroll_by_line fun(lines: integer): laztty.Action # 行単位で移動 (-32768〜32767、負数で上)
----@field ScrollByLine fun(lines: integer): laztty.Action # 行単位で移動 (-32768〜32767、負数で上)
 ---@field send_string fun(text: string): laztty.Action # 文字列をペインへ送信する
----@field SendString fun(text: string): laztty.Action # 文字列をペインへ送信する
 ---@field split_pane fun(options: {direction: laztty.Direction}): laztty.Action # ペインを指定方向へ分割する
----@field SplitPane fun(options: {direction: laztty.Direction}): laztty.Action # ペインを指定方向へ分割する
 ---@field activate_pane_direction fun(direction: laztty.Direction): laztty.Action # 指定方向の隣接ペインへ移動する
----@field ActivatePaneDirection fun(direction: laztty.Direction): laztty.Action # 指定方向の隣接ペインへ移動する
 ---@field adjust_pane_size (fun(direction: laztty.Direction, cells: integer): laztty.Action)|(fun(resize: laztty.PaneResize): laztty.Action) # ペイン境界をセル単位で調整 (cells は 1〜65535)
----@field AdjustPaneSize (fun(direction: laztty.Direction, cells: integer): laztty.Action)|(fun(resize: laztty.PaneResize): laztty.Action) # ペイン境界をセル単位で調整 (cells は 1〜65535)
 ---@field adjust_sidebar_width fun(columns: integer): laztty.Action # このウィンドウのサイドバー幅を列単位で変える (0 以外の -32768〜32767、正で広げる)
----@field AdjustSidebarWidth fun(columns: integer): laztty.Action # このウィンドウのサイドバー幅を列単位で変える (0 以外の -32768〜32767、正で広げる)
 ---@field activate_tab_relative fun(offset: integer): laztty.Action # 相対位置でタブを切り替える
----@field ActivateTabRelative fun(offset: integer): laztty.Action # 相対位置でタブを切り替える
 ---@field activate_tab fun(index: integer): laztty.Action # 番号でタブを選択する（0 始まり、負数は末尾基準で先頭 0 に丸める）
----@field ActivateTab fun(index: integer): laztty.Action # 番号でタブを選択する（0 始まり、負数は末尾基準で先頭 0 に丸める）
 ---@field close_current_tab fun(options: {confirm: boolean}): laztty.Action # 現在のタブを閉じる
----@field CloseCurrentTab fun(options: {confirm: boolean}): laztty.Action # 現在のタブを閉じる
 ---@field activate_key_table fun(options: {name: string, one_shot?: boolean}): laztty.Action # キーテーブルを有効化する（one_shot 省略時は true）
----@field ActivateKeyTable fun(options: {name: string, one_shot?: boolean}): laztty.Action # キーテーブルを有効化する（one_shot 省略時は true）
 ---@field pop_key_table fun(): laztty.Action # 有効なキーテーブルを 1 段解除する
----@field PopKeyTable laztty.UnitAction # 有効なキーテーブルを 1 段解除する
 ---@field release_webview_focus fun(): laztty.Action # WebView から端末へフォーカスを戻す
----@field ReleaseWebViewFocus laztty.UnitAction # WebView から端末へフォーカスを戻す
 ---@field close_current_pane fun(options: {confirm: boolean}): laztty.Action # 現在のペインを閉じる
----@field CloseCurrentPane fun(options: {confirm: boolean}): laztty.Action # 現在のペインを閉じる
 ---@field reload_configuration fun(): laztty.Action # 設定ファイルを強制再読み込みする
----@field ReloadConfiguration laztty.UnitAction # 設定ファイルを強制再読み込みする
----@field disable_default_assignment fun(): laztty.Action # 同じキーの先行割り当てを取り除く互換アクション
----@field DisableDefaultAssignment laztty.UnitAction # 同じキーの先行割り当てを取り除く互換アクション
 ---@field minimize_window fun(): laztty.Action # ウィンドウを最小化する
----@field MinimizeWindow laztty.UnitAction # ウィンドウを最小化する
 ---@field toggle_maximize_window fun(): laztty.Action # ウィンドウの最大化を切り替える
----@field ToggleMaximizeWindow laztty.UnitAction # ウィンドウの最大化を切り替える
 ---@field copy_or_interrupt fun(): laztty.Action # 選択範囲があればコピー、なければ割り込み
----@field CopyOrInterrupt laztty.UnitAction # 選択範囲があればコピー、なければ割り込み
 ---@field increase_font_size fun(): laztty.Action # フォントサイズを 1 段階拡大する
----@field IncreaseFontSize laztty.UnitAction # フォントサイズを 1 段階拡大する
 ---@field decrease_font_size fun(): laztty.Action # フォントサイズを 1 段階縮小する
----@field DecreaseFontSize laztty.UnitAction # フォントサイズを 1 段階縮小する
 ---@field reset_font_size fun(): laztty.Action # フォントのズームを元に戻す
----@field ResetFontSize laztty.UnitAction # フォントのズームを元に戻す
 ---@field toggle_full_screen fun(): laztty.Action # 全画面表示を切り替える
----@field ToggleFullScreen laztty.UnitAction # 全画面表示を切り替える
 ---@field toggle_backdrop fun(): laztty.Action # Acrylic 背景と透過背景を切り替える
----@field ToggleBackdrop laztty.UnitAction # Acrylic 背景と透過背景を切り替える
 ---@field set_cursor_color fun(color?: string): laztty.Action # ウィンドウのカーソル色を #RRGGBB で一時上書き（省略または nil で解除）
----@field SetCursorColor fun(color?: string): laztty.Action # ウィンドウのカーソル色を #RRGGBB で一時上書き（省略または nil で解除）
 
 ---@class (exact) laztty.UserVarEvent
 ---@field pane_id integer # 送信元ペインの ID
@@ -197,12 +141,23 @@
 ---@field pane_id integer # 選択中のペインの ID
 ---@field user_vars table<string, string> # ペインのユーザー変数（OSC 1337;SetUserVar で設定された値）
 
+---@alias laztty.KeyMode string|string[] # 'n'・'' は通常の割り当て。それ以外は名前付きキーテーブル
+---@alias laztty.KeyHandler fun(event: laztty.KeyEvent): laztty.Action?
+---@alias laztty.KeyRhs laztty.Action|laztty.KeyHandler|string # 文字列はリテラルではなくキー列
+
+---@class (exact) laztty.KeymapOptions
+---@field desc? string # コマンドパレットに表示する説明
+---@field unique? boolean # 同じモードとキーに既存の割り当てがあればエラー
+
 ---@class (exact) laztty.Keymap
----@field set fun(lhs: string, action: laztty.Action|fun(event: laztty.KeyEvent): laztty.Action?, options?: {table: string}) # Neovim 形式で割り当てを登録（config.keys より優先。C/A/M/S/Super と先頭の <leader> が有効。Hyper・Meta は受理されるが現行 GUI 入力で発火しない）
+---@field set fun(mode: laztty.KeyMode, lhs: string, rhs: laztty.KeyRhs, opts?: laztty.KeymapOptions)
+---@field del fun(mode: laztty.KeyMode, lhs: string, opts?: laztty.KeymapOptions)
 
 ---@class laztty.Module
 ---@field action laztty.Actions
 ---@field keymap laztty.Keymap
+---@field g {mapleader: string} # <leader> の展開先（既定はバックスラッシュ）。割り当て定義より先に設定
+---@field o {timeoutlen: integer} # 次の打鍵を待つ時間（ミリ秒、既定は 1000）
 local laztty = {}
 
 --- 設定用の空テーブルを返す。変えたい項目だけ代入してファイル末尾で return する。

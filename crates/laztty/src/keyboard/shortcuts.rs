@@ -1,4 +1,7 @@
-use crate::config::{Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut};
+use crate::config::{
+    Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut, chord_pressed,
+    direct_over_webview,
+};
 use laztty_terminal_api::KeyModifiers;
 use std::time::Instant;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -15,6 +18,11 @@ pub(crate) enum KeyRoute {
 
 pub(crate) struct ShortcutState {
     keys: KeyMap,
+    prefix: Vec<(u16, u8)>,
+    mode: String,
+    fallback: Vec<Action>,
+    pub(crate) deferred: Vec<Action>,
+
     pub(crate) leader_deadline: Option<Instant>,
     pub(crate) key_tables: Vec<KeyTableActivation>,
 }
@@ -23,6 +31,10 @@ impl ShortcutState {
     pub(crate) fn new(keys: KeyMap) -> Self {
         Self {
             keys,
+            prefix: Vec::new(),
+            mode: String::new(),
+            fallback: Vec::new(),
+            deferred: Vec::new(),
             leader_deadline: None,
             key_tables: Vec::new(),
         }
@@ -61,7 +73,12 @@ impl ShortcutState {
     }
 
     pub(crate) fn expire_leader(&mut self, now: Instant) -> bool {
-        crate::input_state::take_due(&mut self.leader_deadline, now)
+        if !crate::input_state::take_due(&mut self.leader_deadline, now) {
+            return false;
+        }
+        self.deferred.append(&mut self.fallback);
+        self.prefix.clear();
+        true
     }
 
     pub(crate) fn resolve(
@@ -99,45 +116,104 @@ impl ShortcutState {
             vk => vk,
         };
         let modifier = matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN);
-        if !self.key_tables.is_empty() && modifier {
-            return Shortcut::Consumed;
-        }
-        for index in (0..self.key_tables.len()).rev() {
-            let table = &self.key_tables[index];
-            let action = self.keys.table_lookup(&table.name, vk, mods).cloned();
-            if table.one_shot {
-                self.key_tables.remove(index);
-            }
-            if let Some(action) = action {
-                return Shortcut::Action(action);
-            }
-        }
-        let prefix = self.keys.leader_timeout(vk, mods);
-        if prefix.is_some() && repeat {
-            return Shortcut::Consumed;
-        }
-        if self.leader_is_active(now) {
-            // A modifier may be pressed between the prefix and the bound key.
-            if modifier {
+        let pressed = chord_pressed(vk, mods);
+        if self.leader_deadline.is_some() {
+            if modifier || repeat {
                 return Shortcut::Consumed;
             }
-            self.leader_deadline = None;
-            return self
-                .keys
-                .with_leader(vk, mods)
-                .cloned()
-                .map_or(Shortcut::Consumed, Shortcut::Action);
-        }
-        if let Some(timeout) = prefix {
-            self.leader_deadline = Some(now + timeout);
-            return Shortcut::Leader(timeout);
-        }
-        let action = if webview {
-            self.keys.webview_lookup(vk, mods)
+            if let Some(shortcut) = self.continue_sequence(pressed, webview, now) {
+                return shortcut;
+            }
         } else {
-            self.keys.lookup(vk, mods)
-        };
-        action.cloned().map_or(Shortcut::Pass, Shortcut::Action)
+            // Focus changes cancel pending mappings without executing them.
+            self.prefix.clear();
+            self.fallback.clear();
+        }
+        if modifier && !self.key_tables.is_empty() {
+            return Shortcut::Consumed;
+        }
+        self.start_sequence(pressed, repeat, webview, now)
+    }
+
+    fn start_sequence(
+        &mut self,
+        pressed: (u16, u8),
+        repeat: bool,
+        webview: bool,
+        now: Instant,
+    ) -> Shortcut {
+        for i in (0..=self.key_tables.len()).rev() {
+            let mode = if i == 0 {
+                "n"
+            } else {
+                &self.key_tables[i - 1].name
+            };
+            let (exact, longer) = self.keys.matching(mode, std::slice::from_ref(&pressed));
+            if longer.is_some() {
+                self.mode.clear();
+                self.mode.push_str(mode);
+            }
+            if i != 0 && self.key_tables[i - 1].one_shot {
+                self.key_tables.remove(i - 1);
+            }
+            if let Some(byte) = longer {
+                if repeat {
+                    return Shortcut::Consumed;
+                }
+                self.prefix.push(pressed);
+                Self::remember(&mut self.fallback, exact, byte, webview);
+                return self.wait(now);
+            }
+            if let Some(action) = exact {
+                if i == 0 && webview && !direct_over_webview(action) {
+                    return Shortcut::Pass;
+                }
+                return Shortcut::Action(action.clone());
+            }
+        }
+        Shortcut::Pass
+    }
+
+    fn continue_sequence(
+        &mut self,
+        pressed: (u16, u8),
+        webview: bool,
+        now: Instant,
+    ) -> Option<Shortcut> {
+        self.prefix.push(pressed);
+        let (exact, longer) = self.keys.matching(&self.mode, &self.prefix);
+        if let Some(byte) = longer {
+            Self::remember(&mut self.fallback, exact, byte, webview);
+            return Some(self.wait(now));
+        }
+        self.leader_deadline = None;
+        self.prefix.clear();
+        if let Some(action) = exact {
+            self.fallback.clear();
+            return Some(Shortcut::Action(action.clone()));
+        }
+        self.deferred.append(&mut self.fallback);
+        None
+    }
+
+    fn wait(&mut self, now: Instant) -> Shortcut {
+        self.leader_deadline = Some(now + self.keys.timeout);
+        Shortcut::Leader(self.keys.timeout)
+    }
+
+    fn remember(fallback: &mut Vec<Action>, exact: Option<&Action>, byte: &str, webview: bool) {
+        if let Some(action) = exact {
+            fallback.clear();
+            if !webview || direct_over_webview(action) {
+                fallback.push(action.clone());
+            }
+        } else if !webview {
+            if let Some(Action::SendString(s)) = fallback.last_mut() {
+                s.push_str(byte);
+            } else {
+                fallback.push(Action::SendString(byte.to_owned()));
+            }
+        }
     }
 
     pub(crate) fn resolve_step(
