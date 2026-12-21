@@ -53,6 +53,7 @@ pub(crate) struct GpuSurface {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     software: bool,
+    first_warp_frame: bool,
     pub(super) warp_pending: bool,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -84,6 +85,7 @@ impl GpuSurface {
             raster: None,
             raster_incomplete: false,
             instance: resources.instance,
+            first_warp_frame: true,
             warp_pending: false,
             software: resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             adapter: resources.adapter,
@@ -191,6 +193,7 @@ impl GpuSurface {
         self.foreground = resources.foreground;
         self.instance = resources.instance;
         self.software = resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        self.first_warp_frame = true;
         self.warp_pending = false;
         self.adapter = resources.adapter;
         self.device = resources.device;
@@ -279,8 +282,15 @@ impl GpuSurface {
     ) -> Result<bool> {
         frame.finish_pair(background.as_ref(), &mut encoder);
         self.queue.submit([encoder.finish()]);
-        let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..)))
-            .then_some(Duration::from_secs(5));
+        let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..))).then(|| {
+            // A cold WARP submission can take seconds. Let the HWND process input
+            // while it warms up; the next draw uses the latest size and scene.
+            if std::mem::take(&mut self.first_warp_frame) {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(5)
+            }
+        });
         if !self.poll_device(wait)? {
             // Drop both unpresented textures. The host will poll on a timer.
             self.warp_pending = true;
@@ -462,9 +472,9 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
             .contains(wgpu::TextureUsages::COPY_SRC)
     );
     let encoder = surface.device.create_command_encoder(&Default::default());
+    let start = std::time::Instant::now();
     assert!(!surface.present(frame, None, encoder)?);
     assert!(surface.warp_pending && surface.foreground.needs_paint);
-    let start = std::time::Instant::now();
     surface.resize(120, 100)?;
     surface.resize(140, 110)?;
     assert!(surface.foreground.reconfigure);
@@ -474,7 +484,7 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
 
     assert!(
         start.elapsed() < Duration::from_secs(3),
-        "waited again on the blocked WARP queue"
+        "cold present, resize and polling must not block on the WARP fence"
     );
     release.send(()).unwrap();
     worker.join().unwrap().expect("unexpected blocking wait");
