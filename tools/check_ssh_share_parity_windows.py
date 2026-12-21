@@ -93,10 +93,13 @@ def argv(folder, label, *args):
 def lua(path, command, background):
     values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
     path.write_text(f"""local l = require 'laztty'
+l.keymap.set('n', '<F9>', l.action.reload_configuration())
 return {{
     default_prog = {{ {values} }},
+    -- The pixel probe checks the exact shared background, not an Acrylic composite.
+    win32_system_backdrop = "Disable", window_background_opacity = 1,
+    start_maximized = false,
     colors = {{ background = "{background}", split = "#e46d29" }},
-    keys = {{{{ key = 'F9', action = l.action.ReloadConfiguration }}}},
 }}
 """, encoding="utf-8")
 

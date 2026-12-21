@@ -10,11 +10,9 @@
 local laztty = require 'laztty'
 local config = laztty.config_builder()
 
-config.default_prog = { 'nu' } -- Nushell がなければ 'cmd.exe' に変更
+config.default_prog = { 'nu' } -- 見つからなければ Windows の標準シェルを使う
 config.font_size = 13
-config.keys = {
-  { key = 'F8', action = laztty.action.split_pane { direction = 'right' } },
-}
+laztty.keymap.set('n', '<F8>', laztty.action.split_pane { direction = 'right' })
 
 return config
 ```
@@ -31,27 +29,13 @@ return config
 | エディターで候補を出す | [LuaLS の型定義を読み込む](editor.md) |
 | 既定値・範囲・反映時期 | [設定項目リファレンス](reference.md) · [保存したらいつ効くか](#reload) |
 
-## 設定ファイルの探索と既定値のちがい { #discovery-defaults }
+## 設定ファイルの探索と既定値 { #discovery-defaults }
 
-**自分の設定は組み込みプロファイルへの差分ではありません。** ファイルがなければ組み込みプロファイル、読み込めばそのファイルの値を使います。たとえば `return { font_size = 13 }` だけでも、起動シェルは通常 `nu` から `%COMSPEC%` に、初期サイズは 80×25 から 100×30 に変わります。
+設定ファイルには変えたい項目だけを書きます。たとえば `return { font_size = 13 }` はフォントサイズだけを変え、起動シェル（Nu）、初期サイズ（80×25）、配色は変えません。ファイルなし・空ファイル・`return {}`・`--no-config` の設定値は同じです。`--no-config` はユーザー設定を読み込みません。
 
-CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--config-file PATH` で指定した `.lua` ファイルが存在しない場合はエラーになります。どちらも指定しない場合は、`XDG_CONFIG_HOME` が非空なら `%XDG_CONFIG_HOME%\laztty\laztty.lua` だけを候補とし、空または未設定なら `%USERPROFILE%\.config\laztty\laztty.lua` を候補とします。選んだ候補ファイルが見つからない場合に組み込みプロファイルを使います。CLI の `--font`・`--font-size`・`--background`・`--opacity`・`--decorations` は読み込んだ設定の該当項目を上書きします。
+通常は、`XDG_CONFIG_HOME` が非空なら `%XDG_CONFIG_HOME%\laztty\laztty.lua` を、空または未設定なら `%USERPROFILE%\.config\laztty\laztty.lua` を探します。`--config-file PATH` で明示したファイルがなければエラーです。`--no-config` と `--config-file` は後の指定が優先されます。
 
-| 項目 | 組み込みプロファイル（ファイルなし） | `laztty.lua` 内で省略時 / `--no-config` |
-| --- | --- | --- |
-| `default_prog` | `{ 'nu' }`（`nu.exe` 不在時は `%COMSPEC%`） | `%COMSPEC%`（未設定時は `cmd.exe`） |
-| `font` | `'UDEV Gothic 35NFLG'` | 端末の既定フォント |
-| `font_size` | `11` | `12` |
-| `initial_cols` / `initial_rows` | `80` / `25` | `100` / `30` |
-| `win32_system_backdrop` / `window_background_opacity` | `'Acrylic'` / `0`（DWM 不可時は不透明 `1`） | 指定なし（不透明 `1`） |
-| `start_maximized` | `true` | `false` |
-| `show_status_line` | `true`（互換用・未使用） | `false`（互換用・未使用） |
-| `synthetic_bold` | `true` | `false` |
-| `color_output` | `'always'` | `'auto'` |
-| `report_unmodified_auxiliary_buttons` | `false` | `true` |
-| `colors` | 組み込みダーク配色（`ansi`・`brights` 等） | 端末既定（`pane_focus_glow` は `#8edbb4`） |
-
-その他の設定・色の既定値と範囲は [設定項目リファレンス](reference.md) を参照してください。
+`--font`・`--font-size`・`--background`・`--opacity`・`--decorations` は対応する設定を上書きします。Nu が見つからなければ `%COMSPEC%`（未設定時は `cmd.exe`）、Windows が Acrylic を有効にできなければ不透明表示を使います。Lua で明示した場合も同じです。[各項目の既定値と範囲](reference.md)
 
 ## 設定の反映時期 { #reload }
 
@@ -64,14 +48,14 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 | 設定 | 反映される範囲とタイミング |
 | --- | --- |
 | フォント・背景効果・枠・サイドバー・点滅間隔・分割線・選択色 | 各ウィンドウの起動時と再読み込み時 |
-| `keys`・`key_tables`・`leader`・イベント・`clipboard_read`・`launch_menu`・`webview` | 各ウィンドウの起動時と再読み込み時 |
+| キーマップ・イベント・`clipboard_read`・`launch_menu`・`webview` | 各ウィンドウの起動時と再読み込み時 |
 | 端末の文字色・背景色・ANSI 色・カーソル色・`default_cursor_style` | セッションで共有。再読み込みで既存の端末にも反映 |
 | `color_output` | セッションで共有。最も古い接続での再読み込み後に作るペインから適用 |
 | `default_prog`・`kitty_graphics` | セッションで共有。ホスト側の最も古いローカル接続での再読み込み後に作るペインから適用 |
 | [`program_resume`](reference.md#program-resume) | 通常権限のローカルセッションを作成・復旧するときのみ。既定は無効 |
 | `initial_cols`・`initial_rows`・`start_maximized` | ウィンドウの起動時のみ |
 
-再読み込みで設定エラーがあれば画面下端に表示し、修正するまで直前の設定を使います。ファイルを監視できない場合も起動できます。[キーに割り当てた `ReloadConfiguration`](keys.md) で手動で読み直せます。
+再読み込みで設定エラーがあれば画面下端に表示し、修正するまで直前の設定を使います。ファイルを監視できない場合も起動できます。[キーに割り当てた `reload_configuration()`](keys.md) で手動で読み直せます。
 
 ## クリップボードの読み取り
 

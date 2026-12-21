@@ -27,6 +27,7 @@ pub(super) struct PendingKey {
     pub(super) wait_text: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct KeyPress {
     pub(super) event: Option<KeyEvent>,
     pub vk: u16,
@@ -74,7 +75,7 @@ impl KeyPress {
         })
     }
 
-    pub(super) fn identity(&self) -> WinitPhysicalKey {
+    pub(crate) fn identity(&self) -> WinitPhysicalKey {
         self.event
             .as_ref()
             .map_or(WinitPhysicalKey::Code(KeyCode::F4), |event| {

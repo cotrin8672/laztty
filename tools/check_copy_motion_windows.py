@@ -43,11 +43,13 @@ local c = l.config_builder()
 c.default_prog = {{{launch}}}
 c.font = l.font('Consolas')
 c.font_size = 12
+c.start_maximized = false
+c.win32_system_backdrop = 'Disable'
 c.window_background_opacity = 1
 c.default_cursor_style = 'SteadyBlock'
 c.colors = {{background='#17283f', foreground='#efefef', cursor_bg='#fd3fa9',
     cursor_border='#fd3fa9'}}
-l.keymap.set('<F9>', l.action.ActivateCopyMode())
+l.keymap.set('n', '<F9>', l.action.activate_copy_mode())
 return c
 """, encoding="utf-8")
     compilers = tuple(name for name in ("dxcompiler.dll", "dxil.dll") if (binary.parent / name).is_file())

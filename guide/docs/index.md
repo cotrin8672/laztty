@@ -8,7 +8,7 @@ Windows ターミナル laztty のガイドです。まずは設定を一つ試�
 
     ---
 
-    最小の `laztty.lua`、探索順、組み込みプロファイルとの違い、ウィンドウとセッションへの反映時期を確認します。
+    最小の `laztty.lua`、探索順、省略時の既定値、ウィンドウとセッションへの反映時期を確認します。
 
     [はじめての設定へ](config/index.md)
 
@@ -24,7 +24,7 @@ Windows ターミナル laztty のガイドです。まずは設定を一つ試�
 
     ---
 
-    `config.keys`、`keymap.set`、Leader キー、キーテーブル、キーへの関数の割り当て、SSH 起動、`on_user_var_set`、`on_command_finished` の書き方を説明します。
+    `keymap.set`・`keymap.del`、Leader キー、キーテーブル、キーへの関数の割り当て、SSH 起動、`on_user_var_set`、`on_command_finished` の書き方を説明します。
 
     [キーマップガイドへ](config/keys.md)
 
