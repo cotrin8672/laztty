@@ -1,5 +1,8 @@
 //! Physical input observed while a binding can still grow. Keep chronological order:
 //! press A, press B, release A is not two consecutive synthetic taps.
+#[cfg(any(windows, kani))]
+#[path = "replay/sequence.rs"]
+pub(crate) mod sequence;
 pub(crate) struct Replay<K, E, A> {
     events: Vec<(usize, K, E)>,
     pub(crate) exact: Option<(usize, A)>,
@@ -25,6 +28,12 @@ impl<K: Eq, E, A> Replay<K, E, A> {
         };
         self.push(*depth, key, event());
         true
+    }
+
+    pub(crate) fn consume_exact(&mut self, handle: impl FnOnce(A) -> bool) -> usize {
+        self.exact
+            .take()
+            .map_or(0, |(depth, action)| if handle(action) { depth } else { 0 })
     }
 
     pub(crate) fn remaining(self, consumed: usize) -> impl Iterator<Item = E> {
@@ -65,10 +74,15 @@ mod tests {
                     prop_assert!(saved.follow(id, || event));
                 }
             }
-            let matched = saved.exact.take().filter(|_| callback_handles).map_or(0, |(n, ())| n);
+            let consumed = saved.consume_exact(|()| callback_handles);
+            let remaining = saved.remaining(consumed);
             let expected: Vec<_> = model.into_iter().filter(|(n,_)| !callback_handles || shorter>depth || *n>shorter)
                 .map(|(_, event)|event).collect();
-            prop_assert_eq!(saved.remaining(matched).collect::<Vec<_>>(), expected);
+            prop_assert_eq!(remaining.collect::<Vec<_>>(), expected);
         }
     }
 }
+
+#[cfg(kani)]
+#[path = "replay/kani_tests.rs"]
+mod proofs;

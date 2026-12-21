@@ -283,23 +283,25 @@ impl AttachedWindow {
     }
 
     fn finish_sequence(&mut self, mut sequence: DeferredKeys) {
-        let mut consumed = 0;
-        if let Some((depth, action)) = sequence.exact.take() {
+        let consumed = sequence.consume_exact(|action| {
             let action = match action {
                 Action::KeyCallback(n) => self.key_callback(n),
                 action => Ok(Some(action)),
             };
             match action {
                 Ok(Some(action)) => {
-                    consumed = depth;
                     if let Err(error) = self.perform(action, None) {
                         self.show_notice(format!("{error:#}"));
                     }
+                    true
                 }
-                Ok(None) => (),
-                Err(error) => self.show_notice(format!("{error:#}")),
+                Ok(None) => false,
+                Err(error) => {
+                    self.show_notice(format!("{error:#}"));
+                    false
+                }
             }
-        }
+        });
         for event in sequence.remaining(consumed) {
             match event {
                 SavedEvent::Press(key) => {

@@ -1,4 +1,10 @@
-use super::{KeyPress, replay::Replay};
+use super::{
+    KeyPress,
+    replay::{
+        Replay,
+        sequence::{Next, Sequence},
+    },
+};
 use crate::config::{
     Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut, chord_pressed,
     direct_over_webview,
@@ -31,9 +37,8 @@ pub(crate) enum KeyRoute {
 
 pub(crate) struct ShortcutState {
     keys: KeyMap,
-    prefix: Vec<(u16, u8)>,
+    sequence: Sequence<(u16, u8), PhysicalKey, SavedEvent, Action>,
     mode: String,
-    fallback: DeferredKeys,
     pub(crate) deferred: Vec<DeferredKeys>,
 
     pub(crate) leader_deadline: Option<Instant>,
@@ -44,9 +49,8 @@ impl ShortcutState {
     pub(crate) fn new(keys: KeyMap) -> Self {
         Self {
             keys,
-            prefix: Vec::new(),
+            sequence: Sequence::default(),
             mode: String::new(),
-            fallback: DeferredKeys::default(),
             deferred: Vec::new(),
             leader_deadline: None,
             key_tables: Vec::new(),
@@ -86,11 +90,10 @@ impl ShortcutState {
     }
 
     pub(crate) fn expire_leader(&mut self, now: Instant) -> bool {
-        if !crate::input_state::take_due(&mut self.leader_deadline, now) {
+        let Some(batch) = self.sequence.expire(&mut self.leader_deadline, now) else {
             return false;
-        }
-        self.deferred.push(std::mem::take(&mut self.fallback));
-        self.prefix.clear();
+        };
+        self.deferred.push(batch);
         true
     }
 
@@ -141,7 +144,8 @@ impl ShortcutState {
         if self.leader_deadline.is_some() {
             if modifier || repeat {
                 if repeat && let Some(key) = stroke.source {
-                    self.fallback
+                    self.sequence
+                        .fallback
                         .follow(key.identity(), || SavedEvent::Press(key.clone()));
                 }
                 return Shortcut::Consumed;
@@ -151,8 +155,7 @@ impl ShortcutState {
             }
         } else {
             // Focus changes cancel pending mappings without executing them.
-            self.prefix.clear();
-            self.fallback = DeferredKeys::default();
+            self.sequence.take();
         }
         if modifier && !self.key_tables.is_empty() {
             return Shortcut::Consumed;
@@ -187,13 +190,12 @@ impl ShortcutState {
                 if repeat {
                     return Shortcut::Consumed;
                 }
-                self.prefix.push(stroke.chord);
-                Self::remember(
-                    &mut self.fallback,
-                    self.prefix.len(),
-                    exact,
-                    stroke,
-                    webview,
+                self.sequence.start(
+                    stroke.chord,
+                    saved_event(stroke),
+                    exact
+                        .filter(|a| !webview || direct_over_webview(a))
+                        .cloned(),
                 );
                 return self.wait(now);
             }
@@ -213,35 +215,29 @@ impl ShortcutState {
         webview: bool,
         now: Instant,
     ) -> Option<Shortcut> {
-        self.prefix.push(stroke.chord);
-        let (exact, longer) = self.keys.matching(&self.mode, &self.prefix);
-        if longer {
-            Self::remember(
-                &mut self.fallback,
-                self.prefix.len(),
-                exact,
-                stroke,
-                webview,
-            );
-            return Some(self.wait(now));
-        }
+        let step = self.sequence.advance(
+            stroke.chord,
+            |prefix| {
+                let (a, longer) = self.keys.matching(&self.mode, prefix);
+                (a.cloned(), longer)
+            },
+            || saved_event(stroke),
+            |a| !webview || direct_over_webview(a),
+            |a| matches!(a, Action::KeyCallback(_)) && stroke.source.is_some() && !webview,
+        );
         self.leader_deadline = None;
-        let depth = self.prefix.len();
-        self.prefix.clear();
-        if let Some(action @ Action::KeyCallback(_)) = exact
-            && stroke.source.is_some()
-            && !webview
-        {
-            Self::remember(&mut self.fallback, depth, Some(action), stroke, false);
-            self.deferred.push(std::mem::take(&mut self.fallback));
-            return Some(Shortcut::Consumed);
+        match step {
+            Next::Wait => Some(self.wait(now)),
+            Next::Action(action) => Some(Shortcut::Action(action)),
+            Next::Deferred(batch) => {
+                self.deferred.push(batch);
+                Some(Shortcut::Consumed)
+            }
+            Next::Retry(batch) => {
+                self.deferred.push(batch);
+                None
+            }
         }
-        if let Some(action) = exact {
-            self.fallback = DeferredKeys::default();
-            return Some(Shortcut::Action(action.clone()));
-        }
-        self.deferred.push(std::mem::take(&mut self.fallback));
-        None
     }
 
     fn wait(&mut self, now: Instant) -> Shortcut {
@@ -249,25 +245,12 @@ impl ShortcutState {
         Shortcut::Leader(self.keys.timeout)
     }
 
-    fn remember(
-        fallback: &mut DeferredKeys,
-        depth: usize,
-        exact: Option<&Action>,
-        stroke: Stroke<'_>,
-        webview: bool,
-    ) {
-        if let Some(key) = stroke.source {
-            fallback.push(depth, key.identity(), SavedEvent::Press(key.clone()));
-        }
-        if let Some(action) = exact
-            && (!webview || direct_over_webview(action))
-        {
-            fallback.exact = Some((depth, action.clone()));
-        }
-    }
-
     pub(crate) fn record_release(&mut self, id: PhysicalKey, mods: KeyModifiers) -> bool {
-        self.leader_deadline.is_some() && self.fallback.follow(id, || SavedEvent::Release(id, mods))
+        self.leader_deadline.is_some()
+            && self
+                .sequence
+                .fallback
+                .follow(id, || SavedEvent::Release(id, mods))
     }
 
     pub(crate) fn resolve_step(
@@ -287,6 +270,12 @@ impl ShortcutState {
             cancel_composition,
         }
     }
+}
+
+fn saved_event(stroke: Stroke<'_>) -> Option<(PhysicalKey, SavedEvent)> {
+    stroke
+        .source
+        .map(|key| (key.identity(), SavedEvent::Press(key.clone())))
 }
 
 pub(crate) enum ShortcutDecision {
