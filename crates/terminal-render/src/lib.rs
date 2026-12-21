@@ -1,4 +1,4 @@
-//! Rune terminal grids presented through a premultiplied wgpu composition surface.
+//! Rune terminal grids presented through a premultiplied DX12 composition surface.
 #![cfg(windows)]
 
 #[cfg(all(test, feature = "gpu-audit"))]
@@ -83,7 +83,7 @@ pub struct Renderer {
     pane_focus: Option<PaneFocus>,
     cursor_motion: Motion,
     #[cfg(all(test, feature = "gpu-audit"))]
-    last_texture: Option<wgpu::Texture>,
+    last_texture: Option<rune_gpu::Texture>,
 }
 
 impl Renderer {
@@ -163,5 +163,17 @@ impl Renderer {
             #[cfg(all(test, feature = "gpu-audit"))]
             last_texture: None,
         })
+    }
+}
+
+fn run_blocking<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll};
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
     }
 }

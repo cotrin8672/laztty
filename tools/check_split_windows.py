@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from windows_split_build import ROLES, TARGET, split_artifact, split_options
-CLIENT = {"laztty-render", "webview2-com", "winit", "rune", "wgpu", "embed-resource", "embed-manifest"}
+CLIENT = {"laztty-render", "webview2-com", "winit", "rune", "rune-gpu", "embed-resource", "embed-manifest"}
 SERVER = {"laztty-core", "laztty-ghostty", "libghostty-vt", "libghostty-vt-sys", "portable-pty"}
 SHARED = {"laztty", "laztty-wire", "laztty-terminal-api", "laztty-session", "laztty-win-ipc"}
 REJECTED = {
@@ -21,6 +21,8 @@ def check_graph(role, packages):
     required, forbidden = (CLIENT, SERVER) if role == "client" else (SERVER, CLIENT)
     missing = (required | SHARED) - packages
     wrong = packages & forbidden
+    if role != "client":
+        wrong |= {name for name in packages if name == "rune" or name.startswith("rune-")}
     if missing or wrong:
         raise ValueError(f"{role}: missing {sorted(missing)}, forbidden {sorted(wrong)}")
 

@@ -33,8 +33,8 @@ fn cell(text: &str) -> Cell {
 }
 
 struct Offscreen {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: rune_gpu::Device,
+    queue: rune_gpu::Queue,
     font: RuneFont,
     grid: RuneGrid,
 }
@@ -49,11 +49,11 @@ impl Offscreen {
 
     fn with_adapter(font: RuneFont, force_fallback_adapter: bool) -> TestResult<Self> {
         let (device, queue, info) = dx12_device(
-            wgpu::PowerPreference::HighPerformance,
+            rune_gpu::PowerPreference::HighPerformance,
             force_fallback_adapter,
         )?;
         println!("ligature readback adapter: {info:?}");
-        let grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+        let grid = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
         Ok(Self {
             device,
             queue,
@@ -68,7 +68,7 @@ impl Offscreen {
         cols: u16,
         cursors: GridCursors<'_>,
     ) -> TestResult<Vec<u8>> {
-        let clear = wgpu::Color {
+        let clear = rune_gpu::Color {
             r: f64::from(BG.r) / 255.,
             g: f64::from(BG.g) / 255.,
             b: f64::from(BG.b) / 255.,
@@ -82,7 +82,7 @@ impl Offscreen {
         cells: &[Cell],
         cols: u16,
         cursors: GridCursors<'_>,
-        clear: wgpu::Color,
+        clear: rune_gpu::Color,
     ) -> TestResult<Vec<u8>> {
         let (cw, ch) = self.font.cell_size();
         let rows = (cells.len() / usize::from(cols)) as u16;
@@ -98,49 +98,49 @@ impl Offscreen {
             },
             cursors,
         )?;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.device.create_texture(&rune_gpu::TextureDescriptor {
             label: Some("production ligature readback"),
-            size: wgpu::Extent3d {
+            size: rune_gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            dimension: rune_gpu::TextureDimension::D2,
+            format: rune_gpu::TextureFormat::Rgba8Unorm,
+            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT | rune_gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+                color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Store,
+                    ops: rune_gpu::Operations {
+                        load: rune_gpu::LoadOp::Clear(clear),
+                        store: rune_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
             self.grid.draw(&mut pass);
         }
-        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let stride = (width * 4).next_multiple_of(rune_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&rune_gpu::BufferDescriptor {
             label: Some("ligature readback buffer"),
             size: u64::from(stride) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: rune_gpu::BufferUsages::COPY_DST | rune_gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
+            rune_gpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: rune_gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(stride),
                     rows_per_image: None,
@@ -152,10 +152,10 @@ impl Offscreen {
         let (tx, rx) = std::sync::mpsc::channel();
         buffer
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+            .map_async(rune_gpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.poll(rune_gpu::PollType::wait_indefinitely())?;
         rx.recv()??;
         let mapped = buffer.slice(..).get_mapped_range()?;
         let pixels = mapped

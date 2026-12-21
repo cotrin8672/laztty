@@ -2,6 +2,7 @@
 use laztty_display::{Cell, Frame, Modes, Rgb, SmolStr};
 use std::{error::Error, sync::Arc};
 
+use crate::run_blocking;
 #[cfg(feature = "gpu-audit")]
 use crate::{FrameOverlays, Renderer};
 use windows::{
@@ -76,13 +77,14 @@ pub(crate) fn fixture_frame() -> Frame {
 }
 
 pub(crate) fn dx12_device(
-    power_preference: wgpu::PowerPreference,
+    power_preference: rune_gpu::PowerPreference,
     force_fallback_adapter: bool,
-) -> std::result::Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), Box<dyn Error>> {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::DX12;
-    let instance = wgpu::Instance::new(descriptor);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+) -> std::result::Result<(rune_gpu::Device, rune_gpu::Queue, rune_gpu::AdapterInfo), Box<dyn Error>>
+{
+    let mut descriptor = rune_gpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = rune_gpu::Backends::DX12;
+    let instance = rune_gpu::Instance::new(descriptor);
+    let adapter = run_blocking(instance.request_adapter(&rune_gpu::RequestAdapterOptions {
         power_preference,
         compatible_surface: None,
         force_fallback_adapter,
@@ -90,13 +92,13 @@ pub(crate) fn dx12_device(
     }))?;
     let info = adapter.get_info();
     let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        run_blocking(adapter.request_device(&rune_gpu::DeviceDescriptor::default()))?;
     Ok((device, queue, info))
 }
 
-pub(crate) fn warp_device() -> (wgpu::Device, wgpu::Queue) {
+pub(crate) fn warp_device() -> (rune_gpu::Device, rune_gpu::Queue) {
     let (device, queue, _) =
-        dx12_device(wgpu::PowerPreference::LowPower, true).expect("WARP DX12 device");
+        dx12_device(rune_gpu::PowerPreference::LowPower, true).expect("WARP DX12 device");
     (device, queue)
 }
 
@@ -184,7 +186,7 @@ impl Renderer {
         frame: &Frame,
         focused: bool,
         overlays: FrameOverlays<'_>,
-        background: Option<&wgpu::TextureView>,
+        background: Option<&rune_gpu::TextureView>,
     ) -> Result<Vec<[u8; 4]>> {
         let texture = self.readback_texture();
         self.render_with_cursors(
@@ -198,21 +200,22 @@ impl Renderer {
         read_pixels(self)
     }
 
-    pub(crate) fn readback_texture(&self) -> wgpu::Texture {
+    pub(crate) fn readback_texture(&self) -> rune_gpu::Texture {
         self.surface
             .device
-            .create_texture(&wgpu::TextureDescriptor {
+            .create_texture(&rune_gpu::TextureDescriptor {
                 label: Some("terminal GPU readback fixture"),
-                size: wgpu::Extent3d {
+                size: rune_gpu::Extent3d {
                     width: self.size.0,
                     height: self.size.1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: rune_gpu::TextureDimension::D2,
                 format: self.surface.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT
+                    | rune_gpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
     }
@@ -228,29 +231,32 @@ pub(crate) fn read_pixels(renderer: &Renderer) -> Result<Vec<[u8; 4]>> {
 }
 
 #[cfg(feature = "gpu-audit")]
-pub(crate) fn read_texture(renderer: &Renderer, source: &wgpu::Texture) -> Result<Vec<[u8; 4]>> {
+pub(crate) fn read_texture(
+    renderer: &Renderer,
+    source: &rune_gpu::Texture,
+) -> Result<Vec<[u8; 4]>> {
     read_surface_texture(&renderer.surface, source)
 }
 
 pub(crate) fn read_surface_texture(
     surface: &crate::gpu_surface::GpuSurface,
-    source: &wgpu::Texture,
+    source: &rune_gpu::Texture,
 ) -> Result<Vec<[u8; 4]>> {
     use windows::{Win32::Foundation::E_FAIL, core::Error};
     let (width, height) = (source.width(), source.height());
-    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = surface.device.create_buffer(&wgpu::BufferDescriptor {
+    let stride = (width * 4).next_multiple_of(rune_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = surface.device.create_buffer(&rune_gpu::BufferDescriptor {
         label: Some("terminal readback buffer"),
         size: u64::from(stride) * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: rune_gpu::BufferUsages::COPY_DST | rune_gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = surface.device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         source.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
+        rune_gpu::TexelCopyBufferInfo {
             buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: rune_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(stride),
                 rows_per_image: None,
@@ -262,12 +268,12 @@ pub(crate) fn read_surface_texture(
     let (tx, rx) = std::sync::mpsc::channel();
     buffer
         .slice(..)
-        .map_async(wgpu::MapMode::Read, move |mapped| {
+        .map_async(rune_gpu::MapMode::Read, move |mapped| {
             let _ = tx.send(mapped);
         });
     surface
         .device
-        .poll(wgpu::PollType::wait_indefinitely())
+        .poll(rune_gpu::PollType::wait_indefinitely())
         .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
     rx.recv()
         .unwrap()
@@ -280,7 +286,7 @@ pub(crate) fn read_surface_texture(
         .chunks_exact(stride as usize)
         .flat_map(|row| row[..width as usize * 4].as_chunks::<4>().0.iter().copied())
         .collect();
-    if source.format() == wgpu::TextureFormat::Rgba8Unorm {
+    if source.format() == rune_gpu::TextureFormat::Rgba8Unorm {
         for pixel in &mut pixels {
             pixel.swap(0, 2);
         }

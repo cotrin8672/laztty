@@ -4,7 +4,7 @@ Rune の端末グリッドで本文と下部バーを描く。ウィンドウ、
 
 通常の文字入力とコピーモードの上下移動は、論理カーソルを先に更新し、描画位置を 40 ms で移す。コピーモードで表示端を越えたときはカーソルを端に保ち、履歴の文字と選択を同じ量だけスクロールする。ホイールを逆に回すと、その時点の表示位置から反転する。[カーソル補間](../crates/terminal-render/src/cursor_animation.rs) · [コピーモード](../crates/laztty/src/host/copy_mode.rs)
 
-Windows の DX12 デバイスで利用できる場合は、Rune が同梱するコンパイル済みシェーダーを使う。Rune の端末グリッドはペイン内座標で描画し、スクロールや分割中は描画位置とクリップ領域を一緒に移動する。[デバイス初期化](../crates/terminal-render/src/gpu_surface.rs) · [Rune の DXBC 実装](https://github.com/anomalyco/rune/blob/942268e75f81feaefca70b8890eaab377307d29b/crates/rune/src/render/dxbc.rs)
+Windows の DX12 デバイスと DirectComposition の提示先は `rune-gpu` の DX12 バックエンドが担当する。Rune の端末グリッドはペイン内座標で描画し、スクロールや分割中は描画位置とクリップ領域を一緒に移動する。罫線やペインカードの独自 WGSL は `rune-wgsl` のランタイムコンパイラで DXBC に変換し、端末背景・画像と同じ描画パスに載せる。[デバイス初期化](../crates/terminal-render/src/gpu_surface.rs) · [合成サーフェス](../crates/terminal-render/src/composition_surface.rs)
 
 ## セルに沿う記号
 
@@ -44,7 +44,7 @@ rtk cargo test --locked --release -p laztty-render --features gpu-audit contextu
 
 以下の比較画像・測定値は、それぞれの検証時点の実装で採取した。
 
-Windows の Release ビルドで wgpu が選んだアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`、DX12）。同じ GPU 描画経路からピクセルを読み戻し、本文の文字・明示色・透明背景、下部バーの端、カーソルの色と幅を照合した。Cascadia Mono と UDEV Gothic の 24,293 件を通常・太字で描くグリフ検査も通過した。[GPU・グリフ検査](glyph-audit.md)
+Windows の Release ビルドで Rune の DX12 バックエンドが選んだアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`、DX12）。同じ GPU 描画経路からピクセルを読み戻し、本文の文字・明示色・透明背景、下部バーの端、カーソルの色と幅を照合した。Cascadia Mono と UDEV Gothic の 24,293 件を通常・太字で描くグリフ検査も通過した。[GPU・グリフ検査](glyph-audit.md)
 
 メイン画面にテストウィンドウを表示せずに確認できる。次のテストでは非表示 HWND の DirectComposition Visual への提示と、テクスチャからのピクセル読み戻しを行う。
 

@@ -12,7 +12,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | --- | --- | --- |
 | HTML | `webview2-com`、`windows`、DirectComposition | Orzma v2 の WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
 | ウィンドウ・入力管理 | `winit` 0.30.13 | 通常起動は `Window` と `ApplicationHandler` を使用。生成・イベントループ・再描画要求・DPI・フォーカス・マウス捕捉・全画面の切り替えを winit に任せる |
-| 合成 | wgpu/DX12、DirectComposition | 端末と WebView2 を同じ HWND に合成する。端末だけの経路はプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末のサーフェスと WebView の位置を同じ `Commit` に載せる。背景の透過と Desktop Acrylic を維持する |
+| 合成 | Rune DX12、DirectComposition | 端末と WebView2 を同じ HWND に合成する。端末だけの経路はプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末のサーフェスと WebView の位置を同じ `Commit` に載せる。背景の透過と Desktop Acrylic を維持する |
 | 文字描画 | Rune の端末グリッド | Ghostty のセルを Rune の行に変換し、本文・カーソル・サイドバーとホバータイトルバーを既存の DirectComposition 描画先に合成する。[描画](../crates/terminal-render/src/frame_render.rs) |
 | 幾何・レイアウト | `laztty-geometry` | グリッド座標、Surface 配置・クリップ、ペインカード余白、スクロール補間曲線などの OS・GPU 非依存の幾何計算をまとめる。[幾何](../crates/window-geometry/src/lib.rs) |
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
@@ -38,7 +38,7 @@ flowchart LR
     end
     Session <-->|セッション接続| Client[表示状態・入力]
     subgraph GUI[接続ごとの GUI]
-        Client -->|表示セル・カーソル| Render[Rune / wgpu]
+        Client -->|表示セル・カーソル| Render[Rune / DX12]
         Client <-->|配置・資産| Web[WebView2]
         Render --> DComp[DirectComposition]
         Web --> DComp

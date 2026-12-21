@@ -19,10 +19,10 @@ pub(crate) struct BackgroundStyle {
 }
 
 impl BackgroundStyle {
-    pub fn clear_color(self) -> wgpu::Color {
+    pub fn clear_color(self) -> rune_gpu::Color {
         let a = f64::from(self.opacity);
         let channel = |value: u8| f64::from(value) / 255. * a;
-        wgpu::Color {
+        rune_gpu::Color {
             r: channel(self.color.r),
             g: channel(self.color.g),
             b: channel(self.color.b),
@@ -74,7 +74,7 @@ impl WindowBackground {
 
     pub fn draw(
         &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         surface: &GpuSurface,
         style: BackgroundStyle,
         focus: Option<&PaneFocus>,
@@ -105,7 +105,7 @@ impl WindowBackground {
 
     pub fn draw_dividers(
         &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         surface: &GpuSurface,
         style: BackgroundStyle,
         split: SplitLayers<'_>,

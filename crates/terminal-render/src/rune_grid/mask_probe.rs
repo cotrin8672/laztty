@@ -17,7 +17,7 @@ impl RuneGrid {
     pub(crate) fn draw_cpu_masks(
         &mut self,
         glyphs: &[ProbeGlyph<'_>],
-        view: &wgpu::TextureView,
+        view: &rune_gpu::TextureView,
         viewport: (u32, u32),
     ) -> Vec<bool> {
         let text = &mut self.runtime.text;
@@ -86,14 +86,14 @@ impl RuneGrid {
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+                color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: rune_gpu::Operations {
+                        load: rune_gpu::LoadOp::Clear(rune_gpu::Color::TRANSPARENT),
+                        store: rune_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()

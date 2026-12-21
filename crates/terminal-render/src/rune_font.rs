@@ -412,16 +412,14 @@ impl RuneFont {
 static NERD_FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
 
 fn with_nerd_families(mono: &str) -> String {
-    use rune::text::parley::fontique::Collection;
-
     // Rune does not guess system fallbacks for private-use code points.
     // Keep the configured stack first and opt icon cells into installed Nerd faces.
     // The installed set only changes when fonts are installed, so build the
     // sorted list once instead of on every DPI or resize change.
     let families = NERD_FAMILIES.get_or_init(|| {
-        let mut installed = Collection::new(Default::default());
-        let mut families: Vec<_> = installed
-            .family_names()
+        let mut families: Vec<_> = rune::text::installed_families()
+            .iter()
+            .map(rune::text::InstalledFamily::name)
             .filter(|family| {
                 family.contains("Nerd Font")
                     || [" NFM", " NFP", " NF"]
