@@ -29,7 +29,7 @@ from unittest.mock import patch
 
 from build_windows import binary_arch, install, stage_conpty
 from distribution_desktop import bundle, fixture, pane_input
-from distribution_desktop.pointer_evidence import use_hosted_cursor_alignment
+from distribution_desktop.pointer_evidence import record_fixture_click, use_hosted_cursor_alignment
 from distribution_desktop.window import (
     PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
     input_desktop_name, kernel32, owner, private_webviews, reap, set_thread_dpi, window_class,
@@ -239,8 +239,10 @@ def probe(windows, case, output, report, *, hosted, unicode):
             report.setdefault("native_focus_release", {})[label] = True
 
         after = verify_focus_release if use_hosted_cursor_alignment(hosted) else None
-        with window.aligned_click(hosted, after=after) as click:
-            click(((left + right) // 2, (top + bottom) // 2))
+        point = ((left + right) // 2, (top + bottom) // 2)
+        with (record_fixture_click(window, output, report, label, point, moved[label]),
+              window.aligned_click(hosted, after=after) as click):
+            click(point)
             # In the hosted path the after-callback has already checked CLICKED
             # and then typed jzjk. Do not demand the superseded color again.
             final_color = TYPED if after else CLICKED
@@ -333,6 +335,7 @@ return {{
         owner_args = ("session", "new", name, "--ssh-share") if name else ()
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
                                        name=name, ssh_share=ssh_share) as (server, desktop):
+            @patch.dict(os.environ, RUST_LOG=env["RUST_LOG"] + ",laztty::webview_input=debug")
             def open_window(label, arguments):
                 # One GUI per private input desktop, matching independent
                 # clients and keeping overlapping windows out of hit testing.
