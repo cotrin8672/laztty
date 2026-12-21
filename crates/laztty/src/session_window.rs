@@ -108,6 +108,7 @@ pub(crate) struct AttachedWindow {
     clipboard_reads: clipboard::ReadGate<ClipboardReadPrompt>,
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
+    resume_review: Option<crate::config::ResumeReview>,
 }
 
 impl AttachedWindow {
@@ -144,7 +145,7 @@ impl AttachedWindow {
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,
-        options: Options,
+        mut options: Options,
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
         ime_gate: std::rc::Rc<LeaderImeGate>,
@@ -193,6 +194,7 @@ impl AttachedWindow {
             shortcut: std::rc::Rc::new(std::cell::RefCell::new(ShortcutState::new(
                 options.keys.clone(),
             ))),
+            resume_review: options.resume_review.take(),
             options,
             scene: None,
             keys: Keyboard::default(),
