@@ -1208,7 +1208,7 @@ pub(crate) fn window_client() -> Result<crate::session_client::SessionClient> {
         pipe.clone(),
         pipe.clone(),
         move || pipe.cancel(),
-        Some("test"),
+        "test",
     )
 }
 

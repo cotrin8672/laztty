@@ -141,7 +141,7 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
                 let _ = server.serve_window(&mut pipe, &attachment);
             });
             let mut reader = laztty_wire::WindowReader::default();
-            let mut query = |request| {
+            let mut query = |request| -> wire::WindowReply {
                 wire::write_with(&mut client, &request, wire::WireCodec::Binary).unwrap();
                 wire::write_with(
                     &mut client,

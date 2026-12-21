@@ -1,4 +1,4 @@
-use super::{Attachment, Reply, Request, Server, launch::Geometry, wire};
+use super::{Attachment, Reply, Request, Server, launch::Geometry};
 use anyhow::{Context, Result, ensure};
 
 impl Server {

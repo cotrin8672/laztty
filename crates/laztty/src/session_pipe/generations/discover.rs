@@ -354,10 +354,6 @@ pub(super) fn list(
         &Request::Hello {
             version: entry.wire,
             build: entry.owner.build.clone(),
-            large_views: false,
-            binary_wire: false,
-            workspace_recovery: false,
-            program_resume: false,
         },
     )?;
     let Reply::Hello {
@@ -377,8 +373,8 @@ pub(super) fn list(
             && server_pid == entry.owner.pid,
         "generation identity changed"
     );
-    wire::write(pipe, &Request::List)?;
-    let Reply::Sessions(names) = wire::read(pipe)? else {
+    wire::write_with(pipe, &Request::List, wire::WireCodec::Binary)?;
+    let Reply::Sessions(names) = wire::read_with(pipe, wire::WireCodec::Binary)? else {
         anyhow::bail!("unexpected generation list response");
     };
     Ok(names)

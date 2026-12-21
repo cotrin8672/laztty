@@ -670,7 +670,7 @@ fn dormant_window_fixture() -> Result<()> {
         pipe.clone(),
         pipe.clone(),
         move || pipe.cancel(),
-        Some("test"),
+        "test",
     )?;
     client.execute(Request::Attach { name: NAME.into() })?;
     let session = server.get(NAME)?;

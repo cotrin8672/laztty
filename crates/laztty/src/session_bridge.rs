@@ -111,6 +111,7 @@ pub(crate) fn with_connection<T: Send + 'static>(
     host: &SshDestination,
     prepare: impl FnOnce(SessionClient) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let build = session_pipe::build_id()?;
     let mut child = ssh_command(host)
         .spawn()
         .context("start the OpenSSH client (ssh.exe)")?;
@@ -144,7 +145,7 @@ pub(crate) fn with_connection<T: Send + 'static>(
         .name("session SSH startup".into())
         .spawn(move || {
             let connected =
-                SessionClient::from_stream(reader, writer, move || cancel.cancel(), None)
+                SessionClient::from_stream(reader, writer, move || cancel.cancel(), &build)
                     .and_then(prepare)
                     .map_err(|error| detail.diagnose(error));
             let _ = done.send(connected);
@@ -163,43 +164,36 @@ pub(crate) fn run() -> Result<()> {
     let mut input = standard_file(STD_INPUT_HANDLE)?;
     let mut output = standard_file(STD_OUTPUT_HANDLE)?;
     let request = wire::read(&mut input)?;
-    let Request::Hello {
-        version,
-        large_views,
-        binary_wire,
-        ..
-    } = request
-    else {
+    let Request::Hello { version, build } = request else {
         return wire::write(
             &mut output,
             &Reply::Error("session handshake required".into()),
         );
     };
-    if version != wire::VERSION {
-        return wire::write(
-            &mut output,
-            &Reply::Error(format!(
-                "incompatible SSH session protocol version {version} (expected {})",
-                wire::VERSION
-            )),
-        );
+    let expected = session_pipe::build_id()?;
+    if let Err(error) = wire::check_protocol(version, &build, &expected) {
+        return wire::write(&mut output, &Reply::Error(error.to_string()));
     }
     let mut pipe = match session_pipe::connect(Scope::SshShare, false) {
         Ok(pipe) => pipe,
         Err(error) => return wire::write(&mut output, &Reply::Error(format!("{error:#}"))),
     };
-    let build = session_pipe::build_id()?;
     wire::write(
         &mut pipe,
         &Request::BridgeHello {
             version,
-            build: build.clone(),
-            large_views,
-            binary_wire,
+            build: expected.clone(),
         },
     )?;
     let reply = wire::read::<Reply>(&mut pipe)?;
-    let success = matches!(&reply, Reply::Hello { version, build: actual, .. } if *version == wire::VERSION && *actual == build);
+    let success = match &reply {
+        Reply::Hello {
+            version,
+            build: actual,
+            ..
+        } => wire::check_protocol(*version, actual, &expected).is_ok(),
+        _ => false,
+    };
     wire::write(&mut output, &reply)?;
     if success {
         relay(input, output, pipe)?;

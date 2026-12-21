@@ -20,7 +20,7 @@ pub use self::input::{Command, Input, Physical};
 #[cfg(feature = "client")]
 pub use laztty_wire::read_view_with;
 #[cfg(test)]
-pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT, read_view, write_view};
+pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT};
 pub use laztty_wire::{
     ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantState, ScrollAck,
     VERSION, WireCodec, clipboard_part, fits_cell_limit, read, read_with, write, write_with,
