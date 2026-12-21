@@ -1,7 +1,7 @@
 //! DX12 device/adapter initialization and per-visual swapchain configuration.
 
 use super::{RenderTarget, composition::Composition};
-use crate::run_blocking;
+use crate::ready;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -131,9 +131,9 @@ impl Resources {
             compatible_surface: Some(surface),
             ..Default::default()
         };
-        let adapter = run_blocking(instance.request_adapter(&options))
+        let adapter = ready(instance.request_adapter(&options))
             .or_else(|_| {
-                run_blocking(instance.request_adapter(&rune_gpu::RequestAdapterOptions {
+                ready(instance.request_adapter(&rune_gpu::RequestAdapterOptions {
                     force_fallback_adapter: true,
                     ..options
                 }))
@@ -157,7 +157,7 @@ impl Resources {
         .into_iter()
         .find(|format| capabilities.formats.contains(format))
         .ok_or_else(|| failure("DX12 composition surface has no 8-bit unorm format"))?;
-        let (device, queue) = run_blocking(adapter.request_device(&rune_gpu::DeviceDescriptor {
+        let (device, queue) = ready(adapter.request_device(&rune_gpu::DeviceDescriptor {
             label: Some("laztty DX12"),
             required_limits: rune_gpu::Limits {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
@@ -259,9 +259,9 @@ fn configure(
             })
         });
     let errors = [
-        run_blocking(memory.pop()),
-        run_blocking(internal.pop()),
-        run_blocking(validation.pop()),
+        ready(memory.pop()),
+        ready(internal.pop()),
+        ready(validation.pop()),
     ];
     if let Some(error) = errors.into_iter().flatten().next() {
         let code = if matches!(error, rune_gpu::Error::OutOfMemory { .. }) {

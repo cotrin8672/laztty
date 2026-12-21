@@ -233,7 +233,7 @@ jobs:
           }
           $values = cargo +stable tree --locked -p laztty-terminal-api -p laztty-session --no-default-features --edges 'normal,build' --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit|rune(-[a-z0-9-]+)?) ') {
+          if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit|wgpu(-hal)?|naga|parley_engine|rune(-[a-z0-9-]+)?) ') {
             throw 'Terminal values and client-side session metadata must not depend on either runtime.'
           }
           $wire = cargo +stable tree --locked -p laztty-wire --edges 'normal,build' --prefix none --format '{p}'

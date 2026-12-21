@@ -44,7 +44,7 @@ rtk cargo test --locked --release -p laztty-render --features gpu-audit contextu
 
 以下の比較画像・測定値は、それぞれの検証時点の実装で採取した。
 
-Windows の Release ビルドで Rune の DX12 バックエンドが選んだアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`、DX12）。同じ GPU 描画経路からピクセルを読み戻し、本文の文字・明示色・透明背景、下部バーの端、カーソルの色と幅を照合した。Cascadia Mono と UDEV Gothic の 24,293 件を通常・太字で描くグリフ検査も通過した。[GPU・グリフ検査](glyph-audit.md)
+Windows の Release ビルドで wgpu が選んだアダプターは NVIDIA GeForce RTX 4060（PCI `10de:2882`、DX12）。同じ GPU 描画経路からピクセルを読み戻し、本文の文字・明示色・透明背景、下部バーの端、カーソルの色と幅を照合した。Cascadia Mono と UDEV Gothic の 24,293 件を通常・太字で描くグリフ検査も通過した。[GPU・グリフ検査](glyph-audit.md)
 
 メイン画面にテストウィンドウを表示せずに確認できる。次のテストでは非表示 HWND の DirectComposition Visual への提示と、テクスチャからのピクセル読み戻しを行う。
 

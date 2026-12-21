@@ -2,7 +2,7 @@
 use laztty_display::{Cell, Frame, Modes, Rgb, SmolStr};
 use std::{error::Error, sync::Arc};
 
-use crate::run_blocking;
+use crate::ready;
 #[cfg(feature = "gpu-audit")]
 use crate::{FrameOverlays, Renderer};
 use windows::{
@@ -84,15 +84,14 @@ pub(crate) fn dx12_device(
     let mut descriptor = rune_gpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = rune_gpu::Backends::DX12;
     let instance = rune_gpu::Instance::new(descriptor);
-    let adapter = run_blocking(instance.request_adapter(&rune_gpu::RequestAdapterOptions {
+    let adapter = ready(instance.request_adapter(&rune_gpu::RequestAdapterOptions {
         power_preference,
         compatible_surface: None,
         force_fallback_adapter,
         ..Default::default()
     }))?;
     let info = adapter.get_info();
-    let (device, queue) =
-        run_blocking(adapter.request_device(&rune_gpu::DeviceDescriptor::default()))?;
+    let (device, queue) = ready(adapter.request_device(&rune_gpu::DeviceDescriptor::default()))?;
     Ok((device, queue, info))
 }
 

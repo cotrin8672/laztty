@@ -26,11 +26,6 @@
         "rune",
         "rune-gpu"
       ],
-      "matchUpdateTypes": [
-        "major",
-        "minor",
-        "patch"
-      ],
       "groupName": "Rune and renderer dependencies",
       "minimumGroupSize": 2,
       "dependencyDashboardApproval": true

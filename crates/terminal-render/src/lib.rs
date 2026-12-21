@@ -166,14 +166,6 @@ impl Renderer {
     }
 }
 
-fn run_blocking<F: std::future::Future>(future: F) -> F::Output {
-    use std::task::{Context, Poll};
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    let mut future = std::pin::pin!(future);
-    loop {
-        match future.as_mut().poll(&mut cx) {
-            Poll::Ready(value) => return value,
-            Poll::Pending => std::thread::yield_now(),
-        }
-    }
+fn ready<T>(future: std::future::Ready<T>) -> T {
+    future.into_inner()
 }

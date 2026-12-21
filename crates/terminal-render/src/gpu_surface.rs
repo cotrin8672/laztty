@@ -350,13 +350,9 @@ impl GpuSurface {
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
         }
-        let completed = if let Some(timeout) = wait {
-            warp_completed(&self.device, timeout)?
-        } else {
-            self.device
-                .poll(rune_gpu::PollType::Poll)
-                .map_err(|_| device_lost())?;
-            true
+        let completed = match wait {
+            Some(timeout) => warp_completed(&self.device, timeout)?,
+            None => poll_nonblocking(&self.device)?,
         };
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
@@ -370,6 +366,15 @@ impl GpuSurface {
             return Err(Error::new(code, message));
         }
         Ok(completed)
+    }
+}
+
+fn poll_nonblocking(device: &rune_gpu::Device) -> Result<bool> {
+    use rune_gpu::health::{self, PollFailed};
+    match health::poll(device, rune_gpu::PollType::Poll) {
+        Ok(_) => Ok(true),
+        Err(PollFailed::Lost) => Err(device_lost()),
+        Err(PollFailed::Wait(error)) => Err(failure(format!("rune-gpu DX12 poll: {error}"))),
     }
 }
 
@@ -523,38 +528,95 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
 fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()> {
     use crate::test_support::HiddenWindow;
 
+    fn clear(
+        encoder: &mut rune_gpu::CommandEncoder,
+        texture: &rune_gpu::Texture,
+        color: rune_gpu::Color,
+    ) {
+        let view = texture.create_view(&Default::default());
+        let _pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+            color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: rune_gpu::Operations {
+                    load: rune_gpu::LoadOp::Clear(color),
+                    store: rune_gpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+
     let window = HiddenWindow::with_size(windows::core::w!("Composition shared staging"), 79, 53)?;
     let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
-    let _overlay = surface.add_composition_overlay()?;
+    let _overlay = surface.add_terminal_webview()?;
     assert!(surface.composition.transactional.get());
-    for (width, height, color) in [
-        (79, 53, rune_gpu::Color::RED),
-        (93, 61, rune_gpu::Color::GREEN),
+    for (width, height, foreground_color, fg_bgra, background_color, bg_bgra) in [
+        (
+            79,
+            53,
+            rune_gpu::Color::RED,
+            [0, 0, 255, 255],
+            rune_gpu::Color::BLUE,
+            [255, 0, 0, 255],
+        ),
+        (
+            79,
+            53,
+            rune_gpu::Color::GREEN,
+            [0, 255, 0, 255],
+            rune_gpu::Color::RED,
+            [0, 0, 255, 255],
+        ),
+        (
+            93,
+            61,
+            rune_gpu::Color::BLUE,
+            [255, 0, 0, 255],
+            rune_gpu::Color::GREEN,
+            [0, 255, 0, 255],
+        ),
+        (
+            93,
+            61,
+            rune_gpu::Color::RED,
+            [0, 0, 255, 255],
+            rune_gpu::Color::BLUE,
+            [255, 0, 0, 255],
+        ),
     ] {
         surface.resize(width, height)?;
         let frame = surface.acquire()?.expect("composition foreground");
+        let backdrop = surface
+            .acquire_background()?
+            .expect("composition background");
         let RenderTarget::Composition(texture) = &frame else {
-            panic!("expected a DirectComposition surface");
+            panic!("expected a DirectComposition foreground surface");
+        };
+        let RenderTarget::Composition(backdrop_texture) = &backdrop else {
+            panic!("expected a DirectComposition background surface");
         };
         assert_eq!((texture.width(), texture.height()), (width, height));
-        let view = texture.create_view(&Default::default());
+        assert_eq!(
+            (backdrop_texture.width(), backdrop_texture.height()),
+            (width, height)
+        );
+        let foreground = texture.clone();
+        let background = backdrop_texture.clone();
         let mut encoder = surface.device.create_command_encoder(&Default::default());
-        {
-            let _pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
-                color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: rune_gpu::Operations {
-                        load: rune_gpu::LoadOp::Clear(color),
-                        store: rune_gpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
-        assert!(surface.present(frame, None, encoder)?);
+        clear(&mut encoder, &foreground, foreground_color);
+        clear(&mut encoder, &background, background_color);
+        assert!(surface.present(frame, Some(backdrop), encoder)?);
+        let raster = surface.raster.as_ref().expect("composition surfaces");
+        raster.wait_released()?;
         surface.commit_composition()?;
+        let fg_pixels = raster.read_shared_pixels(false)?;
+        let bg_pixels = raster.read_shared_pixels(true)?;
+        assert_eq!(fg_pixels[0], fg_bgra);
+        assert_eq!(bg_pixels[0], bg_bgra);
+        assert!(fg_pixels.iter().all(|&pixel| pixel == fg_bgra));
+        assert!(bg_pixels.iter().all(|&pixel| pixel == bg_bgra));
     }
     Ok(())
 }

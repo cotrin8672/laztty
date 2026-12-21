@@ -7,7 +7,7 @@ use crate::{
 };
 use laztty_display::{Cell, Rgb};
 #[cfg(feature = "gpu-audit")]
-use rune::text::{RichLayoutOptions, parley::PositionedLayoutItem};
+use rune::text::{PositionedItem, RichLayoutOptions};
 use std::error::Error;
 #[cfg(feature = "gpu-audit")]
 use std::path::{Path, PathBuf};
@@ -264,7 +264,7 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
         );
         let mut ids = Vec::new();
         for item in layout.lines().flat_map(|line| line.items()) {
-            if let PositionedLayoutItem::GlyphRun(run) = item {
+            if let PositionedItem::GlyphRun(run) = item {
                 ids.extend(run.glyphs().map(|glyph| glyph.id));
             }
         }

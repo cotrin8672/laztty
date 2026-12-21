@@ -5,7 +5,7 @@ use rune_gpu::d3d11_interop::{
     create_shared_fence, create_shared_render_target, d3d12_device_luid,
 };
 use rune_gpu::win_com::{D3D12_RESOURCE_STATE_COMMON, DxWrapper, ID3D12Device};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::{
     Win32::{
         Foundation::{E_FAIL, POINT},
@@ -31,7 +31,6 @@ pub(super) struct CompositionSurfaces {
     foreground: Layer,
     background: Option<Layer>,
     bridge: Bridge,
-    device: rune_gpu::Device,
     size: (u32, u32),
     attached: bool,
     copied: bool,
@@ -55,7 +54,6 @@ impl CompositionSurfaces {
             foreground,
             background,
             bridge,
-            device: device.clone(),
             size: (config.width, config.height),
             attached: false,
             copied: false,
@@ -115,11 +113,87 @@ impl CompositionSurfaces {
 
     /// Signal D3D12 completion so D3D11 can copy the shared textures.
     pub(super) fn signal_after_d3d12(&mut self, queue: &rune_gpu::Queue) -> Result<u64> {
-        self.ready_value += 1;
+        let value = self.ready_value + 1;
         queue
-            .signal_d3d12_fence(&self.bridge.ready.d3d12, self.ready_value)
+            .signal_d3d12_fence(&self.bridge.ready.d3d12, value)
             .map_err(|_| device_lost())?;
-        Ok(self.ready_value)
+        self.ready_value = value;
+        Ok(value)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_released(&self) -> Result<()> {
+        self.bridge.wait_released(self.release_value)
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_shared_pixels(&self, background: bool) -> Result<Vec<[u8; 4]>> {
+        use windows::Win32::Graphics::{
+            Direct3D11::{
+                D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+            },
+            Dxgi::Common::DXGI_SAMPLE_DESC,
+        };
+        let layer = if background {
+            self.background
+                .as_ref()
+                .ok_or_else(|| failure("missing composition background"))?
+        } else {
+            &self.foreground
+        };
+        let (width, height) = (layer.texture.width(), layer.texture.height());
+        let format = if layer.texture.format() == rune_gpu::TextureFormat::Bgra8Unorm {
+            DXGI_FORMAT_B8G8R8A8_UNORM
+        } else {
+            DXGI_FORMAT_R8G8B8A8_UNORM
+        };
+        // SAFETY: one owned reference is transferred from Rune's COM wrapper.
+        let device: windows::Win32::Graphics::Direct3D11::ID3D11Device =
+            unsafe { to_windows(self.bridge.d3d11.device.clone().into_raw()) };
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut staging = None;
+        // SAFETY: `desc` describes a staging texture and `staging` receives an owned COM pointer.
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging))? };
+        let staging = staging.ok_or_else(|| failure("missing D3D11 staging texture"))?;
+        let mut mapped = windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: the staging texture is live and `Map` blocks until the copy completes.
+        unsafe {
+            self.bridge.context.CopyResource(&staging, &layer.d3d11);
+            self.bridge
+                .context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let mut pixels = Vec::with_capacity((width * height) as usize);
+            for y in 0..height {
+                let row = std::slice::from_raw_parts(
+                    (mapped.pData as *const u8).add((y * mapped.RowPitch) as usize),
+                    (width * 4) as usize,
+                );
+                pixels.extend(row.as_chunks::<4>().0.iter().copied());
+            }
+            self.bridge.context.Unmap(&staging, 0);
+            drop(staging);
+            drop(device);
+            if layer.texture.format() == rune_gpu::TextureFormat::Rgba8Unorm {
+                for pixel in &mut pixels {
+                    pixel.swap(0, 2);
+                }
+            }
+            Ok(pixels)
+        }
     }
 
     pub(super) fn stage(
@@ -153,9 +227,13 @@ impl CompositionSurfaces {
             }
             Ok(())
         })();
-        self.release_value = release_value;
         let signaled = self.bridge.signal_release(release_value);
-        result.and(signaled)
+        if signaled.is_ok() {
+            self.release_value = release_value;
+        }
+        // A release-signal failure invalidates the shared targets for reuse even
+        // when staging also reported an error, so recovery must see it.
+        signaled.and(result)
     }
 }
 
@@ -164,12 +242,10 @@ impl Drop for CompositionSurfaces {
         if self.copied {
             // Wait only on replacement/teardown so shared textures outlive every
             // in-flight D3D11 copy as well as D3D12 render commands.
+            // Best effort for teardown: wait until the copy completed or the D3D11
+            // device is confirmed removed. The shared textures keep both D3D12 and
+            // D3D11 references until this wait returns.
             let _ = self.bridge.wait_released(self.release_value);
-            let poll = rune_gpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(Duration::from_secs(2)),
-            };
-            let _ = self.device.poll(poll);
         }
     }
 }
@@ -185,11 +261,14 @@ struct Bridge {
     release11: ID3D11Fence,
 }
 
-fn to_windows<T>(raw: *mut core::ffi::c_void) -> T
-where
-    T: Interface,
-{
-    // SAFETY: `raw` is one owned COM reference transferred from Rune's wrapper.
+/// Adopt an owned COM reference produced by a Rune COM wrapper.
+///
+/// # Safety
+/// `raw` must be a non-null owned COM interface pointer matching `T::Vtbl`,
+/// with the ownership transferred from the Rune wrapper to the returned `T`.
+unsafe fn to_windows<T: Interface>(raw: *mut core::ffi::c_void) -> T {
+    debug_assert!(!raw.is_null());
+    // SAFETY: the caller guarantees a matching owned COM reference.
     unsafe { T::from_raw(raw) }
 }
 
@@ -203,11 +282,17 @@ impl Bridge {
             create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| failure(&message))?;
         let release =
             create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| failure(&message))?;
-        let context: ID3D11DeviceContext4 = to_windows(d3d11.context.clone().into_raw());
-        let ready11: ID3D11Fence = to_windows(ready.d3d11.clone().into_raw());
-        let release11: ID3D11Fence = to_windows(release.d3d11.clone().into_raw());
-        let device11: windows::Win32::Graphics::Direct3D11::ID3D11Device =
-            to_windows(d3d11.device.clone().into_raw());
+        // SAFETY: each clone/into_raw pair yields one owned COM reference from Rune's wrapper.
+        let (context, ready11, release11, device11) = unsafe {
+            (
+                to_windows::<ID3D11DeviceContext4>(d3d11.context.clone().into_raw()),
+                to_windows::<ID3D11Fence>(ready.d3d11.clone().into_raw()),
+                to_windows::<ID3D11Fence>(release.d3d11.clone().into_raw()),
+                to_windows::<windows::Win32::Graphics::Direct3D11::ID3D11Device>(
+                    d3d11.device.clone().into_raw(),
+                ),
+            )
+        };
         let dxgi: IDXGIDevice = device11.cast()?;
         let compositor: IDCompositionDevice2 = compositor.cast()?;
         // SAFETY: The DXGI device is backed by the D3D11 device opened on Rune's adapter.
@@ -245,16 +330,16 @@ impl Bridge {
         if value == 0 {
             return Ok(());
         }
-        let start = Instant::now();
         loop {
             // SAFETY: `GetCompletedValue` is a read-only query on a live fence.
             if unsafe { self.release11.GetCompletedValue() } >= value {
                 return Ok(());
             }
-            if start.elapsed() >= Duration::from_secs(2) {
-                return Err(failure("timed out waiting for composition copy"));
+            // SAFETY: status queries on the live D3D11 device opened for this bridge.
+            if unsafe { self.d3d11.device.GetDeviceRemovedReason() }.is_err() {
+                return Err(device_lost());
             }
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
@@ -324,7 +409,8 @@ impl Layer {
             },
             D3D12_RESOURCE_STATE_COMMON,
         );
-        let d3d11: ID3D11Texture2D = to_windows(d3d11.into_raw());
+        // SAFETY: `into_raw` transfers the owned D3D11 texture reference from Rune's wrapper.
+        let d3d11: ID3D11Texture2D = unsafe { to_windows(d3d11.into_raw()) };
         Ok(Self {
             texture,
             d3d11,
