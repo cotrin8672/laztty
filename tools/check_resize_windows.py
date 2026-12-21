@@ -15,6 +15,8 @@ import time
 
 from win32_harness import (
     ROOT,
+    ProbeTimeout,
+    timeout_scale,
     activate,
     capture,
     find_window,
@@ -56,13 +58,17 @@ def latest_grid(directory, step):
         return tuple(map(int, max(files, key=lambda f: f.stat().st_mtime_ns).name.split("-")[2:]))
 
 
-def frame_geometry(hwnd):
+def frame_rects(hwnd):
     outer = window_rect(hwnd)
     client = window_rect(hwnd, True)
     bounds = wintypes.RECT()
     if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)):
         raise RuntimeError("Could not read extended frame bounds")
-    frame = bounds.left, bounds.top, bounds.right, bounds.bottom
+    return outer, client, (bounds.left, bounds.top, bounds.right, bounds.bottom)
+
+
+def frame_geometry(hwnd, rects=None):
+    outer, client, frame = rects if rects is not None else frame_rects(hwnd)
 
     def insets(rect):
         return client[0] - rect[0], client[1] - rect[1], rect[2] - client[2], rect[3] - client[3]
@@ -82,6 +88,53 @@ def frame_geometry(hwnd):
         "top hit tests": [hit(x, top + y) for y in range(top_height * 2 + 2)],
         "corners": [hit(cx, top + 1) for cx in corners],
     }
+
+
+def check_restored_grips(hwnd, label, record, send):
+    """Poll geometry, not the hit-test result. All coordinates are physical pixels."""
+    started = time.monotonic()
+    scale = timeout_scale()
+    deadline = started + 5 * scale
+    restore = bool(user.IsZoomed(hwnd))
+    delivered = None
+    first = previous = None
+    samples = 0
+
+    def settled():
+        nonlocal first, previous, samples
+        current = (bool(user.IsZoomed(hwnd)), user.GetDpiForWindow(hwnd), *frame_rects(hwnd))
+        zoomed, dpi, outer, client, frame = current
+        repeated = previous == current
+        previous = current
+        if first is None:
+            first = current
+        samples += 1
+        # Extended frame excludes invisible resize borders. During startup or
+        # restore it can still describe the previous size or monitor position.
+        def inside(rect):
+            l, t, r, b = rect
+            return outer[0] <= l < r <= outer[2] and outer[1] <= t < b <= outer[3]
+        if repeated and not zoomed and dpi and inside(client) and inside(frame):
+            return outer, client, frame
+
+    try:
+        if restore:
+            settled()  # Keep a pre-dispatch sample even if the receiver is not responsive.
+            budget_ms = int((deadline - time.monotonic()) * 1000)
+            # SendMessageTimeoutW dispatches SC_RESTORE in the window thread.
+            # Delivery alone does not mean the restored geometry is observable.
+            delivered = budget_ms > 0 and bool(send(hwnd, 0x0112, 0xF120, 0, 2, budget_ms, None))
+            if not delivered:
+                raise ProbeTimeout(f"{label} did not acknowledge SC_RESTORE")
+        rects = wait_until(settled, max(0, deadline - time.monotonic()) / scale,
+                           f"{label} restored frame coordinates")
+    finally:
+        record("resize frame readiness", label=label, restore_requested=restore,
+               restore_acknowledged=delivered, samples=samples,
+               elapsed_ms=round(1000 * (time.monotonic() - started)), first=first, last=previous)
+    geometry = frame_geometry(hwnd, rects)
+    assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP
+    assert (geometry["corners"][0], geometry["corners"][-1]) == (13, 14), (label, geometry)
 
 
 def check_gestures(hwnd, kind, grid):

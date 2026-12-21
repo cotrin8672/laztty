@@ -136,6 +136,7 @@ fn program_details_are_redacted_and_only_the_decision_id_and_action_return() {
         source: "secret".into(),
         reason: Some("secret".into()),
         job: false,
+        policy_eligible: false,
     };
     assert!(!format!("{prompt:?}").contains("secret"));
     for codec in [WireCodec::Json, WireCodec::Binary] {

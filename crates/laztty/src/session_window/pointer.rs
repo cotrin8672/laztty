@@ -189,6 +189,8 @@ impl Pointer {
                     screen_revision: pane.screen_revision?,
                     displacement: scroll_offsets.get(&id).copied().unwrap_or(0),
                 };
+                tracing::trace!(target: "laztty::wheel_present", pane = id, rows = viewport.scroll_offset,
+                    sub_px = viewport.displacement, "presented history");
                 Some((id, viewport))
             }));
     }

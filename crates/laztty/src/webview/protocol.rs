@@ -1,19 +1,13 @@
 //! A private offline environment renders each terminal-owned page. Its only
 //! resource is its initial document; no page messages are accepted.
 mod assets;
-mod frames;
 mod handlers;
 mod shortcuts;
 
 use self::assets::ResourceResponses;
 use super::{Inbox, Step, configure_page_settings};
 use anyhow::{Context, Result, ensure};
-pub(super) use frames::KeyboardFrames;
-use serde_json::{Value, json};
-pub(super) use shortcuts::{
-    accelerator_handler, handle_shortcut_message, printable_script, update_shortcut_capture,
-};
-use shortcuts::{handle_shortcut_json, shortcut_capture};
+pub(super) use shortcuts::accelerator_handler;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -135,12 +129,6 @@ impl ProtocolPage {
     }
 }
 
-fn post_message(view: &ICoreWebView2, channel: &str, frame: Value) -> windows::core::Result<()> {
-    let message = json!({ "channel": channel, "frame": frame }).to_string();
-    // SAFETY: view is live on this STA. Used by trusted local configuration pages only.
-    unsafe { view.PostWebMessageAsJson(&HSTRING::from(message)) }
-}
-
 // Offline navigation is single-use and only the host-selected top document
 // may use it. In particular a later completion does not reopen this latch.
 fn allow_offline_navigation(entry: &Url, started: &Cell<bool>, top: bool, uri: &str) -> bool {
@@ -177,6 +165,3 @@ fn offline_navigation_is_single_use_and_exact() {
         entry.as_str()
     ));
 }
-
-#[cfg(test)]
-mod tests;

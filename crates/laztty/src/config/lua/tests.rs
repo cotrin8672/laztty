@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn resume_shorthand_is_exact_and_never_enables_unattended_launch() {
+    for (value, enabled) in [("'off'", false), ("'ask'", true)] {
+        let source = format!("return {{ program_resume = {value} }}");
+        let cfg = evaluate(Path::new("laztty.lua"), &source).unwrap();
+        assert_eq!(cfg.program_resume.enabled, enabled);
+        assert!(cfg.program_resume.rules.is_empty());
+    }
+    for unsupported in ["'auto'", "'ASK'", "'allowlist'", "true", "42"] {
+        let source = format!("return {{ program_resume = {unsupported} }}");
+        assert!(
+            evaluate(Path::new("laztty.lua"), &source).is_err(),
+            "{unsupported}"
+        );
+    }
+}
+
+#[test]
 fn command_finished_callback_can_set_and_reset_the_cursor_color() {
     let source = r##"
             local laztty = require 'laztty'
@@ -127,7 +144,7 @@ fn user_var_handlers_receive_each_event_and_reload_from_config() {
 }
 
 #[test]
-fn keymap_factories_match_both_spellings_and_decode_every_action() {
+fn snake_case_factories_decode_every_action_without_pascal_aliases() {
     let source = r#"
             local api = require 'laztty'
             local act = api.action
@@ -148,20 +165,21 @@ fn keymap_factories_match_both_spellings_and_decode_every_action() {
                     local values = args[name] or {}
                     local action = factory(table.unpack(values))
                     local pascal = name:gsub('^%l',string.upper):gsub('_(%l)',string.upper):gsub('Webview','WebView')
-                    assert(action.kind == pascal and act[pascal](table.unpack(values)).kind == pascal)
-                    api.keymap.set('F1', action)
+                    assert(action.kind == pascal and act[pascal] == nil)
+                    api.keymap.set('n','key'..count, action)
                     count = count + 1
                 end
             end
-            assert(count == 39)
-            return {key_tables={resize={}}}
+            assert(count == 38)
+            api.keymap.set('resize','q',act.pop_key_table())
+            return {}
         "#;
     let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
-    assert_eq!(cfg.keys.len(), 39);
+    assert_eq!(cfg.keymap.bindings().count(), 39);
 }
 
 #[test]
-fn lua_profile_applies_settings_and_legacy_bindings() {
+fn lua_profile_applies_settings_and_named_mode_bindings() {
     use crate::{
         config::Action,
         options::{Background, Options},
@@ -186,7 +204,7 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             config.font_zoom_factor = 1.125
             config.synthetic_bold = true
             config.win32_system_backdrop = 'Acrylic'
-            config.window_decorations = 'FULL'
+            config.window_decorations = 'TITLE|RESIZE'
             config.window_background_opacity = 0.625
             config.backdrop_toggle_opacity = 0.75
             config.colors = {
@@ -197,25 +215,21 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             }
             config.report_unmodified_auxiliary_buttons = false
             config.start_maximized = true
-            config.show_status_line = true
             config.status_line = {accent='#123456', tab_max_width=30}
             config.initial_cols = 92
             config.initial_rows = 34
             config.default_cursor_style = 'SteadyBar'
             config.cursor_blink_rate = 420
-            config.leader = {key='Space', mods='CTRL', timeout_milliseconds=1000}
-            config.keys = {
-                {key='F12', action=act.ToggleFullScreen},
-                {key='C', mods='CTRL', action=act.CopyOrInterrupt},
-            }
-            config.key_tables = {resize={
-                {key='LeftArrow', action=act.AdjustPaneSize {'Left', 1}},
-                {key='RightArrow', action=act.adjust_pane_size('right', 2)},
-                {key='=', action=act.AdjustSidebarWidth(2)},
-                {key='-', action=act.adjust_sidebar_width(-3)},
-                {key='Escape', action=act.PopKeyTable},
-            }}
-            laztty.keymap.set('<F9>', act.ActivateKeyTable {name='resize', one_shot=false})
+            local set = laztty.keymap.set
+            laztty.g.mapleader='<C-Space>'; laztty.o.timeoutlen=1000
+            set('n','<F12>',act.toggle_full_screen())
+            set('n','<C-c>',act.copy_or_interrupt())
+            set('resize','<Left>',act.adjust_pane_size('left',1))
+            set('resize','<Right>',act.adjust_pane_size('right',2))
+            set('resize','=',act.adjust_sidebar_width(2))
+            set('resize','-',act.adjust_sidebar_width(-3))
+            set('resize','<Esc>',act.pop_key_table())
+            set('n','<F9>',act.activate_key_table {name='resize',one_shot=false})
             return config
         "#;
     std::fs::write(&path, source).unwrap();
@@ -297,37 +311,33 @@ fn key_functions_read_pane_user_vars_and_return_an_action_or_nil() {
         r#"
             local laztty = require 'laztty'
             local act = laztty.action
-            laztty.keymap.set('<C-h>', function(event)
+            laztty.keymap.set('n','<C-h>', function(event)
                 assert(event.pane_id == 27 and math.type(event.pane_id) == 'integer')
                 if event.user_vars.IS_NVIM == 'true' then return nil end
                 return act.activate_pane_direction('left')
             end)
-            laztty.keymap.set('x', function() while true do end end, { table = 'modal' })
-            local config = laztty.config_builder()
-            config.keys = {
-                { key = 'l', mods = 'CTRL', action = function() return act.spawn_tab() end },
-                { key = 'k', mods = 'CTRL', action = function() return 'Up' end },
-                { key = 'j', mods = 'CTRL', action = function()
-                    return { kind = 'KeyCallback', value = 0 }
-                end },
-            }
-            config.key_tables = {
-                direct = { { key = 'y', action = function() return act.pop_key_table() end } },
-            }
-            return config
+            local set=laztty.keymap.set
+            set('modal','x',function() while true do end end)
+            set('n','<C-l>',function() return act.spawn_tab() end)
+            set('n','<C-k>',function() return 'Up' end)
+            set('n','<C-j>',function() return {kind='KeyCallback',value=0} end)
+            set('direct','y',function() return act.pop_key_table() end)
+            return {}
             "#,
     )
     .unwrap();
     let index = |key: &str, mods: &str, table: Option<&str>| {
-        let bindings = table.map_or(&cfg.keys, |name| &cfg.key_tables[name]);
-        let binding = bindings
-            .iter()
-            .find(|b| b.key == key && b.mods == mods)
-            .unwrap();
-        let Action::KeyCallback(index) = binding.action else {
+        let mods = laztty_terminal_api::KeyModifiers {
+            ctrl: mods == "CTRL",
+            ..Default::default()
+        };
+        let vk = u16::from(key.as_bytes()[0].to_ascii_uppercase());
+        let Some(Action::KeyCallback(index)) =
+            cfg.keymap.table_lookup(table.unwrap_or("n"), vk, mods)
+        else {
             panic!("{key} is not bound to a function");
         };
-        index
+        *index
     };
     let vars = |entries: &[(&str, &str)]| {
         UserVars::from_entries(entries.iter().map(|&(k, v)| (k.into(), v.into()))).unwrap()
@@ -378,11 +388,11 @@ fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
             "initial_cols must be between 2 and 32767",
         ),
         (
-            "local a = require('laztty').action; a.AdjustPaneSize {'Left', 0}; return {}",
+            "local a = require('laztty').action; a.adjust_pane_size {'Left', 0}; return {}",
             "expected positive cell count",
         ),
         (
-            "local a = require('laztty').action; a.AdjustPaneSize {'Left', 1, 2}; return {}",
+            "local a = require('laztty').action; a.adjust_pane_size {'Left', 1, 2}; return {}",
             "adjust_pane_size expects direction and cell count",
         ),
         (
@@ -402,8 +412,20 @@ fn lua_profiles_still_reject_unknown_fields_and_invalid_values() {
             "expected a Lua function or laztty action",
         ),
         (
-            "return {keys={{key='a', action={kind='KeyCallback', value=0}}}}",
-            "unknown action kind KeyCallback",
+            "local s=require('laztty').keymap.set;s('n','a',function() end);s('n','b',{kind='KeyCallback',value=999});return {}",
+            "expected a laztty action",
+        ),
+        (
+            "require('laztty').keymap.set('n','a','<S-1>');return {}",
+            "use the resulting character literally",
+        ),
+        (
+            "require('laztty').keymap.set('n','a','<S-/>');return {}",
+            "use the resulting character literally",
+        ),
+        (
+            "require('laztty').keymap.set('n','a',{kind='KeyCallback',value=0});return {}",
+            "expected a laztty action",
         ),
         (
             "require('laztty').on_user_var_set('test', {kind='KeyCallback', value=0}); return {}",
@@ -426,17 +448,17 @@ fn appearance_recipe_uses_the_terminal_config() {
     source.push_str("return config");
     let cfg = super::super::evaluate(Path::new("laztty.lua"), &source).unwrap();
     assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
-    assert_eq!(cfg.font_size, Some(13.5));
+    assert_eq!(cfg.font_size, 13.5);
     assert_eq!(cfg.window_background_opacity, Some(0.85));
     assert!(matches!(
         cfg.win32_system_backdrop,
-        Some(super::super::Backdrop::Acrylic)
+        super::super::Backdrop::Acrylic
     ));
     assert_eq!(
         cfg.default_cursor_style.terminal(),
         (laztty_terminal_api::CursorShape::Beam, true)
     );
-    assert_eq!(cfg.cursor_blink_rate, Some(500));
+    assert_eq!(cfg.cursor_blink_rate, 500);
     let palette = cfg.colors.palette().unwrap();
     let color = |hex| Some(super::super::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));
@@ -478,4 +500,73 @@ fn config_file_rejects_removed_static_webview_key() {
         diagnostic.contains("unknown field") && diagnostic.contains("webview"),
         "{diagnostic}"
     );
+}
+#[test]
+fn recovery_filter_is_local_single_use_and_has_no_automatic_launch_result() {
+    let run = |body: &str| {
+        let source = format!("return {{program_resume = function(p) {body} end}}");
+        let mut config = evaluate(Path::new("laztty.lua"), &source).unwrap();
+        assert!(config.program_resume.enabled);
+        assert!(config.program_resume.rules.is_empty());
+        let review = config.shell_handlers.take_resume_review().unwrap();
+        assert!(config.shell_handlers.take_resume_review().is_none());
+        review
+    };
+    let mut prompt = ProgramPrompt {
+        id: 100,
+        pane: 21,
+        layout: 1,
+        image: Some(r"C:\Apps\editor.exe".into()),
+        argv: vec!["editor".into(), "".into(), "a b".into()],
+        cwd: r"C:\Work".into(),
+        source: "not exposed".into(),
+        reason: None,
+        job: true,
+        policy_eligible: true,
+    };
+    let mut filter = run(r#"
+        assert(io == nil and os == nil and package == nil and debug == nil)
+        local count = 0
+        for _ in pairs(p) do count = count + 1 end
+        assert(count == 4)
+        assert(p.owner == 'shell' and p.cwd == [[C:\Work]] and p.executable == [[C:\Apps\editor.exe]])
+        assert(#p.argv == 3 and p.argv[1] == 'editor' and p.argv[2] == '' and p.argv[3] == 'a b')
+        return 'skip'
+    "#);
+    assert!(filter.first_inspection(prompt.pane));
+    assert!(!filter.first_inspection(prompt.pane));
+    assert!(filter.skips(&prompt));
+    prompt.id += 1;
+    assert!(
+        !filter.skips(&prompt),
+        "reopening the pane must not call the filter again"
+    );
+
+    prompt.job = false;
+    assert!(run("assert(p.owner == 'root'); return 'skip'").skips(&prompt));
+    for body in [
+        "return 'ask'",
+        "return 'auto'",
+        "return true",
+        "return {}",
+        "return nil",
+        "error('failed')",
+        "for i=1,50000000 do end; return 'skip'",
+    ] {
+        assert!(!run(body).skips(&prompt), "{body}");
+    }
+
+    // If the server cannot verify the candidate, even a callback that always skips
+    // must not be called. Its private counter verifies that no data were delivered.
+    let mut cfg = evaluate(
+        Path::new("laztty.lua"),
+        "local n=0; return {program_resume=function(p) n=n+1; return n==1 and 'skip' or 'ask' end}",
+    )
+    .unwrap();
+    let mut filter = cfg.shell_handlers.take_resume_review().unwrap();
+    prompt.policy_eligible = false;
+    assert!(!filter.skips(&prompt));
+    prompt.pane += 1;
+    prompt.policy_eligible = true;
+    assert!(filter.skips(&prompt));
 }

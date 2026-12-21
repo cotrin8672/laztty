@@ -7,6 +7,11 @@ on:
       - 'tools/*sign_split_manifest.py'
       - 'tools/check_ci_signature_windows.py'
       - 'tools/check_scoop_release.py'
+      - 'tools/check_public_scoop_rollout_windows.py'
+      - 'tools/run_isolated_scoop.ps1'
+      - 'tools/windows_split_build.py'
+      - 'tools/package_windows.py'
+      - 'crates/laztty/src/session_pipe/build.rs'
       - 'tools/release_version.py'
       - 'tools/stage_split_release.py'
 

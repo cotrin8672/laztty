@@ -24,6 +24,7 @@ RUNTIME_CHECKS = {
         "Loom": "Model the session server wake",
         "fuzz · grid_placement": "Generate bounded geometry cases",
         "fuzz · apc_stream": "Vary chunk boundaries for valid registered-pane APC operations",
+        "fuzz · orzma_wire / orzma_deflate": "Fuzz Orzma APC control headers and compressed documents",
         "fuzz · resume_stream": "Vary OSC 7577 read boundaries alongside normal terminal output",
         "fuzz · pane_navigation": "Compare pane navigation with a cell grid after layout and focus changes",
     },
