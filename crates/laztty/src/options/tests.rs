@@ -250,13 +250,15 @@ fn same_defaults_with_missing_empty_or_disabled_lua() {
     let missing = load(&[]);
     std::fs::write(&path, "").unwrap();
     let empty = load(&[]);
+    std::fs::write(&path, "\u{feff} \r\n").unwrap();
+    let whitespace = load(&[]);
     std::fs::write(&path, "return {}").unwrap();
     let table = load(&["--config-file", path.to_str().unwrap()]);
     std::fs::write(&path, "error('must not evaluate')").unwrap();
     let disabled = load(&["--no-config"]);
     assert!(disabled.config_path.is_none());
     assert_eq!(missing.config_path.as_deref(), Some(path.as_path()));
-    for options in [&missing, &empty, &table, &disabled] {
+    for options in [&missing, &empty, &whitespace, &table, &disabled] {
         assert_eq!(options.command, missing.default_command);
         assert_eq!(options.default_command, missing.default_command);
         assert_eq!(options.background, Background::Acrylic);

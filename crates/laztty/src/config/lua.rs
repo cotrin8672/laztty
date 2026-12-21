@@ -163,10 +163,6 @@ fn set_deadline(lua: &Lua, milliseconds: u64, message: &'static str) -> mlua::Re
 }
 
 pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
-    let source = source.trim_start_matches('\u{feff}');
-    if source.trim().is_empty() {
-        return Ok(Config::default());
-    }
     let lua = Lua::new();
     lua.set_memory_limit(32 * 1024 * 1024)?;
     set_deadline(&lua, 500, "Lua configuration timed out")?;

@@ -345,6 +345,10 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("lua")),
         "expected a .lua configuration file"
     );
+    let source = source.trim_start_matches('\u{feff}');
+    if source.trim().is_empty() {
+        return Ok(Config::default());
+    }
     let mut cfg = lua::evaluate(path, source)?;
     ensure!(
         (2..=32767).contains(&cfg.initial_cols),
