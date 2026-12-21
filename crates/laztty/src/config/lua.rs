@@ -241,7 +241,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         })?,
     )?;
     let data: Table = lua
-        .load(source.trim_start_matches('\u{feff}'))
+        .load(source)
         .set_mode(ChunkMode::Text)
         .set_name(format!("@{}", path.display()))
         .set_environment(env)
@@ -291,7 +291,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     // Config and its nested settings reject unknown fields during deserialization.
     let mut cfg: Config = lua.from_value(Value::Table(data))?;
     ensure!(
-        cfg.cursor_blink_rate != Some(0),
+        cfg.cursor_blink_rate != 0,
         "cursor_blink_rate must be positive"
     );
     for binding in cfg.keys.iter().chain(cfg.key_tables.values().flatten()) {

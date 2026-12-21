@@ -95,6 +95,9 @@ def lua(path, command, background):
     path.write_text(f"""local l = require 'laztty'
 return {{
     default_prog = {{ {values} }},
+    -- The pixel probe checks the exact shared background, not an Acrylic composite.
+    win32_system_backdrop = "Disable", window_background_opacity = 1,
+    start_maximized = false,
     colors = {{ background = "{background}", split = "#e46d29" }},
     keys = {{{{ key = 'F9', action = l.action.ReloadConfiguration }}}},
 }}
