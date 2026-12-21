@@ -160,15 +160,18 @@ fn leader_ime_gate_bypasses_only_active_main_window_keydowns() {
     gate.sync(Some(now), false);
     assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
 
-    assert!(!gate.take_skipped());
-    gate.mark_skipped();
-    assert!(gate.take_skipped());
-    assert!(!gate.take_skipped());
-    gate.mark_skipped();
-    gate.mark_skipped();
-    assert!(gate.take_skipped());
-    assert!(gate.take_skipped());
-    assert!(!gate.take_skipped());
+    assert!(!gate.take_skipped(0x1e));
+    gate.mark_skipped(0x1e);
+    assert!(gate.take_skipped(0x1e));
+    assert!(!gate.take_skipped(0x1e));
+    gate.mark_skipped(0x1e);
+    gate.mark_skipped(0x1e);
+    assert!(gate.take_skipped(0x1e));
+    assert!(gate.take_skipped(0x1e));
+    assert!(!gate.take_skipped(0x1e));
+    gate.mark_skipped(0x1d);
+    assert!(!gate.take_skipped(0x1e));
+    assert!(gate.take_skipped(0x1d));
 }
 
 #[test]
@@ -601,16 +604,24 @@ fn skipped_translation_only_applies_to_physical_keydowns() {
         ElementState::Pressed
     )));
 
+    use rune_window::platform::scancode::PhysicalKeyExtScancode;
     let gate = LeaderImeGate::default();
-    gate.mark_skipped();
+    let scan = RunePhysicalKey::Code(KeyCode::KeyA)
+        .to_scancode()
+        .expect("KeyA scancode");
+    gate.mark_skipped(scan);
     let released = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Released);
     let bare_char = event(
         RunePhysicalKey::Unidentified(rune_window::keyboard::NativeKeyCode::Unidentified),
         ElementState::Pressed,
     );
     let pressed = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Pressed);
-    assert!(!(takes_skipped_translation(&released) && gate.take_skipped()));
-    assert!(!(takes_skipped_translation(&bare_char) && gate.take_skipped()));
-    assert!(takes_skipped_translation(&pressed) && gate.take_skipped());
-    assert!(!gate.take_skipped());
+    assert!(!(takes_skipped_translation(&released) && gate.take_skipped(scan)));
+    assert!(!(takes_skipped_translation(&bare_char) && gate.take_skipped(scan)));
+    assert!(takes_skipped_translation(&pressed) && gate.take_skipped(scan));
+    assert!(!gate.take_skipped(scan));
+    // An AltGr pseudo-Ctrl marker must not apply to the following real key.
+    gate.mark_skipped(0x1d);
+    assert!(takes_skipped_translation(&pressed));
+    assert!(!gate.take_skipped(scan));
 }

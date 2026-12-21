@@ -146,7 +146,21 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
             let swallowed_f4 = msg.message == WM_SYSKEYDOWN
                 && msg.wParam as u16 == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
             if !swallowed_f4 {
-                gate.mark_skipped();
+                let raw = ((msg.lParam.cast_unsigned() >> 16) & 0xff) as u32;
+                let scan = if raw == 0 {
+                    // SAFETY: MapVirtualKeyW takes only scalar values.
+                    unsafe {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW(
+                            msg.wParam as u32,
+                            windows_sys::Win32::UI::Input::KeyboardAndMouse::MAPVK_VK_TO_VSC_EX,
+                        )
+                    }
+                } else if (msg.lParam.cast_unsigned() >> 24) & 1 != 0 {
+                    raw | 0xe000
+                } else {
+                    raw
+                };
+                gate.mark_skipped(scan);
             }
             let dispatched = *msg;
             // SAFETY: `dispatched` is the dequeued message on this GUI thread;
@@ -555,8 +569,8 @@ mod message_hook_tests {
         }
         // The marker must survive until Rune delivers the matching KeyboardInput.
         assert!(gate.skipped_pending());
-        assert!(gate.take_skipped());
-        assert!(!gate.take_skipped());
+        assert!(gate.take_skipped(0x1e));
+        assert!(!gate.take_skipped(0x1e));
         drop(guard);
         destroy_window(hwnd, "LazttyMessageHookProbe");
     }

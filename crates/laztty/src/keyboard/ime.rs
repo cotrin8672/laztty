@@ -1,5 +1,11 @@
 use laztty_terminal_api::{Frame, Rgb};
-use std::{cell::Cell, ops::Range, ptr::null_mut, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ops::Range,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
@@ -31,7 +37,7 @@ pub(crate) struct LeaderImeGate {
     hwnd: Cell<usize>,
     leader_deadline: Cell<Option<Instant>>,
     webview_focused: Cell<bool>,
-    skipped_translation: Cell<u32>,
+    skipped_keys: RefCell<VecDeque<(u32, Instant)>>,
 }
 
 impl LeaderImeGate {
@@ -51,23 +57,30 @@ impl LeaderImeGate {
             && self.leader_deadline.get().is_some_and(|end| now < end)
     }
 
-    pub(crate) fn mark_skipped(&self) {
-        self.skipped_translation
-            .set(self.skipped_translation.get().saturating_add(1));
+    pub(crate) fn mark_skipped(&self, scan: u32) {
+        let now = Instant::now();
+        let mut queue = self.skipped_keys.borrow_mut();
+        queue.retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(30));
+        if queue.len() == 8 {
+            queue.pop_front();
+        }
+        queue.push_back((scan, now));
     }
 
-    pub(crate) fn take_skipped(&self) -> bool {
-        let pending = self.skipped_translation.get();
-        if pending == 0 {
+    pub(crate) fn take_skipped(&self, scan: u32) -> bool {
+        let now = Instant::now();
+        let mut queue = self.skipped_keys.borrow_mut();
+        queue.retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(30));
+        let Some(index) = queue.iter().position(|(pending, _)| *pending == scan) else {
             return false;
-        }
-        self.skipped_translation.set(pending - 1);
+        };
+        queue.remove(index);
         true
     }
 
     #[cfg(test)]
     pub(crate) fn skipped_pending(&self) -> bool {
-        self.skipped_translation.get() > 0
+        !self.skipped_keys.borrow().is_empty()
     }
 }
 

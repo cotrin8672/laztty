@@ -39,7 +39,7 @@ COM ラッパーの型が違うため、所有権移転と借用、参照カウ�
 
 旧実装の [gui.rs](../../crates/laztty/src/gui.rs) は winit の `with_msg_hook` で leader 待ちに `TranslateMessage` を飛ばし、`DispatchMessageW` を一度だけ行っていた。[Rune の Windows ループ](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/win32/event_loop.rs#L433) は取り出した MSG を無条件に変換してから dispatch する。Rune に同等の公開フックはない。
 
-**実施済みの PR 2**：UI スレッドに `WH_GETMESSAGE` フックを付け、`HC_ACTION` かつ `PM_REMOVE` で取り出した対象 HWND の `WM_KEYDOWN`/`WM_SYSKEYDOWN` だけを、`DispatchMessageW` で一度だけ処理してメッセージを `WM_NULL` に無害化してから `CallNextHookEx` へ渡す。`PM_NOREMOVE` の先読みでは処理も変更もしない。`LeaderImeGate` のスキップ印はカウンタで保持し、合成でない物理キー押下の `KeyboardInput` だけが消費する（解放・識別不能な文字イベントでは消費しない）。Alt+F4 はサブクラスが完結させるため印を付けない。単体試験では通常キーの `WM_CHAR` 生成、leader キーの非生成、`PM_NOREMOVE` の非ディスパッチ、ディスパッチ中の印を確認する。共有フック一覧は [検証手順](validation.md) の W1 行で実機確認する。
+**実施済みの PR 2**：UI スレッドに `WH_GETMESSAGE` フックを付け、`HC_ACTION` かつ `PM_REMOVE` で取り出した対象 HWND の `WM_KEYDOWN`/`WM_SYSKEYDOWN` だけを、`DispatchMessageW` で一度だけ処理してメッセージを `WM_NULL` に無害化してから `CallNextHookEx` へ渡す。`PM_NOREMOVE` の先読みでは処理も変更もしない。`LeaderImeGate` のスキップ印はスキャンコード付きの短命キューで保持し、合成でない物理キー押下の `KeyboardInput` のうち同じスキャンコードのものだけが消費する（解放・識別不能な文字イベントでは消費しない）。Alt+F4 はサブクラスが完結させるため印を付けない。単体試験では通常キーの `WM_CHAR` 生成、leader キーの非生成、`PM_NOREMOVE` の非ディスパッチ、ディスパッチ中の印を確認する。共有フック一覧は [検証手順](validation.md) の W1 行で実機確認する。
 
 ## W2 — Win32 サブクラスと UI クローム
 

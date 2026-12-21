@@ -16,6 +16,7 @@ use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers};
 use rune_window::{
     event::{Ime, KeyEvent},
     keyboard::ModifiersState,
+    platform::scancode::PhysicalKeyExtScancode,
     window::Fullscreen,
 };
 use std::time::Instant;
@@ -65,7 +66,11 @@ impl AttachedWindow {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic && !self.webview_focused() {
-            let skip_late_text = takes_skipped_translation(&event) && self.ime_gate.take_skipped();
+            let skip_late_text = takes_skipped_translation(&event)
+                && event
+                    .physical_key
+                    .to_scancode()
+                    .is_some_and(|scan| self.ime_gate.take_skipped(scan));
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
         }
