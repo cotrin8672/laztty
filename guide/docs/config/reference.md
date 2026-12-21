@@ -3,7 +3,7 @@
 `laztty.lua` で指定できる最上位の設定項目、色、入れ子テーブル、および Lua 実行環境の制約をまとめています。実用例は [はじめての設定](index.md)、[フォント・背景・カーソル](appearance.md)、[キーマップとイベント](keys.md) を参照してください。アクションとイベント API は [アクション・イベント一覧](actions.md) にあります。
 
 - [Lua 実行環境と検証ルール](#lua-runtime)
-- [起動・端末](#launch-terminal) · [フォント・ウィンドウ・背景](#font-window) · [カーソル・色](#cursor-colors) · [サイドバー・タイトルバー](#status-line) · [クリップボード・入力](#clipboard-input) · [キーマップ](#keymaps) · [画像・WebView](#graphics-webview)
+- [起動・端末](#launch-terminal) · [フォント・ウィンドウ・背景](#font-window) · [カーソル・色](#cursor-colors) · [サイドバー・タイトルバー](#status-line) · [クリップボード・入力](#clipboard-input) · [キーマップ](#keymaps) · [画像](#graphics-webview)
 - [色の詳細（`colors` 全 12 項目）](#colors-fields)
 
 ファイルがない場合・設定を省略した場合・`--no-config` は同じ既定値を使います。[探索順とコマンドライン指定](index.md#discovery-defaults)
@@ -202,12 +202,11 @@ config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確�
 
 モード、修飾キー、`desc` と `unique` の使い方は [キーマップとイベント](keys.md) を参照してください。
 
-## 画像・WebView（2 項目） { #graphics-webview }
+## 画像（1 項目） { #graphics-webview }
 
 | 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `kitty_graphics` | `KittyGraphicsOptions` テーブル | `{ allow_local_media = false, image_storage_mib = 64 }` | セッションで共有し、新規ペインに適用 |
-| `webview` | `WebViewConfig` テーブル | `nil` | 各ウィンドウの起動・再読み込み時（`reload_configuration()` で変更なしでも再読み込み） |
 
 ### `kitty_graphics` の入れ子項目（2 項目）
 
@@ -225,12 +224,6 @@ config.kitty_graphics = {
 }
 ```
 
-### `webview` の入れ子項目（5 項目）
-
-| フィールド | 型・範囲 | 必須 | 説明 |
-| --- | --- | --- | --- |
-| `html` | `string` | 必須 | ローカルの `.html` または `.htm` パス。相対パスは設定ファイルがあるフォルダー基準で解決される |
-| `column` | 整数 `0`〜`65535` | 任意 | 配置開始列（0 始まり、既定 `0`） |
-| `row` | 整数 `0`〜`65535` | 任意 | 配置開始行（0 始まり、既定 `0`） |
-| `columns` | 整数 `1`〜`65535` | 必須 | 表示幅のセル数 |
-| `rows` | 整数 `1`〜`65535` | 必須 | 表示高さのセル数 |
+0.6 では設定ファイルに固定の HTML パネルを置く `webview` 項目を廃止しました。
+旧設定にこの項目があると読み込みエラーになります。項目を削除してください。
+端末アプリが [Orzma v2](../protocol/orzma-v2.md) で配置する WebView には影響しません。

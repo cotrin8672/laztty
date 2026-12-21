@@ -168,7 +168,7 @@ impl AttachedWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drag, Target, WebLayer, mouse_pixels};
+    use super::super::{Drag, Target, mouse_pixels};
     use super::*;
     use crate::window_state::report_mouse_press;
     use laztty_terminal_api::MouseButton;
@@ -204,7 +204,7 @@ mod tests {
             assert!(pointer.divider_button(state, MouseButton::Right));
             let target = pointer.target(|| panic!("a divider owns the pointer"));
             assert_eq!(target, Target::Divider);
-            assert!(!target.web(|_| panic!("wheel must not reach web content")));
+            assert!(!target.web(|| panic!("wheel must not reach web content")));
         }
         assert!(pointer.divider_button(Released, MouseButton::Left));
         assert_eq!(pointer.target(|| true), Target::Chrome);
@@ -212,29 +212,12 @@ mod tests {
     }
 
     #[test]
-    fn chrome_hits_beat_web_capture_and_only_the_first_handler_consumes_a_wheel() {
+    fn chrome_hits_beat_web_capture_and_body_dispatches_to_the_surface() {
         let pointer = Pointer::default();
-        assert!(!pointer.target(|| true).web(|_| panic!("chrome wins")));
+        assert!(!pointer.target(|| true).web(|| panic!("chrome wins")));
         let body = pointer.target(|| false);
-        let mut calls = Vec::new();
-        for (surface, configured) in [(true, true), (false, true), (false, false)] {
-            calls.clear();
-            let handled = body.web(|layer| match layer {
-                WebLayer::Surface => {
-                    calls.push("surface");
-                    surface
-                }
-                WebLayer::Configured => {
-                    calls.push("configured");
-                    configured
-                }
-            });
-            assert_eq!(handled, surface || configured);
-            if surface {
-                assert_eq!(calls, ["surface"]);
-            } else {
-                assert_eq!(calls, ["surface", "configured"]);
-            }
+        for handled in [false, true] {
+            assert_eq!(body.web(|| handled), handled);
         }
     }
 
@@ -265,7 +248,7 @@ mod tests {
         for shift in [true, false] {
             let target = pointer.target(|| panic!("skip sidebar"));
             assert_eq!(target, Target::Terminal);
-            assert!(!target.web(|_| panic!("skip web views")));
+            assert!(!target.web(|| panic!("skip web views")));
             assert!(matches!(
                 pointer.motion(shift),
                 Some((

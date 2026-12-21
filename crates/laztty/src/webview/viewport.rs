@@ -1,12 +1,9 @@
 //! Viewport placement, DirectComposition visual clipping, mouse/focus forwarding, and reload.
 use anyhow::{Context, Result};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use windows::{
-    Win32::{
-        Foundation::{POINT, RECT},
-        Graphics::Direct2D::Common::D2D_RECT_F,
-    },
-    core::HSTRING,
+use windows::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Direct2D::Common::D2D_RECT_F,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
 
@@ -109,24 +106,6 @@ impl WebView {
             // SAFETY: `live.controller.base` is a live WebView2 controller on this STA.
             unsafe { live.controller.base.NotifyParentWindowPositionChanged() }
                 .context("update the WebView2 parent position")?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn reload(&self) -> Result<()> {
-        if let Some(live) = &self.live {
-            if self.protocol().is_some() {
-                return Ok(());
-            }
-            // SAFETY: `live.view` is a live `ICoreWebView2` on this STA.
-            unsafe {
-                if self.ready {
-                    live.view.Reload()
-                } else {
-                    live.view.Navigate(&HSTRING::from(self.entry_url.as_str()))
-                }
-            }
-            .context("load the local WebView2 page")?;
         }
         Ok(())
     }

@@ -74,7 +74,7 @@ impl AttachedWindow {
             return;
         }
         self.release_pointer();
-        self.restore_terminal_focus();
+        self.blur_surface();
         self.visual.renderer.reset_cursor_animation();
         self.close_history(Transition::OpenOverlay);
         if self.send(Command::History { pane, action }) {

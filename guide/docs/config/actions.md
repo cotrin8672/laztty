@@ -67,7 +67,7 @@
 | `activate_command_palette()` | なし | コマンドパレットを開く |
 | `activate_key_table(opts)` | `{ name = string, one_shot? = boolean }`（`one_shot` 省略時は `true`） | `keymap.set(name, ...)` で登録したキーテーブルを有効化する |
 | `pop_key_table()` | なし | 有効なキーテーブルを 1 段解除する |
-| `reload_configuration()` | なし | 設定ファイルを強制再読み込みする（設定に変更がなくても WebView を再読み込み） |
+| `reload_configuration()` | なし | 設定ファイルを強制再読み込みする。実行中の Orzma v2 ページは再読み込みしない |
 
 ## 外観・ウィンドウ・フォーカス（9 種） { #appearance-window }
 

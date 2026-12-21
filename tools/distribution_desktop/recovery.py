@@ -33,11 +33,17 @@ def wait_first_paint(check, client):
                  elapsed_ms=round((time.monotonic() - start) * 1000))
 
 
-def ready_pane(check, client, label, *, split=False, cwd=None):
+def wait_prompt(check, client, label, *, split=False):
     # The server can spawn cmd.exe before installing its PTY in the restored pane.
     start = time.monotonic()
     wait_until(lambda: _visible(client.image(), right=split),
                10, f"{label} cmd prompt", interval=.05)
     check.record("cmd prompt visible", label=label, elapsed_ms=round((time.monotonic() - start) * 1000))
+
+
+def ready_pane(check, client, label, *, split=False, cwd=None, before_input=None):
+    wait_prompt(check, client, label, split=split)
+    if before_input is not None:
+        before_input()
     command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
     return int(wait_file((check.cwd if cwd is None else cwd) / f"{label}.txt"))
