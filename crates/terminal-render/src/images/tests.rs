@@ -454,10 +454,10 @@ fn kitty_filter_preserves_native_pixels_and_tile_edges() -> Result<()> {
             pixel(&single, width, 2, 0),
             [31, 31, 31, 255] | [32, 32, 32, 255]
         ));
-        // Shrink an explicit crop: the two interior source texels are averaged,
-        // rather than switching every crop to nearest.
-        image.placement.source = [1, 0, 2, 1];
-        image.placement.size = [1, 1];
+        // Shrink the cropped axis but magnify the uncropped axis. The two
+        // horizontal texels must still blend instead of rejecting all crops.
+        image.placement.source = [1, 0, 2, 5];
+        image.placement.size = [1, 10];
         assert!(matches!(
             pixel(&read(renderer, &image)?, width, 0, 0),
             [127, 127, 127, 255] | [128, 128, 128, 255]
