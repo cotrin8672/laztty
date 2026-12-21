@@ -25,6 +25,7 @@ pub(super) struct Programs {
 }
 
 struct Offer {
+    policy_eligible: bool,
     id: u64,
     sent: bool,
     plan: Plan,
@@ -174,7 +175,7 @@ impl Live {
 }
 
 impl Plan {
-    fn prompt(&self, id: u64) -> ProgramPrompt {
+    fn prompt(&self, id: u64, policy_eligible: bool) -> ProgramPrompt {
         let record = &self.lookup.record;
         ProgramPrompt {
             id,
@@ -196,6 +197,7 @@ impl Plan {
             ),
             reason: self.resolved.reason.clone(),
             job: record.owner_kind == OwnerKind::Job,
+            policy_eligible,
         }
     }
 }
@@ -213,7 +215,7 @@ impl Session {
         }
         let offer = live.programs.offers.get_mut(&view)?;
         offer.sent = true;
-        Some(offer.plan.prompt(offer.id))
+        Some(offer.plan.prompt(offer.id, offer.policy_eligible))
     }
 
     // Consume the offer in pipe order. Shell profiles can take seconds to
@@ -312,6 +314,8 @@ impl Session {
             },
             lookup,
         };
+        let policy_eligible = self.writer.as_ref().is_some_and(|w| w.was_clean())
+            && plan.resolved.candidate_image(&plan.lookup).is_some();
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
@@ -327,6 +331,7 @@ impl Session {
         live.programs.offers.insert(
             view,
             Offer {
+                policy_eligible,
                 id,
                 sent: false,
                 plan,
