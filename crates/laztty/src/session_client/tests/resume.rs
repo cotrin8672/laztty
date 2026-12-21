@@ -37,11 +37,8 @@ fn snapshot(layout_revision: u64) -> Reply {
 }
 
 #[test]
-fn program_commands_require_a_negotiated_window_and_only_dismissing_a_prompt_can_omit_layout() {
-    let (mut client, mut server) = negotiate(
-        Some(Scope::Logon),
-        vec![wire::FEATURE_PROGRAM_RESUME.into()],
-    );
+fn program_commands_require_a_window_and_only_dismissing_a_prompt_can_omit_layout() {
+    let (mut client, mut server) = test_connection(Some(Scope::Logon), true);
     for command in [
         Command::InspectProgram(7),
         Command::CancelPreparation(7),
@@ -74,45 +71,49 @@ fn program_commands_require_a_negotiated_window_and_only_dismissing_a_prompt_can
             command,
             layout: None,
         };
-        assert_eq!(check_program_resume(&decision, true).is_ok(), dismiss);
+        assert_eq!(validate_window_command(&decision).is_ok(), dismiss);
         if let Request::Command { layout, .. } = &mut decision {
             *layout = Some(3);
         }
-        assert!(check_program_resume(&decision, true).is_ok());
-        assert!(check_program_resume(&decision, false).is_err());
+        assert!(validate_window_command(&decision).is_ok());
         assert!(client.execute(decision).is_err());
     }
-    wire::write(&mut server, &Reply::Sessions(Vec::new())).unwrap();
+    assert!(
+        client
+            .execute(Request::PaneCommand {
+                pane_id: 7,
+                command: Command::UseShell(7)
+            })
+            .is_err()
+    );
+    write_control(&mut server, &Reply::Sessions(Vec::new())).unwrap();
     assert!(matches!(
         client.request(Request::List),
         Ok(Reply::Sessions(_))
     ));
-    assert!(matches!(wire::read(&mut server).unwrap(), Request::List));
+    assert!(matches!(read_request(&mut server).unwrap(), Request::List));
 }
 
 #[test]
 fn prompt_wakes_window_survives_repaint_and_expires_on_pending_layout_change() {
-    let (mut client, mut server) = negotiate(
-        Some(Scope::Logon),
-        vec![wire::FEATURE_PROGRAM_RESUME.into()],
-    );
-    wire::write(&mut server, &Reply::Ok).unwrap();
+    let (mut client, mut server) = test_connection(Some(Scope::Logon), true);
+    write_control(&mut server, &Reply::Ok).unwrap();
     client.prepare_window().unwrap();
     assert!(matches!(
-        wire::read(&mut server).unwrap(),
+        read_request(&mut server).unwrap(),
         Request::StartWindow
     ));
     let (window, ready) = start_window(client);
     window.focus(true).unwrap();
     let mut reply = |view, program_prompt| {
         loop {
-            match wire::read(&mut server).unwrap() {
-                Request::Poll { .. } => break,
+            match read_request(&mut server).unwrap() {
+                Request::PollCells { .. } => break,
                 Request::WindowFocus { .. } => {}
                 _ => panic!("unexpected request"),
             }
         }
-        wire::write(
+        write_reply(
             &mut server,
             &WindowReply {
                 link: None,

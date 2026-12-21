@@ -138,12 +138,28 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
         thread::scope(|scope| {
             let (mut pipe, mut client) = session_pipe::tests::window_test_pair();
             scope.spawn(move || {
-                let _ = server.serve_window(&mut pipe, &attachment, true, wire::WireCodec::Json);
+                let _ = server.serve_window(&mut pipe, &attachment);
             });
+            let mut reader = laztty_wire::WindowReader::default();
             let mut query = |request| {
-                wire::write(&mut client, &request).unwrap();
-                wire::write(&mut client, &Request::Poll { after: None }).unwrap();
-                wire::read_view::<wire::WindowReply>(&mut client).unwrap()
+                wire::write_with(&mut client, &request, wire::WireCodec::Binary).unwrap();
+                wire::write_with(
+                    &mut client,
+                    &Request::PollCells {
+                        after: None,
+                        resync: true,
+                    },
+                    wire::WireCodec::Binary,
+                )
+                .unwrap();
+                reader
+                    .read(
+                        &mut client,
+                        wire::WireCodec::Binary,
+                        wire::WindowPush::is_asset,
+                        |_| panic!("unexpected WebView push"),
+                    )
+                    .unwrap()
             };
             let paste = query(Request::Command {
                 layout: None,

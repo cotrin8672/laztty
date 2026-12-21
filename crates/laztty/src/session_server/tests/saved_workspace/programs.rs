@@ -1,6 +1,6 @@
 use super::*;
 mod approval;
-use crate::session_server::{Attachment, RecoveryFeatures};
+use crate::session_server::Attachment;
 use std::sync::Barrier;
 
 fn candidate(store: &Store) {
@@ -138,19 +138,14 @@ fn elevated_or_unknown_ask_allows_new_and_candidate_free_recovery() {
         let mut launch = fixture();
         launch.program_resume = true;
         let mut view = None;
-        let features = RecoveryFeatures {
-            workspace: true,
-            program: true,
-        };
         h.server
-            .request_with_features(
+            .request(
                 &mut view,
                 Request::Create {
                     name: NAME.into(),
                     launch,
                 },
                 std::process::id(),
-                features,
             )
             .unwrap();
         assert!(h.wait(&mut view, ready_pid) > 0);
@@ -221,36 +216,16 @@ fn pending_program_survives_focus_and_layout_and_rejects_unrelated_requests() {
     let original = record(store).unwrap();
     let mut view = recover(&h, true).unwrap();
     let revision = pending(&h, &mut view);
-    let old = RecoveryFeatures {
-        workspace: true,
-        program: false,
-    };
-    let err = h
-        .server
-        .request_with_features(
-            &mut None,
-            Request::Attach { name: NAME.into() },
-            std::process::id(),
-            old,
-        )
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("update laztty"));
+    let mut second = None;
+    h.ok(&mut second, Request::Attach { name: NAME.into() });
+    assert_eq!(pending(&h, &mut second), revision);
     let request = Request::Command {
         layout: Some(revision),
         command: Command::UseShell(0),
     };
     let err = h
         .server
-        .request_with_features(
-            &mut view,
-            request,
-            std::process::id(),
-            RecoveryFeatures {
-                workspace: true,
-                program: true,
-            },
-        )
+        .request(&mut view, request, std::process::id())
         .err()
         .unwrap();
     assert!(err.to_string().contains("session window"));

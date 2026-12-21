@@ -38,43 +38,38 @@ fn hello(bridge: bool) -> Request {
         Request::BridgeHello {
             version: wire::VERSION,
             build: "test".into(),
-            binary_wire: false,
-            large_views: true,
         }
     } else {
         Request::Hello {
             version: wire::VERSION,
             build: "test".into(),
-            binary_wire: false,
-            large_views: true,
-            workspace_recovery: false,
-            program_resume: false,
         }
     }
 }
 
-fn call(pipe: &mut Pipe, request: Request) -> Reply {
-    wire::write(pipe, &request).unwrap();
+fn hello_reply(pipe: &mut Pipe, bridge: bool) -> Reply {
+    wire::write(pipe, &hello(bridge)).unwrap();
     wire::read(pipe).unwrap()
 }
 
-fn connect(pipe: &mut Pipe, bridge: bool) -> BTreeSet<String> {
-    let reply = call(pipe, hello(bridge));
-    let Reply::Hello { features, .. } = reply else {
-        panic!("expected successful handshake");
-    };
-    features.into_iter().collect()
+fn connect(pipe: &mut Pipe, bridge: bool, expected_desktop: bool) {
+    assert!(matches!(hello_reply(pipe, bridge), Reply::Hello {
+        version: wire::VERSION, build, host_desktop, ..
+    } if build == "test" && host_desktop == expected_desktop));
 }
 
 fn poll(pipe: &mut Pipe) -> wire::WindowReply {
-    wire::write(pipe, &Request::Poll { after: None }).unwrap();
+    write_live(
+        pipe,
+        Request::PollCells {
+            after: None,
+            resync: true,
+        },
+    );
     laztty_wire::WindowReader::default()
-        .read(
-            pipe,
-            wire::WireCodec::Json,
-            wire::WindowPush::is_asset,
-            |_| panic!("unexpected WebView push without a mounted page"),
-        )
+        .read(pipe, BINARY, wire::WindowPush::is_asset, |_| {
+            panic!("unexpected WebView push without a mounted page")
+        })
         .unwrap()
 }
 
@@ -96,7 +91,7 @@ fn wait_visible(h: &Harness, pipe: &mut Pipe, mut view: Snapshot, running: usize
 }
 
 fn send(pipe: &mut Pipe, layout: Option<u64>, command: Command) -> wire::WindowReply {
-    wire::write(pipe, &Request::Command { layout, command }).unwrap();
+    write_live(pipe, Request::Command { layout, command });
     poll(pipe)
 }
 
@@ -128,7 +123,6 @@ fn geometry(view: &Snapshot) -> GeometryState {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Flow {
-    features: BTreeSet<String>,
     geometries: Vec<GeometryState>,
     controls: serde_json::Value,
     program_feedback: Vec<Option<String>>,
@@ -170,23 +164,19 @@ fn flow(scope: Scope, access: Access, bridge: bool, cwd: &str) -> Flow {
         tasks.spawn(move || {
             let _ = server.serve(&mut window_server, scope, access, std::process::id());
         });
-        let mut features = connect(&mut window, bridge);
         let local = !bridge && access == Access::Owner;
-        assert_eq!(
-            features.remove(wire::FEATURE_LOCAL_PASTE),
-            local && scope == Scope::Logon
-        );
-        assert_eq!(features.remove(wire::FEATURE_KITTY_DND), local);
-        assert_eq!(features.remove(wire::FEATURE_LOCAL_SESSION), local);
-        assert!(features.contains(wire::FEATURE_ADJUST_PANE));
+        connect(&mut window, bridge, local);
         assert!(matches!(
-            call(&mut window, Request::Attach { name: NAME.into() }),
+            control_request(&mut window, Request::Attach { name: NAME.into() }),
             Reply::Ok
         ));
-        assert!(matches!(call(&mut window, Request::StartWindow), Reply::Ok));
+        assert!(matches!(
+            control_request(&mut window, Request::StartWindow),
+            Reply::Ok
+        ));
         let first = snapshot(poll(&mut window));
         assert_eq!(first.active, pane);
-        wire::write(&mut window, &Request::LinkAt(point)).unwrap();
+        write_live(&mut window, Request::LinkAt(point));
         let link = poll(&mut window).link.expect("web-link result");
         assert_eq!(link.point, point);
         assert_eq!(link.link.unwrap().0, url);
@@ -290,8 +280,8 @@ fn flow(scope: Scope, access: Access, bridge: bool, cwd: &str) -> Flow {
         tasks.spawn(move || {
             let _ = server.serve(&mut control_server, scope, access, std::process::id());
         });
-        connect(&mut control, bridge);
-        let result = call(
+        connect(&mut control, bridge, local);
+        let result = control_request(
             &mut control,
             Request::Control {
                 name: NAME.into(),
@@ -314,14 +304,13 @@ fn flow(scope: Scope, access: Access, bridge: bool, cwd: &str) -> Flow {
         );
         let controls = serde_json::to_value(panes).unwrap();
         assert!(matches!(
-            call(&mut control, Request::Close { name: NAME.into() }),
+            control_request(&mut control, Request::Close { name: NAME.into() }),
             Reply::Ok
         ));
         assert!(
-            matches!(call(&mut control, Request::List), Reply::Sessions(names) if names.is_empty())
+            matches!(control_request(&mut control, Request::List), Reply::Sessions(names) if names.is_empty())
         );
         Flow {
-            features,
             geometries: expected_states,
             controls,
             program_feedback,
@@ -399,7 +388,6 @@ fn request_policy(request: &Request) -> Outcome {
         | Request::Attach { .. }
         | Request::WatchShellEvents(_)
         | Request::Close { .. }
-        | Request::Poll { .. }
         | Request::PollCells { .. }
         | Request::Scroll { .. }
         | Request::StartWindow
@@ -435,9 +423,9 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
                 std::process::id(),
             );
         });
-        connect(&mut bridge, true);
+        connect(&mut bridge, true, false);
         assert!(matches!(
-            call(&mut bridge, Request::Attach { name: NAME.into() }),
+            control_request(&mut bridge, Request::Attach { name: NAME.into() }),
             Reply::Ok
         ));
         for (request, expected) in [
@@ -458,13 +446,15 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
             ),
         ] {
             assert_eq!(request_policy(&request), Outcome::HostDesktop);
-            assert!(matches!(call(&mut bridge, request), Reply::Error(msg) if msg == expected));
+            assert!(
+                matches!(control_request(&mut bridge, request), Reply::Error(msg) if msg == expected)
+            );
         }
         assert!(
-            matches!(call(&mut bridge, Request::List), Reply::Sessions(names) if names == [NAME])
+            matches!(control_request(&mut bridge, Request::List), Reply::Sessions(names) if names == [NAME])
         );
         assert!(matches!(
-            call(&mut bridge, Request::Close { name: NAME.into() }),
+            control_request(&mut bridge, Request::Close { name: NAME.into() }),
             Reply::Ok
         ));
     });
@@ -509,17 +499,6 @@ impl MatrixPeer {
     fn host_desktop(self) -> bool {
         !self.bridge && self.access == Access::Owner
     }
-
-    fn binary_hello(self) -> Request {
-        let mut request = hello(self.bridge);
-        match &mut request {
-            Request::Hello { binary_wire, .. } | Request::BridgeHello { binary_wire, .. } => {
-                *binary_wire = true;
-            }
-            _ => unreachable!("two dedicated hello variants"),
-        }
-        request
-    }
 }
 
 const BINARY: wire::WireCodec = wire::WireCodec::Binary;
@@ -545,26 +524,7 @@ fn expect_error(pipe: &mut Pipe, request: Request, text: &str) {
 }
 
 fn attach_live(pipe: &mut Pipe, peer: MatrixPeer) {
-    let Reply::Hello { features, .. } = call(pipe, peer.binary_hello()) else {
-        panic!("{peer:?}: expected a successful binary handshake");
-    };
-    let supports = |feature: &str| features.iter().any(|value| value == feature);
-    assert!(supports(wire::FEATURE_CELL_DELTAS));
-    assert_eq!(
-        supports(wire::FEATURE_LOCAL_SESSION),
-        peer.host_desktop(),
-        "{peer:?}"
-    );
-    assert_eq!(
-        supports(wire::FEATURE_KITTY_DND),
-        peer.host_desktop(),
-        "{peer:?}"
-    );
-    assert_eq!(
-        supports(wire::FEATURE_LOCAL_PASTE),
-        peer.host_desktop() && peer.scope == Scope::Logon,
-        "{peer:?}"
-    );
+    connect(pipe, peer.bridge, peer.host_desktop());
     assert!(matches!(
         control_request(pipe, Request::Attach { name: NAME.into() }),
         Reply::Ok
@@ -596,7 +556,13 @@ fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
         Request::WatchShellEvents(invalid),
         "invalid user variable name",
     );
-    write_live(pipe, Request::Poll { after: None });
+    write_live(
+        pipe,
+        Request::PollCells {
+            after: None,
+            resync: true,
+        },
+    );
     assert!(
         matches!(laztty_wire::read_view_with::<Reply>(pipe, BINARY).unwrap(), Reply::Snapshot(s) if s.active == pane)
     );
@@ -653,7 +619,11 @@ fn check_service_exceptions(pipe: &mut Pipe, peer: MatrixPeer) {
         expect_error(
             pipe,
             request,
-            "workspace-recovery-v1 requires a local owner connection and enabled storage",
+            if peer.host_desktop() && peer.scope == Scope::Logon {
+                "workspace storage unavailable"
+            } else {
+                "workspace recovery requires a local owner connection"
+            },
         );
     }
     // These are distinct guards, not three matching `no attachment` results.
@@ -1139,7 +1109,13 @@ fn check_live_matrix(peer: MatrixPeer, pane_route: bool) {
             control_request(&mut connected, Request::StartWindow),
             Reply::Ok
         ));
-        write_live(&mut connected, Request::Poll { after: None });
+        write_live(
+            &mut connected,
+            Request::PollCells {
+                after: None,
+                resync: true,
+            },
+        );
         let mut reader = laztty_wire::WindowReader::default();
         let view = snapshot(read_view(&mut reader, &mut connected));
         assert_eq!(view.active, pane);
@@ -1179,7 +1155,7 @@ fn bridge_hello_cannot_select_a_logon_session_transport() {
                 .unwrap();
         });
         assert!(
-            matches!(call(&mut client, hello(true)), Reply::Error(message) if message == "session handshake required")
+            matches!(hello_reply(&mut client, true), Reply::Error(message) if message == "session handshake required")
         );
     });
 }

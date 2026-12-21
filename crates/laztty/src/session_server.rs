@@ -24,7 +24,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::TerminalSession;
 use laztty_session::{Multiplexer, TerminalSlot, ValidatedMux};
-use recovery::RecoveryFeatures;
 use session::Session;
 
 use std::{
@@ -223,74 +222,21 @@ impl Server {
     }
 
     fn serve(&self, pipe: &mut Pipe, scope: Scope, access: Access, peer_pid: u32) -> Result<()> {
-        let (version, build, bridge, large_views, binary_wire, recovery, program_resume) =
-            match wire::read(pipe)? {
-                Request::ShellJob { id, path }
-                    if scope == Scope::Logon && access == Access::Owner =>
-                {
-                    return shell_job::serve(pipe, peer_pid, id, path);
-                }
-                Request::Hello {
-                    version,
-                    build,
-                    large_views,
-                    binary_wire,
-                    workspace_recovery,
-                    program_resume,
-                } => (
-                    version,
-                    build,
-                    false,
-                    large_views,
-                    binary_wire,
-                    workspace_recovery,
-                    program_resume,
-                ),
-                Request::BridgeHello {
-                    version,
-                    build,
-                    large_views,
-                    binary_wire,
-                } if scope == Scope::SshShare => {
-                    (version, build, true, large_views, binary_wire, false, false)
-                }
-                _ => {
-                    wire::write(pipe, &Reply::Error("session handshake required".into()))?;
-                    return Ok(());
-                }
-            };
-        if version != wire::VERSION || build != self.build {
-            wire::write(pipe, &Reply::Error("incompatible session server".into()))?;
-            return Ok(());
+        let (version, build, bridge) = match wire::read(pipe)? {
+            Request::ShellJob { id, path } if scope == Scope::Logon && access == Access::Owner => {
+                return shell_job::serve(pipe, peer_pid, id, path);
+            }
+            Request::Hello { version, build } => (version, build, false),
+            Request::BridgeHello { version, build } if scope == Scope::SshShare => {
+                (version, build, true)
+            }
+            _ => return wire::write(pipe, &Reply::Error("session handshake required".into())),
+        };
+        if let Err(error) = wire::check_protocol(version, &build, &self.build) {
+            return wire::write(pipe, &Reply::Error(error.to_string()));
         }
-        let binary_wire = binary_wire && large_views;
-        // The pipe verified the Windows user, integrity and peer before calling
-        // serve. BridgeHello identifies only the transport; it never grants
-        // access to desktop resources or changes the authenticated logon.
+        // Pipe authentication, not a field supplied by the client, grants local OS access.
         let host_desktop = !bridge && access == Access::Owner;
-        let mut features = vec![
-            wire::FEATURE_ADJUST_PANE.into(),
-            wire::FEATURE_HISTORY.into(),
-        ];
-        if host_desktop {
-            features.push(wire::FEATURE_KITTY_DND.into());
-            features.push(wire::FEATURE_LOCAL_SESSION.into());
-        }
-        let recovery = RecoveryFeatures::negotiate(
-            scope,
-            access,
-            self.store.is_some(),
-            recovery,
-            program_resume,
-            &mut features,
-        );
-        if scope == Scope::Logon && host_desktop {
-            features.push(wire::FEATURE_LOCAL_PASTE.into());
-        }
-        if binary_wire {
-            features.push(wire::FEATURE_BINARY_WIRE.into());
-            features.push(wire::FEATURE_CELL_DELTAS.into());
-        }
         wire::write(
             pipe,
             &Reply::Hello {
@@ -298,14 +244,10 @@ impl Server {
                 build: self.build.clone(),
                 instance: self.instance.clone(),
                 server_pid: std::process::id(),
-                features,
+                host_desktop,
             },
         )?;
-        let codec = if binary_wire {
-            wire::WireCodec::Binary
-        } else {
-            wire::WireCodec::Json
-        };
+        let codec = wire::WireCodec::Binary;
         let mut attachment = None;
         loop {
             let request = wire::read_with(pipe, codec)?;
@@ -313,17 +255,13 @@ impl Server {
                 && let Some(attachment) = &attachment
             {
                 wire::write_with(pipe, &Reply::Ok, codec)?;
-                return self.serve_window(pipe, attachment, large_views, codec);
+                return self.serve_window(pipe, attachment);
             }
             let reply = self
-                .request_as(&mut attachment, request, peer_pid, recovery, host_desktop)
+                .request_as(&mut attachment, request, peer_pid, host_desktop)
                 .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
             if matches!(reply, Reply::Snapshot(_)) {
-                if large_views {
-                    wire::write_view_with(pipe, &reply, codec)?;
-                } else {
-                    wire::write_legacy_view(pipe, reply, |reply| reply)?;
-                }
+                wire::write_view_with(pipe, &reply, codec)?;
             } else {
                 wire::write_with(pipe, &reply, codec)?;
             }
@@ -337,18 +275,7 @@ impl Server {
         request: Request,
         peer_pid: u32,
     ) -> Result<Reply> {
-        self.request_with_features(attachment, request, peer_pid, RecoveryFeatures::default())
-    }
-
-    #[cfg(test)]
-    fn request_with_features(
-        &self,
-        attachment: &mut Option<Attachment>,
-        request: Request,
-        peer_pid: u32,
-        recovery: RecoveryFeatures,
-    ) -> Result<Reply> {
-        self.request_as(attachment, request, peer_pid, recovery, true)
+        self.request_as(attachment, request, peer_pid, true)
     }
 
     fn request_as(
@@ -356,15 +283,18 @@ impl Server {
         attachment: &mut Option<Attachment>,
         request: Request,
         peer_pid: u32,
-        recovery: RecoveryFeatures,
         host_desktop: bool,
     ) -> Result<Reply> {
-        recovery.check(&request)?;
+        let local_workspace = self.scope == Scope::Logon && host_desktop;
+        if matches!(&request, Request::Command { command, .. } | Request::PaneCommand { command, .. } if command.is_program_resume())
+        {
+            bail!("program decisions require a session window");
+        }
         match request {
             Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
                 ensure!(
-                    recovery.workspace,
-                    "workspace-recovery-v1 requires a local owner connection and enabled storage"
+                    local_workspace,
+                    "workspace recovery requires a local owner connection"
                 );
                 self.recovery_request(attachment, request)
             }
@@ -372,9 +302,6 @@ impl Server {
                 bail!("session handshake already completed")
             }
             Request::StartWindow => bail!("attach to a session before starting a window"),
-            Request::PollCells { .. } => {
-                bail!("start a session window before requesting cell deltas")
-            }
             Request::Webview(_) => {
                 bail!("start a session window before using WebViews")
             }
@@ -400,11 +327,11 @@ impl Server {
             }
             Request::Attach { name } => {
                 let session = self.get(&name)?;
-                ensure!(
-                    recovery.program || !session.has_pending_program(),
-                    "update laztty to view saved program choices"
-                );
-                *attachment = Some(self.attach_as(session, recovery.workspace, host_desktop)?);
+                *attachment = Some(self.attach_as(
+                    session,
+                    local_workspace && self.store.is_some(),
+                    host_desktop,
+                )?);
                 Ok(Reply::Ok)
             }
             Request::AttachedSession => {
@@ -457,10 +384,10 @@ impl Server {
                 );
                 Ok(Reply::Controlled(session.control(operation)?))
             }
-            Request::Poll { after } => attachment
+            Request::PollCells { after, resync } => attachment
                 .as_ref()
                 .context("attach to a session before polling")?
-                .poll(after),
+                .poll(if resync { None } else { after }),
             Request::Scroll {
                 after,
                 layout,
@@ -558,6 +485,11 @@ impl Server {
         launch: Launch,
         layout: Option<ValidatedMux<()>>,
     ) -> Result<Attachment> {
+        let mut launch = launch;
+        if self.store.is_none() {
+            launch.program_resume = false;
+            launch.resume_rules.clear();
+        }
         let automatic = matches!(name, NewName::Automatic);
         self.open_session(
             name,

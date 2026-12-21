@@ -32,8 +32,6 @@ fn first_view_starts_only_its_tab_and_two_views_share_one_terminal_per_pane() {
     };
     assert_eq!(panes.len(), 2);
     assert!(panes.iter().any(|p| p.pane_id == 1 && p.program.is_empty()));
-    let err = h.server.attach(session.clone(), false).err().unwrap();
-    assert!(err.to_string().contains("update laztty"));
     let mut b = Some(h.server.attach(session, true).unwrap());
     assert_eq!(h.wait(&mut b, ready_pid), first);
     focus(&h, &mut b, Command::FocusTab(1));
@@ -92,56 +90,57 @@ fn failed_shell_stays_selectable_and_can_be_closed() {
 }
 
 #[test]
-fn ask_requires_the_additional_feature_even_when_storage_is_available() {
-    for (store, workspace, program) in [
-        (true, true, false),
-        (true, false, true),
-        (false, true, true),
-    ] {
-        let mut names = Vec::new();
-        let negotiated = RecoveryFeatures::negotiate(
-            Scope::Logon,
-            Access::Owner,
-            store,
-            workspace,
-            program,
-            &mut names,
-        );
-        assert_eq!(
-            names.iter().any(|f| f == wire::FEATURE_STORAGE_UNAVAILABLE),
-            !store && workspace
-        );
-        assert!(!negotiated.program);
-        assert!(!names.iter().any(|f| f == wire::FEATURE_PROGRAM_RESUME));
-        let mut launch = fixture();
-        launch.program_resume = true;
-        assert!(
-            negotiated
-                .check(&Request::Create {
+fn storageless_local_create_starts_normally_but_recover_explains_missing_storage() {
+    let h = Harness::new();
+    assert!(h.server.store.is_none());
+    let mut launch = fixture();
+    launch.program_resume = true;
+    launch.resume_rules.push(wire::ProgramRule {
+        image: "C:/app.exe".into(),
+        cwd_under: "C:/".into(),
+        args: vec![],
+    });
+    let mut view = None;
+    h.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch,
+        },
+    );
+    assert!(h.wait(&mut view, ready_pid) > 0);
+    let err = h
+        .server
+        .request(
+            &mut None,
+            Request::Recover {
+                target: wire::RecoveryTarget {
                     name: NAME.into(),
-                    launch
-                })
-                .is_err()
-        );
-        let request = Request::PaneCommand {
-            pane_id: 0,
-            command: Command::UseShell(0),
-        };
-        assert!(negotiated.check(&request).is_err());
-    }
+                    id: "old".into(),
+                    generation: 1,
+                },
+                launch: fixture(),
+            },
+            std::process::id(),
+        )
+        .err()
+        .expect("Recover needs a store");
+    assert_eq!(err.to_string(), "workspace storage unavailable");
+    h.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
 #[test]
-fn recovery_requires_owner_logon_and_explicit_capability_on_the_actual_pipe() {
-    for (scope, access, bridge, opt_in, allowed) in [
-        (Scope::Logon, Access::Owner, false, true, true),
-        (Scope::Logon, Access::Owner, false, false, false),
-        (Scope::Logon, Access::Guest, false, true, false),
-        (Scope::SshShare, Access::Owner, false, true, false),
-        (Scope::SshShare, Access::Owner, true, false, false),
+fn recovery_requires_an_authenticated_local_owner_on_the_actual_pipe() {
+    for (scope, access, bridge, allowed) in [
+        (Scope::Logon, Access::Owner, false, true),
+        (Scope::Logon, Access::Guest, false, false),
+        (Scope::SshShare, Access::Owner, false, false),
+        (Scope::SshShare, Access::Owner, true, false),
+        (Scope::SshShare, Access::Guest, true, false),
     ] {
         let root = tempfile::tempdir().unwrap();
         let mut h = Harness::new();
+        h.server.scope = scope;
         h.server.store = Some(crate::persistence::Store::isolated(root.path().join("v1")).unwrap());
         let (mut server, mut client) = session_pipe::tests::window_test_pair();
         let task = thread::spawn(move || {
@@ -153,44 +152,76 @@ fn recovery_requires_owner_logon_and_explicit_capability_on_the_actual_pipe() {
             Request::BridgeHello {
                 version: wire::VERSION,
                 build: "test".into(),
-                large_views: true,
-                binary_wire: false,
             }
         } else {
             Request::Hello {
                 version: wire::VERSION,
                 build: "test".into(),
-                large_views: true,
-                binary_wire: false,
-                workspace_recovery: opt_in,
-                program_resume: true,
             }
         };
         wire::write(&mut client, &hello).unwrap();
-        let Reply::Hello { features, .. } = wire::read::<Reply>(&mut client).unwrap() else {
-            panic!()
-        };
-        assert_eq!(
-            features
-                .iter()
-                .any(|f| f == wire::FEATURE_WORKSPACE_RECOVERY),
-            allowed
-        );
-        assert_eq!(
-            features.iter().any(|f| f == wire::FEATURE_PROGRAM_RESUME),
-            allowed
-        );
-        wire::write(&mut client, &Request::ListRecoverable).unwrap();
-        match wire::read::<Reply>(&mut client).unwrap() {
+        assert!(matches!(
+            wire::read::<Reply>(&mut client).unwrap(),
+            Reply::Hello { .. }
+        ));
+        wire::write_with(
+            &mut client,
+            &Request::ListRecoverable,
+            wire::WireCodec::Binary,
+        )
+        .unwrap();
+        match wire::read_with::<Reply>(&mut client, wire::WireCodec::Binary).unwrap() {
             Reply::Recoverable(entries) => assert!(allowed && entries.is_empty()),
-            Reply::Error(_) => assert!(!allowed),
+            Reply::Error(message) => {
+                assert!(!allowed);
+                assert_eq!(
+                    message,
+                    "workspace recovery requires a local owner connection"
+                );
+            }
             _ => panic!("unexpected list result"),
         }
-        wire::write(&mut client, &Request::List).unwrap();
+        wire::write_with(&mut client, &Request::List, wire::WireCodec::Binary).unwrap();
         assert!(
-            matches!(wire::read::<Reply>(&mut client).unwrap(),Reply::Sessions(names) if names.is_empty())
+            matches!(wire::read_with::<Reply>(&mut client, wire::WireCodec::Binary).unwrap(),Reply::Sessions(names) if names.is_empty())
         );
         drop(client);
         task.join().unwrap();
+    }
+}
+
+#[test]
+fn server_reports_version_and_build_mismatch_before_accepting_session_commands() {
+    for (version, build, why) in [
+        (2, "test", "protocol version"),
+        (wire::VERSION, "other", "session build"),
+    ] {
+        for bridge in [false, true] {
+            let mut h = Harness::new();
+            let scope = if bridge {
+                Scope::SshShare
+            } else {
+                Scope::Logon
+            };
+            h.server.scope = scope;
+            let (mut server, mut client) = session_pipe::tests::window_test_pair();
+            let task = thread::spawn(move || {
+                h.server
+                    .serve(&mut server, scope, Access::Owner, std::process::id())
+            });
+            let build = build.to_owned();
+            let hello = if bridge {
+                Request::BridgeHello { version, build }
+            } else {
+                Request::Hello { version, build }
+            };
+            wire::write(&mut client, &hello).unwrap();
+            assert!(
+                matches!(wire::read::<Reply>(&mut client).unwrap(), Reply::Error(reason) if reason.contains(why)),
+                "{why}"
+            );
+            drop(client);
+            task.join().unwrap().unwrap();
+        }
     }
 }

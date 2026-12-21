@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["pillow>=11.2", "psutil==7.2.2", "pywinpty==3.1.2"]
+# dependencies = ["pillow>=11.2", "psutil==7.2.2", "pywinpty==3.1.2", "cbor2>=5.6,<6"]
 # ///
 """Run the distribution's recovery scenarios as a standard user on private desktops."""
 

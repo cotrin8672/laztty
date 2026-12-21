@@ -280,7 +280,6 @@ fn configured_style_matches_direct_and_named_sessions() {
             &mut guest,
             Request::Attach { name: NAME.into() },
             std::process::id(),
-            RecoveryFeatures::default(),
             false,
         )
         .unwrap();
@@ -602,7 +601,14 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let mut refresh = || {
         let Reply::Snapshot(snapshot) = harness
             .server
-            .request(&mut view, Request::Poll { after: None }, std::process::id())
+            .request(
+                &mut view,
+                Request::PollCells {
+                    resync: false,
+                    after: None,
+                },
+                std::process::id(),
+            )
             .unwrap()
         else {
             panic!("expected a full view");
@@ -812,7 +818,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             .server
             .request(
                 &mut view,
-                Request::Poll {
+                Request::PollCells {
+                    resync: false,
                     after: Some(fg_rev)
                 },
                 std::process::id(),
@@ -867,7 +874,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             .server
             .request(
                 &mut view,
-                Request::Poll {
+                Request::PollCells {
+                    resync: false,
                     after: Some(fg_after_switch.revision),
                 },
                 std::process::id(),
@@ -946,7 +954,8 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
             .server
             .request(
                 &mut view,
-                Request::Poll {
+                Request::PollCells {
+                    resync: false,
                     after: Some(rev_before),
                 },
                 std::process::id(),
@@ -1060,7 +1069,14 @@ impl Harness {
     pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
         match self
             .server
-            .request(view, Request::Poll { after: None }, std::process::id())
+            .request(
+                view,
+                Request::PollCells {
+                    resync: false,
+                    after: None,
+                },
+                std::process::id(),
+            )
             .unwrap()
         {
             Reply::Snapshot(snapshot) => snapshot,
@@ -1207,7 +1223,11 @@ pub(crate) fn drop_fixture(
         name: NAME.into(),
         launch,
     })?;
-    let Reply::Snapshot(before) = client.request(Request::Poll { after: None })? else {
+    let Reply::Snapshot(before) = client.request(Request::PollCells {
+        resync: false,
+        after: None,
+    })?
+    else {
         bail!("initial pane missing")
     };
     client.execute(Request::Command {
@@ -1218,7 +1238,11 @@ pub(crate) fn drop_fixture(
             cwd: Some(right.to_string_lossy().into_owned()),
         },
     })?;
-    let Reply::Snapshot(after) = client.request(Request::Poll { after: None })? else {
+    let Reply::Snapshot(after) = client.request(Request::PollCells {
+        resync: false,
+        after: None,
+    })?
+    else {
         bail!("split pane missing")
     };
     Ok((client, before.active, after.active))

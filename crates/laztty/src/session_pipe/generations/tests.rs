@@ -183,11 +183,16 @@ fn discovery_checks_the_hello_before_requesting_names() {
                 build: registry.build.clone(),
                 instance: instance.into(),
                 server_pid: entry.owner.pid,
-                features: Vec::new(),
+                host_desktop: true,
             },
         )
         .unwrap();
-        wire::write(&mut replies, &Reply::Sessions(vec!["work".into()])).unwrap();
+        wire::write_with(
+            &mut replies,
+            &Reply::Sessions(vec!["work".into()]),
+            wire::WireCodec::Binary,
+        )
+        .unwrap();
         let mut exchange = Exchange {
             replies: io::Cursor::new(replies),
             requests: Vec::new(),
@@ -196,7 +201,7 @@ fn discovery_checks_the_hello_before_requesting_names() {
         let mut requests = exchange.requests.as_slice();
         assert!(
             matches!(wire::read(&mut requests).unwrap(), Request::Hello {
-            version, build, binary_wire: false, ..
+            version, build
         } if version == entry.wire && build == registry.build)
         );
         if instance == "other" {
@@ -204,7 +209,10 @@ fn discovery_checks_the_hello_before_requesting_names() {
             assert!(requests.is_empty());
         } else {
             assert_eq!(result.unwrap(), ["work"]);
-            assert!(matches!(wire::read(&mut requests).unwrap(), Request::List));
+            assert!(matches!(
+                wire::read_with(&mut requests, wire::WireCodec::Binary).unwrap(),
+                Request::List
+            ));
         }
     }
 }

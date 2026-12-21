@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil>=6"]
+# dependencies = ["pillow>=11.2", "psutil>=6", "cbor2>=5.6,<6"]
 # ///
 """Exercise signed OSC 7577 and the pending decision on a private Windows desktop.
 

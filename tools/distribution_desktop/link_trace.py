@@ -1,5 +1,7 @@
 """Observe only an isolated CI fixture's GUI LinkAt exchanges."""
 
+from session_wire_probe import VERSION, check_hello
+
 import json
 import os
 from queue import Queue
@@ -57,7 +59,7 @@ def relay(binary, output, fixture_url):
                         hello = False
                         if not window:
                             name = next(iter(msg)) if isinstance(msg, dict) else msg
-                            prelude.put(name)
+                            prelude.put((name, msg["Hello"] if name == "Hello" else None))
                             window = name == "StartWindow"
                         if isinstance(msg, dict) and "LinkAt" in msg:
                             record("request", point=msg["LinkAt"])
@@ -69,14 +71,17 @@ def relay(binary, output, fixture_url):
 
         Thread(target=to_host, daemon=True).start()
         while True:
-            request = prelude.get(timeout=15)
+            request, hello = prelude.get(timeout=15)
             item = packet(bridge.stdout)
             if item is None:
                 return bridge.wait()
             msg = json.loads(item[1]) if request == "Hello" else cbor2.loads(item[1])
             forward(sys.stdout.buffer, item)
             if request == "Hello":
-                assert {"binary-wire", "cell-deltas-v1"} <= set(msg["Hello"]["features"])
+                assert hello["version"] == VERSION and hello["build"]
+                pid = msg["Hello"]["server_pid"]
+                assert pid > 0
+                check_hello(msg, hello["build"], pid, host_desktop=False)
             if request == "StartWindow":
                 assert msg == "Ok"
                 record("response", connected=True)
