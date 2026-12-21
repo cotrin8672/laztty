@@ -1204,12 +1204,7 @@ pub(crate) fn window_client() -> Result<crate::session_client::SessionClient> {
             let _ = session.close();
         }
     });
-    crate::session_client::SessionClient::from_stream(
-        pipe.clone(),
-        pipe.clone(),
-        move || pipe.cancel(),
-        "test",
-    )
+    crate::session_client::SessionClient::from_local_pipe(pipe, Scope::Logon, "test")
 }
 
 pub(crate) fn drop_fixture(

@@ -90,6 +90,22 @@ impl SessionClient {
         Self::handshake(reader, writer, cancel, expected_build, None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_local_pipe(
+        pipe: session_pipe::Pipe,
+        scope: Scope,
+        expected_build: &str,
+    ) -> Result<Self> {
+        let shutdown = pipe.clone();
+        Self::handshake(
+            pipe.clone(),
+            pipe,
+            move || shutdown.cancel(),
+            expected_build,
+            Some(scope),
+        )
+    }
+
     fn handshake(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
