@@ -25,7 +25,7 @@ use windows_sys::Win32::{
     },
     UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, HC_ACTION, HHOOK, MSG, PM_REMOVE, SetWindowsHookExW,
-        UnhookWindowsHookEx, WH_GETMESSAGE, WM_NULL,
+        UnhookWindowsHookEx, WH_GETMESSAGE, WM_NULL, WM_SYSKEYDOWN,
     },
 };
 
@@ -142,7 +142,12 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
         {
             // The marker stays set until the corresponding Rune KeyboardInput
             // event is delivered; Rune can buffer that event behind a nested pump.
-            gate.mark_skipped();
+            // System F4 is consumed by laztty's subclass and never reaches Rune.
+            let swallowed_f4 = msg.message == WM_SYSKEYDOWN
+                && msg.wParam as u16 == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
+            if !swallowed_f4 {
+                gate.mark_skipped();
+            }
             let dispatched = *msg;
             // SAFETY: `dispatched` is the dequeued message on this GUI thread;
             // dispatch it directly so TranslateMessage cannot feed the leader key to the IME.
@@ -416,7 +421,7 @@ mod message_hook_tests {
         Foundation::{HINSTANCE, HWND},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::VK_A,
+            Input::KeyboardAndMouse::{VK_A, VK_F4},
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 DispatchMessageW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
@@ -434,7 +439,7 @@ mod message_hook_tests {
     const KEY_LPARAM: LPARAM = 0x001e_0001;
 
     unsafe extern "system" fn probe_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-        if msg == WM_KEYDOWN {
+        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
             KEY_DOWNS.with(|count| count.set(count.get() + 1));
             let skipped = MESSAGE_HOOK_GATE.with(|slot| {
                 slot.borrow()
@@ -554,6 +559,34 @@ mod message_hook_tests {
         assert!(!gate.take_skipped());
         drop(guard);
         destroy_window(hwnd, "LazttyMessageHookProbe");
+    }
+
+    #[test]
+    fn swallowed_system_f4_keeps_the_skip_marker_clear() {
+        KEY_DOWNS.with(|count| count.set(0));
+        SKIPPED_DURING_DISPATCH.with(|value| value.set(false));
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyMessageHookProbeAltF4");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` is a live window created on this thread.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_SYSKEYDOWN, VK_F4 as usize, KEY_LPARAM),
+                0
+            );
+            let msg = wait_message(hwnd, WM_SYSKEYDOWN, WM_SYSKEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_NULL);
+            assert_eq!(KEY_DOWNS.with(Cell::get), 1);
+            assert!(!SKIPPED_DURING_DISPATCH.with(Cell::get));
+        }
+        assert!(!gate.skipped_pending());
+        drop(guard);
+        destroy_window(hwnd, "LazttyMessageHookProbeAltF4");
     }
 
     #[test]

@@ -5,7 +5,8 @@ use crate::{
     config::{Action, Shortcut},
     keyboard::{
         DeferredKeys, HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, SavedEvent,
-        ShortcutDecision, finish_shortcut_step, is_window_close_chord, uses_ime_commit,
+        ShortcutDecision, finish_shortcut_step, is_window_close_chord, takes_skipped_translation,
+        uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
     terminal_input::append_text,
@@ -64,7 +65,7 @@ impl AttachedWindow {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic && !self.webview_focused() {
-            let skip_late_text = self.ime_gate.take_skipped();
+            let skip_late_text = takes_skipped_translation(&event) && self.ime_gate.take_skipped();
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
         }

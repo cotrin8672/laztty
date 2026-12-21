@@ -568,3 +568,49 @@ fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
         Shortcut::Action(Action::SendString(s)) if s=="mapped")
     );
 }
+
+#[test]
+fn skipped_translation_only_applies_to_physical_keydowns() {
+    use rune_window::{
+        event::KeyEvent,
+        keyboard::{Key as RuneKey, KeyCode, PhysicalKey as RunePhysicalKey},
+    };
+
+    let event = |physical, state| KeyEvent {
+        physical_key: physical,
+        logical_key: RuneKey::Unidentified(rune_window::keyboard::NativeKey::Unidentified),
+        text: None,
+        location: rune_window::keyboard::KeyLocation::Standard,
+        state,
+        repeat: false,
+        text_with_all_modifiers: None,
+        key_without_modifiers: RuneKey::Unidentified(
+            rune_window::keyboard::NativeKey::Unidentified,
+        ),
+    };
+    assert!(takes_skipped_translation(&event(
+        RunePhysicalKey::Code(KeyCode::KeyA),
+        ElementState::Pressed
+    )));
+    assert!(!takes_skipped_translation(&event(
+        RunePhysicalKey::Code(KeyCode::KeyA),
+        ElementState::Released
+    )));
+    assert!(!takes_skipped_translation(&event(
+        RunePhysicalKey::Unidentified(rune_window::keyboard::NativeKeyCode::Unidentified),
+        ElementState::Pressed
+    )));
+
+    let gate = LeaderImeGate::default();
+    gate.mark_skipped();
+    let released = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Released);
+    let bare_char = event(
+        RunePhysicalKey::Unidentified(rune_window::keyboard::NativeKeyCode::Unidentified),
+        ElementState::Pressed,
+    );
+    let pressed = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Pressed);
+    assert!(!(takes_skipped_translation(&released) && gate.take_skipped()));
+    assert!(!(takes_skipped_translation(&bare_char) && gate.take_skipped()));
+    assert!(takes_skipped_translation(&pressed) && gate.take_skipped());
+    assert!(!gate.take_skipped());
+}

@@ -12,6 +12,14 @@ pub(crate) use self::ime::{LeaderImeGate, Preedit, cancel_ime_composition};
 use self::physical::filter_alt_graph;
 pub(crate) use self::physical::key_modifiers;
 pub(crate) use self::press::{HeldKey, KeyPress, uses_ime_commit};
+
+/// Whether a Rune keyboard event can be the physical keydown whose
+/// `TranslateMessage` step was skipped. Releases and bare `WM_CHAR` events
+/// (unidentified physical key) must not consume the gate.
+pub(crate) fn takes_skipped_translation(event: &KeyEvent) -> bool {
+    event.state == ElementState::Pressed
+        && !matches!(event.physical_key, RunePhysicalKey::Unidentified(_))
+}
 use self::press::{PendingKey, should_wait_for_text};
 #[cfg(test)]
 use self::shortcuts::prepare_shortcut_step;
