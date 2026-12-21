@@ -1,9 +1,22 @@
+use super::{KeyPress, replay::Replay};
 use crate::config::{
     Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut, chord_pressed,
     direct_over_webview,
 };
 use laztty_terminal_api::KeyModifiers;
 use std::time::Instant;
+use winit::keyboard::PhysicalKey;
+
+pub(crate) enum SavedEvent {
+    Press(KeyPress),
+    Release(PhysicalKey, KeyModifiers),
+}
+pub(crate) type DeferredKeys = Replay<PhysicalKey, SavedEvent, Action>;
+#[derive(Clone, Copy)]
+struct Stroke<'a> {
+    chord: (u16, u8),
+    source: Option<&'a KeyPress>,
+}
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
     VK_RSHIFT, VK_RWIN, VK_SHIFT,
@@ -20,8 +33,8 @@ pub(crate) struct ShortcutState {
     keys: KeyMap,
     prefix: Vec<(u16, u8)>,
     mode: String,
-    fallback: Vec<Action>,
-    pub(crate) deferred: Vec<Action>,
+    fallback: DeferredKeys,
+    pub(crate) deferred: Vec<DeferredKeys>,
 
     pub(crate) leader_deadline: Option<Instant>,
     pub(crate) key_tables: Vec<KeyTableActivation>,
@@ -33,7 +46,7 @@ impl ShortcutState {
             keys,
             prefix: Vec::new(),
             mode: String::new(),
-            fallback: Vec::new(),
+            fallback: DeferredKeys::default(),
             deferred: Vec::new(),
             leader_deadline: None,
             key_tables: Vec::new(),
@@ -59,7 +72,7 @@ impl ShortcutState {
         repeat: bool,
     ) -> (Shortcut, Option<Vec<PrintableShortcut>>) {
         let table_count = self.key_tables.len();
-        let (shortcut, _) = self.resolve(vk, mods, repeat, true, Instant::now());
+        let (shortcut, _) = self.resolve(vk, mods, repeat, true, Instant::now(), None);
         let capture = (self.key_tables.len() != table_count).then(|| self.printable_shortcuts());
         (shortcut, capture)
     }
@@ -76,7 +89,7 @@ impl ShortcutState {
         if !crate::input_state::take_due(&mut self.leader_deadline, now) {
             return false;
         }
-        self.deferred.append(&mut self.fallback);
+        self.deferred.push(std::mem::take(&mut self.fallback));
         self.prefix.clear();
         true
     }
@@ -88,10 +101,19 @@ impl ShortcutState {
         repeat: bool,
         webview: bool,
         now: Instant,
+        key: Option<&KeyPress>,
     ) -> (Shortcut, bool) {
         let before = self.leader_deadline;
         self.expire_leader(now);
-        let shortcut = match self.route(vk, mods, repeat, webview, now) {
+        let shortcut = match self.route(
+            Stroke {
+                chord: chord_pressed(vk, mods),
+                source: key,
+            },
+            repeat,
+            webview,
+            now,
+        ) {
             // A key function reads the terminal pane, which a focused page is
             // not. Direct bindings already pass to the page; a key after the
             // leader or in a key table stays captured like an unbound one.
@@ -103,41 +125,44 @@ impl ShortcutState {
 
     fn route(
         &mut self,
-        vk: u16,
-        mods: KeyModifiers,
+        mut stroke: Stroke<'_>,
         repeat: bool,
         webview: bool,
         now: Instant,
     ) -> Shortcut {
-        let vk = match vk {
+        let vk = match stroke.chord.0 {
             VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
             VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
             VK_LMENU | VK_RMENU => VK_MENU,
             vk => vk,
         };
         let modifier = matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN);
-        let pressed = chord_pressed(vk, mods);
+        stroke.chord.0 = vk;
         if self.leader_deadline.is_some() {
             if modifier || repeat {
+                if repeat && let Some(key) = stroke.source {
+                    self.fallback
+                        .follow(key.identity(), || SavedEvent::Press(key.clone()));
+                }
                 return Shortcut::Consumed;
             }
-            if let Some(shortcut) = self.continue_sequence(pressed, webview, now) {
+            if let Some(shortcut) = self.continue_sequence(stroke, webview, now) {
                 return shortcut;
             }
         } else {
             // Focus changes cancel pending mappings without executing them.
             self.prefix.clear();
-            self.fallback.clear();
+            self.fallback = DeferredKeys::default();
         }
         if modifier && !self.key_tables.is_empty() {
             return Shortcut::Consumed;
         }
-        self.start_sequence(pressed, repeat, webview, now)
+        self.start_sequence(stroke, repeat, webview, now)
     }
 
     fn start_sequence(
         &mut self,
-        pressed: (u16, u8),
+        stroke: Stroke<'_>,
         repeat: bool,
         webview: bool,
         now: Instant,
@@ -148,20 +173,28 @@ impl ShortcutState {
             } else {
                 &self.key_tables[i - 1].name
             };
-            let (exact, longer) = self.keys.matching(mode, std::slice::from_ref(&pressed));
-            if longer.is_some() {
+            let (exact, longer) = self
+                .keys
+                .matching(mode, std::slice::from_ref(&stroke.chord));
+            if longer {
                 self.mode.clear();
                 self.mode.push_str(mode);
             }
             if i != 0 && self.key_tables[i - 1].one_shot {
                 self.key_tables.remove(i - 1);
             }
-            if let Some(byte) = longer {
+            if longer {
                 if repeat {
                     return Shortcut::Consumed;
                 }
-                self.prefix.push(pressed);
-                Self::remember(&mut self.fallback, exact, byte, webview);
+                self.prefix.push(stroke.chord);
+                Self::remember(
+                    &mut self.fallback,
+                    self.prefix.len(),
+                    exact,
+                    stroke,
+                    webview,
+                );
                 return self.wait(now);
             }
             if let Some(action) = exact {
@@ -176,23 +209,38 @@ impl ShortcutState {
 
     fn continue_sequence(
         &mut self,
-        pressed: (u16, u8),
+        stroke: Stroke<'_>,
         webview: bool,
         now: Instant,
     ) -> Option<Shortcut> {
-        self.prefix.push(pressed);
+        self.prefix.push(stroke.chord);
         let (exact, longer) = self.keys.matching(&self.mode, &self.prefix);
-        if let Some(byte) = longer {
-            Self::remember(&mut self.fallback, exact, byte, webview);
+        if longer {
+            Self::remember(
+                &mut self.fallback,
+                self.prefix.len(),
+                exact,
+                stroke,
+                webview,
+            );
             return Some(self.wait(now));
         }
         self.leader_deadline = None;
+        let depth = self.prefix.len();
         self.prefix.clear();
+        if let Some(action @ Action::KeyCallback(_)) = exact
+            && stroke.source.is_some()
+            && !webview
+        {
+            Self::remember(&mut self.fallback, depth, Some(action), stroke, false);
+            self.deferred.push(std::mem::take(&mut self.fallback));
+            return Some(Shortcut::Consumed);
+        }
         if let Some(action) = exact {
-            self.fallback.clear();
+            self.fallback = DeferredKeys::default();
             return Some(Shortcut::Action(action.clone()));
         }
-        self.deferred.append(&mut self.fallback);
+        self.deferred.push(std::mem::take(&mut self.fallback));
         None
     }
 
@@ -201,19 +249,25 @@ impl ShortcutState {
         Shortcut::Leader(self.keys.timeout)
     }
 
-    fn remember(fallback: &mut Vec<Action>, exact: Option<&Action>, byte: &str, webview: bool) {
-        if let Some(action) = exact {
-            fallback.clear();
-            if !webview || direct_over_webview(action) {
-                fallback.push(action.clone());
-            }
-        } else if !webview {
-            if let Some(Action::SendString(s)) = fallback.last_mut() {
-                s.push_str(byte);
-            } else {
-                fallback.push(Action::SendString(byte.to_owned()));
-            }
+    fn remember(
+        fallback: &mut DeferredKeys,
+        depth: usize,
+        exact: Option<&Action>,
+        stroke: Stroke<'_>,
+        webview: bool,
+    ) {
+        if let Some(key) = stroke.source {
+            fallback.push(depth, key.identity(), SavedEvent::Press(key.clone()));
         }
+        if let Some(action) = exact
+            && (!webview || direct_over_webview(action))
+        {
+            fallback.exact = Some((depth, action.clone()));
+        }
+    }
+
+    pub(crate) fn record_release(&mut self, id: PhysicalKey, mods: KeyModifiers) -> bool {
+        self.leader_deadline.is_some() && self.fallback.follow(id, || SavedEvent::Release(id, mods))
     }
 
     pub(crate) fn resolve_step(
@@ -223,8 +277,9 @@ impl ShortcutState {
         repeat: bool,
         webview: bool,
         now: Instant,
+        key: Option<&KeyPress>,
     ) -> ResolvedShortcut {
-        let (shortcut, leader_changed) = self.resolve(vk, mods, repeat, webview, now);
+        let (shortcut, leader_changed) = self.resolve(vk, mods, repeat, webview, now, key);
         let cancel_composition = leader_changed && !webview && self.leader_is_active(now);
         ResolvedShortcut {
             shortcut,
@@ -273,6 +328,7 @@ pub(crate) fn finish_shortcut_step(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_shortcut_step(
     state: &mut ShortcutState,
     vk: u16,
@@ -282,6 +338,6 @@ pub(crate) fn prepare_shortcut_step(
     now: Instant,
     key_callback: impl FnOnce(usize) -> Shortcut,
 ) -> ShortcutStep {
-    let resolved = state.resolve_step(vk, mods, repeat, webview, now);
+    let resolved = state.resolve_step(vk, mods, repeat, webview, now, None);
     finish_shortcut_step(resolved, key_callback)
 }

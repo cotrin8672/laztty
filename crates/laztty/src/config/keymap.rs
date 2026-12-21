@@ -27,7 +27,6 @@ const SUPER: u8 = 8;
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
     keys: Vec<(String, u8)>,
-    literal: Vec<String>,
     pub(super) lhs: String,
     pub(super) action: Action,
     pub(super) desc: Option<String>,
@@ -146,17 +145,16 @@ impl KeyMap {
     pub(super) fn bindings(&self) -> impl Iterator<Item = &Binding> {
         self.tables.values().flat_map(|m| m.values())
     }
-    pub(crate) fn matching(&self, mode: &str, keys: &[Chord]) -> (Option<&Action>, Option<&str>) {
+    pub(crate) fn matching(&self, mode: &str, keys: &[Chord]) -> (Option<&Action>, bool) {
         use std::ops::Bound::{Excluded, Unbounded};
         let Some(table) = self.tables.get(mode) else {
-            return (None, None);
+            return (None, false);
         };
         let exact = table.get(keys).map(|b| &b.action);
         let longer = table
             .range::<[Chord], _>((Excluded(keys), Unbounded))
             .next()
-            .filter(|(k, _)| k.starts_with(keys))
-            .map(|(_, b)| b.literal[keys.len() - 1].as_str());
+            .is_some_and(|(k, _)| k.starts_with(keys));
         (exact, longer)
     }
     pub fn lookup(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {

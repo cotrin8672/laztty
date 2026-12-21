@@ -227,16 +227,16 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
     let just_before = start + timeout - std::time::Duration::from_millis(1);
     let end = start + timeout;
 
-    let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start);
+    let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start, None);
     assert!(matches!(shortcut, Shortcut::Leader(delay) if delay == timeout));
     assert!(repaint);
     assert_eq!(state.leader_deadline, Some(end));
     assert!(matches!(
-        state.resolve(VK_SHIFT, plain, false, false, just_before),
+        state.resolve(VK_SHIFT, plain, false, false, just_before, None),
         (Shortcut::Consumed, false)
     ));
     assert!(matches!(
-        state.resolve(prefix, ctrl, true, false, just_before),
+        state.resolve(prefix, ctrl, true, false, just_before, None),
         (Shortcut::Consumed, false)
     ));
     assert!(state.leader_is_active(just_before));
@@ -247,10 +247,10 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
 
     for (key, bound) in [(b'X', true), (b'Z', false)] {
         assert!(matches!(
-            state.resolve(prefix, ctrl, false, false, end),
+            state.resolve(prefix, ctrl, false, false, end, None),
             (Shortcut::Leader(_), true)
         ));
-        let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end);
+        let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end, None);
         assert!(matches!(
             (shortcut, bound),
             (Shortcut::Action(Action::SendString(_)), true) | (Shortcut::Pass, false)
@@ -310,7 +310,7 @@ fn key_functions_reach_the_terminal_but_not_a_focused_page() {
     let h = u16::from(b'H');
     let none = KeyModifiers::default();
     assert!(matches!(
-        state.resolve(h, none, false, false, Instant::now()).0,
+        state.resolve(h, none, false, false, Instant::now(), None).0,
         Shortcut::Action(Action::KeyCallback(_))
     ));
     assert!(!state.printable_shortcuts().iter().any(|key| key.vk == h));
@@ -422,10 +422,11 @@ fn ambiguous_prefix_times_out_to_shorter_binding_and_mismatch_replays_before_new
     let start = Instant::now();
     let end = start + std::time::Duration::from_millis(30);
     let mut map = ShortcutState::new(cfg.keymap);
-    let press = |m: &mut ShortcutState, c: u8| m.resolve(c.into(), plain, false, false, start).0;
+    let press =
+        |m: &mut ShortcutState, c: u8| m.resolve(c.into(), plain, false, false, start, None).0;
     assert!(matches!(press(&mut map, b'A'), Shortcut::Leader(_)));
     assert!(map.expire_leader(end));
-    assert!(matches!(map.deferred.as_slice(),[Action::SendString(s)] if s=="one"));
+    assert!(matches!(&map.deferred[0].exact,Some((1, Action::SendString(s))) if s=="one"));
     map.deferred.clear();
     for c in b"AB" {
         assert!(matches!(press(&mut map, *c), Shortcut::Leader(_)));
@@ -434,5 +435,78 @@ fn ambiguous_prefix_times_out_to_shorter_binding_and_mismatch_replays_before_new
     assert!(map.deferred.is_empty());
     assert!(matches!(press(&mut map, b'J'), Shortcut::Leader(_)));
     assert!(matches!(press(&mut map,b'X'),Shortcut::Action(Action::SendString(s)) if s=="other"));
-    assert!(matches!(map.deferred.as_slice(),[Action::SendString(s)] if s=="j"));
+    assert!(map.deferred.len() == 1 && map.deferred[0].exact.is_none());
+}
+
+#[test]
+fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
+    let cfg = crate::config::evaluate(
+        std::path::Path::new("native.lua"),
+        "local l=require'laztty'; l.keymap.set('n','<S-F4>x','done'); return {}",
+    )
+    .unwrap();
+    let start = Instant::now();
+    let mods = KeyModifiers {
+        shift: true,
+        caps_lock: true,
+        ..Default::default()
+    };
+    for timeout in [false, true] {
+        let mut keys = Keyboard::default();
+        keys.push_native(
+            NativeInput {
+                message: WM_SYSKEYDOWN,
+                wp: VK_F4.into(),
+                lp: 0x003e0002,
+                physical_mods: mods,
+            },
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let Some(KeyboardEvent::SystemF4(key)) = keys.next(false) else {
+            panic!("physical press")
+        };
+        let mut state = ShortcutState::new(cfg.keymap.clone());
+        assert!(matches!(
+            state
+                .resolve(
+                    key.vk,
+                    key.shortcut_modifiers(),
+                    false,
+                    false,
+                    start,
+                    Some(&key)
+                )
+                .0,
+            Shortcut::Leader(_)
+        ));
+        assert!(state.record_release(key.identity(), mods));
+        if timeout {
+            assert!(state.expire_leader(start + std::time::Duration::from_secs(2)));
+        } else {
+            assert!(matches!(
+                state
+                    .resolve(b'Z'.into(), Default::default(), false, false, start, None)
+                    .0,
+                Shortcut::Pass
+            ));
+        }
+        let batch = state.deferred.pop().unwrap();
+        assert!(batch.exact.is_none());
+        let mut events = batch.remaining(0);
+        let Some(SavedEvent::Press(replayed)) = events.next() else {
+            panic!("no replayed press")
+        };
+        assert_eq!(replayed.repeats, 2);
+        assert_eq!(replayed.physical(false).modifiers, mods);
+        assert_eq!(replayed.physical(false).key, PhysicalKey::F4);
+        assert!(matches!(replayed.legacy_key(false), Some(Key::Function(4))));
+        assert!(
+            matches!(events.next(),Some(SavedEvent::Release(id,m)) if id==key.identity() && m==mods)
+        );
+        assert!(events.next().is_none());
+    }
 }

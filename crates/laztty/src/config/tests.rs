@@ -297,21 +297,37 @@ fn rejects_malformed_settings_and_unsupported_actions() {
         "return {default_cursor_style='round'}",
         "return {cursor_blink_rate=0}",
         "return {colors={accent='#000000'}}",
-        "return {keys={[2]={key='F8',action=require('laztty').action.SpawnTab}}}",
-        "return {keys={{key='F25',action=require('laztty').action.SpawnTab}}}",
-        "return {keys={{key='F8',mods='UNKNOWN',action=require('laztty').action.SpawnTab}}}",
-        "return {keys={{key='F8',action=require('laztty').action.SplitPane{direction='Sideways'}}}}",
-        "return {keys={{key='F8',action=require('laztty').action.SpawnSshInNewTab{host='-o'}}}}",
-        "return {keys={{key='F8',action=require('laztty').action.SpawnSshInNewWindow{host='lab',args={}}}}}",
         "return 7",
         "return { default_prog={} }",
         "return { color_output='force' }",
         "return { clipboard_read='always' }",
         "return { clipboard_read=true }",
-        "return {keys={{key='F1',action={kind='BadAction'}}}}",
         "local l=require 'laztty'; l.on('typo',function() end); return {}",
     ] {
         assert!(evaluate(Path::new("test.lua"), source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn invalid_keymap_actions_fail_at_the_action_not_the_config_shape() {
+    for (rhs, reason) in [
+        (
+            "l.action.split_pane {direction='Sideways'}",
+            "invalid pane direction",
+        ),
+        ("l.action.spawn_ssh_in_new_tab {host='-o'}", "SSH"),
+        (
+            "l.action.spawn_ssh_in_new_window {host='lab',args={}}",
+            "args",
+        ),
+        ("{kind='BadAction'}", "BadAction"),
+    ] {
+        let source =
+            format!("local l=require'laztty'; l.keymap.set('n','<F8>',{rhs}); return {{}}");
+        let error = evaluate(Path::new("bad-action.lua"), &source)
+            .err()
+            .expect("rejected action");
+        assert!(format!("{error:#}").contains(reason), "{rhs}: {error:#}");
     }
 }
 

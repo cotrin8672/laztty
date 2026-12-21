@@ -157,8 +157,6 @@ local function change(mode, lhs, rhs, opts)
   local leader = sequence(module.g.mapleader)
   assert(#leader==1,'mapleader must be one key')
   local keys=sequence(lhs,leader[1])
-  local literal={}
-  for n,chord in ipairs(keys) do literal[n]=bytes(chord) end
   local parts={}
   for n,chord in ipairs(keys) do parts[n]=('%d:%d:%s'):format(chord[2],#chord[1],chord[1]) end
   local id=table.concat(parts)
@@ -182,7 +180,7 @@ local function change(mode, lhs, rhs, opts)
   for i=1,#mode do assert(modes[i],'mode list must not contain gaps') end
   for _,name in ipairs(modes) do
     mappings[name]=mappings[name] or {}
-    mappings[name][id]=rhs and {keys=keys,literal=literal,lhs=lhs,action=rhs,desc=opts.desc} or nil
+    mappings[name][id]=rhs and {keys=keys,lhs=lhs,action=rhs,desc=opts.desc} or nil
   end
 end
 function module.keymap.set(mode,lhs,rhs,opts)
