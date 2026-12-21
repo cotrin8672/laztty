@@ -356,7 +356,7 @@ class Motion:
             self.wheel("fractional-return", -20, fractional, animated=False)
             if len(browser.state()["clicks"]) != 3:
                 raise RuntimeError("The WebView received an extra click")
-            verify_capture(self.window, browser, self.baseline["webview"], self.report.setdefault("capture", {}))
+            verify_capture(self.window, browser, self.baseline["webview"], self.report.setdefault("captured_releases", {}))
         finally:
             browser.wire.close()
 
