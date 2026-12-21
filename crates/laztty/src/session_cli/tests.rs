@@ -210,6 +210,8 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
     let path = file.path().to_str().unwrap();
     for (setting, expected) in [
         ("", false),
+        ("program_resume='off'", false),
+        ("program_resume='ask'", true),
         ("program_resume={mode='off'}", false),
         ("program_resume={mode='ask'}", true),
     ] {
@@ -237,6 +239,10 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
             assert_eq!(
                 request.program_resume, enabled,
                 "{setting} {scope:?} {can_persist}"
+            );
+            assert!(
+                request.resume_rules.is_empty(),
+                "off/ask cannot authorize an automatic launch"
             );
         }
     }

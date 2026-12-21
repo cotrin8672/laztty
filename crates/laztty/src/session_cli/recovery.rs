@@ -34,7 +34,8 @@ pub(super) fn run(
         return client.execute(Request::Discard { target });
     }
 
-    let options = Options::from_window(window, window_args)?;
+    let mut options = Options::from_window(window, window_args)?;
+    options.resume_review = options.shell_handlers.take_resume_review();
     let request = Request::Recover {
         target,
         launch: recovery_launch(&options)?,
@@ -182,15 +183,41 @@ mod tests {
         );
         let request = recovery_launch(&options).unwrap();
         assert!(!request.program_resume);
+        for (setting, enabled) in [
+            ("'off'", false),
+            ("'ask'", true),
+            ("{mode='off'}", false),
+            ("{mode='ask'}", true),
+        ] {
+            std::fs::write(
+                config.path(),
+                format!("return {{program_resume={setting}}}"),
+            )
+            .unwrap();
+            let recovery = recovery_launch(&parse_window().unwrap()).unwrap();
+            assert_eq!(recovery.program_resume, enabled, "{setting}");
+            assert!(
+                recovery.resume_rules.is_empty(),
+                "{setting} is not approval"
+            );
+        }
         std::fs::write(
             config.path(),
-            "return { program_resume = { mode = 'ask' } }",
+            "return {program_resume=function(p) return 'skip' end}",
         )
         .unwrap();
+        let mut options_with_filter = parse_window().unwrap();
         assert!(
-            recovery_launch(&parse_window().unwrap())
-                .unwrap()
-                .program_resume
+            options_with_filter.resume_review.is_none(),
+            "normal window must not run the callback"
+        );
+        let recovery = recovery_launch(&options_with_filter).unwrap();
+        assert!(recovery.program_resume && recovery.resume_rules.is_empty());
+        assert!(
+            options_with_filter
+                .shell_handlers
+                .take_resume_review()
+                .is_some()
         );
         assert_eq!(request.default_command, ["pwsh.exe", "-NoLogo"]);
         assert!(request.argv.is_empty() && request.ssh_host.is_none());
