@@ -115,8 +115,7 @@ impl Registry {
         if !identity.can_persist() {
             return Ok(None);
         }
-        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?);
-        let root = Store::application_root(&base)?.join("runtimes");
+        let root = crate::app_dir::local()?.join("runtimes");
         Ok(Some(Self::lock(
             root,
             source.into(),

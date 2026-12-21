@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
-use std::{marker::PhantomData, path::PathBuf, rc::Rc, time::Instant};
+use std::{marker::PhantomData, rc::Rc, time::Instant};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Dwm::{
@@ -44,7 +44,6 @@ pub(crate) enum WindowEvent {
     CheckDeadlines,
     TaskbarButtonCreated,
     Message(u32, WPARAM, LPARAM),
-    FilesDropped(POINT, Vec<PathBuf>),
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
     NonClientLeave,

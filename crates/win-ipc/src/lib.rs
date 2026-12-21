@@ -9,6 +9,8 @@ pub mod process;
 mod runtime;
 #[cfg(windows)]
 pub mod security;
+#[cfg(any(windows, test))]
+mod storage_policy;
 
 #[cfg(windows)]
 pub use laztty_win_argv::resume_command_line;

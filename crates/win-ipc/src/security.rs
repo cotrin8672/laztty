@@ -158,6 +158,9 @@ impl Drop for LocalAllocation {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
+    mod storage;
+    pub use storage::{create_administrators_owned_directory, directory_owner_sid};
+
     use super::*;
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetFileSecurityW,
