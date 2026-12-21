@@ -23,6 +23,7 @@ from PIL import ImageChops
 from websocket import create_connection
 
 from distribution_desktop import fixture, pane_input
+from distribution_desktop.captured_release import verify_capture
 from distribution_desktop.bundle import (
     RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
 )
@@ -355,6 +356,7 @@ class Motion:
             self.wheel("fractional-return", -20, fractional, animated=False)
             if len(browser.state()["clicks"]) != 3:
                 raise RuntimeError("The WebView received an extra click")
+            verify_capture(self.window, browser, self.baseline["webview"], self.report.setdefault("capture", {}))
         finally:
             browser.wire.close()
 

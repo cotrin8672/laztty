@@ -20,7 +20,7 @@ use std::{
     time::Instant,
 };
 use windows_sys::Win32::{
-    Foundation::{LPARAM, WPARAM},
+    Foundation::{LPARAM, POINT, WPARAM},
     UI::{
         Shell::{RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
@@ -67,6 +67,8 @@ pub(crate) struct WindowDispatch {
     pub(super) file_drop_target: RefCell<Option<dropped_files::Registration>>,
     /// A native drag from this window is in its modal loop.
     dragging: Cell<bool>,
+    pub(super) release_points: RefCell<VecDeque<POINT>>,
+    pub(super) forwarding_mouse_up: Cell<bool>,
     ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     pub(super) proxy: EventLoopProxy<Wake>,
     pub(super) taskbar: taskbar::TaskbarProgress,
@@ -126,6 +128,8 @@ impl WindowDispatch {
             error: RefCell::default(),
             file_drop_target: RefCell::default(),
             dragging: Cell::new(false),
+            release_points: RefCell::default(),
+            forwarding_mouse_up: Cell::new(false),
             ime_gate,
             proxy,
             taskbar: taskbar::TaskbarProgress::new(hwnd),
@@ -185,6 +189,18 @@ impl WindowDispatch {
     }
 
     pub(crate) fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
+        // Pair positions with winit's releases in their delivery order, including
+        // buffered events; never deliver a release before an earlier press.
+        let event = match event {
+            WindowEvent::Winit(WinitEvent::MouseInput {
+                state: winit::event::ElementState::Released,
+                button,
+                ..
+            }) if let Some(point) = self.release_points.borrow_mut().pop_front() => {
+                WindowEvent::MouseReleased(button, point)
+            }
+            other => other,
+        };
         self.enqueue(event);
         self.error.take().map_or(Ok(self.outcome.get()), Err)
     }
