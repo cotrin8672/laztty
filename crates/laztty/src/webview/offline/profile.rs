@@ -230,12 +230,12 @@ mod tests {
             return Ok(());
         }
         let temp = tempfile::tempdir()?;
-        let status = std::process::Command::new(std::env::current_exe()?)
+        let output = std::process::Command::new(std::env::current_exe()?)
             .args(["--exact", "webview::offline::profile::tests::profile_first_creates_a_user_owned_application_parent", "--nocapture"])
             .env(CHILD, temp.path())
             .env("LOCALAPPDATA", temp.path())
-            .status()?;
-        assert!(status.success());
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
         assert_eq!(
             directory_owner_sid(&temp.path().join("laztty"))?,
             current_user_sid()?

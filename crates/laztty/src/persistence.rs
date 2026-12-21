@@ -207,7 +207,7 @@ impl Store {
         getrandom::fill(&mut random).context("generate workspace ID")?;
         let id = HEXLOWER.encode(&random);
         let dir = self.root.join(&id);
-        create_private_directory(&dir)?;
+        laztty_win_ipc::security::create_private_directory(&dir)?;
         let guard = lock(&dir.join("lease.lock"))?;
         disk::atomic_write(&dir.join("owner.json"), &serde_json::to_vec(&self.owner)?)?;
         Ok(Lease {
