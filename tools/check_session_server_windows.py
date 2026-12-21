@@ -260,10 +260,10 @@ return {{
         elif foreground:
             activate(hwnd)
         # DWM extended frame bounds are physical, even on a scaled monitor.
-        from distribution_desktop.window import check, set_thread_dpi
+        from distribution_desktop.window import check, send, set_thread_dpi
         old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
         try:
-            check_restored_grips(hwnd, label, self.record)
+            check_restored_grips(hwnd, label, self.record, send)
         finally:
             check(set_thread_dpi(old_context))
         return client

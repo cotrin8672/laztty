@@ -15,6 +15,8 @@ import time
 
 from win32_harness import (
     ROOT,
+    ProbeTimeout,
+    timeout_scale,
     activate,
     capture,
     find_window,
@@ -88,12 +90,13 @@ def frame_geometry(hwnd, rects=None):
     }
 
 
-def check_restored_grips(hwnd, label, record):
+def check_restored_grips(hwnd, label, record, send):
     """Poll geometry, not the hit-test result. All coordinates are physical pixels."""
-    restore = bool(user.IsZoomed(hwnd))
-    if restore:
-        assert user.PostMessageW(hwnd, 0x0112, 0xF120, 0)  # WM_SYSCOMMAND / SC_RESTORE
     started = time.monotonic()
+    scale = timeout_scale()
+    deadline = started + 5 * scale
+    restore = bool(user.IsZoomed(hwnd))
+    delivered = None
     first = previous = None
     samples = 0
 
@@ -115,9 +118,19 @@ def check_restored_grips(hwnd, label, record):
             return outer, client, frame
 
     try:
-        rects = wait_until(settled, 5, f"{label} restored frame coordinates")
+        if restore:
+            settled()  # Keep a pre-dispatch sample even if the receiver is not responsive.
+            budget_ms = int((deadline - time.monotonic()) * 1000)
+            # SendMessageTimeoutW dispatches SC_RESTORE in the window thread.
+            # Delivery alone does not mean the restored geometry is observable.
+            delivered = budget_ms > 0 and bool(send(hwnd, 0x0112, 0xF120, 0, 2, budget_ms, None))
+            if not delivered:
+                raise ProbeTimeout(f"{label} did not acknowledge SC_RESTORE")
+        rects = wait_until(settled, max(0, deadline - time.monotonic()) / scale,
+                           f"{label} restored frame coordinates")
     finally:
-        record("resize frame readiness", label=label, restore_sent=restore, samples=samples,
+        record("resize frame readiness", label=label, restore_requested=restore,
+               restore_acknowledged=delivered, samples=samples,
                elapsed_ms=round(1000 * (time.monotonic() - started)), first=first, last=previous)
     geometry = frame_geometry(hwnd, rects)
     assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP
