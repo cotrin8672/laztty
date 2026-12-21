@@ -347,3 +347,34 @@ fn shared_grants_distinguish_trusted_writers_and_untrusted_readers() {
         }
     }
 }
+
+#[test]
+fn private_grants_reject_wrong_masks_and_flags_independently() {
+    let user = "S-1-5-21-100-200-300-1000";
+    for (kind, flags) in [
+        (
+            Kind::PrivateDirectory,
+            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        ),
+        (Kind::PrivateFile, 0),
+    ] {
+        verify_grant(kind, user, user, FILE_ALL_ACCESS, flags).unwrap();
+        for bit in 0..u32::BITS {
+            // One wrong access bit is enough, even under the right SID and flags.
+            rejected(verify_grant(
+                kind,
+                user,
+                user,
+                FILE_ALL_ACCESS ^ (1 << bit),
+                flags,
+            ));
+            let changed = flags ^ (1 << bit);
+            // Files can inherit their user ACE; directories require an explicit one.
+            assert_eq!(
+                verify_grant(kind, user, user, FILE_ALL_ACCESS, changed).is_ok(),
+                kind == Kind::PrivateFile && changed == INHERITED_ACE,
+                "{kind:?}: {changed:x}"
+            );
+        }
+    }
+}
