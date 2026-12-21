@@ -221,14 +221,15 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
                 [127, 0, 128, 255],
                 "stacked above-text images over the foreground"
             );
+            // The clipped samples are 15/16 toward column 1 and 1/4, then 3/4, toward row 2.
             assert_eq!(
                 at(5 * cw - 1, ch),
-                [0, 0, 255, 255],
+                [76, 60, 195, 255],
                 "partly visible source row"
             );
             assert_eq!(
                 at(5 * cw - 1, ch + 1),
-                [255, 255, 0, 255],
+                [195, 179, 76, 255],
                 "remaining source rows"
             );
             assert_eq!(
