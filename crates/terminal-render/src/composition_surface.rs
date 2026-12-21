@@ -5,7 +5,7 @@ use rune_gpu::d3d11_interop::{
     create_shared_fence, create_shared_render_target, d3d12_device_luid,
 };
 use rune_gpu::win_com::{D3D12_RESOURCE_STATE_COMMON, DxWrapper, ID3D12Device};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, POINT},
@@ -147,9 +147,7 @@ impl CompositionSurfaces {
         } else {
             DXGI_FORMAT_R8G8B8A8_UNORM
         };
-        // SAFETY: one owned reference is transferred from Rune's COM wrapper.
-        let device: windows::Win32::Graphics::Direct3D11::ID3D11Device =
-            unsafe { to_windows(self.bridge.d3d11.device.clone().into_raw()) };
+        let device = self.bridge.device11.clone();
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -186,7 +184,6 @@ impl CompositionSurfaces {
             }
             self.bridge.context.Unmap(&staging, 0);
             drop(staging);
-            drop(device);
             if layer.texture.format() == rune_gpu::TextureFormat::Rgba8Unorm {
                 for pixel in &mut pixels {
                     pixel.swap(0, 2);
@@ -254,6 +251,7 @@ struct Bridge {
     d3d12: ID3D12Device,
     factory: IDCompositionSurfaceFactory,
     d3d11: D3d11Device,
+    device11: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     context: ID3D11DeviceContext4,
     ready: SharedFence,
     ready11: ID3D11Fence,
@@ -276,12 +274,27 @@ impl Bridge {
     fn new(device: &rune_gpu::Device, compositor: &IDCompositionDevice) -> Result<Self> {
         let (d3d12, luid) = d3d12_device_luid(device)
             .ok_or_else(|| Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED))?;
-        let d3d11 = create_d3d11_device_for_luid(luid, false, false)
-            .map_err(|message| failure(&message))?;
-        let ready =
-            create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| failure(&message))?;
-        let release =
-            create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| failure(&message))?;
+        let d3d11 = create_d3d11_device_for_luid(luid, false, false).map_err(|message| {
+            if d3d12_removed(&d3d12) {
+                device_lost()
+            } else {
+                failure(&message)
+            }
+        })?;
+        let ready = create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| {
+            if d3d12_removed(&d3d12) || d3d11_removed(&d3d11) {
+                device_lost()
+            } else {
+                failure(&message)
+            }
+        })?;
+        let release = create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| {
+            if d3d12_removed(&d3d12) || d3d11_removed(&d3d11) {
+                device_lost()
+            } else {
+                failure(&message)
+            }
+        })?;
         // SAFETY: each clone/into_raw pair yields one owned COM reference from Rune's wrapper.
         let (context, ready11, release11, device11) = unsafe {
             (
@@ -297,11 +310,11 @@ impl Bridge {
         let compositor: IDCompositionDevice2 = compositor.cast()?;
         // SAFETY: The DXGI device is backed by the D3D11 device opened on Rune's adapter.
         let factory = unsafe { compositor.CreateSurfaceFactory(&dxgi)? };
-        drop(device11);
         Ok(Self {
             d3d12,
             factory,
             d3d11,
+            device11,
             context,
             ready,
             ready11,
@@ -317,11 +330,15 @@ impl Bridge {
 
     fn signal_release(&self, value: u64) -> Result<()> {
         // SAFETY: The fence was opened on this live D3D11 device.
-        unsafe {
-            self.context
-                .Signal(&self.release11, value)
-                .map_err(|_| device_lost())?;
-            self.context.Flush();
+        let signaled = unsafe { self.context.Signal(&self.release11, value) };
+        // SAFETY: flushing submits any already-recorded copy even when Signal failed.
+        unsafe { self.context.Flush() };
+        if signaled.is_err() {
+            // A failed fence signal cannot be waited on. If the device is still
+            // alive, wait for the copy through an independent D3D11 query before
+            // letting the shared textures be released for recovery.
+            let _ = self.wait_idle();
+            return Err(device_lost());
         }
         Ok(())
     }
@@ -330,16 +347,97 @@ impl Bridge {
         if value == 0 {
             return Ok(());
         }
-        loop {
-            // SAFETY: `GetCompletedValue` is a read-only query on a live fence.
-            if unsafe { self.release11.GetCompletedValue() } >= value {
-                return Ok(());
+        use windows::Win32::{
+            Foundation::{CloseHandle, WAIT_FAILED},
+            System::Threading::{CreateEventW, WaitForSingleObject},
+        };
+        // SAFETY: creates an owned auto-reset Win32 event with no shared name.
+        let event = unsafe { CreateEventW(None, false, false, None)? };
+        let result = (|| {
+            // SAFETY: `event` is live and `release11` is a live shared fence.
+            if unsafe { self.release11.SetEventOnCompletion(value, event) }.is_err() {
+                return Err(self.removed_or_failure("failed to watch composition release fence"));
             }
-            // SAFETY: status queries on the live D3D11 device opened for this bridge.
-            if unsafe { self.d3d11.device.GetDeviceRemovedReason() }.is_err() {
-                return Err(device_lost());
+            let start = Instant::now();
+            loop {
+                // SAFETY: `GetCompletedValue` is a read-only query on a live fence.
+                let completed = unsafe { self.release11.GetCompletedValue() };
+                if completed == u64::MAX {
+                    return Err(device_lost());
+                }
+                if completed >= value {
+                    return Ok(());
+                }
+                if self.removed() {
+                    return Err(device_lost());
+                }
+                if start.elapsed() >= Duration::from_secs(5) {
+                    return Err(failure("timed out waiting for composition copy"));
+                }
+                // SAFETY: `event` is live; a 5 ms slice bounds removal detection latency.
+                let wait = unsafe { WaitForSingleObject(event, 5) };
+                if wait == WAIT_FAILED {
+                    return Err(failure("failed waiting for composition copy"));
+                }
             }
-            std::thread::sleep(Duration::from_millis(1));
+        })();
+        // SAFETY: `event` was created above and is released exactly once here.
+        let _ = unsafe { CloseHandle(event) };
+        result
+    }
+
+    fn removed(&self) -> bool {
+        d3d11_removed(&self.d3d11) || d3d12_removed(&self.d3d12)
+    }
+
+    fn removed_or_failure(&self, message: &str) -> Error {
+        if self.removed() {
+            device_lost()
+        } else {
+            failure(message)
+        }
+    }
+
+    fn wait_idle(&self) -> Result<()> {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_QUERY_DESC, D3D11_QUERY_EVENT, ID3D11Query,
+        };
+        let desc = D3D11_QUERY_DESC {
+            Query: D3D11_QUERY_EVENT,
+            MiscFlags: 0,
+        };
+        let mut query = None;
+        // SAFETY: `desc` is a valid event query description and `query` receives an owned COM pointer.
+        unsafe { self.device11.CreateQuery(&desc, Some(&mut query))? };
+        let query: ID3D11Query = query.ok_or_else(|| failure("missing D3D11 completion query"))?;
+        // SAFETY: all objects are live and `GetData` polls a completion event after `End` and `Flush`.
+        unsafe {
+            self.context.End(&query);
+            self.context.Flush();
+            let mut done = 0_u32;
+            let start = Instant::now();
+            loop {
+                let ready = self
+                    .context
+                    .GetData(
+                        &query,
+                        Some(&mut done as *mut _ as *mut core::ffi::c_void),
+                        size_of::<u32>() as u32,
+                        0,
+                    )
+                    .is_ok()
+                    && done != 0;
+                if ready {
+                    return Ok(());
+                }
+                if self.removed() {
+                    return Err(device_lost());
+                }
+                if start.elapsed() >= Duration::from_secs(5) {
+                    return Err(failure("timed out waiting for D3D11 copy completion"));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
@@ -388,7 +486,13 @@ impl Layer {
             (config.width, config.height),
             rune_dxgi_format,
         )
-        .map_err(|message| failure(&message))?;
+        .map_err(|message| {
+            if d3d12_removed(&bridge.d3d12) || d3d11_removed(&bridge.d3d11) {
+                device_lost()
+            } else {
+                failure(&message)
+            }
+        })?;
         let texture = device.texture_from_d3d12(
             resource,
             &rune_gpu::TextureDescriptor {
@@ -466,6 +570,16 @@ impl Drop for Drawing<'_> {
             let _ = unsafe { surface.EndDraw() };
         }
     }
+}
+
+fn d3d12_removed(device: &ID3D12Device) -> bool {
+    // SAFETY: status query on a live D3D12 device.
+    unsafe { device.GetDeviceRemovedReason() }.is_err()
+}
+
+fn d3d11_removed(device: &D3d11Device) -> bool {
+    // SAFETY: status query on a live D3D11 device.
+    unsafe { device.device.GetDeviceRemovedReason() }.is_err()
 }
 
 fn device_lost() -> Error {

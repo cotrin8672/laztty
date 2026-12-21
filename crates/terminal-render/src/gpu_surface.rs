@@ -230,12 +230,19 @@ impl GpuSurface {
                 .as_ref()
                 .is_none_or(|raster| !raster.matches(&self.config, layered))
             {
-                self.raster = Some(CompositionSurfaces::new(
+                let created = CompositionSurfaces::new(
                     &self.device,
                     &self.composition.device,
                     &self.config,
                     layered,
-                )?);
+                );
+                match created {
+                    Ok(raster) => self.raster = Some(raster),
+                    Err(error) => {
+                        self.check_device()?;
+                        return Err(error);
+                    }
+                }
                 if let Some(background) = &mut self.background {
                     background.needs_paint = true;
                 }
@@ -524,6 +531,10 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
     Ok(())
 }
 
+/// Exercises shared D3D12/D3D11 staging across same-size frame reuse and resize.
+/// The second frame is submitted before waiting on the first frame's release fence,
+/// and pixel checks use the D3D11 view of both shared textures. DirectComposition
+/// atlas placement itself is exercised by the desktop E2E checks.
 #[test]
 fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()> {
     use crate::test_support::HiddenWindow;
@@ -552,71 +563,63 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
     let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
     let _overlay = surface.add_terminal_webview()?;
     assert!(surface.composition.transactional.get());
-    for (width, height, foreground_color, fg_bgra, background_color, bg_bgra) in [
+    for (width, height, frames) in [
         (
             79,
             53,
-            rune_gpu::Color::RED,
-            [0, 0, 255, 255],
-            rune_gpu::Color::BLUE,
-            [255, 0, 0, 255],
-        ),
-        (
-            79,
-            53,
-            rune_gpu::Color::GREEN,
-            [0, 255, 0, 255],
-            rune_gpu::Color::RED,
-            [0, 0, 255, 255],
+            [
+                (rune_gpu::Color::RED, rune_gpu::Color::BLUE),
+                (rune_gpu::Color::GREEN, rune_gpu::Color::RED),
+            ],
         ),
         (
             93,
             61,
-            rune_gpu::Color::BLUE,
-            [255, 0, 0, 255],
-            rune_gpu::Color::GREEN,
-            [0, 255, 0, 255],
-        ),
-        (
-            93,
-            61,
-            rune_gpu::Color::RED,
-            [0, 0, 255, 255],
-            rune_gpu::Color::BLUE,
-            [255, 0, 0, 255],
+            [
+                (rune_gpu::Color::BLUE, rune_gpu::Color::GREEN),
+                (rune_gpu::Color::RED, rune_gpu::Color::BLUE),
+            ],
         ),
     ] {
         surface.resize(width, height)?;
-        let frame = surface.acquire()?.expect("composition foreground");
-        let backdrop = surface
-            .acquire_background()?
-            .expect("composition background");
-        let RenderTarget::Composition(texture) = &frame else {
-            panic!("expected a DirectComposition foreground surface");
-        };
-        let RenderTarget::Composition(backdrop_texture) = &backdrop else {
-            panic!("expected a DirectComposition background surface");
-        };
-        assert_eq!((texture.width(), texture.height()), (width, height));
-        assert_eq!(
-            (backdrop_texture.width(), backdrop_texture.height()),
-            (width, height)
-        );
-        let foreground = texture.clone();
-        let background = backdrop_texture.clone();
-        let mut encoder = surface.device.create_command_encoder(&Default::default());
-        clear(&mut encoder, &foreground, foreground_color);
-        clear(&mut encoder, &background, background_color);
-        assert!(surface.present(frame, Some(backdrop), encoder)?);
-        let raster = surface.raster.as_ref().expect("composition surfaces");
-        raster.wait_released()?;
-        surface.commit_composition()?;
-        let fg_pixels = raster.read_shared_pixels(false)?;
-        let bg_pixels = raster.read_shared_pixels(true)?;
-        assert_eq!(fg_pixels[0], fg_bgra);
-        assert_eq!(bg_pixels[0], bg_bgra);
-        assert!(fg_pixels.iter().all(|&pixel| pixel == fg_bgra));
-        assert!(bg_pixels.iter().all(|&pixel| pixel == bg_bgra));
+        for (index, (foreground_color, background_color)) in frames.into_iter().enumerate() {
+            let frame = surface.acquire()?.expect("composition foreground");
+            let backdrop = surface
+                .acquire_background()?
+                .expect("composition background");
+            let RenderTarget::Composition(texture) = &frame else {
+                panic!("expected a DirectComposition foreground surface");
+            };
+            let RenderTarget::Composition(backdrop_texture) = &backdrop else {
+                panic!("expected a DirectComposition background surface");
+            };
+            assert_eq!((texture.width(), texture.height()), (width, height));
+            assert_eq!(
+                (backdrop_texture.width(), backdrop_texture.height()),
+                (width, height)
+            );
+            let foreground = texture.clone();
+            let background = backdrop_texture.clone();
+            let mut encoder = surface.device.create_command_encoder(&Default::default());
+            clear(&mut encoder, &foreground, foreground_color);
+            clear(&mut encoder, &background, background_color);
+            assert!(surface.present(frame, Some(backdrop), encoder)?);
+            if index == 1 {
+                let raster = surface.raster.as_ref().expect("composition surfaces");
+                raster.wait_released()?;
+                surface.commit_composition()?;
+                let (fg_bgra, bg_bgra) = match (width, height) {
+                    (79, 53) => ([0, 255, 0, 255], [0, 0, 255, 255]),
+                    _ => ([0, 0, 255, 255], [255, 0, 0, 255]),
+                };
+                let fg_pixels = raster.read_shared_pixels(false)?;
+                let bg_pixels = raster.read_shared_pixels(true)?;
+                assert_eq!(fg_pixels[0], fg_bgra);
+                assert_eq!(bg_pixels[0], bg_bgra);
+                assert!(fg_pixels.iter().all(|&pixel| pixel == fg_bgra));
+                assert!(bg_pixels.iter().all(|&pixel| pixel == bg_bgra));
+            }
+        }
     }
     Ok(())
 }
