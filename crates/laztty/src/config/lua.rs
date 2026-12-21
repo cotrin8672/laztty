@@ -219,6 +219,15 @@ fn set_deadline(lua: &Lua, milliseconds: u64, message: &'static str) -> mlua::Re
     )
 }
 
+fn take_resume_filter(data: &Table) -> mlua::Result<Option<Function>> {
+    let Value::Function(callback) = data.raw_get::<Value>("program_resume")? else {
+        return Ok(None);
+    };
+    // On the server this remains ask, with no automatic-launch rule.
+    data.raw_set("program_resume", "ask")?;
+    Ok(Some(callback))
+}
+
 pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     let lua = Lua::new();
     lua.set_memory_limit(32 * 1024 * 1024)?;
@@ -303,14 +312,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         .set_name(format!("@{}", path.display()))
         .set_environment(env)
         .eval()?;
-    let resume = match data.raw_get::<Value>("program_resume")? {
-        Value::Function(f) => {
-            // On the server this remains ask, with no automatic-launch rule.
-            data.raw_set("program_resume", "ask")?;
-            Some(f)
-        }
-        _ => None,
-    };
+    let resume = take_resume_filter(&data)?;
     finish.call::<()>(&data)?;
     for field in ["keys", "default_prog"] {
         if let Some(items) = data.get::<Option<Table>>(field)? {
