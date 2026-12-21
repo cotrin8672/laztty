@@ -248,7 +248,7 @@ def application_parent_evidence(case):
     env = dict(os.environ, LAZTTY_TEST_PARENT=str(case / "laztty"))
     owner_sid = subprocess.check_output(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         "(Get-Acl -LiteralPath $env:LAZTTY_TEST_PARENT -ErrorAction Stop)"
+         "[IO.Directory]::GetAccessControl($env:LAZTTY_TEST_PARENT, [Security.AccessControl.AccessControlSections]::Owner)"
          ".GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
         env=env, text=True, timeout=15,
     ).strip()
