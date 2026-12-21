@@ -146,6 +146,7 @@ impl Live {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(in crate::session_server) fn has_pending_program(&self) -> bool {
         self.lock_live()
             .as_ref()

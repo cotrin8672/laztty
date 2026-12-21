@@ -380,7 +380,9 @@ jobs:
         run: python tools/build_windows.py --output-dir target/distribution
       - name: Exercise the bundled session server and mux control
         run: |
-          python -m pip install psutil==7.2.2
+          python -m pip install psutil==7.2.2 "cbor2>=5.6,<6"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools -p test_session_wire_probe.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_session_protocol_windows.py --binary target/distribution/laztty.exe
       - name: Select the release channel

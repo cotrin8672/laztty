@@ -18,7 +18,7 @@ class QualityPlanTest(unittest.TestCase):
             "crates/terminal-render/src/lib.rs", "crates/session-wire/src/codec.rs",
             "crates/win-ipc/src/lib.rs", "crates/window-geometry/src/grid.rs",
             "crates/laztty/src/session_server/surface/apc.rs", "vendor/ghostty/build.zig", "Cargo.lock",
-            "tools/package_windows.py",
+            "tools/package_windows.py", "tools/session_wire_probe.py",
             "integrations/neovim/lua/laztty/resume.lua",
             "tools/distribution_desktop/pane_input.py", "tests/fixtures/distribution-desktop/scroll.html",
             ".github/actions/windows-build/action.yml", ".github/workflows/windows.yml",

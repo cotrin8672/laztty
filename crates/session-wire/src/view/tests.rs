@@ -184,31 +184,3 @@ fn cbor_chunked_view_requires_terminator_and_no_trailing_value() {
     bytes.pop();
     assert!(read_view_with::<u8>(&mut bytes.as_slice(), WireCodec::Binary).is_err());
 }
-
-#[test]
-fn legacy_view_drops_only_over_budget_pixels_not_text() {
-    use crate::frame::{WireFrame, test_frame};
-    let frame = test_frame();
-    let pane = |id| PaneFrame {
-        id,
-        rect: [0, 0, frame.cols, frame.rows],
-        frame: WireFrame::from_frame(&frame, &mut 100).unwrap(),
-        history_rows: 0,
-        screen_revision: None,
-    };
-    let mut panes = [pane(1), pane(2)];
-    let first = panes[0].frame.image_byte_count();
-    assert!(first > 0);
-    assert!(omit_excess_images(&mut panes, first));
-    let mut bytes = Vec::new();
-    write_legacy_view(&mut bytes, panes, |panes| panes).unwrap();
-    let [first, second]: [PaneFrame; 2] = crate::read(&mut bytes.as_slice()).unwrap();
-    let first = first.frame.into_frame().unwrap();
-    let second = second.frame.into_frame().unwrap();
-    assert_eq!(first.images.len(), frame.images.len());
-    for (restored, expected) in first.images.iter().zip(frame.images) {
-        assert_eq!(restored.image.rgba, expected.image.rgba);
-    }
-    assert!(second.images.is_empty());
-    assert_eq!(second.cells, frame.cells);
-}

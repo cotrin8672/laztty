@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8"]
+# dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8", "cbor2>=5.6,<6"]
 # ///
 """Verify native scrollback, WebView input and pane input routing using a Windows ZIP."""
 

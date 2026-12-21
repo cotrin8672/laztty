@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil==7.2.2"]
+# dependencies = ["pillow>=11.2", "psutil==7.2.2", "cbor2>=5.6,<6"]
 # ///
 """Exercise native Orzma on Logon and from the SSH-share GUI through a private loopback bridge.
 
@@ -27,6 +27,7 @@ import time
 import traceback
 from unittest.mock import patch
 
+from session_wire_probe import check_hello, with_fixture_bridge
 from build_windows import binary_arch, install, stage_conpty
 from distribution_desktop import bundle, fixture, pane_input
 from distribution_desktop.orzma_geometry import complete_placements
@@ -360,18 +361,11 @@ return {{
                     )
                     reply_file = binary.with_name("orzma-bridge-hello.json")
                     windows["ssh_guest"].until(reply_file.is_file, "fixture-local SSH bridge Hello")
-                    hello = json.loads(reply_file.read_bytes())["Hello"]
-                    if hello["build"] != build:
-                        raise RuntimeError("The SSH bridge Hello did not come from the owned server")
-                    features = set(hello["features"])
-                    guest_required = {"history-actions-v1", "binary-wire", "cell-deltas-v1", "adjust-pane"}
-                    owner_only = {"local-session", "kitty-dnd", "local-clipboard-paste-v1",
-                                  "workspace-recovery-v1", "workspace-storage-unavailable-v1",
-                                  "program-resume-v1"}
-                    if not guest_required <= features or owner_only & features:
-                        raise RuntimeError(f"SSH handshake did not negotiate the guest role: {features}")
-                    report["ssh_attachment_role"] = "guest (negotiated Hello)"
-                    report["ssh_attachment_features"] = sorted(features)
+                    check_hello(json.loads(reply_file.read_bytes()), build, server, host_desktop=False)
+                    with (output / "ssh-role-stderr.log").open("wb") as errors:
+                        with_fixture_bridge(binary, case, env, errors, build, server,
+                                            lambda _send, _exchange, _read: None)
+                    report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
                 probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
                 evidence = application_parent_evidence(case)

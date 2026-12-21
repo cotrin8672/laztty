@@ -20,13 +20,10 @@ pub use self::input::{Command, Input, Physical};
 #[cfg(feature = "client")]
 pub use laztty_wire::read_view_with;
 #[cfg(test)]
-pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT, read_view, write_view};
+pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT};
 pub use laztty_wire::{
-    ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantState,
-    FEATURE_ADJUST_PANE, FEATURE_BINARY_WIRE, FEATURE_CELL_DELTAS, FEATURE_HISTORY,
-    FEATURE_KITTY_DND, FEATURE_LOCAL_PASTE, FEATURE_LOCAL_SESSION, FEATURE_PROGRAM_RESUME,
-    FEATURE_STORAGE_UNAVAILABLE, FEATURE_WORKSPACE_RECOVERY, ScrollAck, VERSION, WireCodec,
-    clipboard_part, fits_cell_limit, read, read_with, write, write_with,
+    ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite, DormantState, ScrollAck,
+    VERSION, WireCodec, clipboard_part, fits_cell_limit, read, read_with, write, write_with,
 };
 #[cfg(feature = "server")]
 pub use laztty_wire::{
@@ -38,16 +35,17 @@ pub use webview::{
 #[cfg(feature = "client")]
 pub(crate) use window::WindowReader;
 
-#[cfg(feature = "server")]
-pub fn write_legacy_view<T: Serialize>(
-    writer: &mut impl std::io::Write,
-    message: T,
-    view: fn(&mut T) -> &mut Reply,
-) -> anyhow::Result<()> {
-    laztty_wire::write_legacy_view(writer, message, |message| match view(message) {
-        Reply::Snapshot(snapshot) => &mut snapshot.panes,
-        _ => &mut [],
-    })
+/// The JSON hello is the last frame understood across incompatible sessions.
+pub(crate) fn check_protocol(version: u32, build: &str, expected: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        version == VERSION,
+        "incompatible session protocol version {version} (expected {VERSION})"
+    );
+    anyhow::ensure!(
+        !build.is_empty() && build == expected,
+        "incompatible session build (client and server must use the same build)"
+    );
+    Ok(())
 }
 
 pub const SHELL_EVENT_QUEUE_CAPACITY: usize = 256;
@@ -161,23 +159,11 @@ pub enum Request {
     Hello {
         version: u32,
         build: String,
-        #[serde(default)]
-        large_views: bool,
-        #[serde(default)]
-        binary_wire: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        workspace_recovery: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        program_resume: bool,
     },
-    // Select the SSH-stdio transport without changing the authenticated pipe identity.
+    // Authenticated SSH-stdio transport; not a request for additional privileges.
     BridgeHello {
         version: u32,
         build: String,
-        #[serde(default)]
-        large_views: bool,
-        #[serde(default)]
-        binary_wire: bool,
     },
     List,
     ListRecoverable,
@@ -201,9 +187,6 @@ pub enum Request {
     },
     Close {
         name: String,
-    },
-    Poll {
-        after: Option<u64>,
     },
     /// Window clients process each received view before acknowledging it here.
     /// Resync still acknowledges image-cache receipt, but requests full cells.
@@ -263,9 +246,8 @@ pub enum Reply {
         server_pid: u32,
         build: String,
         instance: String,
-        /// Optional protocol features. Version 1 peers omit and ignore it.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        features: Vec<String>,
+        /// Authenticated OS context, not a requested or negotiated feature.
+        host_desktop: bool,
     },
     Sessions(Vec<String>),
     Recoverable(Vec<RecoveryEntry>),

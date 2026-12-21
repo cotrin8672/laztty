@@ -29,7 +29,7 @@ CORE_COVERAGE = (
 WINDOWS_COVERAGE = (
     rf"{COVERAGE_INPUTS}|^crates/[^/]+/((src|tests)/|.*\.rs$)|^vendor/|{WINDOWS_ACTIONS}|"
     r"^tools/distribution_desktop/|"
-    r"^tools/(build_windows|check_session_protocol_windows|check_coverage_panes|webview_test_artifacts|"
+    r"^tools/(build_windows|check_session_protocol_windows|session_wire_probe|check_coverage_panes|webview_test_artifacts|"
     r"check_session_server_windows|check_orzma_apc_windows|"
     r"check_kitty_keyboard_windows|check_resize_windows|win32_harness|package_windows|"
     r"check_changed_coverage|quality_coverage_(?:trace|runner)|quality_complexity|e2e_retry)\.py$"
@@ -52,7 +52,7 @@ DESKTOP_INPUTS = (
     r"check_ordinary_launch_windows|check_neovim_resume_windows|check_session_e2e|program_resume_mixed|"
     r"e2e_retry)\.py$|"
     r"^integrations/neovim/|"
-    r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|ci_quality_checks)\.py$"
+    r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|session_wire_probe|ci_quality_checks)\.py$"
 )
 
 

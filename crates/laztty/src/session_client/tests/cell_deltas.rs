@@ -114,13 +114,7 @@ fn assert_update(window: &WindowConnection, revision: u64, expected: &Frame, eve
 
 #[test]
 fn current_client_recovers_full_cells_with_already_received_images() {
-    let (client, mut server) = negotiate(
-        None,
-        vec![
-            wire::FEATURE_BINARY_WIRE.into(),
-            wire::FEATURE_CELL_DELTAS.into(),
-        ],
-    );
+    let (client, mut server) = test_connection(None, false);
     wire::write_with(&mut server, &Reply::Ok, WireCodec::Binary).unwrap();
     let (window, ready) = start_window(client);
     let read = |server: &mut TcpStream| wire::read_with(server, WireCodec::Binary).unwrap();
@@ -254,7 +248,7 @@ fn unchanged_reply_cannot_confirm_an_unrecovered_view() {
     let (full, _) = reply(&f, 1, None, &images, None);
     let base = cell_base(&full, &f);
     let (patch, _) = reply(&f, 2, Some((&base, 1)), &images, None);
-    let mut receiver = WindowReceiver::new(WireCodec::Binary, true);
+    let mut receiver = WindowReceiver::default();
     assert_eq!(receiver.resolve(patch.view).unwrap().resync, Some(2));
     assert!(receiver.resolve(Reply::Unchanged).is_err());
 }

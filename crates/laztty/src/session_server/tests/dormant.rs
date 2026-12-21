@@ -666,12 +666,8 @@ fn dormant_window_fixture() -> Result<()> {
             std::process::id(),
         )
     });
-    let mut client = crate::session_client::SessionClient::from_stream(
-        pipe.clone(),
-        pipe.clone(),
-        move || pipe.cancel(),
-        Some("test"),
-    )?;
+    let mut client =
+        crate::session_client::SessionClient::from_local_pipe(pipe, Scope::Logon, "test")?;
     client.execute(Request::Attach { name: NAME.into() })?;
     let session = server.get(NAME)?;
     let result = crate::host::run(options, client);

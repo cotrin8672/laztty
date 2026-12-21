@@ -103,13 +103,11 @@ pub(super) fn write_body(writer: &mut impl Write, body: &[u8]) -> Result<()> {
 #[derive(Default)]
 pub(super) struct LimitedBody {
     pub(super) bytes: Vec<u8>,
-    pub(super) exceeded_limit: bool,
 }
 
 impl Write for LimitedBody {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() > LIMIT - self.bytes.len() {
-            self.exceeded_limit = true;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "session message exceeds size limit",

@@ -5,6 +5,7 @@
 """Drive a private Windows SSH-share session through the real app/bridge and a local SSH test double."""
 
 import argparse
+import io
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
@@ -17,7 +18,7 @@ import time
 from unittest.mock import patch
 
 from check_kitty_keyboard_windows import post, private_desktop
-from check_session_protocol_windows import HEADER, MAX_MESSAGE, VERSION
+from session_wire_probe import RESYNC, VERSION, encode_request, receive, window_view, with_fixture_bridge
 from check_session_server_windows import USER, for_json, isolated_check, show_color
 from distribution_desktop import link_trace
 from distribution_desktop.fixture import Console
@@ -126,53 +127,36 @@ def child_proof(folder, label):
 def host_link(test, server_pid, name, pane):
     # The shared pipe authenticates Laztty's executable, not this Python process.
     # Ask the packaged bridge to connect normally and verify its server reply.
-    with (test.output / "host-link-bridge-stderr.txt").open("wb") as errors, subprocess.Popen(
-        [test.binary, "__session-bridge"], cwd=test.root, env=test.env,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    ) as bridge, ThreadPoolExecutor(max_workers=1) as worker:
-        def send(request):
-            body = json.dumps(request, separators=(",", ":")).encode()
-            bridge.stdin.write(HEADER.pack(len(body)) + body)
-            bridge.stdin.flush()
+    def probe(send, exchange, read):
+        assert exchange({"Attach": {"name": name}}) == "Ok"
+        assert exchange("StartWindow") == "Ok"
+        send(RESYNC)
+        snapshot = window_view(read)["view"]["Snapshot"]
+        frame = next(item for item in snapshot["panes"] if item["id"] == pane)
+        point = {"pane": pane, "col": LINK_COL + 2, "row": LINK_ROW, "offset": 0,
+                 "revision": frame["screen_revision"], "preceding": False}
+        send({"LinkAt": point})
+        send(RESYNC)
+        first = LINK_ROW * frame["rect"][2] + LINK_COL
+        extent = {"start": first, "end": first + LINK_CELLS - 1}
+        result = window_view(read).get("link")
+        assert result == {"point": point, "link": [LINK_URL, extent]}, result
+        return result
 
-        def exchange(request):
-            send(request)
-            header = bridge.stdout.read(HEADER.size)
-            assert len(header) == HEADER.size, "bridge closed before returning a header"
-            size, = HEADER.unpack(header)
-            assert 0 < size <= MAX_MESSAGE, size
-            body = bridge.stdout.read(size)
-            assert len(body) == size, "bridge closed before returning a body"
-            return json.loads(body)
-
-        def probe():
-            build = test.report["sha256"]
-            hello = exchange({"Hello": {"version": VERSION, "build": build}}).get("Hello", {})
-            assert hello.get("build") == build and hello.get("server_pid") == server_pid, hello
-            assert exchange({"Attach": {"name": name}}) == "Ok"
-            assert exchange("StartWindow") == "Ok"
-            poll = {"Poll": {"after": None}}
-            snapshot = exchange(poll)["view"]["Snapshot"]
-            frame = next(item for item in snapshot["panes"] if item["id"] == pane)
-            point = {"pane": pane, "col": LINK_COL + 2, "row": LINK_ROW, "offset": 0,
-                     "revision": frame["screen_revision"], "preceding": False}
-            send({"LinkAt": point})
-            result = exchange(poll).get("link")
-            first = LINK_ROW * frame["rect"][2] + LINK_COL
-            extent = {"start": first, "end": first + LINK_CELLS - 1}
-            assert result == {"point": point, "link": [LINK_URL, extent]}, result
-            return result
-
-        try:
-            result = worker.submit(probe).result(timeout=15)
-            bridge.stdin.close()
-            assert bridge.wait(5) == 0, bridge.returncode
-        finally:
-            if bridge.poll() is None:
-                bridge.terminate()
-        test.record("verified SSH bridge returned the exact OSC 8 URL and six-cell extent",
-                    link=result)
+    with (test.output / "host-link-bridge-stderr.txt").open("wb") as errors:
+        build = test.report["sha256"]
+        for version, claimed in ((VERSION - 1, build), (VERSION, "different-build")):
+            # Passing the right remote executable must not mask a different client build.
+            reply = subprocess.run([test.binary, "__session-bridge"], cwd=test.root, env=test.env,
+                                   input=encode_request({"Hello": {"version": version, "build": claimed}}, False),
+                                   stdout=subprocess.PIPE, stderr=errors, check=True, timeout=15)
+            data = io.BytesIO(reply.stdout)
+            error = receive(data.read, False)
+            assert error.get("Error") and not data.read(1), error
+        result = with_fixture_bridge(test.binary, test.root, test.env, errors,
+                                     build, server_pid, probe)
+    test.record("verified SSH bridge returned the exact OSC 8 URL and six-cell extent",
+                link=result)
 
 
 def hover_link(test, client, trace):

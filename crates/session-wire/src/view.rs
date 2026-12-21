@@ -1,6 +1,4 @@
-use super::{
-    LIMIT, LimitedBody, PaneFrame, WireCodec, read_body_with, read_length, write, write_body,
-};
+use super::{LIMIT, WireCodec, read_body_with, read_length, write_body};
 use anyhow::Result;
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -62,40 +60,6 @@ pub fn write_view_with<T: Serialize>(
     }
     chunks.write_all(&bytes)?;
     chunks.finish()
-}
-
-pub fn write_legacy_view<T: Serialize>(
-    writer: &mut impl Write,
-    mut message: T,
-    panes: impl Fn(&mut T) -> &mut [PaneFrame],
-) -> Result<()> {
-    // Each group of three bytes needs four base64 bytes in the v1 envelope.
-    omit_excess_images(panes(&mut message), LIMIT / 4 * 3);
-    let mut body = LimitedBody::default();
-    match WireCodec::Json.encode(&mut body, &message) {
-        Ok(()) => write_body(writer, &body.bytes),
-        Err(_) if body.exceeded_limit && omit_excess_images(panes(&mut message), 0) => {
-            // Text and placement metadata also use the envelope. The body
-            // was only buffered so the retry can send a complete text view.
-            drop(body);
-            write(writer, &message)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn omit_excess_images(panes: &mut [PaneFrame], mut budget: usize) -> bool {
-    let mut omitted = false;
-    for pane in panes {
-        let bytes = pane.frame.image_byte_count();
-        if bytes <= budget {
-            budget -= bytes;
-        } else {
-            pane.frame.omit_images();
-            omitted = true;
-        }
-    }
-    omitted
 }
 
 // A zero length starts a chunked view. Its nonempty chunks are length

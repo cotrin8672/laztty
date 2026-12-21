@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["psutil"]
+# dependencies = ["psutil", "cbor2>=5.6,<6"]
 # ///
 """Exercise the Windows session wire and CLI with a private server and real ConPTY children."""
 
@@ -29,11 +29,11 @@ import time
 from typing import Callable
 
 
+from session_wire_probe import HEADER, RESYNC, VERSION, check_hello, encode_request, frame_lines, receive, window_view
+
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve()
-VERSION = 2
-HEADER = struct.Struct("<I")
-MAX_MESSAGE = 64 << 20
 TIMEOUT = 12.0
 POLL_INTERVAL = 0.025
 START_GRID = [80, 24]
@@ -133,6 +133,7 @@ def complete_io(overlapped, error, deadline: float) -> int:
 class Wire:
     def __init__(self, pipe: str, allowed: set[int]):
         self.handle = None
+        self.binary = self.window = False
         self.last = None
         deadline = time.monotonic() + TIMEOUT
         while True:
@@ -174,8 +175,7 @@ class Wire:
 
     def send(self, request, *, fragments=False, deadline=None):
         deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
-        body = json.dumps(request, separators=(",", ":")).encode("utf-8")
-        message = HEADER.pack(len(body)) + body
+        message = encode_request(request, self.binary)
         parts = (message[:2], message[2:7], message[7:]) if fragments else (message,)
         for part in parts:
             off = 0
@@ -187,10 +187,9 @@ class Wire:
                 off += count
 
     def receive(self, deadline):
-        size, = HEADER.unpack(self.read_exact(HEADER.size, deadline))
-        if not 0 < size <= MAX_MESSAGE:
-            raise ValueError(f"invalid reply length {size}")
-        return json.loads(self.read_exact(size, deadline))
+        def read(size):
+            return self.read_exact(size, deadline)
+        return window_view(read) if self.window else receive(read, self.binary)
 
     def exchange(self, request, *, fragments=False, deadline=None):
         deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
@@ -199,10 +198,8 @@ class Wire:
 
     def handshake(self, build: str):
         reply = self.exchange({"Hello": {"version": VERSION, "build": build}}, fragments=True)
-        hello = reply.get("Hello") if isinstance(reply, dict) else None
-        if not hello or hello["server_pid"] != self.pid or hello["build"] != build:
-            raise AssertionError(f"invalid server Hello: {reply}")
-        assert hello["version"] == VERSION and hello["instance"], hello
+        hello = check_hello(reply, build, self.pid, host_desktop=True)
+        self.binary = True
         return hello
 
     def ok(self, request):
@@ -212,6 +209,8 @@ class Wire:
             assert reply == "Ok", f"session creation failed: {reply}"
             return
         assert reply == "Ok", (request, reply)
+        if request == "StartWindow":
+            self.window = True
 
     def command(self, command, *, layout=None, expected_error=None):
         if layout is None and self.last is not None:
@@ -223,7 +222,7 @@ class Wire:
             self.ok(request)
 
     def snapshot(self, deadline=None):
-        reply = self.exchange({"Poll": {"after": None}}, deadline=deadline)
+        reply = self.exchange(RESYNC, deadline=deadline)
         if not isinstance(reply, dict) or "Snapshot" not in reply:
             raise AssertionError(f"expected a snapshot: {reply!r}")
         self.last = reply["Snapshot"]
@@ -411,28 +410,13 @@ def snapshot_until(wire, predicate, label):
         raise TimeoutError(f"{label}: {snapshot_summary(wire.last)}") from error
 
 
-def frame_lines(pane):
-    frame = pane["frame"]
-    cols, rows = frame["cols"], frame["rows"]
-    table = frame["cells"]
-    expected = cols * (rows + int(frame["preceding_selection"] is not None))
-    cells = []
-    for run in table["runs"]:
-        index = run & ((1 << 20) - 1)
-        count = (run >> 20) + 1
-        assert count <= expected - len(cells), "cell run extends beyond the terminal grid"
-        cells.extend([table["dictionary"][index][0] or " "] * count)
-    assert len(cells) == expected, "terminal frame is missing cells"
-    return ["".join(cells[start:start + cols]).rstrip() for start in range(0, cols * rows, cols)]
-
-
 def contains_line(snapshot, pane, text):
     return any(item["id"] == pane and text in frame_lines(item) for item in snapshot["panes"])
 
 
 def window_snapshot(wire, copies, deadline=None):
     deadline = time.monotonic() + TIMEOUT if deadline is None else deadline
-    wire.send({"Poll": {"after": None}}, deadline=deadline)
+    wire.send(RESYNC, deadline=deadline)
     while True:
         reply = wire.receive(deadline)
         assert not reply.get("notice"), reply
@@ -775,7 +759,7 @@ def run_checks(binary: Path, working: Path, report: dict):
             assert other.wait(TIMEOUT) == 0, "concurrent server did not yield to the winning endpoint"
             record("concurrent server starts and create clients", **admin.hello)
 
-            for version, wrong_build in [(VERSION + 1, build), (VERSION, "0" * 64)]:
+            for version, wrong_build in [(VERSION - 1, build), (VERSION + 1, build), (VERSION, "0" * 64)]:
                 refused = open_wire({server.pid}, negotiate=False)
                 require_error(refused.exchange({"Hello": {"version": version, "build": wrong_build}}),
                               "incompatible")
@@ -842,7 +826,11 @@ def run_checks(binary: Path, working: Path, report: dict):
                 for item in snap["panes"]:
                     text = "".join(frame_lines(item))
                     assert "d2lyZS1vbmx5" not in text and ":mac=" not in text, "OSC 7577 in cells"
-                assert "d2lyZS1vbmx5" not in json.dumps(snap), "OSC 7577 in snapshot metadata"
+                serialized = json.dumps(
+                    snap,
+                    default=lambda v: v.decode("latin1") if isinstance(v, (bytes, bytearray)) else str(v),
+                )
+                assert "d2lyZS1vbmx5" not in serialized, "OSC 7577 in snapshot metadata"
             record("OSC 7577 BEL, ST and overlong output stay out of three attached views")
 
             write_line(first, a, "history")
@@ -942,7 +930,7 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("detached child exits reconcile pane tree and session list", survivor_pid=a_pid)
 
             admin.ok({"Close": {"name": "main"}})
-            assert again.exchange({"Poll": {"after": None}}) == "Ended"
+            assert again.exchange(RESYNC) == "Ended"
             assert sessions(admin) == []
             wait_exit(a_process)
             record("explicit close ends the attached view and its child")
@@ -970,7 +958,7 @@ def run_checks(binary: Path, working: Path, report: dict):
                     if bridge.poll() is None:
                         bridge.kill()
                     bridge.wait(TIMEOUT)
-            disconnects(lambda: drop_client.exchange({"Poll": {"after": None}}))
+            disconnects(lambda: drop_client.exchange(RESYNC))
             restarted = start()
             after = open_wire({restarted.pid})
             assert after.hello["instance"] != admin.hello["instance"], (after.hello, admin.hello)

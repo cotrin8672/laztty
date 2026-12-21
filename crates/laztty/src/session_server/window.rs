@@ -5,7 +5,7 @@ use crate::{
     session_pipe::Pipe,
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -16,7 +16,6 @@ const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct ViewPoll {
     after: Option<u64>,
-    cell_deltas: bool,
     resync: bool,
 }
 
@@ -54,23 +53,14 @@ fn subscribe_webviews(
     writer: &Arc<Mutex<Pipe>>,
     codec: WireCodec,
     attachment: &Attachment,
-    large_views: bool,
 ) -> Result<()> {
-    if !large_views {
-        return Ok(());
-    }
     let sink = push_sink(pipe, writer, codec)?;
     attachment.session.subscribe_webviews(attachment.id, sink)
 }
 
 impl Server {
-    pub(super) fn serve_window(
-        &self,
-        pipe: &mut Pipe,
-        attachment: &Attachment,
-        large_views: bool,
-        codec: WireCodec,
-    ) -> Result<()> {
+    pub(super) fn serve_window(&self, pipe: &mut Pipe, attachment: &Attachment) -> Result<()> {
+        let codec = WireCodec::Binary;
         let (polls, pending) = mpsc::sync_channel::<ViewPoll>(1);
         let feedback = Arc::new(Mutex::new(Feedback::default()));
         let updates = Arc::clone(&feedback);
@@ -80,19 +70,17 @@ impl Server {
         let output_wake = wake.clone();
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
-        subscribe_webviews(pipe, &writer, codec, attachment, large_views)?;
+        subscribe_webviews(pipe, &writer, codec, attachment)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
-                let mut confirmed_images =
-                    (codec == WireCodec::Binary).then(WireImageMetaCache::default);
+                let mut confirmed_images = WireImageMetaCache::default();
                 let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
                 for poll in pending {
                     if let Some((sent_rev, keys)) = in_flight_images.take()
                         && poll.after == Some(sent_rev)
-                        && let Some(cache) = &mut confirmed_images
                     {
-                        cache.touch_or_confirm(&keys);
+                        confirmed_images.touch_or_confirm(&keys);
                     }
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
                     let (reply, next_in_flight) = loop {
@@ -100,8 +88,8 @@ impl Server {
                         let outcome = session.poll_view(
                             id,
                             poll.capture_after(),
-                            confirmed_images.as_ref(),
-                            poll.cell_deltas,
+                            Some(&confirmed_images),
+                            true,
                         );
                         let Feedback {
                             copied,
@@ -123,7 +111,7 @@ impl Server {
                                 snapshot,
                                 sent_assets,
                             }) => {
-                                let next = (!sent_assets.is_empty() && confirmed_images.is_some())
+                                let next = (!sent_assets.is_empty())
                                     .then_some((snapshot.revision, sent_assets));
                                 reply.view = Reply::Snapshot(snapshot);
                                 reply.program_prompt = session.take_program_prompt(id);
@@ -158,13 +146,7 @@ impl Server {
                         }
                     };
                     in_flight_images = next_in_flight;
-                    let result = if large_views {
-                        wire::write_window(&writer, codec, wire::Lane::View, &reply)
-                    } else {
-                        wire::write_legacy_view(&mut *lock_or_recover(&writer), reply, |reply| {
-                            &mut reply.view
-                        })
-                    };
+                    let result = wire::write_window(&writer, codec, wire::Lane::View, &reply);
                     if result.is_err() {
                         cancel.cancel();
                         break;
@@ -210,27 +192,9 @@ impl Server {
                     }
                     continue;
                 }
-                Request::Poll { after } => {
-                    polls
-                        .try_send(ViewPoll {
-                            after,
-                            cell_deltas: false,
-                            resync: false,
-                        })
-                        .context("session window poll queue is full")?;
-                    continue;
-                }
                 Request::PollCells { after, resync } => {
-                    ensure!(
-                        codec == WireCodec::Binary,
-                        "cell deltas require binary window framing"
-                    );
                     polls
-                        .try_send(ViewPoll {
-                            after,
-                            cell_deltas: true,
-                            resync,
-                        })
+                        .try_send(ViewPoll { after, resync })
                         .context("session window poll queue is full")?;
                     continue;
                 }
