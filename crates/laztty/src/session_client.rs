@@ -141,6 +141,7 @@ impl SessionClient {
         }
     }
 
+    #[cfg(test)]
     pub fn host_desktop(&self) -> bool {
         self.host_desktop
     }
@@ -159,7 +160,10 @@ impl SessionClient {
             }
             _ => false,
         };
-        ensure!(!program_resume, "program decisions require a session window");
+        ensure!(
+            !program_resume,
+            "program decisions require a session window"
+        );
         wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
         match request {
             Request::PollCells { .. } | Request::Scroll { .. } => {
@@ -475,7 +479,9 @@ impl WindowWorker {
                 program_prompt,
                 copied,
                 notice,
-            } = stream.read(&mut reader, WireCodec::Binary, |push| self.receive_webview(push))?;
+            } = stream.read(&mut reader, WireCodec::Binary, |push| {
+                self.receive_webview(push)
+            })?;
             ensure!(
                 program_prompt.is_none() || self.program_resume,
                 "unexpected program prompt"

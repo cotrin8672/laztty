@@ -826,7 +826,11 @@ def run_checks(binary: Path, working: Path, report: dict):
                 for item in snap["panes"]:
                     text = "".join(frame_lines(item))
                     assert "d2lyZS1vbmx5" not in text and ":mac=" not in text, "OSC 7577 in cells"
-                assert "d2lyZS1vbmx5" not in json.dumps(snap), "OSC 7577 in snapshot metadata"
+                serialized = json.dumps(
+                    snap,
+                    default=lambda v: v.decode("latin1") if isinstance(v, (bytes, bytearray)) else str(v),
+                )
+                assert "d2lyZS1vbmx5" not in serialized, "OSC 7577 in snapshot metadata"
             record("OSC 7577 BEL, ST and overlong output stay out of three attached views")
 
             write_line(first, a, "history")
