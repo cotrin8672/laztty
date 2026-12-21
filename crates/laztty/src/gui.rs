@@ -29,7 +29,6 @@ const APP_ICON_RESOURCE: u16 = 1;
 pub(crate) enum Wake {
     Output,
     ConfigChanged,
-    WebAssetsChanged,
     WebView,
     Exit,
     PointerCancelled,

@@ -43,7 +43,7 @@ pub(super) struct Surfaces {
     generation: u64,
     failed: HashSet<Id>,
     errors: Vec<(Id, anyhow::Error)>,
-    order: Vec<(Option<Id>, WebViewLayer)>,
+    order: Vec<(Id, WebViewLayer)>,
     targets: Vec<Target>,
     hover: Option<Id>,
     focused: Option<Id>,

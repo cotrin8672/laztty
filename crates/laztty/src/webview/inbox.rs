@@ -9,10 +9,7 @@ use laztty_terminal_api::KeyModifiers;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::Interface;
 
-use super::{
-    FocusEvent,
-    protocol::{self, KeyboardFrames},
-};
+use super::FocusEvent;
 use crate::config::{Action, PrintableShortcut, Shortcut};
 
 pub(crate) type ShortcutResolver =
@@ -54,7 +51,6 @@ pub(super) struct Live {
 pub(super) enum Step {
     Environment(windows::core::Result<ICoreWebView2Environment>),
     Controller(windows::core::Result<Controller>),
-    ScriptRegistered(usize, windows::core::Result<()>),
     Navigation(windows::core::Result<Option<COREWEBVIEW2_WEB_ERROR_STATUS>>),
 }
 
@@ -76,11 +72,7 @@ pub(super) struct Inbox {
     pub(super) focus_events: RefCell<Vec<FocusEvent>>,
     pub(super) shortcuts: RefCell<Option<ShortcutResolver>>,
     pub(super) shortcut_actions: RefCell<Vec<(Action, u16, bool)>>,
-    pub(super) shortcut_nonce: String,
-    pub(super) keyboard_frames: KeyboardFrames,
     pub(super) input_focus: Cell<InputFocus>,
-    pub(super) shortcut_leader_until: Cell<u64>,
-    pub(super) modal_shortcuts: RefCell<Vec<PrintableShortcut>>,
     pub(super) wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -106,21 +98,7 @@ impl Inbox {
         let Some(resolve) = self.shortcuts.borrow().clone() else {
             return Shortcut::Pass;
         };
-        let (shortcut, capture) = resolve(vk, modifiers(), repeated);
-        if let Some(keys) = capture {
-            self.set_modal_shortcuts(&keys);
-        }
-        shortcut
-    }
-
-    pub(super) fn set_modal_shortcuts(&self, keys: &[PrintableShortcut]) {
-        if self.modal_shortcuts.borrow().as_slice() == keys {
-            return;
-        }
-        self.modal_shortcuts.replace(keys.to_vec());
-        if let Some(view) = self.keyboard_frames.view() {
-            protocol::update_shortcut_capture(view, self);
-        }
+        resolve(vk, modifiers(), repeated).0
     }
 
     pub(super) fn post_shortcut(&self, action: Action, repeats: u16, repeated: bool) {
@@ -132,11 +110,6 @@ impl Inbox {
 
     pub(super) fn input_lease(&self) -> Option<u64> {
         self.input_focus.get().lease()
-    }
-
-    pub(super) fn accepts_input(&self, lease: &str) -> bool {
-        self.input_lease()
-            .is_some_and(|current| lease.parse::<u64>() == Ok(current))
     }
 
     pub(super) fn update_input_focus(&self, change: impl FnOnce(&mut InputFocus)) {
@@ -151,11 +124,7 @@ impl Inbox {
             return;
         }
         if focus.lease().is_none() {
-            self.shortcut_leader_until.set(0);
             self.shortcut_actions.borrow_mut().clear();
-        }
-        if let Some(view) = self.keyboard_frames.view() {
-            protocol::update_shortcut_capture(view, self);
         }
     }
 }

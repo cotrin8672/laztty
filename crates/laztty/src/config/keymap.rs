@@ -110,7 +110,7 @@ pub(crate) fn page_prefix((vk, mask): Chord) -> bool {
 pub(crate) enum Shortcut {
     Pass,
     Consumed,
-    Leader(std::time::Duration),
+    Leader,
     Action(Action),
 }
 
