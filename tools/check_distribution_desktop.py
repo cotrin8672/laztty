@@ -28,7 +28,7 @@ from distribution_desktop.bundle import (
 )
 from distribution_desktop.pointer_evidence import POINTER_TRACE, use_hosted_cursor_alignment, verify_click
 from distribution_desktop.wheel_capture import visible_client
-from distribution_desktop.wheel_evidence import intermediate_offsets
+from distribution_desktop.wheel_evidence import intermediate_offsets, presented_offsets
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
     input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
@@ -238,6 +238,8 @@ class Motion:
     def measure_wheel(self, name, delta, offset, animated, capture, send):
         target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
         self.wait_for_start(name, offset, capture)
+        trace = self.output / self.report["native_pointer_log"]
+        trace_start = trace.stat().st_size
         started = time.perf_counter()
         messages = send(self.point, delta)
         returned = time.perf_counter()
@@ -283,7 +285,11 @@ class Motion:
                     raise RuntimeError(f"{name} {sample['screenshot']}: {layer} expected {expected}, observed {actual}")
             offsets.append(moved)
         try:
-            intermediate = intermediate_offsets(offset, target, offsets, animated)
+            with trace.open("rb") as handle:
+                handle.seek(trace_start)
+                present = presented_offsets(handle.read().decode("utf-8"), self.cell_height)
+            event["presented_offsets_by_pane_px"] = present
+            intermediate = intermediate_offsets(offset, target, offsets, animated, present)
         except ValueError as error:
             raise RuntimeError(f"{name}: {error}") from error
         event.update(end_px=target, intermediate_offsets_px=intermediate, first_target_ms=next(
@@ -384,7 +390,8 @@ def run_motion(args, case, binaries, port, report, output, cols):
             log = output / "webview-input.log"
             report["native_pointer_log"] = log.name
             window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop,
-                                   input_trace=log, webview_profile_override=False)
+                                   input_trace=log, trace_filter="warn,laztty::wheel_present=trace",
+                                   webview_profile_override=False)
             try:
                 report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
                               hwnd=window.hwnd, dpi=window.dpi())
