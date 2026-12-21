@@ -26,7 +26,9 @@ from distribution_desktop import fixture, pane_input
 from distribution_desktop.bundle import (
     RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
 )
-from distribution_desktop.pointer_evidence import POINTER_TRACE, verify_click
+from distribution_desktop.pointer_evidence import POINTER_TRACE, use_hosted_cursor_alignment, verify_click
+from distribution_desktop.wheel_capture import visible_client
+from distribution_desktop.wheel_evidence import intermediate_offsets, presented_offsets
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
     input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
@@ -100,11 +102,11 @@ class WebView:
 
 
 class Motion:
-    def __init__(self, window, case, output, report, *, acrylic_cards=False, sample_retries=0,
-                 align_hosted_cursor=False):
+    def __init__(self, window, case, output, report, *, acrylic_cards=False,
+                 align_hosted_cursor=False, cols=fixture.COLS):
         self.window, self.case, self.output, self.report = window, case, output, report
         self.acrylic_cards = acrylic_cards
-        self.sample_retries = sample_retries
+        self.cols = cols
         self.align_hosted_cursor = align_hosted_cursor
 
     def fixture_input(self, pane, name):
@@ -124,7 +126,7 @@ class Motion:
         grid_left = sidebar_width + inset
         width, height = window.size()
         if (marker != (grid_left, inset, grid_left + cw * 4, inset + ch)
-                or width != fixture.COLS * cw + 2 * inset + sidebar_width
+                or width != self.cols * cw + 2 * inset + sidebar_width
                 or height != fixture.ROWS * ch + 2 * inset):
             raise RuntimeError(
                 f"Unexpected grid geometry: ruler {marker}, client {width}x{height}, "
@@ -138,8 +140,9 @@ class Motion:
         window.focus_terminal()
         window.key(0x78)  # F9 uses the configured split-pane key binding.
         window.until(lambda: self.fixture_input("right", "ready"), "right ConPTY child")
-        x = grid_left + (fixture.COLS // 2) * cw
-        sibling = (x, inset, x + 4 * cw, inset + ch)
+        x = grid_left + (self.cols // 2) * cw
+        sibling_top = inset + fixture.SIBLING_ROW * ch
+        sibling = (x, sibling_top, x + 4 * cw, sibling_top + ch)
         window.until(lambda: bounds(window.capture(), fixture.COLORS["stationary_sibling"]) == sibling,
                      "right pane's stationary ruler")
         window.click(self.point)
@@ -161,7 +164,7 @@ class Motion:
             self.fixture_input("left", "ready")  # Surface a failure in the ConPTY child.
             self.live_frame = frame = window.capture()
             # The sibling's background is dimmed when this click makes the left pane active.
-            colors = fixture.COLORS | {"stationary_sibling": frame.getpixel((x + cw, inset + ch // 2))}
+            colors = fixture.COLORS | {"stationary_sibling": frame.getpixel((x + cw, sibling_top + ch // 2))}
             actual = observe(frame, colors)
             self.report["live_bounds_px"] = actual
             ink = actual["glyph"]
@@ -191,7 +194,8 @@ class Motion:
         changed = ImageChops.difference(self.reference, frame.crop(self.stationary)).getbbox()
         return observe(frame, self.colors), changed
 
-    def wait_for_start(self, name, offset):
+    def wait_for_start(self, name, offset, capture=None):
+        capture = capture or self.window.capture
         # A posted click may still be updating the scene. Require consecutive
         # complete frames before dispatching input. Once sent, check every frame.
         expected = self.expected(offset)
@@ -199,7 +203,7 @@ class Motion:
         self.report.setdefault("wheel_start", {})[name] = state
 
         def settled():
-            frame = self.window.capture()
+            frame = capture()
             actual, changed = self.inspect_frame(frame)
             state.update(captures=state["captures"] + 1, bounds_px=actual, stationary_difference_px=changed)
             if actual != expected or changed:
@@ -217,44 +221,38 @@ class Motion:
         before.save(self.output / f"{name}-before.png")
 
     def wheel(self, name, delta, offset, *, animated=True):
-        observed_intermediates = set()
-        for retry in range(self.sample_retries + 1):
-            label = name if retry == 0 else f"{name}-retry-{retry}"
-            # Shift the capture phase after dispatching the notch. wait_for_start
-            # realigns later attempts with the paint cadence, so sleeping before
-            # the next attempt would sample the same phase on every retry.
-            capture_delay = 0.008 * retry if animated else 0.0
-            target, intermediate = self.measure_wheel(
-                label, delta, offset, animated=animated, capture_delay=capture_delay)
-            observed_intermediates.update(intermediate)
-            if not animated or len(intermediate) >= 2 or (self.sample_retries > 0 and len(observed_intermediates) >= 2):
-                self.report["wheel_runs"][label]["accepted"] = True
-                return target
-            if retry == self.sample_retries:
-                raise RuntimeError(
-                    f"{label}: expected at least two intermediate frames, observed {intermediate} "
-                    f"(distinct across retries: {sorted(observed_intermediates)})"
-                )
-            print(f"{label}: captured {len(intermediate)} intermediate frame(s); measuring the same notch again", flush=True)
-            self.measure_wheel(f"{label}-reset", -delta, target, animated=True)
+        if use_hosted_cursor_alignment(self.align_hosted_cursor):
+            # Activate only the owned disposable CI desktop. Keep the real cursor on the
+            # terminal and copy presented pixels without sending WM_PRINT to the GUI.
+            def measure(point):
+                with visible_client(self.window) as capture:
+                    return self.measure_wheel(name, delta, offset, animated, capture, self.window.wheel_at_cursor)
+            with self.window.aligned_pointer(True, measure) as aligned:
+                target = aligned(self.point)
+        else:
+            target = self.measure_wheel(name, delta, offset, animated, self.window.capture,
+                                                      self.window.wheel)
+        self.report["wheel_runs"][name]["accepted"] = True
+        return target
 
-    def measure_wheel(self, name, delta, offset, *, animated, capture_delay=0.0):
-        window = self.window
+    def measure_wheel(self, name, delta, offset, animated, capture, send):
         target = offset + int(self.cell_height * 3 * delta / 120 + (0.5 if delta > 0 else -0.5))
-        self.wait_for_start(name, offset)
+        self.wait_for_start(name, offset, capture)
+        trace = self.output / self.report["native_pointer_log"]
+        trace_start = trace.stat().st_size
         started = time.perf_counter()
-        messages = window.wheel(self.point, delta)
+        messages = send(self.point, delta)
         returned = time.perf_counter()
-        if capture_delay:
-            time.sleep(capture_delay)
         frames = []
+        # Keep the same observation deadline and validate every sampled image.
         while time.perf_counter() - returned < 0.36 and len(frames) < 160:
             begin = time.perf_counter()
-            frame = window.capture()
+            frame = capture()
             frames.append((begin, time.perf_counter(), frame))
         event = {"wheel_delta": delta, "from_px": offset, "expected_end_px": target,
                  "win32_messages": messages, "send_returned_ms": round((returned - started) * 1000, 3),
-                 "capture_delay_ms": round(capture_delay * 1000, 3), "samples": []}
+                 "capture": "composited-client" if use_hosted_cursor_alignment(self.align_hosted_cursor) else "PrintWindow",
+                 "samples": []}
         self.report["wheel_runs"][name] = event
 
         screenshots = {}
@@ -271,7 +269,7 @@ class Motion:
                                      "bounds_px": actual, "offset_px": moved, "screenshot": screenshots[key],
                                      "stationary_difference_px": changed})
 
-        offsets = [offset]
+        offsets = []
         for sample in event["samples"]:
             if changed := sample["stationary_difference_px"]:
                 raise RuntimeError(
@@ -286,18 +284,18 @@ class Motion:
                 if actual != expected:
                     raise RuntimeError(f"{name} {sample['screenshot']}: {layer} expected {expected}, observed {actual}")
             offsets.append(moved)
-        if offsets[-2:] != [target, target]:
-            raise RuntimeError(f"{name}: expected settled offset {target}px, observed {offsets}")
-        direction = 1 if target > offset else -1
-        if any(direction * (after - before) < 0 for before, after in zip(offsets, offsets[1:])):
-            raise RuntimeError(f"{name}: offsets reversed direction within one notch: {offsets}")
-        intermediate = list(dict.fromkeys(moved for moved in offsets if moved not in (offset, target)))
+        try:
+            with trace.open("rb") as handle:
+                handle.seek(trace_start)
+                present = presented_offsets(handle.read().decode("utf-8"), self.cell_height)
+            event["presented_offsets_by_pane_px"] = present
+            intermediate = intermediate_offsets(offset, target, offsets, animated, present)
+        except ValueError as error:
+            raise RuntimeError(f"{name}: {error}") from error
         event.update(end_px=target, intermediate_offsets_px=intermediate, first_target_ms=next(
             sample["capture_end_ms"] for sample in event["samples"] if sample["offset_px"] == target))
-        if not animated and intermediate:
-            raise RuntimeError(f"{name}: fractional input interpolated through {intermediate}")
         print(f"{name}: {offset} -> {intermediate} -> {target} px", flush=True)
-        return target, intermediate
+        return target
 
     def click(self, browser, name, offset, *, blocked=False, align=False):
         before = browser.state()
@@ -311,6 +309,31 @@ class Motion:
         expected = None if blocked else [x / dpr, y / dpr]
         with self.window.aligned_click(align and self.align_hosted_cursor) as click:
             verify_click(self.window, browser, before, self.report["clicks"], name, point, expected, click=click)
+
+    def seed_wheel(self):
+        if not use_hosted_cursor_alignment(self.align_hosted_cursor):
+            self.window.wheel(self.point, 120)
+            return
+
+        def seed(point):
+            with visible_client(self.window) as capture:
+                # DWM draws its own top border over a client pixel. Take the
+                # stationary region from the same source used for all later
+                # frames; keep comparing the entire region, including that row.
+                def baseline():
+                    frame = capture()
+                    return frame if observe(frame, self.colors) == self.expected(0) else None
+
+                frame = self.window.until(baseline, "complete composited baseline before seeding")
+                self.reference = frame.crop(self.stationary)
+                self.wait_for_start("visible-seed", 0, capture)
+                self.window.wheel_at_cursor(point, 120)
+                # A posted wheel is asynchronous. Never switch away between sending
+                # it and the owned GUI actually displaying its requested endpoint.
+                self.wait_for_start("visible-seed-settled", 3 * self.cell_height, capture)
+
+        with self.window.aligned_pointer(True, seed) as aligned:
+            aligned(self.point)
 
     def run(self, port, binaries, owner):
         self.seed()
@@ -335,7 +358,7 @@ class Motion:
             # Seed history well above the latest position before either evaluated notch.
             starting_offset = 3 * self.cell_height
             self.wait_for_start("seed", 0)
-            self.window.wheel(self.point, 120)
+            self.seed_wheel()
             moved = self.wheel("up", 120, starting_offset)
             clipped = self.expected(moved)["webview"]
             if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
@@ -359,7 +382,7 @@ class Motion:
             browser.wire.close()
 
 
-def run_motion(args, case, binaries, port, report, output):
+def run_motion(args, case, binaries, port, report, output, cols):
     binary = Path(binaries["laztty.exe"]["path"])
     build = binaries["laztty.exe"]["sha256"]
     try:
@@ -367,14 +390,15 @@ def run_motion(args, case, binaries, port, report, output):
             log = output / "webview-input.log"
             report["native_pointer_log"] = log.name
             window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop,
-                                   input_trace=log, webview_profile_override=False)
+                                   input_trace=log, trace_filter="warn,laztty::wheel_present=trace",
+                                   webview_profile_override=False)
             try:
                 report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
                               hwnd=window.hwnd, dpi=window.dpi())
                 if input_desktop_name() != report["input_desktop_before"]:
                     raise RuntimeError("The Windows input desktop changed before the measurement")
                 Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
-                       sample_retries=3 if args.configure_hosted_runner else 0,
+                       cols=cols,
                        align_hosted_cursor=args.configure_hosted_runner).run(port, binaries, owner)
             finally:
                 children = child_processes(window.pid)
@@ -398,7 +422,8 @@ def run(args, report, output):
         binaries = extract(args.archive, case / "bundle")
         report["binaries"] = binaries
         report["runtime_identity"] = verify_runtime_manifest(case / "bundle", binaries)
-        fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards)
+        cols = fixture.HOSTED_MOTION_COLS if use_hosted_cursor_alignment(args.configure_hosted_runner) else fixture.COLS
+        fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards, cols=cols)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
@@ -408,7 +433,7 @@ def run(args, report, output):
                 settings.enter_context(enable_client_area_animations())
                 settings.enter_context(webview2_runner_policy(port))
             report["client_area_animations_during"] = client_area_animations()
-            run_motion(args, case, binaries, port, report, output)
+            run_motion(args, case, binaries, port, report, output, cols)
         report["pane_input"] = {}
         pane_input.run(case / "pane-input", ENTRY, binaries, output, report["pane_input"])
         verify_archive(args.archive, args.manifest, report)
