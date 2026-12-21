@@ -46,6 +46,8 @@ pub(crate) enum WindowEvent {
     Message(u32, WPARAM, LPARAM),
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
+    /// Win32 button-up carries its own client coordinates, even after CursorLeft.
+    MouseReleased(winit::event::MouseButton, POINT),
     NonClientLeave,
     /// A click released on the Maximize button reported as `HTMAXBUTTON`.
     MaximizeButton,
