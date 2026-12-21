@@ -48,6 +48,18 @@ WebView のデモは HTML を APC で端末に送り、ページ内の操作を�
 
 起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.lua` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[Lua 設定ガイド](guide/docs/config/index.md)
 
+### 0.6 のキー設定への移行
+
+たとえば Ctrl+Shift+T でタブを開く割り当ては、設定ファイルの `return config` の前で次のように登録します。
+
+```lua
+-- 旧: config.keys = { { key = 't', mods = 'CTRL|SHIFT', action = act.SpawnTab } }
+local laztty = require 'laztty'
+laztty.keymap.set('n', '<C-S-t>', laztty.action.spawn_tab())
+```
+
+`config.keys`・`key_tables`・`leader` の旧書式は読み込めません。名前付きの表は第 1 引数のモードに、前置キーは `laztty.g.mapleader` に移します。[Leader・複数打鍵・削除の例](guide/docs/config/keys.md)
+
 ### Night Blue グリフ
 
 端末内でも Night Blue を1文字で表示できます。背景ありは `U+10F000`、背景なしは `U+10F001` です。直後に空白があれば2セル分を使って描画し、続けて文字を置くと1セルに収まります。プロンプトやステータス行で大きく表示するには、グリフの後ろに半角スペースを1つ入れます。
@@ -133,7 +145,7 @@ laztty session close work --via-ssh desktop-home
 
 既存の共有セッションへの `list`、`attach`、`panes`、`split`、`new-tab`、`control --stdio`、`close` は、手元から `--via-ssh`、接続先では `--ssh-share` で操作できます。この2つのオプションは同時には指定できません。分割・新規タブで指定するプログラムと作業フォルダーは接続先 PC のものです。
 
-**0.6 への移行:** 以前 `session attach work --ssh desktop-home` や `session list --ssh desktop-home` と書いていた場合は、`--ssh` を `--via-ssh` に置き換えてください。`--via-ssh HOST` は接続先で動く laztty を操作します。`laztty --ssh HOST` と `laztty session new work --ssh HOST` は、従来どおり手元の laztty に SSH を実行するペインを開きます。
+**0.6 への移行:** 描画に使われていなかった Lua の `show_status_line` は削除してください（`status_line` の配色・幅は引き続き使用できます）。旧 `laztty view` の代わりに [Orzma v2 APC](guide/docs/protocol/orzma-v2.md) を使います。 以前 `session attach work --ssh desktop-home` や `session list --ssh desktop-home` と書いていた場合は、`--ssh` を `--via-ssh` に置き換えてください。`--via-ssh HOST` は接続先で動く laztty を操作します。`laztty --ssh HOST` と `laztty session new work --ssh HOST` は、従来どおり手元の laztty に SSH を実行するペインを開きます。
 
 手元の OpenSSH クライアントには確認済みのホスト鍵と非対話で使える認証を設定してください。接続先では Windows OpenSSH Server のコマンド実行環境から、セッションを作った版と同じ `laztty.exe` を PATH で起動できる必要があります。接続先のデスクトップと SSH では同じ Windows ユーザーと同じ整合性レベルを使います。手元と接続先には同じビルドの laztty を使ってください。通信の版だけが同じ別ビルドとは接続できません。[Windows OpenSSH の設定](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
 
@@ -147,7 +159,7 @@ laztty session close work --via-ssh desktop-home
 
 ### 対応 TUI とのドラッグ＆ドロップ（OSC 72）
 
-ConPTY 同梱版では、エクスプローラーなどから対応 TUI のペインにファイル、リンク、テキスト、PNG をドロップできます。通常のシェルにファイルをドロップすると、ファイルのパスを入力します。名前付きセッションに接続したウィンドウでも同じ操作が使えます。
+ConPTY 同梱版では、エクスプローラーなどから対応 TUI のペインにファイル、リンク、テキスト、PNG をドロップできます。通常のシェルにファイルをドロップすると、ファイルのパスを入力します。名前付きセッションに接続したウィンドウでも同じ操作が使えます。Windows の OLE ドロップ登録に失敗したウィンドウではドロップを受け付けず、その理由をログに残します。
 
 対応 TUI からファイルをドラッグすると、同じ Windows マシンではファイルパスを、SSH 先からはファイルの内容を Windows の仮想ファイルとして渡します。SSH 先の対応 TUI も、ドロップされたローカルファイルやディレクトリの内容を要求できます。[kitty の仕様](https://sw.kovidgoyal.net/kitty/dnd-protocol/)
 

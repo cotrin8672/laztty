@@ -299,6 +299,21 @@ mod tests {
     }
 
     #[test]
+    fn one_notch_presents_intermediate_pixels_in_both_directions() {
+        let start = Instant::now();
+        for sign in [-1, 1] {
+            let mut curve = WheelCurve::new(3. * f64::from(sign), None);
+            let mut position = 0.;
+            for (index, expected) in [16, 34, 50, 62, 66].into_iter().enumerate() {
+                let sample = start + INTERVAL * index as u32;
+                position += curve.step(sample, INTERVAL);
+                assert_eq!((22. * position).round() as i32, sign * expected);
+                assert_eq!(curve.presented(sample, INTERVAL), expected != 66);
+            }
+        }
+    }
+
+    #[test]
     fn painting_time_is_included_in_the_refresh_period() {
         let sample = Instant::now();
         let mut curve = WheelCurve::new(3., None);

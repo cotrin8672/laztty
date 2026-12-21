@@ -15,7 +15,9 @@ from .window import api, check, kernel32
 ESC = "\x1b"
 ST = ESC + "\\"
 COLS, ROWS = 100, 30
+HOSTED_MOTION_COLS = 64  # Fit the entire split window; each pane still holds the 24-column fixture.
 MARKER_ROW = 3
+SIBLING_ROW = 1  # Keep the ruler below the compositor-owned non-client border.
 VIEW_COL, VIEW_COLS, VIEW_ROWS = 3, 24, ROWS - 7
 GRID = (37, 192, 233)
 COLORS = {
@@ -99,7 +101,7 @@ def child(case, *, history_lines=None):
     try:
         console = Console()
         color = GRID if pane.name == "left" else COLORS["stationary_sibling"]
-        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0, 0, color, 4))
+        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0 if pane.name == "left" else SIBLING_ROW, 0, color, 4))
         mark_ready(pane)
         if pane.name == "left":
             dimensions = pane / "cell-height"
@@ -122,24 +124,28 @@ def child(case, *, history_lines=None):
         raise
 
 
-def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
+def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture", cols=COLS):
     for pane in ("left", "right"):
         (case / pane).mkdir()
     argv = (sys.executable, str(entry), fixture_mode, str(case))
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
-    backdrop = "  win32_system_backdrop = 'Acrylic',\n" if acrylic_cards else ""
+    backdrop = "Acrylic" if acrylic_cards else "Disable"
     opacity = 0 if acrylic_cards else 1
     focus_bindings = """
-    { key = 'F2', action = laztty.action.ActivatePaneDirection 'Left' },
-    { key = 'F3', action = laztty.action.ActivatePaneDirection 'Right' },
+map.set('n', '<F2>', act.activate_pane_direction 'left')
+map.set('n', '<F3>', act.activate_pane_direction 'right')
+map.set('n', '<F10><F11>', 'seq<Esc>')
+map.set('n', '<F12>', function() return nil end)
+map.set('n', '<F12><F11>', 'long')
 """ if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-return {{
+local act, map = laztty.action, laztty.keymap
+map.set('n', '<F9>', act.split_pane {{ direction = 'right' }})
+{focus_bindings}return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
-{backdrop}  colors = {{ background = '#17283f', foreground = '#efefef' }},
-  keys = {{
-    {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }},
-{focus_bindings}  }},
+  win32_system_backdrop = '{backdrop}', start_maximized = false,
+  initial_cols = {cols}, initial_rows = {ROWS},
+  colors = {{ background = '#17283f', foreground = '#efefef' }},
 }}
 """, encoding="utf-8")

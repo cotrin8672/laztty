@@ -22,9 +22,7 @@ pub(super) struct Profile {
 
 impl Profile {
     pub(super) fn create() -> Result<Self> {
-        let base =
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?);
-        let root = base.join("laztty").join("offline-webviews");
+        let root = crate::app_dir::local()?.join("offline-webviews");
         fs::create_dir_all(&root)?;
         check_root(&root)?;
         let scan = root.clone();
@@ -205,6 +203,45 @@ fn exited(pid: u32) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A subprocess exercises the actual profile entry without changing the
+    // environment of parallel tests. The ordinary WebView children keep their ACLs.
+    #[test]
+    fn profile_first_creates_a_user_owned_application_parent() -> Result<()> {
+        use laztty_win_ipc::security::{current_user_sid, test_support::directory_owner_sid};
+        const CHILD: &str = "LAZTTY_TEST_PROFILE_FIRST";
+        if let Some(base) = std::env::var_os(CHILD) {
+            let base = PathBuf::from(base);
+            assert_eq!(
+                std::env::var_os("LOCALAPPDATA").as_deref(),
+                Some(base.as_os_str())
+            );
+            let profile = Profile::create()?;
+            assert!(
+                profile
+                    .path
+                    .starts_with(base.join("laztty/offline-webviews"))
+            );
+            assert_eq!(
+                directory_owner_sid(&base.join("laztty"))?,
+                current_user_sid()?
+            );
+            profile.cleanup();
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "webview::offline::profile::tests::profile_first_creates_a_user_owned_application_parent", "--nocapture"])
+            .env(CHILD, temp.path())
+            .env("LOCALAPPDATA", temp.path())
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            directory_owner_sid(&temp.path().join("laztty"))?,
+            current_user_sid()?
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_locked_file_defers_the_entire_cleanup_until_release() -> Result<()> {

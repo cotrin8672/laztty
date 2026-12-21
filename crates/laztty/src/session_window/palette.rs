@@ -52,7 +52,7 @@ impl AttachedWindow {
         self.release_pointer();
         self.cancel_wheel();
         self.close_history(super::history::Transition::OpenOverlay);
-        self.restore_terminal_focus();
+        self.blur_surface();
         self.modal.open_palette(if launcher {
             CommandPalette::launcher(&self.options.keys, &self.options.launch_menu)
         } else {

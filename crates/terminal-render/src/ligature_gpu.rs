@@ -463,6 +463,7 @@ fn text_sizing_preserves_glyph_origin_when_only_the_lower_row_is_visible() -> Te
 fn cached_tiles_and_ligatures_match_fresh_gpu_pixels() -> TestResult {
     let font = RuneFont::new(96, Some("Consolas"), 11., true)?;
     let mut cached = Offscreen::with_adapter(font, true)?;
+    cached.grid.isolate_comparison_fonts(&cached.font);
     let (cols, rows) = (16u16, 4u16);
     let mut cells = vec![cell(" "); usize::from(cols) * usize::from(rows)];
     let row_prefixes = ["a", "b", "c", "d"];
@@ -512,6 +513,7 @@ fn cached_tiles_and_ligatures_match_fresh_gpu_pixels() -> TestResult {
         let cached_pixels = cached.render(&cells, cols, cursors)?;
         let fresh_font = RuneFont::new(96, Some("Consolas"), 11., true)?;
         let mut fresh = Offscreen::with_adapter(fresh_font, true)?;
+        fresh.grid.isolate_comparison_fonts(&fresh.font);
         let fresh_pixels = fresh.render(&cells, cols, cursors)?;
         assert_eq!(
             cached_pixels, fresh_pixels,

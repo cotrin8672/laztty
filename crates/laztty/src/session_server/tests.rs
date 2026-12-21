@@ -1,3 +1,4 @@
+mod control_layout;
 mod dormant;
 mod history;
 mod parity;

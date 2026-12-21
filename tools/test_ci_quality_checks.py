@@ -123,6 +123,12 @@ class QualityPlanTest(unittest.TestCase):
                 self.assertEqual(required_jobs("all", "pull_request", [path]),
                                  [*expected, "complexity", "changed-coverage", "extended-mutations"])
 
+    def test_key_sequence_proofs_run_on_implementation_adapter_and_harness_changes(self):
+        for path in ("keyboard/replay.rs", "keyboard/replay/sequence.rs", "keyboard/replay/kani_tests.rs",
+                     "keyboard/shortcuts.rs", "session_window/keyboard.rs"):
+            for event in ("pull_request", "merge_group"):
+                self.assertIn("kani", required_jobs("all", event, [f"crates/laztty/src/{path}"]))
+
     def test_wire_changes_run_portable_and_host_coverage_and_mutation_sampling(self):
         jobs = required_jobs("all", "pull_request", ["crates/session-wire/src/frame/cells.rs"])
         for job in ("coverage", "host-coverage", "changed-coverage", "extended-mutations"):

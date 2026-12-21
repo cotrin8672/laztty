@@ -12,6 +12,7 @@ fn prompt() -> ProgramPrompt {
         source: "reported".into(),
         reason: None,
         job: true,
+        policy_eligible: false,
     }
 }
 

@@ -209,8 +209,8 @@ def record(exe, output, transparent_close):
             case,
             None,
             key_bindings="""
-laztty.keymap.set('<F11>', laztty.action.CloseCurrentPane({confirm=true}))
-laztty.keymap.set('<C-S-b>', laztty.action.ToggleBackdrop())
+laztty.keymap.set('n', '<F11>', laztty.action.close_current_pane({confirm=true}))
+laztty.keymap.set('n', '<C-S-b>', laztty.action.toggle_backdrop())
 """,
         )
         check(set_thread_dpi(ct.c_void_p(-4)))

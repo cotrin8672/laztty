@@ -1,16 +1,14 @@
 use std::{mem::ManuallyDrop, path::PathBuf};
 use windows::Win32::{
-    Foundation::{E_OUTOFMEMORY, GlobalFree, HGLOBAL, POINT as WinPoint},
+    Foundation::{E_OUTOFMEMORY, GlobalFree, HGLOBAL},
     System::{
         Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL},
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::ReleaseStgMedium,
     },
-    UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
+    UI::Shell::{DragQueryFileW, HDROP},
 };
 use windows_core::Result;
-// Boundary consumed by the windows-sys `WM_DROPFILES` dispatch.
-use windows_sys::Win32::Foundation::POINT;
 
 const MAX_GLOBAL_BYTES: usize = 64 << 20;
 
@@ -125,7 +123,7 @@ pub(crate) fn file_paths(data: &IDataObject, cf_hdrop: u16) -> Option<Vec<PathBu
 }
 
 /// Copy the names from a borrowed CF_HDROP. The caller still owns the medium.
-pub(crate) unsafe fn read_paths(drop: HDROP) -> Vec<PathBuf> {
+unsafe fn read_paths(drop: HDROP) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     // SAFETY: The caller guarantees `drop` is a live `HDROP` handle.
     unsafe {
@@ -147,29 +145,6 @@ pub(crate) unsafe fn read_paths(drop: HDROP) -> Vec<PathBuf> {
         }
     }
     paths
-}
-
-/// A `WM_DROPFILES` message transfers ownership to the window procedure.
-pub(crate) unsafe fn take_drop(raw_drop: isize) -> Option<(POINT, Vec<PathBuf>)> {
-    let drop = HDROP(raw_drop as *mut std::ffi::c_void);
-    let mut point = WinPoint::default();
-    // SAFETY: `drop` is owned by this `WM_DROPFILES` dispatch and freed via `DragFinish`.
-    let paths = unsafe {
-        let paths = if DragQueryPoint(drop, &mut point).as_bool() {
-            read_paths(drop)
-        } else {
-            Vec::new()
-        };
-        DragFinish(drop);
-        paths
-    };
-    (!paths.is_empty()).then_some((
-        POINT {
-            x: point.x,
-            y: point.y,
-        },
-        paths,
-    ))
 }
 
 #[cfg(test)]

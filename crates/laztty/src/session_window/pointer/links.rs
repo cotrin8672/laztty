@@ -58,7 +58,7 @@ impl AttachedWindow {
             return None;
         }
         let position = self.pointer.position?;
-        if self.surface_target(position).is_some() || self.configured_point(position).is_some() {
+        if self.surface_target(position).is_some() {
             return None;
         }
         let hit = self.hit(None)?;

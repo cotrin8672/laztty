@@ -26,7 +26,7 @@ import time
 PYTHON = Path(sys._base_executable).resolve()
 DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
                  "job-pwsh", "job-nu", "job-nu-path", "job-pwsh-repeat", "job-nu-repeat")
-ALL_CASES = (*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel")
+ALL_CASES = (*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel", "callback-skip")
 
 
 def reported_argv():
@@ -539,7 +539,15 @@ def lua(value):
 
 def policy_config(mode, cwd):
     if mode in ("ask", "off"):
-        return f'{{ mode = "{mode}" }}'
+        return lua(mode)
+    if mode == "callback-skip":
+        # Exercise the distribution's config, local recovery window and decision channel.
+        # Nothing is clicked. Asking instead of skipping leaves the candidate pending.
+        return """function(p)
+          assert(p.owner == 'root' and type(p.executable) == 'string' and type(p.cwd) == 'string')
+          assert(p.argv[5] == '--resumed' and p.argv[6] == '' and p.argv[7] == '日本語')
+          return 'skip'
+        end"""
     args = reported_argv()[1:-1]
     if mode == "allowlist-mismatch":
         args[5] = "different"
@@ -629,7 +637,7 @@ def initial_report(check, mode, desktop, name, initial):
     assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
     assert Path(record["verification_summary"]["image"]).samefile(child.exe())
     check.record("signed report, clear and detached replacement committed", mode=mode, pid=child.pid)
-    if mode in ("allowlist", "allowlist-mismatch"):
+    if mode in ("allowlist", "allowlist-mismatch", "callback-skip"):
         clean_shutdown(check, server, directory)
     if server.is_running():
         stop_server(check, server)
@@ -749,7 +757,7 @@ def scenario(check, mode, desktop):
     def verify_shell(client, owner, label):
         # Opening a program commits its new directory to the layout. A
         # discarded or disabled candidate leaves the original directory intact.
-        cwd = check.cwd if mode in ("ask", "off") else check.cwd / "復旧 work"
+        cwd = check.cwd if mode in ("ask", "off", "callback-skip") else check.cwd / "復旧 work"
         saved(directory, False, start_dir=cwd, decision=client)
         process, = shells(owner, shell, 1)
         assert process.cmdline()[1:] == ["/d", "/q"]
@@ -770,9 +778,10 @@ def scenario(check, mode, desktop):
         decide(check, restored, "cancel", follow_up=True)
         pending(check, restored, server, directory, record, "after-second-cancel")
         check.record("pending request survived input and two reviews in the same window")
-    elif mode == "off":
-        previous = verify_shell(restored, server, "shell-off")
-        check.record("off removed the request and opened the default shell", pid=previous.pid)
+    elif mode in ("off", "callback-skip"):
+        previous = verify_shell(restored, server, f"shell-{mode}")
+        check.record("request discarded and default shell opened without a click",
+                     mode=mode, pid=previous.pid)
     else:
         if mode != "allowlist":
             pending(check, restored, server, directory, record, mode)

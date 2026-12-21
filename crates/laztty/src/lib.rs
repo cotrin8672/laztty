@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod app_dir;
+#[cfg(windows)]
 mod cell_row;
 #[cfg(all(windows, feature = "client"))]
 mod chrome;
@@ -30,6 +32,9 @@ mod page_asset;
 mod palette;
 #[cfg(windows)]
 mod persistence;
+#[cfg(all(test, not(windows)))]
+#[path = "keyboard/replay.rs"]
+mod replay;
 #[cfg(all(windows, feature = "server"))]
 use std::sync as output_sync;
 #[cfg(all(windows, feature = "client"))]

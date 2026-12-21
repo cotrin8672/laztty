@@ -15,7 +15,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
-| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --bin laztty host::webview::tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
+| WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
 | VT セル・カーソル | `cargo test --locked -p laztty-core --lib common_vt_recordings` | 共通 VT の文字とカーソルが保存した期待値に一致する。fixture を変えたら独立エミュレータでも `uv run tools/check_vt_reference.py` を実行する |
 | 通知の集約・再通知 | `cargo test --locked -p laztty --test output_wake_loom` | 子の終了と drain が競合しても、今回または次回の通知で終了を観測できる |
 | クリップ矩形 | `cargo test --locked --manifest-path fuzz/Cargo.toml --test corpus` | 保存した入力を製品の座標計算へ通し、矩形の内外・変換の性質を検算する |
@@ -33,6 +33,8 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 同じジョブで `python tools/check_quality_mutants.py diff --base <SHA> --limit 6` を実行し、コア・Ghostty・セッション・幾何計算の変更行に重なる変異を最大 6 件調べる。週次・手動の全検査では `explore --limit 30` で追加対象のファイルを広く調べる。探索範囲の生存は警告とし、固定範囲の集計には混ぜない。選択結果とログは `changed-lines-<SHA>` 成果物を参照する。
 
 Orzma v2 は通常の 6 件の探索とは別に、`orzma_v2/` と `ghostty/orzma.rs` の製品コード変更行を全件検査する。テストだけを変える PR や、変異検査の設定を変える PR では、同じ範囲の製品コード全体を再検査する。CI は 4 台に分け、ローカルでは `python tools/check_quality_mutants.py orzma-diff --base <比較元SHA>` で通し、必要なら `--shard 0/4` のように分担できる。cargo-mutants 27.1.0 と cargo-nextest 0.9.152 を使う。基準版はコアの全単体テストを通す。変異版は実際のテスト失敗をログで確認し、タイムアウトは捕捉に含めない。生存を許すのは [同等と説明できる変異](../tools/orzma_mutant_equivalents.json) に完全一致した場合だけ。
+
+キー列は Linux で `kani --output-format terse crates/laztty/src/keyboard/replay.rs`。3 打鍵までの保留中の最長一致、途中で不一致になったキーの再判定、タイムアウト、Lua が nil に相当する結果を返したときの再送を、独立した参照結果と照合する。別の証明は 3 個までの物理イベントの順序と内容を検査する。証明は Windows と共通の状態遷移が対象で、Windows の入力取得・IME・実際の Lua 呼び出し・PTY 符号化は対象外。これらの配線はネイティブテストと配布版のデスクトップ E2E で確かめる。
 
 Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing`。ID と座標表は全値、表示矩形は小さなグリッドですべてのパターンを検証する。Windows の画面側は `python tools/check_orzma_apc_windows.py <laztty.exe> <出力先> --unicode` で、登録だけでは表示されず、マーカー後に描画され、削除で消えることを確認する。
 

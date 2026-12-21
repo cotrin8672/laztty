@@ -25,6 +25,27 @@ pub(super) fn fixture() -> (tempfile::TempDir, Registry) {
 }
 
 #[test]
+fn administrators_owned_parent_accepts_a_private_runtime_registry() -> Result<()> {
+    use laztty_win_ipc::security::test_support::{
+        create_administrators_owned_directory, directory_owner_sid,
+    };
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().join("laztty");
+    if !create_administrators_owned_directory(&parent)? {
+        return Ok(());
+    }
+    let root = crate::app_dir::under(temp.path())?.join("runtimes");
+    let registry = Registry::lock(root, temp.path().into(), "build".into(), "login".into())?;
+    verify_private_directory(&registry.root)?;
+    assert_eq!(directory_owner_sid(&parent)?, "S-1-5-32-544");
+    assert_eq!(
+        directory_owner_sid(&registry.root)?,
+        laztty_win_ipc::security::current_user_sid()?
+    );
+    Ok(())
+}
+
+#[test]
 fn only_previous_generations_may_include_the_old_view_binary() {
     let (temp, registry) = fixture();
     let mut files = hashes(

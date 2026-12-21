@@ -4,6 +4,7 @@ use super::PaneImage;
 pub(super) struct Projection {
     // Visible bounds of the placement, in physical pixels.
     bounds: [i64; 4],
+    pub(super) linear_safe: bool,
     // Destination origin of source texel [0, 0] and pixels per source texel.
     origin: [f64; 2],
     scale: [f64; 2],
@@ -48,6 +49,8 @@ impl Projection {
         ];
         Some(Self {
             bounds: [left, top, right, bottom],
+            linear_safe: (crop_w == bitmap.width || sw <= crop_w)
+                && (crop_h == bitmap.height || sh <= crop_h),
             origin,
             scale,
         })

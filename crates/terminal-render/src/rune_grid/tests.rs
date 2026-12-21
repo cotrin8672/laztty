@@ -32,11 +32,25 @@ fn cell(text: &str) -> Cell {
     )
 }
 
+impl RuneGrid {
+    // Compare caches against an independent font collection, not the process-wide
+    // fallback collection populated by other grids and parallel render tests.
+    pub(crate) fn isolate_comparison_fonts(&mut self, font: &RuneFont) {
+        use rune::text::{FontConfig, TextSystem};
+
+        font.configure(&mut self.runtime);
+        let (sans, mono) = self.runtime.font_families();
+        self.runtime.text = TextSystem::with_config(FontConfig::new().families(sans, mono));
+        self.pipeline.attach_text(&mut self.runtime.text.atlas);
+    }
+}
+
 #[test]
 fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
     let (device, queue) = test_device();
     let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let mut cached_font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
+    cached.isolate_comparison_fonts(&cached_font);
     let (cw, ch) = cached_font.cell_size();
     let (cols, rows) = (16u16, 4u16);
     let placement = GridPlacement {
@@ -131,6 +145,7 @@ fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
     // `nocache` replays the same frame sequence with tile caching disabled so image/text atlases match bit-for-bit.
     let mut nocache = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let mut nocache_font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
+    nocache.isolate_comparison_fonts(&nocache_font);
     for seed in [Some((0, 0)), Some((5, 0))] {
         for row in nocache
             .runtime

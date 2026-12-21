@@ -330,6 +330,8 @@ pub struct ProgramPrompt {
     pub source: String,
     pub reason: Option<String>,
     pub job: bool,
+    #[serde(default)]
+    pub policy_eligible: bool,
 }
 
 impl std::fmt::Debug for ProgramPrompt {

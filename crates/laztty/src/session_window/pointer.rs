@@ -100,14 +100,9 @@ enum Target {
     Body,
 }
 
-enum WebLayer {
-    Surface,
-    Configured,
-}
-
 impl Target {
-    fn web(self, mut dispatch: impl FnMut(WebLayer) -> bool) -> bool {
-        self == Self::Body && (dispatch(WebLayer::Surface) || dispatch(WebLayer::Configured))
+    fn web(self, dispatch: impl FnOnce() -> bool) -> bool {
+        self == Self::Body && dispatch()
     }
 }
 
@@ -194,6 +189,8 @@ impl Pointer {
                     screen_revision: pane.screen_revision?,
                     displacement: scroll_offsets.get(&id).copied().unwrap_or(0),
                 };
+                tracing::trace!(target: "laztty::wheel_present", pane = id, rows = viewport.scroll_offset,
+                    sub_px = viewport.displacement, "presented history");
                 Some((id, viewport))
             }));
     }
@@ -235,10 +232,7 @@ impl AttachedWindow {
         point: POINT,
         button: Option<(ElementState, MouseButton)>,
     ) -> bool {
-        target.web(|layer| match layer {
-            WebLayer::Surface => self.surface_pointer(point, button),
-            WebLayer::Configured => self.configured_pointer(point, button),
-        })
+        target.web(|| self.surface_pointer(point, button))
     }
 
     pub(super) fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
@@ -254,7 +248,6 @@ impl AttachedWindow {
         let target = self.pointer_target();
         if target == Target::Chrome {
             self.surface_leave();
-            self.visual.configured.leave();
         }
         if self.modal.is_active()
             || target == Target::Chrome
@@ -286,7 +279,6 @@ impl AttachedWindow {
 
     pub(super) fn leave_pointer(&mut self) {
         self.surface_leave();
-        self.visual.configured.leave();
         if let Some(previous) = self.pointer.position.take() {
             self.pointer.last_position = Some(previous);
         }
@@ -333,7 +325,6 @@ impl AttachedWindow {
         self.clear_link();
         self.surface_cancel_drag();
         self.pointer.selection = None;
-        self.visual.configured.cancel();
         self.pointer.drag = None;
         if self.chrome.cancel_press(std::time::Instant::now()) {
             self.window.request_redraw();
@@ -370,6 +361,13 @@ impl AttachedWindow {
         }
     }
 
+    pub(super) fn release_at(&mut self, button: WindowMouseButton, point: POINT) {
+        // Do not turn a release into a hover or restore a stale point on a window we left.
+        let previous = self.pointer.position.replace(point);
+        self.mouse_button(ElementState::Released, button);
+        self.pointer.position = previous;
+    }
+
     pub(super) fn mouse_button(&mut self, state: ElementState, button: WindowMouseButton) {
         let Some(button) = terminal_button(button) else {
             return;
@@ -385,7 +383,7 @@ impl AttachedWindow {
             && self.window.is_resizable()
             && self.window.fullscreen().is_none()
         {
-            self.restore_terminal_focus();
+            self.blur_surface();
             self.release_pointer();
             if let Err(error) = self.window.drag_window() {
                 self.show_notice(format!("drag terminal window: {error}"));
@@ -404,7 +402,6 @@ impl AttachedWindow {
             // allows a captured WebView to receive its release.
             if state == ElementState::Released {
                 self.surface_cancel_drag();
-                self.visual.configured.cancel();
             }
         } else if let Some(point) = self.pointer.position
             && self.web_pointer(target, point, Some((state, button)))
@@ -548,10 +545,7 @@ impl AttachedWindow {
             return Ok(());
         }
         if let Some(point) = self.pointer.position
-            && target.web(|layer| match layer {
-                WebLayer::Surface => self.surface_wheel(delta, point),
-                WebLayer::Configured => self.configured_wheel(delta, point),
-            })
+            && target.web(|| self.surface_wheel(delta, point))
         {
             return Ok(());
         }
@@ -714,10 +708,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn drop_position(&self, point: POINT) -> Option<(u64, KittyDropPosition)> {
-        if self.modal.has_palette()
-            || self.surface_target(point).is_some()
-            || self.configured_point(point).is_some()
-        {
+        if self.modal.has_palette() || self.surface_target(point).is_some() {
             return None;
         }
         let hit = self.hit_at(point, None)?;
