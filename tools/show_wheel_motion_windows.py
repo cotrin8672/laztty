@@ -105,7 +105,7 @@ config.start_maximized = false
 config.win32_system_backdrop = 'Disable'
 config.window_background_opacity = 1
 config.colors = {{background='#102033', foreground='#e6ecf4'}}
-laztty.keymap.set('<F9>', laztty.action.SplitPane({{direction='Right'}}))
+laztty.keymap.set('n', '<F9>', laztty.action.split_pane({{direction='Right'}}))
 return config
 """, encoding="utf-8")
         window = PrivateWindow(binary, case, output / "process.log", 0)

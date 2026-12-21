@@ -44,7 +44,9 @@ def check(host, binary, directory, out):
         args = wezterm_start(cls, directory, options=("--config", "default_prog={'nu','--no-history'}"))
     else:
         config = directory / "test.lua"
-        config.write_text("return {default_prog={'nu','--no-history'}, keys={{key='F8',action=require('laztty').action.SpawnTab}}}", encoding="utf-8")
+        config.write_text("local l = require 'laztty'\n"
+                          "l.keymap.set('n', '<F8>', l.action.spawn_tab())\n"
+                          "return { default_prog = {'nu', '--no-history'} }", encoding="utf-8")
         args = [binary, "--config-file", str(config)]
     previous = user.GetForegroundWindow()
     proc = subprocess.Popen(

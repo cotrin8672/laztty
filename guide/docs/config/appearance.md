@@ -18,7 +18,7 @@ config.window_background_opacity = 0.85
 | `win32_system_backdrop` | `'Acrylic'`、`'Disable'` | Windows 11 の Desktop Acrylic を使うと、背景が外周とペイン間の余白に透け、角丸ペインには薄い色が重なる |
 | `window_background_opacity` | 0〜1 の数値 | 低いほどデスクトップが透け、1 で不透明。既定は Acrylic で 0、Disable で 1（不透明）。Disable でも 1 未満を指定すると透過背景。Acrylic 非対応の環境では不透明表示 |
 
-Acrylic で起動したウィンドウでは、`ToggleBackdrop`（[アクション一覧](actions.md#appearance-window)）で背景を切り替えても、角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の不透明度は `backdrop_toggle_opacity`（既定 `0.7`）で変更できます。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
+Acrylic で起動したウィンドウでは、`toggle_backdrop()`（[アクション一覧](actions.md#appearance-window)）で背景を切り替えても、角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の不透明度は `backdrop_toggle_opacity`（既定 `0.7`）で変更できます。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
 
 ## カーソルの形と点滅
 
@@ -81,6 +81,6 @@ config.status_line = {
 }
 ```
 
-- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーが開き、Windows 11 標準と同じ見た目のウィンドウボタンを表示。最大化ボタンではスナップレイアウトを選べる）または `'TITLE | RESIZE'`（別名 `'TITLE|RESIZE'`・`'FULL'`）を選べます。
+- `window_decorations` は `'RESIZE'`（タイトルバーなし・リサイズ枠あり。上端ホバーでタイトルバーが開き、Windows 11 標準と同じ見た目のウィンドウボタンを表示。最大化ボタンではスナップレイアウトを選べる）または `'TITLE|RESIZE'`を選べます。
 - タブ一覧は左サイドバーに表示されます。`status_line` でサイドバーと上端ホバーのタイトルバーの配色・幅を調整します（`show_status_line` は互換性のために受理されますが、下部ステータスバー廃止に伴い現在の描画では使用されません）。
 - 起動時のウィンドウ寸法や最大化は `initial_cols`・`initial_rows`・`start_maximized` で指定できます（[設定項目リファレンス](reference.md#launch-terminal)）。
