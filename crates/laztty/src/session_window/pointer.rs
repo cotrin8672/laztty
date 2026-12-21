@@ -361,6 +361,13 @@ impl AttachedWindow {
         }
     }
 
+    pub(super) fn release_at(&mut self, button: WindowMouseButton, point: POINT) {
+        // Do not turn a release into a hover or restore a stale point on a window we left.
+        let previous = self.pointer.position.replace(point);
+        self.mouse_button(ElementState::Released, button);
+        self.pointer.position = previous;
+    }
+
     pub(super) fn mouse_button(&mut self, state: ElementState, button: WindowMouseButton) {
         let Some(button) = terminal_button(button) else {
             return;
