@@ -539,7 +539,7 @@ def lua(value):
 
 def policy_config(mode, cwd):
     if mode in ("ask", "off"):
-        return f'{{ mode = "{mode}" }}'
+        return lua(mode)
     args = reported_argv()[1:-1]
     if mode == "allowlist-mismatch":
         args[5] = "different"

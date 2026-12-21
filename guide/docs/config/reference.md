@@ -28,7 +28,7 @@
 | 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
 | --- | --- | --- | --- |
 | `default_prog` | `string[]`（先頭は空でない実行ファイル名またはパス） | `%COMSPEC%` または `cmd.exe`（組み込み: `{ 'nu' }`、不在時は `%COMSPEC%`） | セッションで共有し、新規ペインに適用 |
-| [`program_resume`](#program-resume) | `laztty.ProgramResume` | `{ mode = 'off' }`（組み込みも同じ） | 通常権限のローカルセッションの作成時・復旧時 |
+| [`program_resume`](#program-resume) | `'off'` / `'ask'` / 規則テーブル | `'off'`（組み込みも同じ） | 通常権限のローカルセッションの作成時・復旧時 |
 | `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}`（組み込み: `{}`） | 各ウィンドウの起動・再読み込み時に `ShowLauncher` に反映 |
 | `color_output` | `'auto'` / `'always'` / `'never'` | `'auto'`（組み込み: `'always'`） | セッションで共有し、新規ペインに適用 |
 | `initial_cols` | 整数 `2`〜`32767` | `100`（組み込み: `80`） | ウィンドウ起動時のみ |
@@ -40,9 +40,11 @@
 
 ```lua
 return {
-  program_resume = { mode = 'ask' },
+  program_resume = 'ask',
 }
 ```
+
+文字列の `'ask'` はペインごとに確認し、`'off'`（省略時も同じ）は候補を登録しません。いずれも自動起動を許可する設定ではありません。既存のテーブル形式の設定も使えます。
 
 !!! warning "再開用の引数がディスクに残ります"
     `ask` または `allowlist` にすると、アプリが報告した引数や作業フォルダーがユーザー専用の `%LOCALAPPDATA%\laztty\workspaces\v1\` に保存されます。引数にパスワードや API キーなどを含めるアプリを使う場合は、`off` のままにしてください。

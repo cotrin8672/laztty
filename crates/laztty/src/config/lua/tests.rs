@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn resume_shorthand_is_exact_and_never_enables_unattended_launch() {
+    for (value, enabled) in [("'off'", false), ("'ask'", true)] {
+        let source = format!("return {{ program_resume = {value} }}");
+        let cfg = evaluate(Path::new("laztty.lua"), &source).unwrap();
+        assert_eq!(cfg.program_resume.enabled, enabled);
+        assert!(cfg.program_resume.rules.is_empty());
+    }
+    for unsupported in ["'auto'", "'ASK'", "'allowlist'", "true", "42"] {
+        let source = format!("return {{ program_resume = {unsupported} }}");
+        assert!(
+            evaluate(Path::new("laztty.lua"), &source).is_err(),
+            "{unsupported}"
+        );
+    }
+}
+
+#[test]
 fn command_finished_callback_can_set_and_reset_the_cursor_color() {
     let source = r##"
             local laztty = require 'laztty'

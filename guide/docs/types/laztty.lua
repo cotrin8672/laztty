@@ -77,7 +77,7 @@
 
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
----@field program_resume? laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
+---@field program_resume? 'off'|'ask'|laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
 ---@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補
 ---@field color_output? laztty.ColorOutput # 端末出力の色方針（ファイル内省略時は 'auto'）
 ---@field font? string # フォントファミリー（ファイル内省略時は端末の既定フォント）

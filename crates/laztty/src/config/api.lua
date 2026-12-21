@@ -113,6 +113,11 @@ function module.keymap.set(lhs, action, options)
 end
 
 function module.finish(config)
+  local resume = config.program_resume
+  if type(resume) == 'string' then
+    assert(resume == 'off' or resume == 'ask', "program_resume expects 'off' or 'ask'")
+    config.program_resume = {mode = resume}
+  end
   for name, bindings in pairs(assignments) do
     local target
     if name then
