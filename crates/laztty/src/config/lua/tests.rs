@@ -197,7 +197,6 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             }
             config.report_unmodified_auxiliary_buttons = false
             config.start_maximized = true
-            config.show_status_line = true
             config.status_line = {accent='#123456', tab_max_width=30}
             config.initial_cols = 92
             config.initial_rows = 34

@@ -48,10 +48,6 @@ pub struct Config {
     pub leader: Option<Leader>,
     pub report_unmodified_auxiliary_buttons: Option<bool>,
     pub start_maximized: bool,
-    /// Retained for Lua configuration compatibility under `deny_unknown_fields`;
-    /// ignored by the renderer after the bottom status bar was removed.
-    #[allow(dead_code)]
-    pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
     pub webview: Option<GridWebViewConfig>,
     pub initial_cols: Option<u16>,

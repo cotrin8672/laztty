@@ -118,12 +118,6 @@ pub(super) unsafe extern "system" fn window_proc(
             id if dispatch.taskbar.is_button_created(id) => {
                 dispatch.enqueue(WindowEvent::TaskbarButtonCreated);
             }
-            WM_DROPFILES => {
-                if let Some((point, paths)) = crate::dnd::medium::take_drop(wp as isize) {
-                    dispatch.enqueue(WindowEvent::FilesDropped(point, paths));
-                }
-                return 0;
-            }
             WM_ERASEBKGND => {
                 use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject};
                 // Clear the redirection bitmap beneath the premultiplied

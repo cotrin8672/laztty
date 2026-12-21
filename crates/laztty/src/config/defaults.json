@@ -10,7 +10,6 @@
   "win32_system_backdrop": "Acrylic",
   "window_background_opacity": 0,
   "start_maximized": true,
-  "show_status_line": true,
   "initial_cols": 80,
   "initial_rows": 25,
   "default_cursor_style": "BlinkingBlock",

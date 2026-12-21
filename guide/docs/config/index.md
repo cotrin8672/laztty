@@ -45,7 +45,6 @@ CLI の `--no-config` と `--config-file` は後勝ちで優先します。`--co
 | `initial_cols` / `initial_rows` | `80` / `25` | `100` / `30` |
 | `win32_system_backdrop` / `window_background_opacity` | `'Acrylic'` / `0`（DWM 不可時は不透明 `1`） | 指定なし（不透明 `1`） |
 | `start_maximized` | `true` | `false` |
-| `show_status_line` | `true`（互換用・未使用） | `false`（互換用・未使用） |
 | `synthetic_bold` | `true` | `false` |
 | `color_output` | `'always'` | `'auto'` |
 | `report_unmodified_auxiliary_buttons` | `false` | `true` |

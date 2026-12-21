@@ -95,7 +95,6 @@
 ---@field leader? laztty.Leader # Leader 前置キーと待機時間
 ---@field report_unmodified_auxiliary_buttons? boolean # マウス報告有効時に修飾なしの左以外ボタンを送るか（ファイル内省略時は true）
 ---@field start_maximized? boolean # 最大化して起動するか（ファイル内省略時は false）
----@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
 ---@field status_line? laztty.StatusLineOptions # サイドバーとホバータイトルバーの配色・最大幅
 ---@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置
 ---@field initial_cols? integer # 初期列数 (2〜32767、ファイル内省略時は 100)
