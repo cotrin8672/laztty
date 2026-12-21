@@ -15,7 +15,9 @@ from .window import api, check, kernel32
 ESC = "\x1b"
 ST = ESC + "\\"
 COLS, ROWS = 100, 30
+HOSTED_MOTION_COLS = 64  # Fit the entire split window; each pane still holds the 24-column fixture.
 MARKER_ROW = 3
+SIBLING_ROW = 1  # Keep the ruler below the compositor-owned non-client border.
 VIEW_COL, VIEW_COLS, VIEW_ROWS = 3, 24, ROWS - 7
 GRID = (37, 192, 233)
 COLORS = {
@@ -99,7 +101,7 @@ def child(case, *, history_lines=None):
     try:
         console = Console()
         color = GRID if pane.name == "left" else COLORS["stationary_sibling"]
-        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0, 0, color, 4))
+        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0 if pane.name == "left" else SIBLING_ROW, 0, color, 4))
         mark_ready(pane)
         if pane.name == "left":
             dimensions = pane / "cell-height"
@@ -122,7 +124,7 @@ def child(case, *, history_lines=None):
         raise
 
 
-def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
+def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture", cols=COLS):
     for pane in ("left", "right"):
         (case / pane).mkdir()
     argv = (sys.executable, str(entry), fixture_mode, str(case))
@@ -143,7 +145,7 @@ map.set('n', '<F9>', act.split_pane {{ direction = 'right' }})
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
   win32_system_backdrop = '{backdrop}', start_maximized = false,
-  initial_cols = {COLS}, initial_rows = {ROWS},
+  initial_cols = {cols}, initial_rows = {ROWS},
   colors = {{ background = '#17283f', foreground = '#efefef' }},
 }}
 """, encoding="utf-8")

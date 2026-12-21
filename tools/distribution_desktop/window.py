@@ -307,7 +307,7 @@ def private_environment(case, port, *, webview_profile_override=True):
 
 class PrivateWindow:
     def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None,
-                 input_trace=None, webview_profile_override=True, environment=None):
+                 input_trace=None, trace_filter="warn", webview_profile_override=True, environment=None):
         self.process = ProcessInfo()
         self.hwnd = None
         # CreateDesktopW opens another handle when the server already owns this desktop.
@@ -317,7 +317,7 @@ class PrivateWindow:
             env = (private_environment(case, port, webview_profile_override=webview_profile_override)
                    if environment is None else dict(environment))
             if input_trace is not None:
-                enable_native_pointer_log(env, input_trace)
+                enable_native_pointer_log(env, input_trace, base_filter=trace_filter)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
@@ -468,11 +468,16 @@ class PrivateWindow:
                     check(switch(original))
                     if input_desktop_name() != original_name:
                         raise RuntimeError("The original Windows input desktop was not restored")
-                    check(set_cursor(previous.x, previous.y))
-                    restored = wt.POINT()
-                    check(get_cursor(ct.byref(restored)))
-                    if (restored.x, restored.y) != (previous.x, previous.y):
-                        raise RuntimeError("The original Windows cursor position was not restored")
+                    deadline = time.monotonic() + 1.0
+                    while True:
+                        check(set_cursor(previous.x, previous.y))
+                        restored = wt.POINT()
+                        check(get_cursor(ct.byref(restored)))
+                        if (restored.x, restored.y) == (previous.x, previous.y):
+                            break
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("The original Windows cursor position was not restored")
+                        time.sleep(.02)
                     print("Restored hosted input desktop and cursor", flush=True)
             finally:
                 try:
@@ -516,6 +521,16 @@ class PrivateWindow:
         check(post(self.hwnd, WM_MOUSEMOVE, 0, target))
         check(post(self.hwnd, WM_MOUSEWHEEL, rotation, location))
         return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
+
+    def wheel_at_cursor(self, point, delta):
+        # aligned_pointer already moved the real cursor, checked the rooted HWND and
+        # keeps the private desktop active. Do not synthesize an outside/inside pair.
+        self.require_owner()
+        screen = wt.POINT(*point)
+        check(client_to_screen(self.hwnd, ct.byref(screen)))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(*point)))
+        check(post(self.hwnd, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y)))
+        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
         self.require_owner()
