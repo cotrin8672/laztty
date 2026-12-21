@@ -141,7 +141,8 @@ class Motion:
         window.key(0x78)  # F9 uses the configured split-pane key binding.
         window.until(lambda: self.fixture_input("right", "ready"), "right ConPTY child")
         x = grid_left + (self.cols // 2) * cw
-        sibling = (x, inset, x + 4 * cw, inset + ch)
+        sibling_top = inset + fixture.SIBLING_ROW * ch
+        sibling = (x, sibling_top, x + 4 * cw, sibling_top + ch)
         window.until(lambda: bounds(window.capture(), fixture.COLORS["stationary_sibling"]) == sibling,
                      "right pane's stationary ruler")
         window.click(self.point)
@@ -163,7 +164,7 @@ class Motion:
             self.fixture_input("left", "ready")  # Surface a failure in the ConPTY child.
             self.live_frame = frame = window.capture()
             # The sibling's background is dimmed when this click makes the left pane active.
-            colors = fixture.COLORS | {"stationary_sibling": frame.getpixel((x + cw, inset + ch // 2))}
+            colors = fixture.COLORS | {"stationary_sibling": frame.getpixel((x + cw, sibling_top + ch // 2))}
             actual = observe(frame, colors)
             self.report["live_bounds_px"] = actual
             ink = actual["glyph"]
@@ -304,11 +305,29 @@ class Motion:
             verify_click(self.window, browser, before, self.report["clicks"], name, point, expected, click=click)
 
     def seed_wheel(self):
-        if use_hosted_cursor_alignment(self.align_hosted_cursor):
-            with self.window.aligned_pointer(True, lambda point: self.window.wheel_at_cursor(point, 120)) as aligned:
-                aligned(self.point)
-        else:
+        if not use_hosted_cursor_alignment(self.align_hosted_cursor):
             self.window.wheel(self.point, 120)
+            return
+
+        def seed(point):
+            with visible_client(self.window) as capture:
+                # DWM draws its own top border over a client pixel. Take the
+                # stationary region from the same source used for all later
+                # frames; keep comparing the entire region, including that row.
+                def baseline():
+                    frame = capture()
+                    return frame if observe(frame, self.colors) == self.expected(0) else None
+
+                frame = self.window.until(baseline, "complete composited baseline before seeding")
+                self.reference = frame.crop(self.stationary)
+                self.wait_for_start("visible-seed", 0, capture)
+                self.window.wheel_at_cursor(point, 120)
+                # A posted wheel is asynchronous. Never switch away between sending
+                # it and the owned GUI actually displaying its requested endpoint.
+                self.wait_for_start("visible-seed-settled", 3 * self.cell_height, capture)
+
+        with self.window.aligned_pointer(True, seed) as aligned:
+            aligned(self.point)
 
     def run(self, port, binaries, owner):
         self.seed()

@@ -17,6 +17,7 @@ ST = ESC + "\\"
 COLS, ROWS = 100, 30
 HOSTED_MOTION_COLS = 64  # Fit the entire split window; each pane still holds the 24-column fixture.
 MARKER_ROW = 3
+SIBLING_ROW = 1  # Keep the ruler below the compositor-owned non-client border.
 VIEW_COL, VIEW_COLS, VIEW_ROWS = 3, 24, ROWS - 7
 GRID = (37, 192, 233)
 COLORS = {
@@ -100,7 +101,7 @@ def child(case, *, history_lines=None):
     try:
         console = Console()
         color = GRID if pane.name == "left" else COLORS["stationary_sibling"]
-        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0, 0, color, 4))
+        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0 if pane.name == "left" else SIBLING_ROW, 0, color, 4))
         mark_ready(pane)
         if pane.name == "left":
             dimensions = pane / "cell-height"

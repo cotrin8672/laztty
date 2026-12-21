@@ -523,8 +523,9 @@ class PrivateWindow:
         self.require_owner()
         screen = wt.POINT(*point)
         check(client_to_screen(self.hwnd, ct.byref(screen)))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(*point)))
         check(post(self.hwnd, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y)))
-        return (WM_MOUSEWHEEL,)
+        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
         self.require_owner()

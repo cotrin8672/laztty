@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ddf85f81d6719989730216b49e9df60708fa46c4
+          ref: a02e12fe37931ad18d70fc9e524e3a652def271b
           path: after
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
