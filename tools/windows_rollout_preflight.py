@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from traceback import walk_tb
 
 
 def windows_in_job():
@@ -59,6 +60,27 @@ def native_result(path, mode):
     try:
         yield result
         result["status"] = "passed"
+    except Exception as exc:
+        # Report which check failed, never the exception text: process errors
+        # may contain arguments, private paths or captured terminal output.
+        error = {"type": type(exc).__name__}
+        for frame, line in walk_tb(exc.__traceback__.tb_next):
+            source = Path(frame.f_code.co_filename)
+            if source.parent == Path(__file__).parent and not source.name.startswith("test_"):
+                error["check"] = f"{source.name}:{line}"
+        # These literal assertion reasons carry no caller or host data.
+        if isinstance(exc, AssertionError) and exc.args in (
+            ("the old server did not exit",), ("the old server did not exit successfully",),
+            ("recovery window did not belong to the invoked client",),
+            ("workspace did not return on the running B server",), ("unexpected saved workspace",),
+        ):
+            error["reason"] = exc.args[0]
+        if isinstance(exc, OSError) and exc.errno is not None:
+            error["errno"] = exc.errno
+        if isinstance(exc, subprocess.CalledProcessError):
+            error["exit_code"] = exc.returncode
+        result["error"] = error
+        raise
     finally:
         if output:
             with output:
