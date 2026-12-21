@@ -378,7 +378,7 @@ fn retired_ids_cannot_be_reintroduced_by_a_stale_layout() {
 fn canonical_workspace_slot_rejects_a_junction_even_when_dangling() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
-    let application = Store::application_root(base).unwrap();
+    let application = crate::app_dir::under(base).unwrap();
     let target = application.join("target");
     std::fs::create_dir(&target).unwrap();
     let output = std::process::Command::new("cmd.exe")
@@ -388,7 +388,7 @@ fn canonical_workspace_slot_rejects_a_junction_even_when_dangling() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let rejected = || {
-        assert!(Store::application_root(base).is_err());
+        assert!(crate::app_dir::under(base).is_err());
         assert!(!base.join("laztty-sessions").exists());
     };
     rejected();
@@ -406,7 +406,7 @@ fn only_the_canonical_store_is_opened_and_the_old_store_is_untouched() {
     let old_workspace = start(&old).state;
     let open = || {
         Store::under(
-            base,
+            &crate::app_dir::under(base)?,
             Owner::current("test", "instance", "endpoint").unwrap(),
         )
     };
@@ -426,9 +426,39 @@ fn an_unusable_canonical_root_never_selects_an_alternate_store() {
     std::fs::write(base.join("laztty"), b"unchanged").unwrap();
     let other = base.join("laztty-sessions");
     ensure_private_directory(&other).unwrap();
-    assert!(Store::application_root(base).is_err());
+    let message = crate::app_dir::under(base).unwrap_err().to_string();
+    for part in [
+        base.join("laztty").to_string_lossy().as_ref(),
+        "cannot be used safely:",
+        "rename this folder",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
     assert!(other.read_dir().unwrap().next().is_none());
     assert_eq!(std::fs::read(base.join("laztty")).unwrap(), b"unchanged");
+}
+
+#[test]
+fn administrators_owned_parent_keeps_private_workspace_children_user_owned() -> Result<()> {
+    use laztty_win_ipc::security::test_support::{
+        create_administrators_owned_directory, directory_owner_sid,
+    };
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().join("laztty");
+    if !create_administrators_owned_directory(&parent)? {
+        return Ok(());
+    }
+    let application = crate::app_dir::under(temp.path())?;
+    let store = Store::under(
+        &application,
+        Owner::current("test", "instance", "endpoint")?,
+    )?;
+    assert_eq!(directory_owner_sid(&parent)?, "S-1-5-32-544");
+    for path in [application.join("workspaces"), store.root] {
+        verify_private_directory(&path)?;
+        assert_eq!(directory_owner_sid(&path)?, current_user_sid()?);
+    }
+    Ok(())
 }
 
 #[test]
@@ -436,7 +466,7 @@ fn application_directory_accepts_a_shared_parent_but_rechecks_private_children()
     let tmp = tempfile::tempdir().unwrap();
     let open = || {
         Store::under(
-            tmp.path(),
+            &crate::app_dir::under(tmp.path())?,
             Owner::current("test", "instance", "endpoint").unwrap(),
         )
     };

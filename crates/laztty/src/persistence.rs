@@ -18,8 +18,7 @@ pub(crate) use disk::{atomic_write, read_bytes};
 #[cfg(feature = "server")]
 use laztty_session::PaneId;
 use laztty_win_ipc::security::{
-    create_private_directory, current_user_sid, ensure_private_directory, open_private_lock,
-    verify_private_directory, verify_user_directory,
+    current_user_sid, ensure_private_directory, open_private_lock, verify_private_directory,
 };
 #[cfg(feature = "server")]
 pub(crate) use model::{
@@ -57,23 +56,6 @@ pub(crate) struct Store {
     pub(crate) owner: Owner,
 }
 
-// A dangling junction must never be mistaken for a vacant storage slot.
-fn verify_directory_if_present(path: &Path) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    let metadata = match path.symlink_metadata() {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    ensure!(
-        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-        "unsafe workspace directory: {}",
-        path.display()
-    );
-    Ok(())
-}
-
 fn lock(path: &Path) -> Result<File> {
     let file = open_private_lock(path)?;
     match file.try_lock() {
@@ -109,27 +91,16 @@ impl Store {
 
     pub(crate) fn local(build: &str, instance: &str) -> Result<Self> {
         let endpoint = session_pipe::endpoint_name(Scope::Logon)?;
-        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?);
-        Self::under(&base, Owner::current(build, instance, &endpoint)?)
+        Self::under(
+            &crate::app_dir::local()?,
+            Owner::current(build, instance, &endpoint)?,
+        )
     }
 
-    fn under(base: &Path, owner: Owner) -> Result<Self> {
-        let root = Self::application_root(base)?.join("workspaces");
+    fn under(application: &Path, owner: Owner) -> Result<Self> {
+        let root = application.join("workspaces");
         ensure_private_directory(&root)?;
         Self::open(root.join("v1"), owner)
-    }
-
-    pub(crate) fn application_root(base: &Path) -> Result<PathBuf> {
-        ensure!(base.is_absolute(), "invalid LOCALAPPDATA");
-        let parent = base.join("laztty");
-        if let Err(err) = create_private_directory(&parent)
-            && err.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(err.into());
-        }
-        verify_user_directory(&parent).context("cannot verify workspace storage parent")?;
-        verify_directory_if_present(&parent.join("workspaces"))?;
-        Ok(parent)
     }
 
     #[cfg(test)]

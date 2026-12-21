@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod app_dir;
+#[cfg(windows)]
 mod cell_row;
 #[cfg(all(windows, feature = "client"))]
 mod chrome;

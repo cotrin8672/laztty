@@ -270,3 +270,80 @@ fn embedded_nul_does_not_create_a_truncated_directory() {
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(!tmp.path().join("before").exists());
 }
+
+#[test]
+fn administrators_owned_shared_parent_is_accepted_without_rewriting_owner() {
+    use crate::security::test_support::{
+        create_administrators_owned_directory, directory_owner_sid,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("shared");
+    if !create_administrators_owned_directory(&dir).unwrap() {
+        return;
+    }
+    verify_user_directory(&dir).unwrap();
+    rejected(verify_private_directory(&dir));
+    assert_eq!(directory_owner_sid(&dir).unwrap(), "S-1-5-32-544");
+    eprintln!("Administrators-owned shared parent: actual owner verified and ACL accepted");
+}
+
+#[test]
+fn shared_parent_rejects_users_write_access_even_with_current_user_owner() {
+    use crate::security::test_support::directory_owner_sid;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("shared");
+    directory_with_acl(&dir, "(A;OICI;FW;;;BU)");
+    assert_eq!(
+        directory_owner_sid(&dir).unwrap(),
+        current_user_sid().unwrap()
+    );
+    rejected(verify_user_directory(&dir));
+}
+
+#[test]
+fn shared_grants_distinguish_trusted_writers_and_untrusted_readers() {
+    let user = "S-1-5-21-100-200-300-1000";
+    let cases = [
+        (user, true),
+        ("S-1-5-18", true),
+        ("S-1-5-32-544", true),
+        ("S-1-5-21-100-200-300-1001", false),
+        ("S-1-1-0", false),
+        ("S-1-5-32-545", false),
+    ];
+    for (sid, trusted_writer) in cases {
+        for mask in [
+            FILE_GENERIC_READ,
+            FILE_GENERIC_EXECUTE,
+            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+        ] {
+            verify_grant(Kind::SharedParent, user, sid, mask, 0).unwrap();
+        }
+        for mask in [
+            FILE_ALL_ACCESS,
+            GENERIC_WRITE,
+            FILE_GENERIC_READ | GENERIC_WRITE,
+        ] {
+            assert_eq!(
+                verify_grant(Kind::SharedParent, user, sid, mask, 0).is_ok(),
+                trusted_writer,
+                "{sid}: {mask:x}"
+            );
+        }
+        for (kind, flags) in [
+            (
+                Kind::PrivateDirectory,
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+            ),
+            (Kind::PrivateFile, 0),
+        ] {
+            assert_eq!(
+                verify_grant(kind, user, sid, FILE_ALL_ACCESS, flags).is_ok(),
+                sid == user,
+                "{kind:?}: {sid}"
+            );
+        }
+    }
+}
