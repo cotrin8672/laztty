@@ -96,6 +96,7 @@ impl Terminal {
         // Some of Ghostty's in-place row edits keep their grid pins fixed or
         // clamp erased pins. Map affected anchors from the active points just
         // before the operation, and rebind in the resulting native grid.
+        let previous_anchors = self.anchors.len();
         let affected = self.affected_pins(shift, alternate);
         let might_write_selection = self.selection_intersects_active();
         self.vt_write(std::slice::from_ref(final_byte));
@@ -131,6 +132,7 @@ impl Terminal {
         }
         self.evict_anchors(&evicted);
         self.reconcile();
+        self.sync_evicted_apc_anchors(previous_anchors);
     }
 
     fn row_shift(&self, command: RowCommand, alternate: bool) -> Option<RowShift> {

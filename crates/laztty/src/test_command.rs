@@ -1,9 +1,9 @@
+mod console;
 mod demo;
 
 use crate::{attach_cli, options::Options, run_window};
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
-use laztty_surface::{ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV};
 use std::process::ExitCode;
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
@@ -60,9 +60,7 @@ pub(super) fn run(args: impl Iterator<Item = String>) -> ExitCode {
 fn launch(args: Args) -> Result<Option<Options>> {
     if args.here || args.worker {
         ensure!(
-            [ORZMA_SOCK_ENV, ORZMA_TOKEN_ENV]
-                .iter()
-                .all(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())),
+            std::env::var_os("LAZTTY_PANE_ID").is_some_and(|id| !id.is_empty()),
             "run with --here from inside a laztty pane"
         );
         demo::run(args)?;

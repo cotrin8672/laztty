@@ -47,6 +47,10 @@ jobs:
           path: target/scoop/apps/scoop/current
           persist-credentials: false
 
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
       - name: Run Scoop checkver autoupdate
         id: checkver
         shell: pwsh
@@ -59,6 +63,9 @@ jobs:
             $checkverArgs += @('-Version', $env:EXPLICIT_VERSION)
           }
           pwsh -NoProfile -File target/scoop/apps/scoop/current/bin/checkver.ps1 @checkverArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python tools/check_scoop_release.py bucket/laztty.json $env:GITHUB_REPOSITORY "$env:RUNNER_TEMP/laztty-published"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $changed = git status --porcelain -- bucket/laztty.json
@@ -95,7 +102,7 @@ jobs:
             exit 0
           }
 
-          $body = "Scoop の公式 ``checkver`` / ``autoupdate`` により ``bucket/laztty.json`` を ``v$env:VERSION`` へ更新します。"
+          $body = "公開 ZIP と添付の Scoop マニフェストを照合し、 ``bucket/laztty.json`` を ``v$env:VERSION`` へ更新します。"
           gh pr create `
             --repo "$env:GITHUB_REPOSITORY" `
             --base main `

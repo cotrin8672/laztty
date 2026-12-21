@@ -190,6 +190,7 @@ footer.band { color: var(--muted); font-size: 13px; }
 
 <section class="band" id="checks"><div class="wrap">
   <h2>今回の CI 検査</h2>
+  <p>この欄は対象コミットで選ばれたジョブです。カバレッジは「行を通ったか」、変異テストは「条件を変えるとテストが失敗するか」を測ります。未実行は成功ではありません。</p>
   <div class="chips" id="jobs"></div>
   <h3 style="margin-top:36px">別の実行で確認した結果</h3>
   <p>集計時点で完了した最新の Runtime quality を定期・手動に分けて表示します。定期検査の対象は dev です。PR での保存済み入力の再生は含みません。Desktop E2E は直近10件の完了済み Windows 実行から、配布 ZIP を実際に検証した最新の結果を示します。</p>
@@ -198,6 +199,15 @@ footer.band { color: var(--muted); font-size: 13px; }
     <div class="chart"><h3>依存関係 (cargo-deny)</h3><div class="chips" id="deny"></div></div>
     <div class="chart" id="timing-box"><h3>履歴検索のテスト時間</h3><div class="rows" id="timings"></div></div>
   </div>
+</div></section>
+
+<section class="band" id="methods"><div class="wrap">
+  <h2>何を確かめるテストか</h2>
+  <div class="charts">
+    <div class="chart"><h3>入力と状態</h3><p>proptest は値や操作の組み合わせを変え、fuzz は新しい入力を探索します。保存済み corpus の再生は既知の入力をもう一度試す検査です。</p></div>
+    <div class="chart"><h3>境界と実行順</h3><p>Kani は対象関数をハーネスの前提内で検証します。Loom はモデル化した通知のスレッド実行順を変えます。Windows の描画・クリックは、別に配布 ZIP の Desktop E2E で確認します。</p></div>
+  </div>
+  <p><a href="../quality-methods/">検査の対象・限界と開発中の追加テストを見る</a>。この説明は手法の案内で、今回すべてを実行したという意味ではありません。</p>
 </div></section>
 
 <footer class="band"><div class="wrap" id="sources"></div></footer>

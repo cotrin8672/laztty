@@ -7,9 +7,11 @@ use crate::{
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
-use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
+use clap::{
+    ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
+    error::{ContextKind, ContextValue, ErrorKind},
+};
 use laztty_session::{Direction, SshDestination};
-use laztty_surface::PANE_IPC_ENV;
 use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
@@ -36,12 +38,7 @@ struct SessionCli {
 #[derive(Clone, Debug, Default, Args)]
 struct RemoteTargetArgs {
     /// Connect to a shared session server on this OpenSSH destination.
-    #[arg(
-        long = "via-ssh",
-        alias = "ssh",
-        value_name = "TARGET",
-        conflicts_with = "ssh_share"
-    )]
+    #[arg(long = "via-ssh", value_name = "TARGET", conflicts_with = "ssh_share")]
     via_ssh: Option<SshDestination>,
     /// Connect to the local SSH-shared session server.
     #[arg(long, conflicts_with = "via_ssh")]
@@ -49,6 +46,10 @@ struct RemoteTargetArgs {
 }
 
 impl RemoteTargetArgs {
+    fn is_logon(&self) -> bool {
+        self.via_ssh.is_none() && !self.ssh_share
+    }
+
     fn into_target(self) -> Target {
         if let Some(host) = self.via_ssh {
             Target::Ssh(host)
@@ -108,16 +109,24 @@ enum SessionCommand {
     /// Terminate a named session and its child processes.
     Close {
         name: String,
-        /// Target the local SSH-shared session server.
-        #[arg(long)]
-        ssh_share: bool,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
     },
+    /// Save every workspace and stop the selected signed local runtime.
+    #[command(hide = true)]
+    SaveAndExit { generation: String },
     /// List the session's panes as JSON.
-    Panes { name: String },
+    Panes {
+        name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
+    },
     /// Split an existing pane and print the new tab and pane IDs as JSON.
     #[command(group(ArgGroup::new("direction").required(true).args(["left", "right", "up", "down"])))]
     Split {
         name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
         #[arg(long, value_name = "ID")]
         pane_id: u64,
         #[arg(long)]
@@ -135,11 +144,15 @@ enum SessionCommand {
     NewTab {
         name: String,
         #[command(flatten)]
+        target: RemoteTargetArgs,
+        #[command(flatten)]
         launch: control::LaunchArgs,
     },
     /// Exchange newline-delimited UTF-8 JSON over stdin and stdout.
     Control {
         name: String,
+        #[command(flatten)]
+        target: RemoteTargetArgs,
         #[arg(long, required = true)]
         stdio: bool,
         /// Bind the requests to a specific instance of the named session.
@@ -158,6 +171,8 @@ enum ParsedSession {
 
 fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSession, clap::Error> {
     let mut parser = SessionCli::command();
+    let mut args = args.peekable();
+    let subcommand = args.peek().cloned();
     let matches = match parser
         .try_get_matches_from_mut(std::iter::once("laztty session".to_owned()).chain(args))
     {
@@ -165,7 +180,26 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
         Err(error) if error.kind() == ErrorKind::DisplayHelp => {
             return Ok(ParsedSession::Help(error.to_string()));
         }
-        Err(error) => return Err(error),
+        Err(mut error) => {
+            if error.kind() == ErrorKind::UnknownArgument
+                && matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg)) if arg == "--ssh")
+                && let Some(command) = subcommand.and_then(|name| parser.find_subcommand_mut(name))
+                && command
+                    .get_arguments()
+                    .any(|arg| arg.get_long() == Some("via-ssh"))
+            {
+                // Clap builds usage from its suggestion; render clean usage rather than --ssh-share.
+                error.insert(
+                    ContextKind::SuggestedArg,
+                    ContextValue::String("--via-ssh".into()),
+                );
+                error.insert(
+                    ContextKind::Usage,
+                    ContextValue::StyledStr(command.render_usage()),
+                );
+            }
+            return Err(error);
+        }
     };
     let cli = SessionCli::from_arg_matches(&matches)?;
     match cli.command {
@@ -249,18 +283,15 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
 fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>> {
     let name = match command {
         SessionCommand::Attach { name, target, .. }
-            if !target.ssh_share && target.via_ssh.is_none() =>
+        | SessionCommand::Close { name, target }
+        | SessionCommand::Panes { name, target }
+        | SessionCommand::Split { name, target, .. }
+        | SessionCommand::NewTab { name, target, .. }
+        | SessionCommand::Control { name, target, .. }
+            if target.is_logon() =>
         {
             name
         }
-        SessionCommand::Close {
-            name,
-            ssh_share: false,
-        }
-        | SessionCommand::Panes { name }
-        | SessionCommand::Split { name, .. }
-        | SessionCommand::NewTab { name, .. }
-        | SessionCommand::Control { name, .. } => name,
         SessionCommand::Recover {
             name: Some(name), ..
         } => {
@@ -315,6 +346,9 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     match command {
+        SessionCommand::SaveAndExit { generation } => {
+            crate::session_pipe::stop_generation(&generation)
+        }
         SessionCommand::Recover {
             name,
             discard,
@@ -331,12 +365,11 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string(&names)?);
             Ok(())
         }
-        SessionCommand::Close { name, ssh_share } => {
-            let target = Target::Local(local_scope(ssh_share));
-            target.with_connection(false, move |mut client| {
+        SessionCommand::Close { name, target } => target
+            .into_target()
+            .with_connection(false, move |mut client| {
                 client.execute(Request::Close { name })
-            })
-        }
+            }),
         SessionCommand::New {
             name,
             ssh_share,
@@ -362,9 +395,10 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let request = Request::Attach { name };
             open_session_window(target.into_target(), request, options, false, take_size)
         }
-        SessionCommand::Panes { name } => control::panes(name),
+        SessionCommand::Panes { name, target } => control::panes(target.into_target(), name),
         SessionCommand::Split {
             name,
+            target,
             pane_id,
             left,
             right,
@@ -381,12 +415,19 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             } else {
                 Direction::Below
             };
-            control::split(name, pane_id, direction, launch)
+            control::split(target.into_target(), name, pane_id, direction, launch)
         }
-        SessionCommand::NewTab { name, launch } => control::new_tab(name, launch),
+        SessionCommand::NewTab {
+            name,
+            target,
+            launch,
+        } => control::new_tab(target.into_target(), name, launch),
         SessionCommand::Control {
-            name, session_id, ..
-        } => control::run_stdio(name, session_id),
+            name,
+            target,
+            session_id,
+            ..
+        } => control::run_stdio(target.into_target(), name, session_id),
     }
 }
 
@@ -511,12 +552,7 @@ fn launch_environment(
         let key = key
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-Unicode environment key"))?;
-        if key.starts_with('=')
-            || key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV)
-            || PANE_IPC_ENV
-                .iter()
-                .any(|private| key.eq_ignore_ascii_case(private))
-        {
+        if key.starts_with('=') || key.eq_ignore_ascii_case(laztty_terminal_api::RESUME_TOKEN_ENV) {
             continue;
         }
         let value = value

@@ -143,6 +143,8 @@ jobs:
       - run: cargo install --locked --version 0.68.0 kani-verifier
       - run: cargo kani setup
       - run: cargo metadata --locked --format-version 1 > /dev/null && cargo kani -p laztty-geometry
+      - name: Prove Orzma Unicode placeholder invariants
+        run: cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing
 
   mutation:
     name: Scroll and APC mutations
@@ -326,8 +328,11 @@ jobs:
           RUST_TEST_THREADS: '4'
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
+          # A Cargo runner changes execution only: same feature graph and instrumented build.
+          $runner = (Resolve-Path tools/quality_coverage_runner.py).Path.Replace('\', '/')
+          $config = "target.x86_64-pc-windows-msvc.runner=['python','$runner']"
           python tools/quality_coverage_trace.py --out target/quality/host-coverage/coverage-tests.jsonl -- `
-            cargo +stable test --locked --workspace
+            cargo +stable --config $config test --locked --workspace
       - name: Report workspace coverage before E2E
         shell: pwsh
         run: |
@@ -356,25 +361,18 @@ jobs:
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           python tools/check_coverage_panes.py $env:COVERAGE_STAGE --output target/quality/host-coverage/panes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure shared WebView coverage
+      - name: Exercise offline Orzma APC without a dialog on a private desktop
+        id: apc
         shell: pwsh
         run: |
           . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --trace-bootstrap --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
+          cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
+            --output-path target/quality/host-coverage/pre-orzma-apc-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure WebView placement coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --placement --out target/quality/host-coverage/placement
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure SSH WebView recovery coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
+          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted --unicode
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate Windows workspace coverage reports
+        if: ${{ !cancelled() && (success() || steps.apc.outcome == 'failure') }}
         id: report
         shell: pwsh
         env:

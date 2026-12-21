@@ -1,12 +1,15 @@
 """Fail closed before native, independent Windows rollout acceptance."""
 
+from contextlib import contextmanager
 import csv
 import ctypes
 from ctypes import wintypes
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
+from traceback import walk_tb
 
 
 def windows_in_job():
@@ -47,3 +50,39 @@ def verified_archive(path, expected):
     if actual != expected.lower():
         raise ValueError(f"ZIP does not match its expected SHA-256: {path}")
     return path
+
+
+@contextmanager
+def native_result(path, mode):
+    """Never overwrite earlier VM evidence or pass a partially completed run."""
+    result = {"mode": mode, "stage": "preflight", "status": "failed"}
+    output = path.open("x", encoding="utf-8") if path else None
+    try:
+        yield result
+        result["status"] = "passed"
+    except Exception as exc:
+        # Report which check failed, never the exception text: process errors
+        # may contain arguments, private paths or captured terminal output.
+        error = {"type": type(exc).__name__}
+        for frame, line in walk_tb(exc.__traceback__.tb_next):
+            source = Path(frame.f_code.co_filename)
+            if source.parent == Path(__file__).parent and not source.name.startswith("test_"):
+                error["check"] = f"{source.name}:{line}"
+        # These literal assertion reasons carry no caller or host data.
+        if isinstance(exc, AssertionError) and exc.args in (
+            ("the old server did not exit",), ("the old server did not exit successfully",),
+            ("recovery window did not belong to the invoked client",),
+            ("workspace did not return on the running B server",), ("unexpected saved workspace",),
+        ):
+            error["reason"] = exc.args[0]
+        if isinstance(exc, OSError) and exc.errno is not None:
+            error["errno"] = exc.errno
+        if isinstance(exc, subprocess.CalledProcessError):
+            error["exit_code"] = exc.returncode
+        result["error"] = error
+        raise
+    finally:
+        if output:
+            with output:
+                json.dump(result, output, indent=2)
+                output.write("\n")

@@ -67,7 +67,7 @@ impl KittyApcPrefix {
 mod tests {
     use super::*;
     use crate::{
-        InlineTicket, Screen, Size,
+        Screen, Size,
         control_strings::ControlStrings,
         ghostty::{Terminal, search_capture::SearchCapture},
     };
@@ -78,11 +78,12 @@ mod tests {
     const DELETE: &[u8] = b"\x1b_Ga=d,d=I,i=1,q=2;\x1b\\";
     const PARTIAL: &[u8] = b"\x1b_Ga=t,f=24,s=2,v=1,i=1,m=1,q=2;AAAA\x1b\\";
 
-    fn history(registered: bool) -> Terminal {
+    fn history(offline_apc: bool) -> Terminal {
         let mut terminal = Terminal::new(Size::new(20, 3).unwrap()).unwrap();
-        if registered {
-            let instance = InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
-            assert!(terminal.register(instance));
+        if offline_apc {
+            assert!(terminal.enable_apc_v2());
+            terminal.write(b"\x1b_Oa=T,i=1,p=1,r=1,c=1,C=1,q=2;YQ==\x1b\\");
+            assert_eq!(terminal.placements().len(), 1);
         }
         terminal.write(HISTORY);
         terminal
@@ -108,7 +109,8 @@ mod tests {
             (b"\x1b_Ga=t,m=\x9c", false),
             (b"\x1b_Ga=d,d=m;AAAA\x1b\\", false),
             (b"\x1b_Gaaaaaaaaaaaa;m=1;AAAA\x1b\\", false),
-            (b"\x1b_Ounmount\x1b\\plain Gm=1\x1b_\x18Gm=1", false),
+            (b"\x1b_Oa=d,d=a\x1b\\plain Gm=1\x1b_\x18Gm=1", false),
+            (b"\x1b_Oa=T,i=7,r=1,c=1,m=1;AAAA\x1b\\", false),
         ] {
             for split in 0..=input.len() {
                 let mut detector = KittyApcPrefix::default();
@@ -125,8 +127,8 @@ mod tests {
 
     #[test]
     fn whole_query_and_deleted_single_transfer_allow_snapshot_search() {
-        for registered in [false, true] {
-            let mut terminal = history(registered);
+        for offline_apc in [false, true] {
+            let mut terminal = history(offline_apc);
             for byte in QUERY.chunks(1) {
                 terminal.write(byte);
             }
@@ -158,14 +160,14 @@ mod tests {
 
     #[test]
     fn search_projects_text_during_partial_kitty_transfers_on_either_screen() {
-        for (registered, alternate, introducer) in [
+        for (offline_apc, alternate, introducer) in [
             (false, false, b"\x1b_".as_slice()),
             (true, true, b"\x1b_"),
             (false, true, b"\x1b^"),
             (true, false, b"\x1bX"),
             (false, false, b"\x1b[\x9f"),
         ] {
-            let mut terminal = history(registered);
+            let mut terminal = history(offline_apc);
             assert!(matches!(
                 terminal.search_capture(),
                 Some(SearchCapture::Snapshot(_))
@@ -187,7 +189,7 @@ mod tests {
             // transfer, but its serialized record is outside the text format.
             assert!(
                 terminal.native.capture_text_snapshot().is_none(),
-                "{registered} {alternate} {introducer:?}"
+                "{offline_apc} {alternate} {introducer:?}"
             );
             assert!(matches!(
                 terminal.search_capture(),

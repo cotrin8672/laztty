@@ -53,7 +53,7 @@ def collect_reports(root, result):
             raise RuntimeError(f"Invalid elevated recovery result for {mode}")
 
 
-def run_suite(binary, out, env, log, all_cases, shard):
+def run_suite(binary, out, env, log, all_cases, shard, bridge_fixture=None):
     start = time.monotonic()
 
     def run(tool, *args):
@@ -73,8 +73,10 @@ def run_suite(binary, out, env, log, all_cases, shard):
             return
     run("workspace_recovery", *common, "--out", out / "workspace")
     run("ordinary_launch", *common, "--out", out / "ordinary")
-    for mode in ("blur", "split-blur"):
-        run("shared_webview", *common, "--out", out / mode, "--" + mode)
+    # This suite runs under a standard account, which must not switch or
+    # restore the interactive desktop. The smoke still checks real clicks.
+    bridge = ("--bridge-fixture", bridge_fixture) if bridge_fixture else ()
+    run("orzma_apc", binary, out / "orzma-apc", "--unicode", *bridge)
     run("neovim_resume")
 
 
@@ -85,6 +87,7 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--shard", choices=SHARDS, help="CI subset (default: full suite)")
+    parser.add_argument("--orzma-bridge-fixture", type=Path, help="prebuilt SSH relay for the Orzma smoke")
     args = parser.parse_args()
     binary, out = args.binary.resolve(strict=True), args.out.resolve()
     out.mkdir(parents=True)
@@ -103,7 +106,7 @@ def main():
                 apps = ("nu",) if args.shard in PROGRAM_SHARDS else ("nvim", "nu")
                 env = external_environment(Path(directory), apps)
                 env["PYTHONUTF8"] = "1"
-                run_suite(binary, out, env, log, ALL_CASES, args.shard)
+                run_suite(binary, out, env, log, ALL_CASES, args.shard, args.orzma_bridge_fixture)
         except Exception:
             traceback.print_exc(file=log)
             raise

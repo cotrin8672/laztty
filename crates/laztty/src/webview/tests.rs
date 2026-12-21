@@ -1,5 +1,5 @@
+use super::messages::MAX_EVENT;
 use super::*;
-use laztty_surface::MAX_EVENT;
 use messages::decode_shortcut_message;
 
 #[test]

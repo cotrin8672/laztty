@@ -138,7 +138,6 @@ class PackageWindowsTests(unittest.TestCase):
             "https://github.com/cotrin8672/laztty/releases/download/v$version/laztty-windows-x64.zip",
         )
         self.assertIn("laztty.exe", manifest["bin"])
-        self.assertNotIn("laztty-view.exe", manifest["bin"])
 
     def test_split_runtime_bytes_match_the_signed_rust_fixture(self):
         with TemporaryDirectory() as tmp:
@@ -213,8 +212,23 @@ class PackageWindowsTests(unittest.TestCase):
                 "https://example.invalid/releases/download/v0.4.0/laztty-windows-x64.zip",
             )
             self.assertEqual(rendered["architecture"]["64bit"]["hash"], digest)
-            for key in ("description", "homepage", "license", "bin", "shortcuts", "checkver", "autoupdate"):
+            self.assertEqual(rendered["bin"], ["laztty.exe"])
+            for key in ("description", "homepage", "license", "shortcuts", "checkver", "autoupdate"):
                 self.assertEqual(rendered[key], canonical[key])
+
+    def test_previous_two_shim_bucket_does_not_require_or_advertise_retired_viewer(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "dist"
+            populate_distribution(source)
+            public = json.loads(package_windows.DEFAULT_MANIFEST.read_bytes())
+            public.update(version="0.4.0", bin=["laztty.exe", "laztty-view.exe"])
+            bucket = root / "public.json"
+            bucket.write_text(json.dumps(public), encoding="utf-8")
+            _, rendered = package_windows.package_release(source, root / "out", version="0.5.0",
+                download_base="https://example.invalid/v0.5.0", manifest_template=bucket)
+            self.assertEqual(json.loads(rendered.read_bytes())["bin"], ["laztty.exe"])
+            self.assertEqual(json.loads(bucket.read_bytes()), public)
 
     def test_package_release_rejects_missing_manifest_bin(self):
         with TemporaryDirectory() as tmp:

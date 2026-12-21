@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use laztty_surface::MAX_EVENT;
+pub(super) const MAX_EVENT: usize = 64 * 1024;
 use serde_json::Value;
 use webview2_com::{
     CoTaskMemPWSTR, Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventArgs,

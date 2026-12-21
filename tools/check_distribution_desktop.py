@@ -63,7 +63,10 @@ class WebView:
                 return None
             last_response = [urlsplit(page.get("url", "")).path for page in pages]
             matches = [page["webSocketDebuggerUrl"] for page in pages
-                       if page.get("type") == "page" and urlsplit(page["url"]).path.endswith("/scroll.html")]
+                       if page.get("type") == "page"
+                       and urlsplit(page["url"]).scheme == "orzma"
+                       and (urlsplit(page["url"]).hostname or "").startswith("apc-")
+                       and urlsplit(page["url"]).path == "/index.html"]
             if len(matches) > 1:
                 raise RuntimeError(f"Expected one WebView fixture page, observed {matches}")
             return matches[0] if matches else None
@@ -97,10 +100,12 @@ class WebView:
 
 
 class Motion:
-    def __init__(self, window, case, output, report, *, acrylic_cards=False, sample_retries=0):
+    def __init__(self, window, case, output, report, *, acrylic_cards=False, sample_retries=0,
+                 align_hosted_cursor=False):
         self.window, self.case, self.output, self.report = window, case, output, report
         self.acrylic_cards = acrylic_cards
         self.sample_retries = sample_retries
+        self.align_hosted_cursor = align_hosted_cursor
 
     def fixture_input(self, pane, name):
         path = self.case / pane
@@ -294,7 +299,7 @@ class Motion:
         print(f"{name}: {offset} -> {intermediate} -> {target} px", flush=True)
         return target, intermediate
 
-    def click(self, browser, name, offset, *, blocked=False):
+    def click(self, browser, name, offset, *, blocked=False, align=False):
         before = browser.state()
         document = self.report["webview"]["documentId"]
         if before["documentId"] != document:
@@ -304,7 +309,8 @@ class Motion:
         x, y = round(24 * dpr), round(13 * dpr)
         point = (left + x, top + offset + y)
         expected = None if blocked else [x / dpr, y / dpr]
-        verify_click(self.window, browser, before, self.report["clicks"], name, point, expected)
+        with self.window.aligned_click(align and self.align_hosted_cursor) as click:
+            verify_click(self.window, browser, before, self.report["clicks"], name, point, expected, click=click)
 
     def run(self, port, binaries, owner):
         self.seed()
@@ -343,7 +349,7 @@ class Motion:
             self.window.focus_terminal()
             self.window.click(self.point)
             fractional = self.wheel("fractional", 20, restored, animated=False)
-            self.click(browser, "fractional-webview", fractional)
+            self.click(browser, "fractional-webview", fractional, align=True)
             self.window.focus_terminal()
             self.window.click(self.point)
             self.wheel("fractional-return", -20, fractional, animated=False)
@@ -361,14 +367,15 @@ def run_motion(args, case, binaries, port, report, output):
             log = output / "webview-input.log"
             report["native_pointer_log"] = log.name
             window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop,
-                                   input_trace=log)
+                                   input_trace=log, webview_profile_override=False)
             try:
                 report.update(private_desktop=desktop, laztty_pid=window.pid, server_pid=owner,
                               hwnd=window.hwnd, dpi=window.dpi())
                 if input_desktop_name() != report["input_desktop_before"]:
                     raise RuntimeError("The Windows input desktop changed before the measurement")
                 Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
-                       sample_retries=3 if args.configure_hosted_runner else 0).run(port, binaries, owner)
+                       sample_retries=3 if args.configure_hosted_runner else 0,
+                       align_hosted_cursor=args.configure_hosted_runner).run(port, binaries, owner)
             finally:
                 children = child_processes(window.pid)
                 report["gui_exit"] = window.close()

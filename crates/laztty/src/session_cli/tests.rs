@@ -52,7 +52,6 @@ fn launch_filters_private_values_before_unicode_conversion_and_ipc() {
     let env = launch_environment(
         [
             ("oSc7577_ToKen".into(), OsString::from_wide(&[0xd800])),
-            (PANE_IPC_ENV[0].into(), "private".into()),
             ("=C:".into(), "drive".into()),
             ("OSC7577_TOKEN_EXTRA".into(), "keep".into()),
         ]
@@ -329,10 +328,9 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
 }
 
 #[test]
-fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicates() {
+fn remote_targets_accept_via_ssh_and_reject_conflicts_or_duplicates() {
     for args in [
         &["attach", "work", "--via-ssh", "user@desktop", "--take-size"][..],
-        &["attach", "work", "--take-size", "--ssh", "user@desktop"],
         &[
             "attach",
             "work",
@@ -362,42 +360,110 @@ fn remote_targets_support_via_ssh_legacy_alias_and_reject_conflicts_or_duplicate
         );
     }
 
-    for args in [
-        &["list", "--via-ssh", "user@desktop"][..],
-        &["list", "--ssh", "user@desktop"],
-    ] {
-        let ParsedSession::Command {
-            command: SessionCommand::List { target },
-            window_args,
-        } = parse_args(args).unwrap()
-        else {
-            panic!("expected list for {args:?}");
-        };
-        assert_eq!(
-            target.into_target(),
-            Target::Ssh("user@desktop".parse().unwrap())
-        );
-        assert!(window_args.is_empty());
-    }
+    let ParsedSession::Command {
+        command: SessionCommand::List { target },
+        window_args,
+    } = parse_args(&["list", "--via-ssh", "user@desktop"]).unwrap()
+    else {
+        panic!("expected remote list");
+    };
+    assert_eq!(
+        target.into_target(),
+        Target::Ssh("user@desktop".parse().unwrap())
+    );
+    assert!(window_args.is_empty());
 
     for args in [
         &["attach", "work", "--via-ssh", "desktop", "--ssh-share"][..],
-        &["attach", "work", "--ssh", "desktop", "--ssh-share"],
         &["attach", "work", "--via-ssh", "a", "--via-ssh", "b"],
-        &["attach", "work", "--ssh", "a", "--ssh", "b"],
-        &["attach", "work", "--via-ssh", "a", "--ssh", "b"],
         &["attach", "work", "--ssh-share", "--ssh-share"],
         &["attach", "work", "--take-size", "--take-size"],
         &["list", "--via-ssh", "desktop", "--ssh-share"],
-        &["list", "--ssh", "desktop", "--ssh-share"],
         &["list", "--via-ssh", "a", "--via-ssh", "b"],
         &["list", "--ssh-share", "--ssh-share"],
         &["new", "work", "--ssh-share", "--ssh-share"],
         &["close", "work", "--ssh-share", "--ssh-share"],
-        &["close", "work", "--via-ssh", "desktop"],
         &["new", "work", "--via-ssh", "desktop"],
     ] {
         assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn ssh_pane_flag_is_not_an_alias_for_remote_targets() {
+    for form in [
+        &["attach", "work"][..],
+        &["list"],
+        &["close", "work"],
+        &["panes", "work"],
+        &["split", "work", "--pane-id", "4", "--right"],
+        &["new-tab", "work"],
+        &["control", "work", "--stdio"],
+    ] {
+        for flag in [&["--ssh", "desktop"][..], &["--ssh=desktop"]] {
+            let args = [form, flag].concat();
+            let error = parse_args(&args).err().expect("pane flag must be rejected");
+            assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{args:?}");
+            let diagnostic = error.to_string();
+            assert!(
+                diagnostic.contains("unexpected argument '--ssh'"),
+                "{diagnostic}"
+            );
+            assert!(diagnostic.contains("--via-ssh"), "{diagnostic}");
+            assert!(!diagnostic.contains("--ssh-share"), "{diagnostic}");
+        }
+    }
+    let recover_error = parse_args(&["recover", "work", "--ssh", "desktop"])
+        .err()
+        .expect("recover only supports local workspaces");
+    assert!(!recover_error.to_string().contains("--via-ssh"));
+    assert!(parse_args(&["new-tab", "work", "--", "example.exe", "--ssh", "desktop"]).is_ok());
+}
+
+#[test]
+fn shared_control_commands_route_to_the_explicit_host_without_generation_forwarding() {
+    let remote = Target::Ssh("user@host".parse().unwrap());
+    for form in [
+        &["close", "work"][..],
+        &["panes", "work"],
+        &["split", "work", "--pane-id", "4", "--right"],
+        &["new-tab", "work"],
+        &["control", "work", "--stdio"],
+    ] {
+        for (flags, expected) in [
+            (&["--ssh-share"][..], &Target::Local(Scope::SshShare)),
+            (&["--via-ssh", "user@host"], &remote),
+        ] {
+            let args = [form, flags].concat();
+            let ParsedSession::Command {
+                command,
+                window_args,
+            } = parse_args(&args).unwrap()
+            else {
+                panic!("expected command for {args:?}");
+            };
+            assert!(destination(&command).is_none(), "{args:?}");
+            assert!(window_args.is_empty());
+            let target = match command {
+                SessionCommand::Close { target, .. }
+                | SessionCommand::Panes { target, .. }
+                | SessionCommand::Split { target, .. }
+                | SessionCommand::NewTab { target, .. }
+                | SessionCommand::Control { target, .. } => target,
+                _ => panic!("unexpected command for {args:?}"),
+            };
+            assert_eq!(&target.into_target(), expected, "{args:?}");
+        }
+        for bad in [
+            &["--ssh-share", "--via-ssh", "host"][..],
+            &["--via-ssh=-oProxyCommand=unexpected"],
+            &["--via-ssh", "a", "--via-ssh", "b"],
+        ] {
+            assert!(
+                parse_args(&[form, bad].concat()).is_err(),
+                "{form:?} {bad:?}"
+            );
+        }
     }
 }
 

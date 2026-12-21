@@ -38,6 +38,7 @@ fn launch(
             clipboard: None,
             kitty_graphics: Default::default(),
             frame_mode: laztty_core::FrameMode::OnDemand,
+            offline_orzma_apc: false,
         },
     )?;
     Ok((session, rx))

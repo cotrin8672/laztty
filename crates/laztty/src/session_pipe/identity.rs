@@ -59,6 +59,19 @@ impl Identity {
                 let image = process.image_path()?;
                 let _held = runtime.pin_peer(Path::new(&image), role)?;
             }
+            PeerImage::Signed { role, generation } => {
+                ensure!(
+                    scope == Scope::Logon && access == Access::Owner,
+                    "control requires the same local logon"
+                );
+                let image = process.image_path()?;
+                let runtime = laztty_win_ipc::package::PinnedRuntime::installed(
+                    Path::new(&image),
+                    role,
+                    super::build::pins(),
+                )?;
+                require_control_generation(generation, runtime.manifest().generation())?;
+            }
             PeerImage::Legacy(build) => {
                 let image = process
                     .image_path()
@@ -130,6 +143,14 @@ impl Identity {
         sddl.push_str(&format!("S:(ML;;NWNR;;;{})", self.integrity));
         SecurityDescriptor::from_sddl(&sddl).context("create the session pipe security descriptor")
     }
+}
+
+fn require_control_generation(requested: Option<&str>, authenticated: &str) -> Result<()> {
+    ensure!(
+        requested.is_none_or(|expected| authenticated == expected),
+        "wrong control generation"
+    );
+    Ok(())
 }
 
 /// Digest of a peer executable, reused while its identity, length and
@@ -323,6 +344,45 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("different laztty build"));
         Ok(())
+    }
+
+    #[test]
+    fn the_signed_control_peer_requires_the_actual_local_logon_identity() -> Result<()> {
+        let pid = std::process::id();
+        let expect = || PeerImage::Signed {
+            role: crate::session_pipe::Role::Client,
+            generation: None,
+        };
+        for change in ["user", "integrity", "logon"] {
+            let mut boundary = Identity::current()?;
+            match change {
+                "user" => boundary.user = "test-different-user".into(),
+                "integrity" => boundary.integrity = "test-different-integrity".into(),
+                "logon" => boundary.logon = Some("test-different-logon".into()),
+                _ => unreachable!(),
+            }
+            let error = boundary
+                .check_peer(pid, Scope::Logon, expect())
+                .unwrap_err();
+            assert!(error.to_string().contains(change), "{error}");
+        }
+        let error = Identity::current()?
+            .check_peer(pid, Scope::SshShare, expect())
+            .unwrap_err();
+        assert_eq!(error.to_string(), "control requires the same local logon");
+        Ok(())
+    }
+
+    #[test]
+    fn signed_control_rejects_a_different_requested_generation() {
+        let authenticated = "a".repeat(64);
+        let requested = format!("{}b", "a".repeat(63));
+        assert!(require_control_generation(Some(&authenticated), &authenticated).is_ok());
+        let error = require_control_generation(Some(&requested), &authenticated).unwrap_err();
+        assert_eq!(error.to_string(), "wrong control generation");
+        // The accepting server authenticates the caller's image but does not
+        // require the caller to be built from its own generation.
+        assert!(require_control_generation(None, &authenticated).is_ok());
     }
 
     #[test]

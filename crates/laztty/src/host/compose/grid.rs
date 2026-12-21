@@ -246,6 +246,30 @@ pub(super) fn compose_frames(
         }
     }
     let separator = split_color.unwrap_or(output.default_fg * 0.66);
+    let dividers = paint_dividers(&mut output, &occupied, split, cards, separator);
+    ComposedFrame {
+        frame: output,
+        active: active_id,
+        inactive_cursors: inactive,
+        focus: Some(PaneFocus {
+            active,
+            dividers,
+            backgrounds,
+        }),
+        scrolled: Vec::new(),
+        images: ComposedImages::default(),
+        split: SplitPaint::default(),
+    }
+}
+
+fn paint_dividers(
+    output: &mut Frame,
+    occupied: &[bool],
+    split: Option<&SplitFrame>,
+    cards: bool,
+    separator: Rgb,
+) -> Vec<usize> {
+    let grid = (output.cols, output.rows);
     let mut dividers = Vec::new();
     for row in 0..grid.1 {
         for col in 0..grid.0 {
@@ -285,19 +309,7 @@ pub(super) fn compose_frames(
             cells[index].fg = separator;
         }
     }
-    ComposedFrame {
-        frame: output,
-        active: active_id,
-        inactive_cursors: inactive,
-        focus: Some(PaneFocus {
-            active,
-            dividers,
-            backgrounds,
-        }),
-        scrolled: Vec::new(),
-        images: ComposedImages::default(),
-        split: SplitPaint::default(),
-    }
+    dividers
 }
 
 fn place_cell(col: u16, row: u16, rect: PaneRect, grid: (u16, u16)) -> Option<(u16, u16)> {

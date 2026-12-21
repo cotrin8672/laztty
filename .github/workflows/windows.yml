@@ -19,6 +19,10 @@ on:
         type: choice
         default: windows
         options: [windows, quality, runtime]
+      scoop_050:
+        description: Test public Scoop 0.4.0 to the staged monolithic 0.5.0 (Windows suite)
+        type: boolean
+        default: false
       quality_check:
         description: Check to select when suite is quality
         type: choice
@@ -364,6 +368,8 @@ jobs:
   distribution:
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows')
     runs-on: windows-latest
+    outputs:
+      publish-legacy: ${{ steps.candidate.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -377,18 +383,21 @@ jobs:
           python -m pip install psutil==7.2.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_session_protocol_windows.py --binary target/distribution/laztty.exe
+      - name: Select the release channel
+        id: candidate
+        run: python tools/release_version.py
       - name: Package release and Scoop manifest
         shell: pwsh
+        env:
+          CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
+          python -m pip install cryptography==50.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools -p test_stage_split_release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools -p test_package_windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = "0.0.0-ci.$env:GITHUB_RUN_ID"
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-              throw 'Expected a release tag such as v1.2.3'
-            }
-            $version = $env:GITHUB_REF_NAME.Substring(1)
-          }
+          $version = $env:CANDIDATE_VERSION
           $base = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v$version"
           python tools/package_windows.py target/distribution target/package --version $version --download-base $base
       - name: Prepare isolated Scoop installation
@@ -413,6 +422,15 @@ jobs:
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
+
+  scoop-rollout:
+    needs: distribution
+    if: |
+      (github.event_name == 'pull_request' && (github.event.pull_request.number == 212 ||
+         (github.base_ref == 'main' && contains(github.event.pull_request.title, '0.5.0')))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.suite == 'windows' && inputs.scoop_050) ||
+      (github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0')
+    uses: ./.github/workflows/public-scoop-rollout-windows.yml
 
   desktop:
     name: Desktop E2E (${{ matrix.shard }})
@@ -440,20 +458,27 @@ jobs:
       - name: Install the Python script runner
         id: install
         run: python -m pip install uv==0.12.19
+      - name: Extract the verified Windows ZIP for desktop tests
+        id: bundle
+        run: |
+          $archive = 'target/package/laztty-windows-x64.zip'
+          $manifest = Get-Content -Raw target/package/laztty.json | ConvertFrom-Json
+          if ((Get-FileHash $archive).Hash -ne $manifest.architecture.'64bit'.hash) { throw 'ZIP hash mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath target/resume-bundle
       - name: Verify scroll, WebView clicks and pane input using the packaged ZIP
         if: matrix.shard == 'session'
         id: motion
         run: |
           uv run --python 3.13 --script tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip --manifest target/package/laztty.json --output target/desktop-e2e --configure-hosted-runner
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify SSH-share CLI and settings parity through the Windows bridge
+        id: ssh-parity
+        if: ${{ !cancelled() && matrix.shard == 'session' && steps.bundle.outcome == 'success' }}
+        run: uv run --python 3.13 --script tools/check_ssh_share_parity_windows.py target/resume-bundle/laztty.exe target/desktop-e2e/ssh-share-parity
       - name: Verify program recovery on private desktops
         id: recovery
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
-          $archive = 'target/package/laztty-windows-x64.zip'
-          $manifest = Get-Content -Raw target/package/laztty.json | ConvertFrom-Json
-          if ((Get-FileHash $archive).Hash -ne $manifest.architecture.'64bit'.hash) { throw 'ZIP hash mismatch' }
-          Expand-Archive -LiteralPath $archive -DestinationPath target/resume-bundle
           New-Item -ItemType Directory -Force target/desktop-e2e | Out-Null
           # The second program shard has the shortest standard-user cases.
           if ($env:SHARD -eq 'resume-2') {
@@ -472,6 +497,12 @@ jobs:
           # Hard links retain the private ACL of the runner administrator’s uv cache.
           uv pip install --link-mode copy --python $python -r tools/check_session_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bridge = ''
+          if ($env:SHARD -eq 'session') {
+            rustc +stable --edition=2024 tools/distribution_desktop/orzma_ssh_fixture.rs -o "$dir\orzma-ssh-fixture.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $bridge = ' --orzma-bridge-fixture orzma-ssh-fixture.exe'
+          }
           $name = 'laztty-e2e'
           $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
           $user = New-LocalUser -Name $name -Password $password
@@ -486,7 +517,7 @@ jobs:
             }
             $launch = @{
               FilePath = $python
-              ArgumentList = "-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user --shard $env:SHARD"
+              ArgumentList = "-X utf8 tools/check_session_e2e.py resume-bundle/laztty.exe results/standard-user --shard $env:SHARD$bridge"
               Credential = $credential
               LoadUserProfile = $true
               WorkingDirectory = $dir
@@ -511,7 +542,7 @@ jobs:
             }
           }
       - name: Require the checks assigned to this runner
-        if: ${{ !cancelled() && (steps.recovery.outcome != 'success' || (matrix.shard == 'session' && steps.motion.outcome != 'success')) }}
+        if: ${{ !cancelled() && (steps.recovery.outcome != 'success' || (matrix.shard == 'session' && (steps.motion.outcome != 'success' || steps.ssh-parity.outcome != 'success'))) }}
         run: throw "Desktop E2E did not complete for $env:SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -522,7 +553,7 @@ jobs:
 
   check:
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
+    needs: [debug, distribution, quality, runtime, desktop-plan, desktop, scoop-rollout]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -560,6 +591,7 @@ jobs:
         env:
           DEBUG_RESULT: ${{ needs.debug.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
+          SCOOP_RESULT: ${{ needs.scoop-rollout.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           QUALITY_PASSED: ${{ needs.quality.outputs.passed }}
@@ -573,6 +605,7 @@ jobs:
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
           test "$DEBUG_RESULT" = success
           test "$DISTRIBUTION_RESULT" = success
+          case "$SCOOP_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$ABI_REQUIRED" in
             true) test "$ABI_RESULT" = success ;;
             false) ;;
@@ -597,8 +630,8 @@ jobs:
 
   release:
     # Tag runs skip quality and runtime. The aggregate check handles those skips.
-    if: ${{ !cancelled() && needs.check.result == 'success' && github.ref_type == 'tag' && github.event_name == 'push' }}
-    needs: check
+    if: ${{ !cancelled() && needs.check.result == 'success' && github.ref_type == 'tag' && github.event_name == 'push' && needs.distribution.outputs.publish-legacy == 'true' }}
+    needs: [check, distribution]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -607,7 +640,16 @@ jobs:
         with:
           name: windows-x64
           path: package
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.ref == 'refs/tags/v0.5.0'
+        with:
+          path: release-source
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - name: Publish tested ZIP and manifest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          notes=(--generate-notes)
+          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then notes=(--notes-file release-source/docs/releases/0.5.0.md); fi
+          gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag "${notes[@]}"

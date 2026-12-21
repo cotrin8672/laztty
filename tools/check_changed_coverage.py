@@ -139,15 +139,36 @@ def ranges(numbers):
     return result
 
 
-# Only accept complete files of explicitly non-executable declarations.
-# Unknown attributes (notably proc macros), inline modules, and initializers
-# other than direct integer/string literals stay fail-closed.
+# This is a deliberately small grammar, not a Rust parser. A whole file
+# must match. Unknown attributes (including derives), generic/inline bodies,
+# macro calls and const function initializers stay unmeasured.
+INTEGER = r"(?:0[xX][0-9A-Fa-f_]+|[0-9][0-9_]*)"
+INTEGER_PRODUCT = rf"{INTEGER}(?:\s*\*\s*{INTEGER})*"
+INTEGER_ARRAY = rf"\[\s*u(?:8|16|32|64|128|size)\s*;\s*[0-9]+\s*\]\s*=\s*\[\s*(?:{INTEGER}\s*(?:,\s*{INTEGER}\s*)*,?\s*)?\]"
 SAFETY_LINT = re.compile(r"^#!\[forbid\(unsafe_code\)\]\s*")
-DECLARATION_ITEM = re.compile(
-    r'(?:#\[cfg\((?:\w+|any\(test,\s*feature\s*=\s*"[\w-]+"\))\)\]\s*)*'
-    r"(?:pub(?:\((?:crate|super|self)\))?\s+)?"
-    r"(?:mod\s+\w+|use\s+[\w:{*][\w:,*{}\s]*|"
-    r'const\s+\w+\s*:\s*(?:u32\s*=\s*[0-9]+|&str\s*=\s*"[\w-]*"))'
+CFG = r'(?:#\[cfg\((?:\w+|any\(test,\s*feature\s*=\s*"[\w-]+"\))\)\]\s*)*'
+VISIBILITY = r"(?:pub(?:\((?:crate|super|self)\))?\s+)?"
+IDENT = r"[A-Za-z_][A-Za-z_0-9]*"
+TYPE_PATH = rf"(?:::)?{IDENT}(?:::{IDENT})*"
+
+
+def comma_list(item):
+    return rf"\s*(?:{item}(?:\s*,\s*{item})*\s*,?\s*)?"
+
+
+TYPE = rf"(?:{TYPE_PATH}|\({comma_list(TYPE_PATH)}\))"
+FIELD = rf"{VISIBILITY}{IDENT}\s*:\s*{TYPE}"
+RECORD_FIELDS = rf"\{{{comma_list(FIELD)}\}}"
+TUPLE_FIELDS = rf"\({comma_list(VISIBILITY + TYPE)}\)"
+VARIANT = rf"{IDENT}(?:\s*(?:{RECORD_FIELDS}|{TUPLE_FIELDS}))?"
+DECLARATION = re.compile(
+    rf"\s*{CFG}{VISIBILITY}(?:"
+    rf"mod\s+{IDENT}\s*;|use\s+[\w:{{*][\w:,*{{}}\s]*;|"
+    rf"type\s+{IDENT}\s*=\s*{TYPE}\s*;|"
+    rf"struct\s+{IDENT}\s*(?:;|{RECORD_FIELDS}|{TUPLE_FIELDS}\s*;)|"
+    rf"enum\s+{IDENT}\s*\{{{comma_list(VARIANT)}\}}|"
+    rf"const\s+{IDENT}\s*:\s*(?:[ui](?:8|16|32|64|128|size)\s*=\s*{INTEGER_PRODUCT}|"
+    rf'&str\s*=\s*"[\w-]*"|{INTEGER_ARRAY})\s*;)'
 )
 
 
@@ -155,8 +176,11 @@ def declarations_only(source):
     if not source.is_file() or source.is_symlink():
         return False
     code = re.sub(r"//[^\n]*", "", source.read_text(encoding="utf-8")).strip()
-    items = SAFETY_LINT.sub("", code, count=1).split(";")
-    return len(items) > 1 and not items[-1] and all(DECLARATION_ITEM.fullmatch(item.strip()) for item in items[:-1])
+    code = SAFETY_LINT.sub("", code, count=1)
+    end = 0
+    while item := DECLARATION.match(code, end):
+        end = item.end()
+    return end > 0 and end == len(code)
 
 
 def summarize(changes, coverage, root=Path(".")):

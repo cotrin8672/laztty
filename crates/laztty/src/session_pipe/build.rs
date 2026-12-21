@@ -16,7 +16,10 @@ static PACKAGE: OnceLock<PinnedRuntime> = OnceLock::new();
 
 // Never infer packaging mode from a removable file or a process environment.
 pub(super) const SPLIT: bool = cfg!(any(not(feature = "server"), feature = "server-bin"));
-const APPROVED_KEYS: &[[u8; 32]] = &[];
+const APPROVED_KEYS: &[[u8; 32]] = &[[
+    0x02, 0x17, 0xde, 0xa0, 0x12, 0xf7, 0x5c, 0x85, 0x1c, 0x8c, 0x11, 0x7e, 0xfa, 0x26, 0x77, 0x1f,
+    0x6b, 0x17, 0x3a, 0x41, 0x95, 0xc2, 0x14, 0x9a, 0x53, 0xa2, 0xec, 0xb5, 0x72, 0x70, 0x39, 0x53,
+]];
 const FIXTURE: Option<&str> = option_env!("LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY");
 const _: () = assert!(
     !SPLIT || cfg!(debug_assertions) || FIXTURE.is_none(),

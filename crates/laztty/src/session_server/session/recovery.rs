@@ -349,7 +349,7 @@ impl Session {
             program,
         );
         debug_assert!(matches!(previous, Some(PaneSlot::Dormant)));
-        source.bind(pane, &mut live.launch.surfaces);
+        source.bind(pane);
         live.forget_pending(pane);
         // The same slot is now interactive. Its bounds and the other panes'
         // input targets have not changed.

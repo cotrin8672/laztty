@@ -1,19 +1,24 @@
-use super::stream_observation::{INSTANCE, OTHER, observe};
-use std::sync::LazyLock;
+use super::stream_observation::capture;
 
 const MAX_INPUT_BYTES: usize = 32;
-static OPERATIONS: LazyLock<[String; 8]> = LazyLock::new(|| {
-    [
-        format!("\x1b_Omount;n={INSTANCE},r=1,c=2\x1b\\"),
-        format!("\x1b_Omount;n={OTHER},r=2,c=3\x1b\\"),
-        format!("\x1b_Ounmount;n={INSTANCE}\x1b\\"),
-        format!("\x1b_Ounmount;n={OTHER}\x1b\\"),
-        "\x1b_Ounmount\x1b\\".to_owned(),
-        "前e\u{301}".to_owned(),
-        "\x1b[2;3H".to_owned(),
-        "\x1b[3;5H".to_owned(),
-    ]
-});
+const OPERATIONS: [&str; 16] = [
+    "\x1b_Oa=T,i=8,p=1,c=2,r=1,C=1;YQ==\x1b\\",
+    "\x1b_Oa=T,i=9,p=2,c=3,r=2,C=1;Yg==\x1b\\",
+    "\x1b_Oa=d,d=i,i=8,p=1\x1b\\",
+    "\x1b_Oa=d,d=I,i=9,p=2\x1b\\",
+    "\x1b_Oa=d,d=a\x1b\\",
+    "前e\u{301}",
+    "\x1b[2;3H",
+    "\x1b[3;5H",
+    "\x1b_Oa=q,i=1,e=T,U=1\x1b\\",
+    "\x1b_Oa=T,i=42,p=7,U=1,r=2,c=2;YQ==\x1b\\",
+    "\x1b[2;2H\x1b[38;5;42;58;5;7m\u{10eeef}\u{305}\u{305}\u{10eeef}\x1b[0m",
+    "\x1b[3;2H\x1b[38;5;42;58;5;7m\u{10eeef}\u{30d}\u{305}\u{10eeef}\x1b[0m",
+    "\x1b_Oa=d,d=I,i=42,p=7\x1b\\",
+    "\x1b_Oa=T,i=7,r=1,c=2,C=1,m=1;PGI+\x1b\\",
+    "\x1b_Om=0;eDwvYj4=\x1b\\",
+    "\x1b[?1049h\x1b[?1049l",
+];
 
 /// Compare a bounded sequence of fixed APC and cursor operations across read boundaries.
 pub fn check_apc_stream(input: &[u8]) {
@@ -30,11 +35,9 @@ pub fn check_apc_stream(input: &[u8]) {
         output.extend_from_slice(operation);
     }
     output.extend_from_slice(b"\x1b[6n");
-
-    let whole = observe(&output, []);
     assert_eq!(
-        observe(&output, cuts.iter().copied()),
-        whole,
+        capture(&output, cuts.iter().copied()),
+        capture(&output, []),
         "APC operation bytes {input:?}, read ends {cuts:?}",
     );
 }

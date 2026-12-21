@@ -13,11 +13,9 @@ pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;
 mod webview;
-pub(crate) use webview::NativePageEvent;
 mod window;
 // Limit page requests across the whole attachment, including all mounts.
 pub(crate) const ASSET_REQUESTS: usize = 32;
-pub(crate) const PAGE_CALLS: usize = 16;
 pub use self::input::{Command, Input, Physical};
 #[cfg(feature = "client")]
 pub use laztty_wire::read_view_with;
@@ -34,7 +32,9 @@ pub use laztty_wire::{
 pub use laztty_wire::{
     DormantPane, LEGACY_CLIPBOARD_BYTES, Lane, PaneFrame, write_view_with, write_window,
 };
-pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
+pub use webview::{
+    MountSpec, PageAction, PagePush, PageRequest, PlacementSize, Surface, WindowPush,
+};
 #[cfg(feature = "client")]
 pub(crate) use window::WindowReader;
 
@@ -170,7 +170,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         program_resume: bool,
     },
-    // Force attach-only access for a stdio bridge running in the owner's logon.
+    // Select the SSH-stdio transport without changing the authenticated pipe identity.
     BridgeHello {
         version: u32,
         build: String,
@@ -219,7 +219,6 @@ pub enum Request {
     },
     /// Switch an attached connection to independent window input and view responses.
     StartWindow,
-    EnableWebviews,
     Webview(PageRequest),
     WindowFocus {
         focused: bool,

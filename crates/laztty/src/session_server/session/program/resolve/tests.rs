@@ -1,6 +1,5 @@
 use super::*;
 use crate::session_server::{
-    Access,
     persistence::VerificationSummary,
     session::{
         DormantState, PaneKind, Session,
@@ -162,7 +161,7 @@ fn paused_job(root: &Path) -> (Session, Plan) {
     record.verification_summary.relationship = Relationship::DirectShellChild;
     let resolved = lookup.resolve();
     let session = paused();
-    session.attach(1, true, Access::Owner).unwrap();
+    session.attach(1, true, true).unwrap();
     session.focus_window(1, true, 1, false).unwrap();
     let plan = {
         let mut guard = session.lock_live();
@@ -224,7 +223,7 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
     use std::sync::mpsc;
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
-    session.attach(2, true, Access::Owner).unwrap();
+    session.attach(2, true, true).unwrap();
     session.focus_window(2, true, 1, false).unwrap();
     let (hook, peer) = mpsc::channel::<()>();
     let prepared = session
@@ -264,7 +263,7 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
 fn approved_job_survives_resize_and_split_in_its_window() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
-    session.attach(2, true, Access::Owner).unwrap();
+    session.attach(2, true, true).unwrap();
     session.focus_window(2, true, 1, false).unwrap();
 
     let prepared = session
