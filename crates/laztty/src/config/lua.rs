@@ -170,7 +170,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     let api: Table = lua
         .load(include_str!("api.lua"))
         .set_name("laztty API")
-        .eval()?;
+        .call(super::keymap::DEFAULT_TIMEOUT_MS)?;
     let finish: Function = api.get("finish")?;
     api.set("finish", Value::Nil)?;
     let handlers = Rc::new(RefCell::new(Some(Handlers::default())));
@@ -241,13 +241,13 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         })?,
     )?;
     let data: Table = lua
-        .load(source.trim_start_matches('\u{feff}'))
+        .load(source)
         .set_mode(ChunkMode::Text)
         .set_name(format!("@{}", path.display()))
         .set_environment(env)
         .eval()?;
-    finish.call::<()>(&data)?;
-    for field in ["keys", "default_prog"] {
+    let (tables, timeout): (Table, u32) = finish.call(())?;
+    for field in ["default_prog"] {
         if let Some(items) = data.get::<Option<Table>>(field)? {
             let length = items.raw_len();
             let mut count = 0;
@@ -262,44 +262,35 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
             ensure!(count == length, "{field} must be a list without gaps");
         }
     }
-    let mut keys = Vec::new();
-    let mut lists = Vec::new();
-    if let Some(list) = data.get::<Option<Table>>("keys")? {
-        lists.push(list);
-    }
-    if let Some(tables) = data.get::<Option<Table>>("key_tables")? {
-        for pair in tables.pairs::<Value, Value>() {
-            if let (_, Value::Table(list)) = pair? {
-                lists.push(list);
-            }
-        }
-    }
-    // Serde cannot carry functions, so a bound function becomes its index.
-    for list in lists {
-        for binding in list.sequence_values::<Value>() {
-            if let Value::Table(binding) = binding?
-                && let Value::Function(callback) = binding.get::<Value>("action")?
-            {
-                let action = lua.create_table()?;
-                action.set("kind", "KeyCallback")?;
-                action.set("value", keys.len())?;
-                binding.set("action", action)?;
-                keys.push(callback);
-            }
-        }
-    }
-    // Config and its nested settings reject unknown fields during deserialization.
     let mut cfg: Config = lua.from_value(Value::Table(data))?;
     ensure!(
-        cfg.cursor_blink_rate != Some(0),
+        cfg.cursor_blink_rate != 0,
         "cursor_blink_rate must be positive"
     );
-    for binding in cfg.keys.iter().chain(cfg.key_tables.values().flatten()) {
-        super::key_chords(&binding.key, &binding.mods)?;
-        if let Action::KeyCallback(index) = binding.action {
-            ensure!(index < keys.len(), "unknown action kind KeyCallback");
+    let mut keys = Vec::new();
+    let mut parsed = std::collections::HashMap::new();
+    for table in tables.pairs::<String, Table>() {
+        let (name, table) = table?;
+        let mut entries = Vec::new();
+        for pair in table.pairs::<String, Table>() {
+            let (_, binding) = pair?;
+            match binding.get::<Value>("action")? {
+                Value::Function(callback) => {
+                    let action = lua.create_table()?;
+                    action.set("kind", "KeyCallback")?;
+                    action.set("value", keys.len())?;
+                    binding.set("action", action)?;
+                    keys.push(callback);
+                }
+                value => {
+                    action_value(&lua, value)?;
+                }
+            }
+            entries.push(lua.from_value(Value::Table(binding))?);
         }
+        parsed.insert(name, entries);
     }
+    cfg.keymap = super::KeyMap::compile(parsed, timeout)?;
     let mut handlers = handlers.borrow_mut().take().unwrap();
     handlers.keys = keys;
     if !handlers.user_vars.is_empty()

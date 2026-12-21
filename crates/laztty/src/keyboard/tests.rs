@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut};
+use crate::config::{Action, KeyTableActivation, PrintableShortcut, Shortcut};
 use crate::terminal_input::append_text;
 use laztty_terminal_api::{Key, KeyAction, PhysicalKey};
 use std::{ptr::null_mut, time::Instant};
@@ -209,11 +209,12 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
     let config = crate::config::evaluate(
         std::path::Path::new("leader.lua"),
         r#"local laztty = require 'laztty'
-            laztty.keymap.set('<leader>x', laztty.action.send_string('used'))
-            return {leader = {key = 'q', mods = 'CTRL', timeout_milliseconds = 1000}}"#,
+            laztty.g.mapleader='<C-q>'
+            laztty.keymap.set('n','<leader>x', laztty.action.send_string('used'))
+            return {}"#,
     )
     .unwrap();
-    let keys = KeyMap::new(config.keys, config.leader).unwrap();
+    let keys = config.keymap;
     let mut state = ShortcutState::new(keys);
     let start = Instant::now();
     let timeout = std::time::Duration::from_millis(1000);
@@ -226,16 +227,16 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
     let just_before = start + timeout - std::time::Duration::from_millis(1);
     let end = start + timeout;
 
-    let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start);
+    let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start, None);
     assert!(matches!(shortcut, Shortcut::Leader(delay) if delay == timeout));
     assert!(repaint);
     assert_eq!(state.leader_deadline, Some(end));
     assert!(matches!(
-        state.resolve(VK_SHIFT, plain, false, false, just_before),
+        state.resolve(VK_SHIFT, plain, false, false, just_before, None),
         (Shortcut::Consumed, false)
     ));
     assert!(matches!(
-        state.resolve(prefix, ctrl, true, false, just_before),
+        state.resolve(prefix, ctrl, true, false, just_before, None),
         (Shortcut::Consumed, false)
     ));
     assert!(state.leader_is_active(just_before));
@@ -246,13 +247,13 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
 
     for (key, bound) in [(b'X', true), (b'Z', false)] {
         assert!(matches!(
-            state.resolve(prefix, ctrl, false, false, end),
+            state.resolve(prefix, ctrl, false, false, end, None),
             (Shortcut::Leader(_), true)
         ));
-        let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end);
+        let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end, None);
         assert!(matches!(
             (shortcut, bound),
-            (Shortcut::Action(Action::SendString(_)), true) | (Shortcut::Consumed, false)
+            (Shortcut::Action(Action::SendString(_)), true) | (Shortcut::Pass, false)
         ));
         assert!(repaint);
         assert!(!state.leader_is_active(end));
@@ -265,11 +266,12 @@ fn one_shot_webview_capture_expires_without_a_queued_action() {
     let config = crate::config::evaluate(
         std::path::Path::new("one-shot.lua"),
         r#"local laztty = require 'laztty'
-            laztty.keymap.set('z', laztty.action.send_string('z'), { table = 'once' })
-            return {leader = {key = 'F8'}}"#,
+            laztty.keymap.set('once','z','z')
+            laztty.keymap.set('n','<F8>g','g')
+            return {}"#,
     )
     .unwrap();
-    let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+    let keys = config.keymap;
     let chord = PrintableShortcut {
         vk: u16::from(b'Z'),
         shift: false,
@@ -297,18 +299,19 @@ fn key_functions_reach_the_terminal_but_not_a_focused_page() {
     let config = crate::config::evaluate(
         std::path::Path::new("functions.lua"),
         r#"local laztty = require 'laztty'
-            laztty.keymap.set('h', function() end)
-            laztty.keymap.set('<leader>h', function() end)
-            return {leader = {key = 'F8'}}"#,
+            laztty.g.mapleader='<F8>'
+            laztty.keymap.set('n','h', function() end)
+            laztty.keymap.set('n','<leader>h', function() end)
+            return {}"#,
     )
     .unwrap();
-    let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+    let keys = config.keymap;
     let mut state = ShortcutState::new(keys);
     let h = u16::from(b'H');
     let none = KeyModifiers::default();
     assert!(matches!(
-        state.resolve(h, none, false, false, Instant::now()).0,
-        Shortcut::Action(Action::KeyCallback(0))
+        state.resolve(h, none, false, false, Instant::now(), None).0,
+        Shortcut::Action(Action::KeyCallback(_))
     ));
     assert!(!state.printable_shortcuts().iter().any(|key| key.vk == h));
     assert!(matches!(
@@ -331,13 +334,15 @@ fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
     let config = crate::config::evaluate(
         std::path::Path::new("prepare-step.lua"),
         r#"local laztty = require 'laztty'
-            laztty.keymap.set('h', function() end)
-            laztty.keymap.set('j', laztty.action.CopyOrInterrupt)
-            laztty.keymap.set('m', laztty.action.send_string('direct'))
-            return {leader = {key = 'F8'}}"#,
+            laztty.g.mapleader='<F8>'
+            laztty.keymap.set('n','h', function() end)
+            laztty.keymap.set('n','<leader>q','q')
+            laztty.keymap.set('n','j', laztty.action.copy_or_interrupt())
+            laztty.keymap.set('n','m', laztty.action.send_string('direct'))
+            return {}"#,
     )
     .unwrap();
-    let keys = KeyMap::new_with_tables(config.keys, config.leader, config.key_tables).unwrap();
+    let keys = config.keymap;
     let mut state = ShortcutState::new(keys);
     let none = KeyModifiers::default();
     let now = Instant::now();
@@ -400,4 +405,164 @@ fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
         pass.decision,
         ShortcutDecision::Route(KeyRoute::Forward)
     ));
+}
+
+#[test]
+fn ambiguous_prefix_times_out_to_shorter_binding_and_mismatch_replays_before_new_key() {
+    let cfg = crate::config::evaluate(
+        std::path::Path::new("sequences.lua"),
+        r#"
+        local l=require'laztty'; local s=l.keymap.set
+        l.o.timeoutlen=30
+        s('n','a','one'); s('n','abc','three'); s('n','x','other'); s('n','jk','only')
+        return {}"#,
+    )
+    .unwrap();
+    let plain = KeyModifiers::default();
+    let start = Instant::now();
+    let end = start + std::time::Duration::from_millis(30);
+    let mut map = ShortcutState::new(cfg.keymap);
+    let press =
+        |m: &mut ShortcutState, c: u8| m.resolve(c.into(), plain, false, false, start, None).0;
+    assert!(matches!(press(&mut map, b'A'), Shortcut::Leader(_)));
+    assert!(map.expire_leader(end));
+    assert!(matches!(&map.deferred[0].exact,Some((1, Action::SendString(s))) if s=="one"));
+    map.deferred.clear();
+    for c in b"AB" {
+        assert!(matches!(press(&mut map, *c), Shortcut::Leader(_)));
+    }
+    assert!(matches!(press(&mut map,b'C'),Shortcut::Action(Action::SendString(s)) if s=="three"));
+    assert!(map.deferred.is_empty());
+    assert!(matches!(press(&mut map, b'J'), Shortcut::Leader(_)));
+    assert!(matches!(press(&mut map,b'X'),Shortcut::Action(Action::SendString(s)) if s=="other"));
+    assert!(map.deferred.len() == 1 && map.deferred[0].exact.is_none());
+}
+
+#[test]
+fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
+    let cfg = crate::config::evaluate(
+        std::path::Path::new("native.lua"),
+        "local l=require'laztty'; l.keymap.set('n','<S-F4>x','done'); return {}",
+    )
+    .unwrap();
+    let start = Instant::now();
+    let mods = KeyModifiers {
+        shift: true,
+        caps_lock: true,
+        ..Default::default()
+    };
+    for timeout in [false, true] {
+        let mut keys = Keyboard::default();
+        keys.push_native(
+            NativeInput {
+                message: WM_SYSKEYDOWN,
+                wp: VK_F4.into(),
+                lp: 0x003e0002,
+                physical_mods: mods,
+            },
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let Some(KeyboardEvent::SystemF4(key)) = keys.next(false) else {
+            panic!("physical press")
+        };
+        let mut state = ShortcutState::new(cfg.keymap.clone());
+        assert!(matches!(
+            state
+                .resolve(
+                    key.vk,
+                    key.shortcut_modifiers(),
+                    false,
+                    false,
+                    start,
+                    Some((17, &key))
+                )
+                .0,
+            Shortcut::Leader(_)
+        ));
+        assert!(state.record_release(key.identity(), mods));
+        if timeout {
+            assert!(state.expire_leader(start + std::time::Duration::from_secs(2)));
+        } else {
+            assert!(matches!(
+                state
+                    .resolve(b'Z'.into(), Default::default(), false, false, start, None)
+                    .0,
+                Shortcut::Pass
+            ));
+        }
+        let batch = state.deferred.pop().unwrap();
+        assert!(batch.exact.is_none());
+        let mut events = batch.remaining(0);
+        let Some(SavedEvent::Press(17, replayed)) = events.next() else {
+            panic!("no replayed press")
+        };
+        assert_eq!(replayed.repeats, 2);
+        assert_eq!(replayed.physical(false).modifiers, mods);
+        assert_eq!(replayed.physical(false).key, PhysicalKey::F4);
+        assert!(matches!(replayed.legacy_key(false), Some(Key::Function(4))));
+        assert!(
+            matches!(events.next(),Some(SavedEvent::Release(id,m)) if id==key.identity() && m==mods)
+        );
+        assert!(events.next().is_none());
+    }
+}
+
+#[test]
+fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
+    let cfg = crate::config::evaluate(
+        std::path::Path::new("page.lua"),
+        r#"
+        local l=require 'laztty'; local set=l.keymap.set
+        set('n','jk','mapped'); set('n','JZ','shifted'); set('n','<Tab>x','tab');
+        set('n','gg','long'); set('n','g','direct');
+        set('n','hh','long'); set('n','h',function() end);
+        set('n','<F8>r','resize'); set('n','<F8>rx','longer'); return {}"#,
+    )
+    .unwrap();
+    let mut state = ShortcutState::new(cfg.keymap);
+    let none = KeyModifiers::default();
+    let capture = state.printable_shortcuts();
+    for (vk, mods) in [
+        (u16::from(b'J'), none),
+        (
+            u16::from(b'J'),
+            KeyModifiers {
+                shift: true,
+                ..none
+            },
+        ),
+        (VK_TAB, none),
+        (u16::from(b'H'), none),
+    ] {
+        assert!(!capture.iter().any(|c| c.vk == vk && c.shift == mods.shift));
+        assert!(matches!(
+            state.resolve_webview(vk, mods, false).0,
+            Shortcut::Pass
+        ));
+        assert!(state.leader_deadline.is_none());
+    }
+    assert!(capture.iter().any(|c| c.vk == u16::from(b'G')));
+    assert!(matches!(state.resolve_webview(b'G'.into(),none,false).0,
+        Shortcut::Action(Action::SendString(s)) if s=="direct"));
+    assert!(matches!(
+        state.resolve_webview(VK_F8, none, false).0,
+        Shortcut::Leader(_)
+    ));
+    assert!(matches!(state.resolve_webview(b'R'.into(),none,false).0,
+        Shortcut::Action(Action::SendString(s)) if s=="resize"));
+    assert!(state.leader_deadline.is_none() && state.deferred.is_empty());
+    // The same unmodified jk mapping still runs in the terminal.
+    let now = Instant::now();
+    assert!(matches!(
+        state.resolve(b'J'.into(), none, false, false, now, None).0,
+        Shortcut::Leader(_)
+    ));
+    assert!(
+        matches!(state.resolve(b'K'.into(),none,false,false,now,None).0,
+        Shortcut::Action(Action::SendString(s)) if s=="mapped")
+    );
 }

@@ -24,8 +24,10 @@ from .window import (
 COLORS = {"left": fixture.GRID, "right": fixture.COLORS["stationary_sibling"]}
 FOCUS_KEYS = {"left": 0x71, "right": 0x72}  # F2 and F3, bound by fixture.prepare.
 FOCUS_NAMES = {"left": "F2", "right": "F3"}
-KEYS = {"F5": (0x74, "\x1b[15~"), "F6": (0x75, "\x1b[17~"),
-        "F7": (0x76, "\x1b[18~"), "F8": (0x77, "\x1b[19~")}
+KEYS = {"F5": ((0x74,), "\x1b[15~"), "F6": ((0x75,), "\x1b[17~"),
+        "F7": ((0x76,), "\x1b[18~"), "F8": ((0x77,), "\x1b[19~"),
+        "F10-F11": ((0x79, 0x7A), "seq\x1b"),
+        "F12-timeout": ((0x7B,), "\x1b[24~"), "F12-F6": ((0x7B, 0x75), "\x1b[24~\x1b[17~")}
 get_window_text = api(user32, "GetWindowTextW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
 
 
@@ -202,7 +204,7 @@ class Routing:
         probe["frame"] = path.name
 
     def press(self, window, pane, key, *, focus=False, click=None):
-        vk, sequence = KEYS[key]
+        vks, sequence = KEYS[key]
         self.expected[pane] += sequence
         probe = {"key": key, "pane": pane, "expected": self.expected.copy()}
         if focus:
@@ -229,7 +231,8 @@ class Routing:
                 window.key(FOCUS_KEYS[pane])
             if click is not None:
                 window.click(click)
-            window.key(vk)
+            for vk in vks:
+                window.key(vk)
             window.until(received, f"{key} via ConPTY to {pane} only")
         except Exception:
             self.record_failure(window, probe, f"{key}-to-{pane}")
@@ -241,6 +244,13 @@ class Routing:
     def switch_and_press(self, window):
         for pane, key in (("left", "F6"), ("right", "F7"), ("left", "F8")):
             self.press(window, pane, key, focus=True)
+        # The focus-switch checks above intentionally post focus and F-key
+        # together. A partially entered mapping, however, must be cancelled
+        # when a new active pane arrives. Exercise the mapping on the pane
+        # already confirmed active, without injecting a focus change between keys.
+        self.press(window, "left", "F10-F11")
+        self.press(window, "left", "F12-timeout")
+        self.press(window, "left", "F12-F6")
 
     def click_and_press(self, window):
         # Starting on the left after switch_and_press. Stay well inside each
