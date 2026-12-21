@@ -1,7 +1,6 @@
 //! GUI for an attached session. Only the server owns the terminal processes.
 mod clipboard;
 mod config;
-mod configured;
 mod dnd;
 mod events;
 mod history;
@@ -58,14 +57,13 @@ struct Geometry {
 
 struct VisualHost {
     // Field order is drop order: WebView controllers release before the renderer's composition target.
-    configured: configured::Configured,
     surfaces: surfaces::Surfaces,
     renderer: Renderer,
 }
 
 impl VisualHost {
     fn webview_focused(&self) -> bool {
-        self.configured.focused() || self.surfaces.focused()
+        self.surfaces.focused()
     }
 }
 
@@ -185,7 +183,6 @@ impl AttachedWindow {
             config: config::Config::watch(&options, proxy),
             modal: Default::default(),
             visual: VisualHost {
-                configured: Default::default(),
                 surfaces: Default::default(),
                 renderer,
             },
@@ -261,12 +258,7 @@ impl AttachedWindow {
                 self.config.arm();
                 false
             }
-            GuiEvent::Wake(Wake::WebAssetsChanged) => {
-                self.visual.configured.arm();
-                false
-            }
             GuiEvent::Wake(Wake::WebView) => {
-                self.poll_configured()?;
                 self.poll_surfaces()?;
                 if !self.focused
                     && let Err(error) = self.client.focus(self.attachment_foreground())
@@ -416,7 +408,7 @@ impl AttachedWindow {
         self.sync_surfaces(&next);
         self.scene = Some(next);
         if former.is_none() {
-            self.reload_webview_config(true, false);
+            self.update_surface_shortcuts();
         }
         if former != self.active_pane() || former_terminal != self.active_terminal() {
             self.surface_pane_changed();
@@ -484,11 +476,6 @@ impl AttachedWindow {
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Moved(_) => {
                 self.visual.surfaces.parent_moved();
-                if let Some(view) = self.visual.configured.view()
-                    && let Err(error) = view.parent_moved()
-                {
-                    self.configured_failed(error);
-                }
                 self.frame_interval = crate::gui::monitor_interval(&self.window)
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
@@ -676,9 +663,6 @@ impl AttachedWindow {
         if crate::input_state::take_due(&mut self.config.deadline, now) {
             self.reload(false);
         }
-        if crate::input_state::take_due(&mut self.visual.configured.deadline, now) {
-            self.reload_webview_config(false, true);
-        }
         if self
             .notice
             .as_ref()
@@ -717,7 +701,6 @@ impl AttachedWindow {
         [
             common,
             self.config.deadline,
-            self.visual.configured.deadline,
             wheel_deadline,
             self.software_retry,
             self.selection_timer(now),

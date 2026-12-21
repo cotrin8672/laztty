@@ -1,10 +1,9 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use laztty_session::{Direction, SshHost};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    num::NonZeroU16,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -53,7 +52,6 @@ pub struct Config {
     #[allow(dead_code)]
     pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
-    pub webview: Option<GridWebViewConfig>,
     pub initial_cols: Option<u16>,
     pub initial_rows: Option<u16>,
     pub default_cursor_style: CursorStyle,
@@ -61,18 +59,6 @@ pub struct Config {
     pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     #[serde(skip)]
     pub(crate) shell_handlers: ShellHandlers,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GridWebViewConfig {
-    pub html: PathBuf,
-    #[serde(default)]
-    pub column: u16,
-    #[serde(default)]
-    pub row: u16,
-    pub columns: NonZeroU16,
-    pub rows: NonZeroU16,
 }
 
 /// Whether a program in the focused pane may read the clipboard with OSC 52.
@@ -314,7 +300,7 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("lua")),
         "expected a .lua configuration file"
     );
-    let mut cfg = lua::evaluate(path, source)?;
+    let cfg = lua::evaluate(path, source)?;
     if let Some(cols) = cfg.initial_cols {
         ensure!(
             (2..=32767).contains(&cols),
@@ -353,24 +339,6 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
             (0. ..=1.).contains(&opacity),
             "backdrop_toggle_opacity must be between 0 and 1"
         );
-    }
-    if let Some(webview) = &mut cfg.webview {
-        let html = &webview.html;
-        let relative =
-            !html.has_root() && !matches!(html.components().next(), Some(Component::Prefix(_)));
-        ensure!(
-            (html.is_absolute() || relative)
-                && !html.components().any(|part| matches!(
-                    part,
-                    Component::Normal(name) if name.as_encoded_bytes().contains(&b':')
-                ))
-                && html.extension().is_some_and(|extension| {
-                    extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-                }),
-            "webview.html must be a local .html or .htm file path"
-        );
-        let directory = path.parent().context("config path has no parent")?;
-        webview.html = std::path::absolute(directory.join(html)).context("resolve webview.html")?;
     }
     if let Some(cmd) = &cfg.default_prog {
         ensure!(

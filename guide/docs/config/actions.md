@@ -68,7 +68,7 @@
 | `activate_key_table(opts)` / `ActivateKeyTable(opts)` | `{ name = string, one_shot? = boolean }`（`one_shot` 省略時は `true`） | `key_tables[name]` を有効化する。`keys` / `key_tables` から参照する名前は読み込み時に存在検証される |
 | `pop_key_table()` / `PopKeyTable` | なし | 有効なキーテーブルを 1 段解除する |
 | `disable_default_assignment()` / `DisableDefaultAssignment` | なし | 同じキー（`keys` 内または同じ `key_tables` 内）で先に登録された割り当てを取り除く互換アクション |
-| `reload_configuration()` / `ReloadConfiguration` | なし | 設定ファイルを強制再読み込みする（設定に変更がなくても WebView を再読み込み） |
+| `reload_configuration()` / `ReloadConfiguration` | なし | 設定ファイルを強制再読み込みする。実行中の Orzma v2 ページは再読み込みしない |
 
 ## 外観・ウィンドウ・フォーカス（9 種） { #appearance-window }
 

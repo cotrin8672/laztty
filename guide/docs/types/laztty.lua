@@ -49,13 +49,6 @@
 ---@field allow_local_media? boolean # ローカルファイル・共有メモリ転送の許可 (既定は false、SSH ペインでは無効)
 ---@field image_storage_mib? integer # 通常・代替画面ごとの画像保存上限 (1〜256 MiB、既定は 64)
 
----@class (exact) laztty.WebViewConfig
----@field html string # ローカルの .html / .htm パス（相対パスは設定ファイルのフォルダー基準）
----@field column? integer # 配置開始列 (0 始まり、既定は 0)
----@field row? integer # 配置開始行 (0 始まり、既定は 0)
----@field columns integer # 表示幅のセル数 (1〜65535)
----@field rows integer # 表示高さのセル数 (1〜65535)
-
 ---@class laztty.Action
 
 ---@class laztty.UnitAction: laztty.Action
@@ -97,7 +90,6 @@
 ---@field start_maximized? boolean # 最大化して起動するか（ファイル内省略時は false）
 ---@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
 ---@field status_line? laztty.StatusLineOptions # サイドバーとホバータイトルバーの配色・最大幅
----@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置
 ---@field initial_cols? integer # 初期列数 (2〜32767、ファイル内省略時は 100)
 ---@field initial_rows? integer # 初期行数 (1〜32767、ファイル内省略時は 30)
 ---@field default_cursor_style? laztty.CursorStyle # カーソルの初期形状（既定は 'BlinkingBlock'）

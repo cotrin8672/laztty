@@ -36,7 +36,7 @@ return config
 
 - `map.set(lhs, action)` は通常の割り当て、第 3 引数の `{ table = '名前' }` は名前付きキーテーブル内の割り当てです。`map.set` は設定ファイルの読み込み中に登録した内容を、返されたテーブルの `config.keys` / `config.key_tables` の末尾へ追加するため、同じキーでは `config.keys` より `map.set` が優先します。
 - 先に登録した同じキーの割り当てを打ち消すには `act.disable_default_assignment()` を使えます（laztty 自体に既定のキー割り当てはないため、自分の設定内の先行割り当てを取り除く動作になります）。
-- 設定した WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`copy_to`・`copy_or_interrupt`・`paste_from` は WebView 側の標準クリップボード操作へ、[関数を割り当てたキー](#key-functions)は WebView へ渡します。
+- Orzma v2 の WebView にフォーカスがあるときも大半のショートカットは laztty が処理しますが、`copy_to`・`copy_or_interrupt`・`paste_from` は WebView 側の標準クリップボード操作へ、[関数を割り当てたキー](#key-functions)は WebView へ渡します。
 
 | 項目 | 指定できる値 |
 | --- | --- |

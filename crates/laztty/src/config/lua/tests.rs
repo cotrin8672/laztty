@@ -203,7 +203,6 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
             config.initial_rows = 34
             config.default_cursor_style = 'SteadyBar'
             config.cursor_blink_rate = 420
-            config.webview = {html='probe.html', columns=10, rows=6}
             config.leader = {key='Space', mods='CTRL', timeout_milliseconds=1000}
             config.keys = {
                 {key='F12', action=act.ToggleFullScreen},
@@ -247,7 +246,6 @@ fn lua_profile_applies_settings_and_legacy_bindings() {
     );
     assert_eq!(options.status_line.accent, rgb("#123456"));
     assert_eq!(options.status_line.tab_max_width.get(), 30);
-    assert_eq!(options.webview.unwrap().html, dir.path().join("probe.html"));
     assert_eq!(options.palette.split, Some(rgb("#7b8496")));
     assert_eq!(options.palette.pane_focus_glow(), rgb("#9dc7f4"));
     assert_eq!(options.palette.selection_fg, Some(rgb("#ffffff")));
@@ -463,4 +461,21 @@ fn pane_focus_glow_defaults_and_requires_rgb() {
         super::super::evaluate(path, "return { colors = { pane_focus_glow = '#1234' } }").unwrap();
     let error = cfg.colors.palette().err().unwrap();
     assert!(error.to_string().contains("expected #RRGGBB"));
+}
+
+#[test]
+fn config_file_rejects_removed_static_webview_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.lua");
+    std::fs::write(&path, "local c=require('laztty').config_builder(); c.webview={html='index.html', columns=2, rows=1}; return c").unwrap();
+    let error = crate::options::Options::parse(
+        ["--config-file".into(), path.to_str().unwrap().into()].into_iter(),
+    )
+    .err()
+    .expect("webview must not be silently ignored");
+    let diagnostic = format!("{error:#}");
+    assert!(
+        diagnostic.contains("unknown field") && diagnostic.contains("webview"),
+        "{diagnostic}"
+    );
 }

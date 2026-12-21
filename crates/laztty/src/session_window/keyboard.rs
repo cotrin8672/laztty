@@ -466,7 +466,7 @@ impl AttachedWindow {
                 return Ok(());
             }
             Action::ReleaseWebViewFocus => {
-                self.restore_terminal_focus();
+                self.blur_surface();
                 return Ok(());
             }
             Action::DisableDefaultAssignment | Action::KeyCallback(_) => return Ok(()),
