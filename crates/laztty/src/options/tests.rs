@@ -121,7 +121,7 @@ fn program_resume_requires_an_explicit_supported_mode() {
     for setting in [
         "{}",
         "true",
-        "'ask'",
+        "'auto'",
         "{'ask'}",
         "{mode='ASK'}",
         "{mode='allowlist'}",
