@@ -429,7 +429,7 @@ fn appearance_recipe_uses_the_terminal_config() {
     let cfg = super::super::evaluate(Path::new("laztty.lua"), &source).unwrap();
     assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
     assert_eq!(cfg.font_size, 13.5);
-    assert_eq!(cfg.window_background_opacity, 0.85);
+    assert_eq!(cfg.window_background_opacity, Some(0.85));
     assert!(matches!(
         cfg.win32_system_backdrop,
         super::super::Backdrop::Acrylic

@@ -85,7 +85,7 @@
 ---@field font_zoom_factor? number # ズーム倍率 (1.01〜2、既定は 1.1)
 ---@field synthetic_bold? boolean # 合成太字（既定は true）
 ---@field window_decorations? laztty.WindowDecorations # ウィンドウ枠（既定は 'RESIZE'）
----@field window_background_opacity? number # 既定背景の不透明度 (0〜1。既定は 0。Acrylic が利用できない場合は不透明)
+---@field window_background_opacity? number # 既定背景の不透明度 (0〜1。既定は Acrylic で 0、Disable で 1。Acrylic が利用できない場合は不透明)
 ---@field backdrop_toggle_opacity? number # ToggleBackdrop で透過へ切り替えたときの不透明度 (0〜1、既定は 0.7)
 ---@field win32_system_backdrop? laztty.SystemBackdrop # Windows の背景素材（'Acrylic' または 'Disable'、既定は 'Acrylic'）
 ---@field colors? laztty.Colors # 端末・カーソル・選択・分割線の配色

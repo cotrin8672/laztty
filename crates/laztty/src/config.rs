@@ -38,7 +38,7 @@ pub struct Config {
     pub font_zoom_factor: f64,
     pub synthetic_bold: bool,
     pub window_decorations: Decorations,
-    pub window_background_opacity: f32,
+    pub window_background_opacity: Option<f32>,
     pub backdrop_toggle_opacity: f32,
     pub win32_system_backdrop: Backdrop,
     pub colors: Colors,
@@ -75,7 +75,7 @@ impl Default for Config {
             font_zoom_factor: 1.1,
             synthetic_bold: true,
             window_decorations: Decorations::Resize,
-            window_background_opacity: 0.,
+            window_background_opacity: None,
             backdrop_toggle_opacity: 0.7,
             win32_system_backdrop: Backdrop::Acrylic,
             colors: Colors::default(),
@@ -370,7 +370,8 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
         "font_zoom_factor must be between 1.01 and 2"
     );
     ensure!(
-        (0. ..=1.).contains(&cfg.window_background_opacity),
+        cfg.window_background_opacity
+            .is_none_or(|opacity| (0. ..=1.).contains(&opacity)),
         "window_background_opacity must be between 0 and 1"
     );
     ensure!(

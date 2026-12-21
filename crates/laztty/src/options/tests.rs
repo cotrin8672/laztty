@@ -591,12 +591,27 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
 
     // Disabled backdrop in Lua overridden by CLI --background acrylic or --opacity.
     std::fs::write(&cfg_path, r#"return { win32_system_backdrop = "Disable" }"#).unwrap();
+    let untinted = parse(&["--config-file", cfg]).unwrap();
+    assert_eq!(
+        (untinted.background, untinted.opacity),
+        (Background::Opaque, 1.)
+    );
     let acrylic = parse(&["--config-file", cfg, "--background", "acrylic"]).unwrap();
     assert_eq!(acrylic.background, Background::Acrylic);
     assert_eq!(acrylic.opacity, 0.);
     let tinted = parse(&["--config-file", cfg, "--opacity", "0.7"]).unwrap();
     assert_eq!(tinted.background, Background::Transparent);
     assert_eq!(tinted.opacity, 0.7);
+    std::fs::write(
+        &cfg_path,
+        "return {win32_system_backdrop='Disable', window_background_opacity=0}",
+    )
+    .unwrap();
+    let clear = parse(&["--config-file", cfg]).unwrap();
+    assert_eq!(
+        (clear.background, clear.opacity),
+        (Background::Transparent, 0.)
+    );
 }
 
 #[test]

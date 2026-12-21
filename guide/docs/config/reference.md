@@ -105,7 +105,7 @@ return {
 | `synthetic_bold` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
 | `window_decorations` | `'RESIZE'` / <code>'TITLE &#124; RESIZE'</code>（別名 <code>'TITLE&#124;RESIZE'</code>, `'FULL'`） | `'RESIZE'` | 各ウィンドウの起動・再読み込み時 |
 | `win32_system_backdrop` | `'Acrylic'` / `'Disable'` | `'Acrylic'`、DWM 不可時は不透明へフォールバック | 各ウィンドウの起動・再読み込み時。DWM 非対応環境では不透明表示 |
-| `window_background_opacity` | 数値 `0`〜`1` | `0` | 各ウィンドウの起動・再読み込み時。`Acrylic` なしで `1` 未満にすると透過背景になる |
+| `window_background_opacity` | 数値 `0`〜`1` | `Acrylic`: `0`、`Disable`: `1` | 各ウィンドウの起動・再読み込み時。`Acrylic` なしで `1` 未満にすると透過背景になる |
 | `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7` | 各ウィンドウの起動・再読み込み時。`ToggleBackdrop` で Acrylic から透過へ切り替えたときの不透明度 |
 | `start_maximized` | 真偽値 | `true` | ウィンドウ起動時のみ |
 

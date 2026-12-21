@@ -173,18 +173,19 @@ impl Options {
             }
             _ => config::Config::default(),
         };
+        let tint = opacity.or(cfg.window_background_opacity);
         let background = background.unwrap_or_else(|| match cfg.win32_system_backdrop {
             config::Backdrop::Acrylic => Background::Acrylic,
-            config::Backdrop::Disable if opacity.unwrap_or(cfg.window_background_opacity) < 1. => {
+            config::Backdrop::Disable if tint.is_some_and(|alpha| alpha < 1.) => {
                 Background::Transparent
             }
             config::Backdrop::Disable => Background::Opaque,
         });
-        let opacity = opacity.unwrap_or(if background == Background::Opaque {
-            1.
+        let opacity = if background == Background::Opaque {
+            opacity.unwrap_or(1.)
         } else {
-            cfg.window_background_opacity
-        });
+            tint.unwrap_or(0.)
+        };
         ensure!(
             background != Background::Opaque || opacity == 1.0,
             "opaque background requires opacity 1"
