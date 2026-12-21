@@ -481,3 +481,73 @@ fn pane_focus_glow_defaults_and_requires_rgb() {
     let error = cfg.colors.palette().err().unwrap();
     assert!(error.to_string().contains("expected #RRGGBB"));
 }
+
+#[test]
+fn recovery_filter_is_local_single_use_and_has_no_automatic_launch_result() {
+    let run = |body: &str| {
+        let source = format!("return {{program_resume = function(p) {body} end}}");
+        let mut config = evaluate(Path::new("laztty.lua"), &source).unwrap();
+        assert!(config.program_resume.enabled);
+        assert!(config.program_resume.rules.is_empty());
+        let review = config.shell_handlers.take_resume_review().unwrap();
+        assert!(config.shell_handlers.take_resume_review().is_none());
+        review
+    };
+    let mut prompt = ProgramPrompt {
+        id: 100,
+        pane: 21,
+        layout: 1,
+        image: Some(r"C:\Apps\editor.exe".into()),
+        argv: vec!["editor".into(), "".into(), "a b".into()],
+        cwd: r"C:\Work".into(),
+        source: "not exposed".into(),
+        reason: None,
+        job: true,
+        policy_eligible: true,
+    };
+    let mut filter = run(r#"
+        assert(io == nil and os == nil and package == nil and debug == nil)
+        local count = 0
+        for _ in pairs(p) do count = count + 1 end
+        assert(count == 4)
+        assert(p.owner == 'shell' and p.cwd == [[C:\Work]] and p.executable == [[C:\Apps\editor.exe]])
+        assert(#p.argv == 3 and p.argv[1] == 'editor' and p.argv[2] == '' and p.argv[3] == 'a b')
+        return 'skip'
+    "#);
+    assert!(filter.first_inspection(prompt.pane));
+    assert!(!filter.first_inspection(prompt.pane));
+    assert!(filter.skips(&prompt));
+    prompt.id += 1;
+    assert!(
+        !filter.skips(&prompt),
+        "reopening the pane must not call the filter again"
+    );
+
+    prompt.job = false;
+    assert!(run("assert(p.owner == 'root'); return 'skip'").skips(&prompt));
+    for body in [
+        "return 'ask'",
+        "return 'auto'",
+        "return true",
+        "return {}",
+        "return nil",
+        "error('failed')",
+        "for i=1,50000000 do end; return 'skip'",
+    ] {
+        assert!(!run(body).skips(&prompt), "{body}");
+    }
+
+    // If the server cannot verify the candidate, even a callback that always skips
+    // must not be called. Its private counter verifies that no data were delivered.
+    let mut cfg = evaluate(
+        Path::new("laztty.lua"),
+        "local n=0; return {program_resume=function(p) n=n+1; return n==1 and 'skip' or 'ask' end}",
+    )
+    .unwrap();
+    let mut filter = cfg.shell_handlers.take_resume_review().unwrap();
+    prompt.policy_eligible = false;
+    assert!(!filter.skips(&prompt));
+    prompt.pane += 1;
+    prompt.policy_eligible = true;
+    assert!(filter.skips(&prompt));
+}

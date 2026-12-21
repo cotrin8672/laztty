@@ -1,5 +1,5 @@
 use super::{Action, Config};
-use crate::session_wire::{PaneEvent, ShellEventFilter};
+use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 use anyhow::{Context, Result, ensure};
 use laztty_terminal_api::{ShellEvent, UserVars};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value, VmState, chunk::ChunkMode};
@@ -27,6 +27,7 @@ struct Handlers {
     user_vars: BTreeMap<String, UserVarHandler>,
     command_finished: Option<Function>,
     keys: Vec<Function>,
+    resume: Option<Function>,
 }
 
 enum UserVarHandler {
@@ -34,7 +35,63 @@ enum UserVarHandler {
     Callback(Function),
 }
 
+/// Lives only in the window opened by `session recover`, not in a session or its wire format.
+pub(crate) struct ResumeReview {
+    lua: Lua,
+    callback: Function,
+    panes: BTreeMap<u64, bool>,
+}
+
+impl ResumeReview {
+    pub(crate) fn first_inspection(&mut self, pane: u64) -> bool {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.panes.entry(pane) {
+            entry.insert(false);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Never grants execution. Anything other than an explicit skip keeps the human review.
+    pub(crate) fn skips(&mut self, prompt: &ProgramPrompt) -> bool {
+        let already_reviewed = std::mem::replace(self.panes.entry(prompt.pane).or_default(), true);
+        if already_reviewed || !prompt.policy_eligible || prompt.reason.is_some() {
+            return false;
+        }
+        let Some(image) = prompt.image.as_deref() else {
+            return false;
+        };
+        let call = || -> mlua::Result<bool> {
+            let data = self.lua.create_table_with_capacity(0, 4)?;
+            data.set("executable", image)?;
+            data.set("owner", if prompt.job { "shell" } else { "root" })?;
+            data.set("cwd", prompt.cwd.as_str())?;
+            data.set(
+                "argv",
+                self.lua
+                    .create_sequence_from(prompt.argv.iter().map(String::as_str))?,
+            )?;
+            let start = Instant::now();
+            set_deadline(&self.lua, 10, "Lua resume policy timed out")?;
+            let result = self.callback.call::<Value>(data);
+            self.lua.remove_hook();
+            Ok(start.elapsed() < Duration::from_millis(10)
+                && matches!(result?, Value::String(s) if s.as_bytes().as_ref() == b"skip"))
+        };
+        call().unwrap_or(false)
+    }
+}
+
 impl ShellHandlers {
+    pub(crate) fn take_resume_review(&mut self) -> Option<ResumeReview> {
+        let runtime = self.0.as_mut()?;
+        Some(ResumeReview {
+            callback: runtime.handlers.resume.take()?,
+            lua: runtime.lua.clone(),
+            panes: BTreeMap::new(),
+        })
+    }
+
     pub(crate) fn filter(&self) -> ShellEventFilter {
         self.0
             .as_ref()
@@ -246,6 +303,14 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         .set_name(format!("@{}", path.display()))
         .set_environment(env)
         .eval()?;
+    let resume = match data.raw_get::<Value>("program_resume")? {
+        Value::Function(f) => {
+            // On the server this remains ask, with no automatic-launch rule.
+            data.raw_set("program_resume", "ask")?;
+            Some(f)
+        }
+        _ => None,
+    };
     finish.call::<()>(&data)?;
     for field in ["keys", "default_prog"] {
         if let Some(items) = data.get::<Option<Table>>(field)? {
@@ -302,9 +367,11 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     }
     let mut handlers = handlers.borrow_mut().take().unwrap();
     handlers.keys = keys;
+    handlers.resume = resume;
     if !handlers.user_vars.is_empty()
         || handlers.command_finished.is_some()
         || !handlers.keys.is_empty()
+        || handlers.resume.is_some()
     {
         lua.remove_hook();
         cfg.shell_handlers = ShellHandlers(Some(ShellRuntime { handlers, lua }));

@@ -394,6 +394,11 @@ fn approval_never_overrides_recorded_owner_or_shutdown_evidence() {
             rec.confirm = confirm;
             rec.exit_state = exit;
             assert_eq!(
+                resolved.candidate_image(&lookup).is_some(),
+                pair_ok && clean_record,
+                "a Lua callback must not receive an unverified candidate"
+            );
+            assert_eq!(
                 resolved.allowed(&lookup, rules),
                 pair_ok && clean_record,
                 "{owner:?}/{relation:?} confirm={confirm} {exit:?}"

@@ -19,7 +19,7 @@ pub use self::colors::{Colors, Palette};
 use self::keymap::key_chords;
 pub use self::keymap::{Binding, KeyMap, KeyTableActivation, Leader};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
-pub(crate) use self::lua::ShellHandlers;
+pub(crate) use self::lua::{ResumeReview, ShellHandlers};
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
