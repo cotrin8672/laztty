@@ -269,11 +269,11 @@ def scenario(commands, a, b):
 
 
 
-def save_and_exit_scenario(commands, a, b):
+def save_and_exit_scenario(commands, a, b, *, recover_on_current=False):
     if not a.split or not b.split:
         raise RuntimeError("Save and exit requires two independently signed split fixtures")
     name, untouched = (f"save-exit-{secrets.token_hex(6)}" for _ in range(2))
-    _, previous, shell = commands.gui(a, a, "new", name)
+    original_directory, previous, shell = commands.gui(a, a, "new", name)
     _, current, other_shell = commands.gui(b, b, "new", untouched)
     pane, = commands.cli(a, "panes", name)
     commands.cli(a, "split", name, "--pane-id", str(pane["pane_id"]), "--right", "--cwd", str(a.root))
@@ -295,16 +295,30 @@ def save_and_exit_scenario(commands, a, b):
         CloseHandle(handle)
     wait_until(lambda: not shell.is_running(), 10, "saved workspace shell exit")
     assert current.is_running() and other_shell.is_running()
-    entry, = commands.cli(a, "recover", "--list")
+    target = b if recover_on_current else a
+    entry, = commands.cli(target, "recover", "--list")
     assert entry["name"] == name and entry["reason"] == "clean shutdown"
-    with commands.launch(a, ("recover", name)) as (proc, _):
-        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 60, "restored workspace window")
-        assert shape(commands.cli(a, "panes", name)) == before
+    with commands.launch(target, ("recover", name)) as (proc, _):
+        hwnd, gui_pid = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 60, "restored workspace window")
+        # find_window also searches descendants: a forwarded window is not evidence for B.
+        assert gui_pid == proc.pid and Path(psutil.Process(gui_pid).exe()).samefile(target.cli)
+        assert shape(commands.cli(target, "panes", name)) == before
+        # Reads the persisted owner and verifies its generation, server image and command.
+        directory, recovered = workspace(target, name)
+        assert directory.samefile(original_directory) and recovered != previous
+        if recover_on_current:
+            assert recovered == current, "workspace did not return on the running B server"
+        assert current.is_running() and other_shell.is_running()
+        loaded_runtime(recovered.pid, target.binaries, server_name=target.binary.name,
+                       staged_dir=target.binary.parent)
         if not USER.PostMessageW(hwnd, 0x0010, 0, 0):
             raise ctypes.WinError()
-    commands.cli(a, "close", name)
+    commands.cli(target, "close", name)
+    assert other_shell.is_running()
     commands.cli(b, "close", untouched)
-    print(json.dumps({"save_and_exit": "passed", "restored_panes": len(before),
+    print(json.dumps({"save_and_exit": "passed", "cross_generation_restore_checked": recover_on_current,
+                      "saved_generation": a.report["sha256"], "restored_generation": target.report["sha256"],
+                      "restored_panes": len(before), "restored_server_pid": recovered.pid,
                       "old_pid": previous.pid, "untouched_pid": current.pid}), flush=True)
 
 def main():
@@ -315,7 +329,11 @@ def main():
     parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
     parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
     parser.add_argument("--save-and-exit", action="store_true", help="test the fixed local control path with two signed split fixtures")
+    parser.add_argument("--recover-on-current", action="store_true",
+                        help="with --save-and-exit, require B itself to restore A (no forwarding)")
     args = parser.parse_args()
+    if args.recover_on_current and not args.save_and_exit:
+        parser.error("--recover-on-current requires --save-and-exit")
     require_assertions()
     if args.save_and_exit and args.previous_zip is None:
         parser.error("--save-and-exit requires two signed split fixture ZIPs")
@@ -339,7 +357,10 @@ def main():
                            previous_sha256=args.previous_sha256, sha256_pin=args.sha256)
         commands = Commands(root, desktop)
         try:
-            (save_and_exit_scenario if args.save_and_exit else scenario)(commands, a, b)
+            if args.save_and_exit:
+                save_and_exit_scenario(commands, a, b, recover_on_current=args.recover_on_current)
+            else:
+                scenario(commands, a, b)
         finally:
             cleanup_servers(a)
             cleanup_servers(b)
