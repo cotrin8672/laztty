@@ -48,7 +48,8 @@ const READY: &str = "LAZTTY-PASTE-READY";
 fn unicode_paste_pty_child() {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    writeln!(output, "{READY}").unwrap();
+    // Serial libtest prints the test name without a newline before entering the fixture.
+    writeln!(output, "\n{READY}").unwrap();
     output.flush().unwrap();
     for _ in 0..4 {
         let mut line = String::new();
@@ -85,6 +86,7 @@ fn verify_pastes(paste: impl FnOnce(&TerminalSession)) {
             "host::clipboard_test::unicode_paste_pty_child".into(),
             "--ignored".into(),
             "--nocapture".into(),
+            "--test-threads=1".into(), // Exercise the libtest prefix regardless of the parent.
         ],
         70,
         15,

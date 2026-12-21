@@ -191,7 +191,12 @@ function module.keymap.set(mode,lhs,rhs,opts)
   change(mode,lhs,rhs,opts)
 end
 function module.keymap.del(mode,lhs,opts) change(mode,lhs,nil,opts) end
-function module.finish()
+function module.finish(config)
+  local resume = config.program_resume
+  if type(resume) == 'string' then
+    assert(resume == 'off' or resume == 'ask', "program_resume expects 'off' or 'ask'")
+    config.program_resume = {mode = resume}
+  end
   assert(math.type(module.o.timeoutlen)=='integer' and module.o.timeoutlen>=0 and module.o.timeoutlen<=4294967295,'invalid timeoutlen')
   return mappings,module.o.timeoutlen
 end
