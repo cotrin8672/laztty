@@ -132,6 +132,7 @@ def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
     focus_bindings = """
 map.set('n', '<F2>', act.activate_pane_direction 'left')
 map.set('n', '<F3>', act.activate_pane_direction 'right')
+map.set('n', '<F10><F11>', 'seq<Esc>')
 """ if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
 local act, map = laztty.action, laztty.keymap
