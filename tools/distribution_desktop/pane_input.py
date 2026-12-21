@@ -26,7 +26,7 @@ FOCUS_KEYS = {"left": 0x71, "right": 0x72}  # F2 and F3, bound by fixture.prepar
 FOCUS_NAMES = {"left": "F2", "right": "F3"}
 KEYS = {"F5": ((0x74,), "\x1b[15~"), "F6": ((0x75,), "\x1b[17~"),
         "F7": ((0x76,), "\x1b[18~"), "F8": ((0x77,), "\x1b[19~"),
-        "F6-F10-F11": ((0x75, 0x79, 0x7A), "\x1b[17~seq\x1b")}
+        "F10-F11": ((0x79, 0x7A), "seq\x1b")}
 get_window_text = api(user32, "GetWindowTextW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
 
 
@@ -241,8 +241,13 @@ class Routing:
             probe["visibly_active"] = pane
 
     def switch_and_press(self, window):
-        for pane, key in (("left", "F6-F10-F11"), ("right", "F7"), ("left", "F8")):
+        for pane, key in (("left", "F6"), ("right", "F7"), ("left", "F8")):
             self.press(window, pane, key, focus=True)
+        # The focus-switch checks above intentionally post focus and F-key
+        # together. A partially entered mapping, however, must be cancelled
+        # when a new active pane arrives. Exercise the mapping on the pane
+        # already confirmed active, without injecting a focus change between keys.
+        self.press(window, "left", "F10-F11")
 
     def click_and_press(self, window):
         # Starting on the left after switch_and_press. Stay well inside each
