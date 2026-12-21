@@ -240,7 +240,10 @@ def probe(windows, case, output, report, *, hosted, unicode):
         after = verify_focus_release if use_hosted_cursor_alignment(hosted) else None
         with window.aligned_click(hosted, after=after) as click:
             click(((left + right) // 2, (top + bottom) // 2))
-            window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
+            # In the hosted path the after-callback has already checked CLICKED
+            # and then typed jzjk. Do not demand the superseded color again.
+            final_color = TYPED if after else CLICKED
+            window.until(lambda: bounds(window.capture(), final_color), f"{label} final page state")
             window.capture().save(output / f"{label}-clicked.png")
         if label == "owner" and "ssh_guest" in windows:
             require_no_modal(windows["ssh_guest"])
