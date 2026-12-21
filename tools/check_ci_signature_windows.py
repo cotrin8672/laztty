@@ -7,9 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from build_split_fixture_windows import build_environment, cargo_image, scoop_smoke
+from build_split_fixture_windows import build_environment, cargo_image
 from build_windows import stage_distribution
 from check_scoop_release import reconcile
+from check_public_scoop_rollout_windows import test as scoop_rollout
 from sign_split_manifest import checked_body, sign
 import stage_split_release as release
 
@@ -53,8 +54,8 @@ def main():
         digest = release.assemble(stage, signature, candidate, VERSION, pins)
         reconcile_candidate(candidate, digest)
         release.verify(candidate, VERSION, digest, pins)
-        scoop_smoke(candidate / release.ARCHIVE)
-        print("Fixture signature, split ZIP, pinned key, Scoop reconciliation and installed shim passed.")
+        scoop_rollout(candidate / release.ARCHIVE, split=True)
+        print("Fixture signature and isolated Scoop 0.5 to split update, rollback and clean install passed.")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,6 @@ mod viewport;
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
@@ -156,10 +155,7 @@ impl WebView {
             offline.subscribe(&webview.inbox);
             return Ok(webview);
         }
-        let profile =
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?)
-                .join("laztty")
-                .join("webview");
+        let profile = crate::app_dir::local()?.join("webview");
         std::fs::create_dir_all(&profile).context("create the WebView2 user data directory")?;
         let inbox = Rc::downgrade(&webview.inbox);
         let completion = wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(

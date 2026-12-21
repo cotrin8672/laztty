@@ -46,10 +46,6 @@ pub struct Config {
     pub keymap: KeyMap,
     pub report_unmodified_auxiliary_buttons: bool,
     pub start_maximized: bool,
-    /// Retained for Lua configuration compatibility under `deny_unknown_fields`;
-    /// ignored by the renderer after the bottom status bar was removed.
-    #[allow(dead_code)]
-    pub show_status_line: bool,
     pub status_line: crate::status_line::StatusLineOptions,
     pub webview: Option<GridWebViewConfig>,
     pub initial_cols: u16,
@@ -81,7 +77,6 @@ impl Default for Config {
             keymap: KeyMap::default(),
             report_unmodified_auxiliary_buttons: false,
             start_maximized: true,
-            show_status_line: true,
             status_line: Default::default(),
             webview: None,
             initial_cols: 80,

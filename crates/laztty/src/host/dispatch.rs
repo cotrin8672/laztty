@@ -22,7 +22,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
     UI::{
-        Shell::{DragAcceptFiles, RemoveWindowSubclass, SetWindowSubclass},
+        Shell::{RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             RemovePropW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetWindowPos,
@@ -142,9 +142,7 @@ impl WindowDispatch {
         match dropped_files::Registration::register(hwnd, &dispatch) {
             Ok(registration) => *dispatch.file_drop_target.borrow_mut() = Some(registration),
             Err(error) => {
-                tracing::warn!("register OLE file drops: {error}");
-                // SAFETY: `hwnd` is a live window handle owned by this host.
-                unsafe { DragAcceptFiles(hwnd, 1) };
+                tracing::warn!("file drops unavailable: OLE registration failed: {error}")
             }
         }
         dispatch.show(maximized, w, h)?;
