@@ -13,10 +13,10 @@ config.window_background_opacity = 0.85
 
 | 項目 | 値 | 効果 |
 | --- | --- | --- |
-| `font` | `laztty.font('ファミリー名')` | インストール済みのフォントを指定。ファイル内省略時は端末の既定フォント |
-| `font_size` | 0 より大きく 256 以下の数値 | ポイント単位。ファイル内省略時は 12 pt（設定ファイルなしの組み込みプロファイルは 11 pt） |
+| `font` | `laztty.font('ファミリー名')` | 既定は UDEV Gothic 35NFLG。未インストールなら代替フォントを使う |
+| `font_size` | 0 より大きく 256 以下の数値 | ポイント単位。既定は 11 pt |
 | `win32_system_backdrop` | `'Acrylic'`、`'Disable'` | Windows 11 の Desktop Acrylic を使うと、背景が外周とペイン間の余白に透け、角丸ペインには薄い色が重なる |
-| `window_background_opacity` | 0〜1 の数値 | 低いほどデスクトップが透け、1 で不透明。Acrylic 省略時は 0.55、Acrylic なしで 1 未満にすると透過背景 |
+| `window_background_opacity` | 0〜1 の数値 | 低いほどデスクトップが透け、1 で不透明。既定は 0。Acrylic 非対応の環境では不透明表示。背景素材を Disable にして 1 未満にすると透過背景 |
 
 Acrylic で起動したウィンドウでは、`ToggleBackdrop`（[アクション一覧](actions.md#appearance-window)）で背景を切り替えても、角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の不透明度は `backdrop_toggle_opacity`（既定 `0.7`）で変更できます。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
 

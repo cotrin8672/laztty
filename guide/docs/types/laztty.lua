@@ -76,30 +76,30 @@
 ---@field action laztty.Action|fun(event: laztty.KeyEvent): laztty.Action? # 関数は nil を返すとキーをペインへ送る
 
 ---@class (exact) laztty.Config
----@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
+---@field default_prog? string[] # 実行ファイルと引数（既定は { 'nu' }。見つからない場合は %COMSPEC% / cmd.exe）
 ---@field program_resume? laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
 ---@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補
----@field color_output? laztty.ColorOutput # 端末出力の色方針（ファイル内省略時は 'auto'）
----@field font? string # フォントファミリー（ファイル内省略時は端末の既定フォント）
----@field font_size? number # ポイント (0 < pt <= 256、ファイル内省略時は 12)
+---@field color_output? laztty.ColorOutput # 端末出力の色方針（既定は 'always'）
+---@field font? string # フォントファミリー（既定は UDEV Gothic 35NFLG）
+---@field font_size? number # ポイント (0 < pt <= 256、既定は 11)
 ---@field font_zoom_factor? number # ズーム倍率 (1.01〜2、既定は 1.1)
----@field synthetic_bold? boolean # 合成太字（ファイル内省略時は false）
----@field window_decorations? laztty.WindowDecorations # ウィンドウ枠（ファイル内省略時は 'RESIZE' 相当）
----@field window_background_opacity? number # 既定背景の不透明度 (0〜1。Acrylic 省略時は 0.55、通常は 1)
+---@field synthetic_bold? boolean # 合成太字（既定は true）
+---@field window_decorations? laztty.WindowDecorations # ウィンドウ枠（既定は 'RESIZE'）
+---@field window_background_opacity? number # 既定背景の不透明度 (0〜1。既定は 0。Acrylic が利用できない場合は不透明)
 ---@field backdrop_toggle_opacity? number # ToggleBackdrop で透過へ切り替えたときの不透明度 (0〜1、既定は 0.7)
----@field win32_system_backdrop? laztty.SystemBackdrop # Windows の背景素材（'Acrylic' または 'Disable'）
+---@field win32_system_backdrop? laztty.SystemBackdrop # Windows の背景素材（'Acrylic' または 'Disable'、既定は 'Acrylic'）
 ---@field colors? laztty.Colors # 端末・カーソル・選択・分割線の配色
 ---@field clipboard_read? laztty.ClipboardReadPolicy # OSC 52 によるクリップボード読み取り方針（既定は 'ask'）
 ---@field keys? laztty.KeyBinding[] # 通常のキー割り当て（既定は空）
 ---@field key_tables? table<string, laztty.KeyBinding[]> # 名前付きキーテーブルの割り当て
 ---@field leader? laztty.Leader # Leader 前置キーと待機時間
----@field report_unmodified_auxiliary_buttons? boolean # マウス報告有効時に修飾なしの左以外ボタンを送るか（ファイル内省略時は true）
----@field start_maximized? boolean # 最大化して起動するか（ファイル内省略時は false）
+---@field report_unmodified_auxiliary_buttons? boolean # マウス報告有効時に修飾なしの左以外ボタンを送るか（既定は false）
+---@field start_maximized? boolean # 最大化して起動するか（既定は true）
 ---@field show_status_line? boolean # 互換用（下部ステータスバー廃止に伴い現在の描画では未使用）
 ---@field status_line? laztty.StatusLineOptions # サイドバーとホバータイトルバーの配色・最大幅
 ---@field webview? laztty.WebViewConfig # ローカル HTML の固定セル配置
----@field initial_cols? integer # 初期列数 (2〜32767、ファイル内省略時は 100)
----@field initial_rows? integer # 初期行数 (1〜32767、ファイル内省略時は 30)
+---@field initial_cols? integer # 初期列数 (2〜32767、既定は 80)
+---@field initial_rows? integer # 初期行数 (1〜32767、既定は 25)
 ---@field default_cursor_style? laztty.CursorStyle # カーソルの初期形状（既定は 'BlinkingBlock'）
 ---@field cursor_blink_rate? integer # カーソル点滅の間隔 (1 以上の整数 ms、既定は 500)
 ---@field kitty_graphics? laztty.KittyGraphicsOptions # Kitty Graphics のローカル転送許可と保存上限

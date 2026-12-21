@@ -189,7 +189,7 @@ fn parse(args: &[&str]) -> Result<Options> {
 #[test]
 fn opacity_and_argv_are_independent() {
     let options = parse(&["--opacity", ".4", "--", "nu", "--background", "other"]).unwrap();
-    assert_eq!(options.background, Background::Transparent);
+    assert_eq!(options.background, Background::Acrylic);
     assert_eq!(options.opacity, 0.4);
     assert_eq!(options.command, ["nu", "--background", "other"]);
     assert_eq!(
@@ -206,7 +206,7 @@ fn validates_backdrop_settings() {
     assert!(parse(&["--background"]).is_err());
     assert_eq!(
         parse(&["--background", "acrylic"]).unwrap().opacity,
-        0.20_f32
+        0.0_f32
     );
 }
 
@@ -239,58 +239,125 @@ fn separates_help_and_window_options_from_child_arguments() {
 }
 
 #[test]
-fn absent_user_file_loads_the_bundled_profile_and_no_config_bypasses_it() {
-    let absent = std::path::absolute(format!(
-        "target/missing-profile-{}/laztty.lua",
-        std::process::id()
-    ))
-    .unwrap();
-    assert!(!absent.exists());
+fn same_defaults_with_missing_empty_or_disabled_lua() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.lua");
     let load = |args: &[&str]| {
-        Options::load_with_default_path(args.iter().map(|s| s.to_string()), Some(absent.clone()))
+        Options::load_with_default_path(args.iter().map(|s| s.to_string()), Some(path.clone()))
             .unwrap()
             .unwrap()
     };
-    let normal = load(&[]);
-    assert!(normal.start_maximized);
-    assert_eq!(normal.initial_grid, (80, 25));
-    assert_eq!(normal.blink_rate, 500);
-    assert_eq!(normal.font.as_deref(), Some("UDEV Gothic 35NFLG"));
-    let generic = load(&["--no-config"]);
-    assert!(!generic.start_maximized);
-    assert_eq!(generic.initial_grid, (100, 30));
-    assert!(generic.font.is_none());
-    assert!(
-        generic
-            .keys
-            .lookup(u16::from(b'C'), Default::default())
-            .is_none()
+    let missing = load(&[]);
+    std::fs::write(&path, "").unwrap();
+    let empty = load(&[]);
+    std::fs::write(&path, "return {}").unwrap();
+    let table = load(&["--config-file", path.to_str().unwrap()]);
+    std::fs::write(&path, "error('must not evaluate')").unwrap();
+    let disabled = load(&["--no-config"]);
+    assert!(disabled.config_path.is_none());
+    assert_eq!(missing.config_path.as_deref(), Some(path.as_path()));
+    for options in [&missing, &empty, &table, &disabled] {
+        assert_eq!(options.command, missing.default_command);
+        assert_eq!(options.default_command, missing.default_command);
+        assert_eq!(options.background, Background::Acrylic);
+        assert_eq!(options.opacity, 0.);
+        assert_eq!(options.backdrop_toggle_opacity, 0.7);
+        assert!(options.start_maximized && options.resize_only && options.synthetic_bold);
+        assert!(!options.report_unmodified_auxiliary_buttons && !options.program_resume);
+        assert_eq!(options.initial_grid, (80, 25));
+        assert_eq!(options.blink_rate, 500);
+        assert_eq!(
+            options.cursor_style.terminal(),
+            missing.cursor_style.terminal()
+        );
+        assert_eq!(options.font.as_deref(), Some("UDEV Gothic 35NFLG"));
+        assert_eq!(options.font_size, 11.);
+        assert_eq!(options.font_zoom_factor, 1.1);
+        assert_eq!(
+            options.color_output,
+            laztty_terminal_api::ColorOutput::Always
+        );
+        assert!(options.palette == missing.palette);
+        assert_eq!(options.status_line, missing.status_line);
+        assert_eq!(options.clipboard_read, missing.clipboard_read);
+        assert_eq!(options.kitty_graphics, missing.kitty_graphics);
+        assert!(options.resume_rules.is_empty() && options.launch_menu.is_empty());
+        let events = options.shell_handlers.filter();
+        assert!(events.user_vars.is_empty() && !events.command_finished);
+        assert!(
+            options
+                .keys
+                .lookup(u16::from(b'C'), Default::default())
+                .is_none()
+        );
+    }
+    assert_eq!(
+        missing.palette.background,
+        Some(config::parse_rgb("#16181a").unwrap())
+    );
+    assert_eq!(missing.palette.ansi[0], missing.palette.background);
+    assert_eq!(
+        missing.palette.ansi[8],
+        Some(config::parse_rgb("#3c4048").unwrap())
     );
 }
 
 #[test]
-fn unavailable_bundled_acrylic_resolves_opaque_on_start_and_reload() {
-    let mut options = Options::load_with_default_path(std::iter::empty(), None)
-        .unwrap()
-        .unwrap();
-    let mut calls = Vec::new();
-    options
-        .apply_backdrop(Background::Opaque, |on| {
-            calls.push(on);
-            anyhow::bail!("unsupported DWM attribute")
-        })
-        .unwrap();
-    assert_eq!(calls, [true, false]);
-    assert_eq!(
-        (options.background, options.opacity),
-        (Background::Opaque, 1.)
-    );
-    options
-        .apply_backdrop(Background::Opaque, |_| panic!("unchanged material"))
-        .unwrap();
-    let mut supported = Options::load_with_default_path(std::iter::empty(), None)
-        .unwrap()
-        .unwrap();
+fn partial_palette_override_keeps_default_colors_and_ansi() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.lua");
+    std::fs::write(&path, "return {colors = {split='#a0b0c0'}}").unwrap();
+    let options = parse(&["--config-file", path.to_str().unwrap()]).unwrap();
+    let mut expected = config::Config::default().colors.palette().unwrap();
+    expected.split = Some(config::parse_rgb("#a0b0c0").unwrap());
+    assert!(options.palette == expected);
+}
+
+#[test]
+fn nu_fallback_is_applied_to_configured_shell_not_arbitrary_commands() {
+    let system = vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())];
+    for exe in ["nu", "NU.EXE"] {
+        let configured = vec![exe.to_owned(), "-n".into()];
+        assert_eq!(default_command(configured.clone(), || true), configured);
+        assert_eq!(default_command(configured, || false), system);
+    }
+    let other = vec!["pwsh".into(), "-NoLogo".into()];
+    assert_eq!(default_command(other.clone(), || panic!("not Nu")), other);
+}
+
+#[test]
+fn unavailable_acrylic_resolves_opaque_for_all_config_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.lua");
+    std::fs::write(
+        &path,
+        "return {win32_system_backdrop='Acrylic', window_background_opacity=.4}",
+    )
+    .unwrap();
+    for mut options in [
+        Options::load_with_default_path(std::iter::empty(), None)
+            .unwrap()
+            .unwrap(),
+        parse(&["--config-file", path.to_str().unwrap()]).unwrap(),
+        parse(&["--background", "acrylic"]).unwrap(),
+    ] {
+        let mut calls = Vec::new();
+        options
+            .apply_backdrop(Background::Opaque, |on| {
+                calls.push(on);
+                anyhow::bail!("unavailable DWM attribute")
+            })
+            .unwrap();
+        assert_eq!(calls, [true, false]);
+        assert_eq!(
+            (options.background, options.opacity),
+            (Background::Opaque, 1.)
+        );
+        options
+            .apply_backdrop(Background::Opaque, |_| panic!("unchanged material"))
+            .unwrap();
+    }
+    let mut supported = parse(&[]).unwrap();
     supported
         .apply_backdrop(Background::Opaque, |on| {
             assert!(on);
@@ -301,16 +368,10 @@ fn unavailable_bundled_acrylic_resolves_opaque_on_start_and_reload() {
         (supported.background, supported.opacity),
         (Background::Acrylic, 0.)
     );
-}
-
-#[test]
-fn unavailable_explicit_acrylic_reports_the_dwm_error() {
-    let mut options = parse(&["--background", "acrylic"]).unwrap();
+    let mut opaque = parse(&["--background", "opaque"]).unwrap();
     assert!(
-        options
-            .apply_backdrop(Background::Opaque, |_| anyhow::bail!(
-                "unsupported DWM attribute"
-            ))
+        opaque
+            .apply_backdrop(Background::Acrylic, |_on| anyhow::bail!("disable failed"))
             .is_err()
     );
 }
@@ -514,7 +575,11 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     assert_eq!(custom_opacity.opacity, 0.5);
 
     // Translucent Lua config overridden back to opaque via --opacity 1.0.
-    std::fs::write(&cfg_path, "return { window_background_opacity = 0.5 }").unwrap();
+    std::fs::write(
+        &cfg_path,
+        "return { win32_system_backdrop = 'Disable', window_background_opacity = 0.5 }",
+    )
+    .unwrap();
     let translucent = parse(&["--config-file", cfg]).unwrap();
     assert_eq!(translucent.background, Background::Transparent);
     assert_eq!(translucent.opacity, 0.5);
@@ -526,7 +591,7 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     std::fs::write(&cfg_path, r#"return { win32_system_backdrop = "Disable" }"#).unwrap();
     let acrylic = parse(&["--config-file", cfg, "--background", "acrylic"]).unwrap();
     assert_eq!(acrylic.background, Background::Acrylic);
-    assert_eq!(acrylic.opacity, 0.20);
+    assert_eq!(acrylic.opacity, 0.);
     let tinted = parse(&["--config-file", cfg, "--opacity", "0.7"]).unwrap();
     assert_eq!(tinted.background, Background::Transparent);
     assert_eq!(tinted.opacity, 0.7);
@@ -577,13 +642,13 @@ fn config_source_precedence_and_reload_preserve_cli_overrides() {
     assert_eq!(from_explicit.font_size, 20.0);
     assert!(from_explicit.resize_only);
 
-    // --no-config overrides an existing default config file and falls back to generic defaults.
+    // --no-config bypasses an existing file, not the application defaults.
     let generic = load(&["--no-config"], Some(default_cfg.clone()));
-    assert!(generic.font.is_none());
-    assert_eq!(generic.font_size, 12.0);
+    assert_eq!(generic.font.as_deref(), Some("UDEV Gothic 35NFLG"));
+    assert_eq!(generic.font_size, 11.0);
     assert!(generic.resize_only);
-    assert_eq!(generic.background, Background::Opaque);
-    assert_eq!(generic.opacity, 1.0);
+    assert_eq!(generic.background, Background::Acrylic);
+    assert_eq!(generic.opacity, 0.);
 
     // Last config selector flag wins (--no-config followed by --config-file loads the file).
     let last_wins = load(
