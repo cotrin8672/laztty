@@ -228,7 +228,7 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
     let end = start + timeout;
 
     let (shortcut, repaint) = state.resolve(prefix, ctrl, false, false, start, None);
-    assert!(matches!(shortcut, Shortcut::Leader(delay) if delay == timeout));
+    assert!(matches!(shortcut, Shortcut::Leader));
     assert!(repaint);
     assert_eq!(state.leader_deadline, Some(end));
     assert!(matches!(
@@ -248,7 +248,7 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
     for (key, bound) in [(b'X', true), (b'Z', false)] {
         assert!(matches!(
             state.resolve(prefix, ctrl, false, false, end, None),
-            (Shortcut::Leader(_), true)
+            (Shortcut::Leader, true)
         ));
         let (shortcut, repaint) = state.resolve(u16::from(key), plain, false, false, end, None);
         assert!(matches!(
@@ -320,7 +320,7 @@ fn key_functions_reach_the_terminal_but_not_a_focused_page() {
     ));
     assert!(matches!(
         state.resolve_webview(VK_F8, none, false).0,
-        Shortcut::Leader(_)
+        Shortcut::Leader
     ));
     assert!(matches!(
         state.resolve_webview(h, none, false).0,
@@ -424,16 +424,16 @@ fn ambiguous_prefix_times_out_to_shorter_binding_and_mismatch_replays_before_new
     let mut map = ShortcutState::new(cfg.keymap);
     let press =
         |m: &mut ShortcutState, c: u8| m.resolve(c.into(), plain, false, false, start, None).0;
-    assert!(matches!(press(&mut map, b'A'), Shortcut::Leader(_)));
+    assert!(matches!(press(&mut map, b'A'), Shortcut::Leader));
     assert!(map.expire_leader(end));
     assert!(matches!(&map.deferred[0].exact,Some((1, Action::SendString(s))) if s=="one"));
     map.deferred.clear();
     for c in b"AB" {
-        assert!(matches!(press(&mut map, *c), Shortcut::Leader(_)));
+        assert!(matches!(press(&mut map, *c), Shortcut::Leader));
     }
     assert!(matches!(press(&mut map,b'C'),Shortcut::Action(Action::SendString(s)) if s=="three"));
     assert!(map.deferred.is_empty());
-    assert!(matches!(press(&mut map, b'J'), Shortcut::Leader(_)));
+    assert!(matches!(press(&mut map, b'J'), Shortcut::Leader));
     assert!(matches!(press(&mut map,b'X'),Shortcut::Action(Action::SendString(s)) if s=="other"));
     assert!(map.deferred.len() == 1 && map.deferred[0].exact.is_none());
 }
@@ -481,7 +481,7 @@ fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
                     Some((17, &key))
                 )
                 .0,
-            Shortcut::Leader(_)
+            Shortcut::Leader
         ));
         assert!(state.record_release(key.identity(), mods));
         if timeout {
@@ -550,7 +550,7 @@ fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
         Shortcut::Action(Action::SendString(s)) if s=="direct"));
     assert!(matches!(
         state.resolve_webview(VK_F8, none, false).0,
-        Shortcut::Leader(_)
+        Shortcut::Leader
     ));
     assert!(matches!(state.resolve_webview(b'R'.into(),none,false).0,
         Shortcut::Action(Action::SendString(s)) if s=="resize"));
@@ -559,7 +559,7 @@ fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
     let now = Instant::now();
     assert!(matches!(
         state.resolve(b'J'.into(), none, false, false, now, None).0,
-        Shortcut::Leader(_)
+        Shortcut::Leader
     ));
     assert!(
         matches!(state.resolve(b'K'.into(),none,false,false,now,None).0,

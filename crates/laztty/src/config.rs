@@ -1,9 +1,8 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use laztty_session::{Direction, SshHost};
 use serde::Deserialize;
 use std::{
-    num::NonZeroU16,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -47,7 +46,6 @@ pub struct Config {
     pub report_unmodified_auxiliary_buttons: bool,
     pub start_maximized: bool,
     pub status_line: crate::status_line::StatusLineOptions,
-    pub webview: Option<GridWebViewConfig>,
     pub initial_cols: u16,
     pub initial_rows: u16,
     pub default_cursor_style: CursorStyle,
@@ -79,7 +77,6 @@ impl Default for Config {
             report_unmodified_auxiliary_buttons: false,
             start_maximized: true,
             status_line: Default::default(),
-            webview: None,
             initial_cols: 80,
             initial_rows: 25,
             default_cursor_style: Default::default(),
@@ -89,18 +86,6 @@ impl Default for Config {
             shell_handlers: Default::default(),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GridWebViewConfig {
-    pub html: PathBuf,
-    #[serde(default)]
-    pub column: u16,
-    #[serde(default)]
-    pub row: u16,
-    pub columns: NonZeroU16,
-    pub rows: NonZeroU16,
 }
 
 /// Whether a program in the focused pane may read the clipboard with OSC 52.
@@ -341,7 +326,7 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
     if source.trim().is_empty() {
         return Ok(Config::default());
     }
-    let mut cfg = lua::evaluate(path, source)?;
+    let cfg = lua::evaluate(path, source)?;
     ensure!(
         (2..=32767).contains(&cfg.initial_cols),
         "initial_cols must be between 2 and 32767"
@@ -370,24 +355,6 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
         (0. ..=1.).contains(&cfg.backdrop_toggle_opacity),
         "backdrop_toggle_opacity must be between 0 and 1"
     );
-    if let Some(webview) = &mut cfg.webview {
-        let html = &webview.html;
-        let relative =
-            !html.has_root() && !matches!(html.components().next(), Some(Component::Prefix(_)));
-        ensure!(
-            (html.is_absolute() || relative)
-                && !html.components().any(|part| matches!(
-                    part,
-                    Component::Normal(name) if name.as_encoded_bytes().contains(&b':')
-                ))
-                && html.extension().is_some_and(|extension| {
-                    extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-                }),
-            "webview.html must be a local .html or .htm file path"
-        );
-        let directory = path.parent().context("config path has no parent")?;
-        webview.html = std::path::absolute(directory.join(html)).context("resolve webview.html")?;
-    }
     ensure!(
         cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
         "default_prog must include an executable"

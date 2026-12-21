@@ -221,7 +221,6 @@ fn lua_profile_applies_settings_and_named_mode_bindings() {
             config.default_cursor_style = 'SteadyBar'
             config.cursor_blink_rate = 420
             config.cursor_jump_trail = true
-            config.webview = {html='probe.html', columns=10, rows=6}
             local set = laztty.keymap.set
             laztty.g.mapleader='<C-Space>'; laztty.o.timeoutlen=1000
             set('n','<F12>',act.toggle_full_screen())
@@ -263,7 +262,6 @@ fn lua_profile_applies_settings_and_named_mode_bindings() {
     );
     assert_eq!(options.status_line.accent, rgb("#123456"));
     assert_eq!(options.status_line.tab_max_width.get(), 30);
-    assert_eq!(options.webview.unwrap().html, dir.path().join("probe.html"));
     assert_eq!(options.palette.split, Some(rgb("#7b8496")));
     assert_eq!(options.palette.pane_focus_glow(), rgb("#9dc7f4"));
     assert_eq!(options.palette.selection_fg, Some(rgb("#ffffff")));
@@ -492,6 +490,22 @@ fn pane_focus_glow_defaults_and_requires_rgb() {
     assert!(error.to_string().contains("expected #RRGGBB"));
 }
 
+#[test]
+fn config_file_rejects_removed_static_webview_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.lua");
+    std::fs::write(&path, "local c=require('laztty').config_builder(); c.webview={html='index.html', columns=2, rows=1}; return c").unwrap();
+    let error = crate::options::Options::parse(
+        ["--config-file".into(), path.to_str().unwrap().into()].into_iter(),
+    )
+    .err()
+    .expect("webview must not be silently ignored");
+    let diagnostic = format!("{error:#}");
+    assert!(
+        diagnostic.contains("unknown field") && diagnostic.contains("webview"),
+        "{diagnostic}"
+    );
+}
 #[test]
 fn recovery_filter_is_local_single_use_and_has_no_automatic_launch_result() {
     let run = |body: &str| {

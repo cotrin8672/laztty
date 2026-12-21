@@ -238,7 +238,7 @@ impl ShortcutState {
 
     fn wait(&mut self, now: Instant) -> Shortcut {
         self.leader_deadline = Some(now + self.keys.timeout);
-        Shortcut::Leader(self.keys.timeout)
+        Shortcut::Leader
     }
 
     pub(crate) fn record_release(&mut self, id: PhysicalKey, mods: KeyModifiers) -> bool {
@@ -303,7 +303,7 @@ pub(crate) fn finish_shortcut_step(
     let decision = match shortcut {
         Shortcut::Action(Action::CopyOrInterrupt) => ShortcutDecision::CopyOrInterrupt,
         Shortcut::Action(action) => ShortcutDecision::Action { action, from_lua },
-        Shortcut::Consumed | Shortcut::Leader(_) => ShortcutDecision::Route(KeyRoute::Consumed),
+        Shortcut::Consumed | Shortcut::Leader => ShortcutDecision::Route(KeyRoute::Consumed),
         Shortcut::Pass => ShortcutDecision::Route(KeyRoute::Forward),
     };
     ShortcutStep {

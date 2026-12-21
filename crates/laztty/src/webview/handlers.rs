@@ -1,18 +1,13 @@
-//! WebView2 COM event handlers for local pages, focus, and navigation completion.
+//! WebView2 COM event handlers for focus and navigation completion.
 use std::rc::{Rc, Weak};
 
-use url::{Origin, Url};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
     Win32::Foundation::{E_POINTER, HWND},
-    core::{BOOL, HSTRING, Interface},
+    core::BOOL,
 };
 
-use super::{
-    FocusEvent, Inbox, Page, Step, allows_local_page,
-    messages::{read_shortcut, read_string},
-    protocol,
-};
+use super::{FocusEvent, Inbox, protocol};
 
 pub(super) fn configure_page_settings(
     view: &ICoreWebView2,
@@ -26,49 +21,6 @@ pub(super) fn configure_page_settings(
         settings.SetIsWebMessageEnabled(accepts_messages)?;
         settings.SetIsBuiltInErrorPageEnabled(false)
     }
-}
-
-pub(super) fn configure_local_page(
-    view: &ICoreWebView2,
-    page: &Page,
-    entry_url: &Url,
-    inbox: &Rc<Inbox>,
-) -> windows::core::Result<()> {
-    let local_origin = entry_url.origin();
-    let navigation_origin = local_origin.clone();
-    let navigation = wv::NavigationStartingEventHandler::create(Box::new(move |_, args| {
-        let args = args.ok_or(E_POINTER)?;
-        // SAFETY: `args` is a live COM event-args pointer on this STA.
-        let uri = read_string(|value| unsafe { args.Uri(value) })?;
-        if !allows_local_page(&uri, &navigation_origin) {
-            // SAFETY: `args` is a live COM event-args pointer on this STA.
-            unsafe { args.SetCancel(true)? };
-        }
-        Ok(())
-    }));
-    let popups = wv::NewWindowRequestedEventHandler::create(Box::new(|_, args| {
-        // SAFETY: `args` is a live COM event-args pointer on this STA.
-        unsafe { args.ok_or(E_POINTER)?.SetHandled(true) }
-    }));
-    let completion = navigation_completion(Rc::downgrade(inbox));
-    let mut token = 0;
-    let view3: ICoreWebView2_3 = view.cast()?;
-    configure_page_settings(view, true)?;
-    // SAFETY: `view` and all handlers are live COM objects on this STA.
-    unsafe {
-        view.add_NavigationStarting(&navigation, &mut token)?;
-        view.add_FrameNavigationStarting(&navigation, &mut token)?;
-        view.add_NewWindowRequested(&popups, &mut token)?;
-        view.add_NavigationCompleted(&completion, &mut token)?;
-        let shortcut = shortcut_handler(Rc::downgrade(inbox), local_origin);
-        view.add_WebMessageReceived(&shortcut, &mut token)?;
-        view3.SetVirtualHostNameToFolderMapping(
-            &HSTRING::from(entry_url.host_str().ok_or(E_POINTER)?),
-            &HSTRING::from(page.directory()),
-            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
-        )?;
-    }
-    Ok(())
 }
 
 pub(super) fn configure_focus(
@@ -101,53 +53,11 @@ pub(super) fn configure_focus(
     Ok(())
 }
 
-fn shortcut_handler(
-    inbox: Weak<Inbox>,
-    origin: Origin,
-) -> ICoreWebView2WebMessageReceivedEventHandler {
-    wv::WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
-        let Some(inbox) = inbox.upgrade() else {
-            return Ok(());
-        };
-        let args = args.ok_or(E_POINTER)?;
-        // SAFETY: `args` is a live COM event-args pointer on this STA.
-        let source = read_string(|value| unsafe { args.Source(value) })?;
-        if allows_local_page(&source, &origin)
-            && let Ok(frame) = read_shortcut(&args)
-        {
-            protocol::handle_shortcut_message(&frame, sender.as_ref(), &inbox);
-        }
-        Ok(())
-    }))
-}
-
 fn focus_handler(inbox: Weak<Inbox>, event: FocusEvent) -> ICoreWebView2FocusChangedEventHandler {
     wv::FocusChangedEventHandler::create(Box::new(move |_, _| {
         if let Some(inbox) = inbox.upgrade() {
             inbox.update_input_focus(|focus| focus.native = matches!(event, FocusEvent::GotFocus));
             inbox.post_focus(event);
-        }
-        Ok(())
-    }))
-}
-
-fn navigation_completion(inbox: Weak<Inbox>) -> ICoreWebView2NavigationCompletedEventHandler {
-    wv::NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
-        if let Some(inbox) = inbox.upgrade() {
-            let status = args
-                .ok_or_else(|| E_POINTER.into())
-                .and_then(|args| read_navigation_status(&args));
-            if matches!(status, Ok(None))
-                && let Some(sender) = sender
-            {
-                protocol::update_shortcut_capture(&sender, &inbox);
-            }
-            if !matches!(
-                status,
-                Ok(Some(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED))
-            ) {
-                inbox.post(Step::Navigation(status));
-            }
         }
         Ok(())
     }))

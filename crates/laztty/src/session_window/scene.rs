@@ -363,12 +363,7 @@ impl AttachedWindow {
 
     pub(super) fn paint(&mut self) -> Result<()> {
         if self.window.is_minimized() == Some(true) {
-            self.restore_terminal_focus();
-            self.visual.configured.cancel();
-            self.visual.configured.presented = None;
-            if let Err(error) = self.visual.configured.place(None) {
-                self.configured_failed(error);
-            }
+            self.blur_surface();
             self.hide_surfaces();
             self.cancel_program_prompt();
             self.cancel_wheel();
@@ -380,9 +375,6 @@ impl AttachedWindow {
                 &mut self.visual.renderer,
             );
             return Ok(());
-        }
-        if self.visual.configured.focused() && self.configured_placement(None).is_none() {
-            self.restore_terminal_focus();
         }
         self.refresh_title();
         let Some(scene) = &self.scene else {
@@ -453,29 +445,8 @@ impl AttachedWindow {
         } else {
             Vec::new()
         };
-        let next = self.configured_placement(split.as_ref());
-        if next.is_none() {
-            self.visual.configured.cancel();
-        }
-        if let Err(error) = self.visual.configured.place(next) {
-            self.configured_failed(error);
-            return Ok(());
-        }
-        let configured = self
-            .visual
-            .configured
-            .view()
-            .filter(|view| view.placement().is_some());
-        if let Err(error) = self.visual.surfaces.stage(&mut targets, configured) {
-            self.configured_failed(error);
-            return Ok(());
-        }
-        if let Some(message) = self
-            .config
-            .error
-            .as_ref()
-            .or(self.visual.configured.error.as_ref())
-        {
+        self.visual.surfaces.stage(&mut targets);
+        if let Some(message) = &self.config.error {
             composite.draw_error(message);
         }
         let leader = self.focused
@@ -512,11 +483,6 @@ impl AttachedWindow {
         );
         self.software_retry = None;
         if presented {
-            self.visual.configured.presented = self
-                .visual
-                .configured
-                .view()
-                .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);

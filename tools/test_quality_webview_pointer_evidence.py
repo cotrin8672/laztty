@@ -1,13 +1,14 @@
 """Verify recorded pointer failures cannot become successful gestures."""
 
 import os
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
 from ci_quality_checks import desktop_required, required_jobs
 from distribution_desktop.pointer_evidence import (
-    enable_native_pointer_log, use_hosted_cursor_alignment, verify_click,
+    enable_native_pointer_log, record_fixture_click, use_hosted_cursor_alignment, verify_click,
 )
 
 
@@ -132,6 +133,37 @@ class PointerEvidence(unittest.TestCase):
         for event in ("pull_request", "merge_group"):
             self.assertTrue(desktop_required(event, candidate))
             self.assertIn("host-coverage", required_jobs("all", event, candidate))
+
+
+class OrzmaEvidence(unittest.TestCase):
+    def test_failure_keeps_original_error_and_only_this_private_gesture(self):
+        with TemporaryDirectory() as root:
+            output = Path(root)
+            native = output / "owner-client.log"
+            native.write_text("older laztty::webview_input: from a prior gesture\n")
+            window, report = Mock(), {}
+            failure = TimeoutError("owner final page state")
+            with patch("builtins.print"), self.assertRaises(TimeoutError) as raised:
+                with record_fixture_click(window, output, report, "owner", (11, 22), (1, 2, 21, 42)):
+                    with native.open("a") as log:
+                        log.write("other: unrelated\nUTC laztty::webview_input: left_down\n")
+                    raise failure
+            self.assertIs(raised.exception, failure)
+            row = report["click_evidence"]["owner"]
+            self.assertEqual(row["native_events"], ["UTC laztty::webview_input: left_down"])
+            self.assertEqual((row["client_px"], row["placement_px"]), ((11, 22), (1, 2, 21, 42)))
+            window.capture.return_value.save.assert_called_once_with(output / row["failure_image"])
+
+    def test_success_never_captures_and_a_failed_capture_does_not_mask_the_failure(self):
+        with TemporaryDirectory() as root:
+            output, window = Path(root), Mock()
+            with record_fixture_click(window, output, {}, "guest", (1, 1), (0, 0, 2, 2)):
+                pass
+            window.capture.assert_not_called()
+            window.capture.side_effect = RuntimeError("window already gone")
+            with patch("builtins.print"), self.assertRaisesRegex(ValueError, "original"):
+                with record_fixture_click(window, output, {}, "guest", (1, 1), (0, 0, 2, 2)):
+                    raise ValueError("original")
 
 
 if __name__ == "__main__":
