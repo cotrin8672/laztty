@@ -337,7 +337,11 @@ def run_checks(directory, hwnd, alternate, mapped_interrupt):
         check_input(f"Legacy {ctrl_c}", "\x03", lambda: tap(hwnd, ord("C")))
     if mapped_interrupt:
         check_input("Legacy F6 mapped to interrupt", "\x03", lambda: tap(hwnd, VK_F6))
-    check_input("Legacy Tab", "\t", lambda: tap(hwnd, VK_TAB))
+    def tab_and_sequence():
+        for vk in (VK_TAB, 0x77, 0x78):  # Tab, F8, F9
+            tap(hwnd, vk)
+
+    check_input("Legacy Tab and F8/F9 string mapping", "\tseq\x1b", tab_and_sequence)
     query(1, 3)
     with hold_modifier(hwnd, 0x5B, 0x5B):  # VK_LWIN is kitty Super.
         check_input("Configured Super+Y is handled by laztty", "bound-super",
@@ -427,6 +431,7 @@ local act, keymap = laztty.action, laztty.keymap
 keymap.set('n', '<A-F4>', act.toggle_maximize_window())
 keymap.set('n', '<D-y>', act.send_string('bound-super'))
 keymap.set('n', 'v', act.send_string('bound-plain'))
+keymap.set('n', '<F8><F9>', 'seq<Esc>')
 """ + interrupt + "return {}\n", encoding="utf-8")
         command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
                    str(Path(__file__).resolve()), "--console-child", temp]
