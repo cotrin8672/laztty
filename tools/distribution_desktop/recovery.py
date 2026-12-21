@@ -33,11 +33,17 @@ def wait_first_paint(check, client):
                  elapsed_ms=round((time.monotonic() - start) * 1000))
 
 
-def ready_pane(check, client, label, *, split=False, cwd=None):
+def ready_pane(check, client, label, *, split=False, cwd=None, select=None):
     # The server can spawn cmd.exe before installing its PTY in the restored pane.
     start = time.monotonic()
-    wait_until(lambda: _visible(client.image(), right=split),
-               10, f"{label} cmd prompt", interval=.05)
+    def shown():
+        frame = client.image()
+        # A targeted click requires the split, not the old unsplit prompt.
+        return _visible(frame, right=split) and (select is None or _visible(frame, right=not split))
+
+    wait_until(shown, 10, f"{label} cmd prompt", interval=.05)
     check.record("cmd prompt visible", label=label, elapsed_ms=round((time.monotonic() - start) * 1000))
+    if select is not None:
+        select()
     command(client.hwnd, f">{label}.txt echo %LAZTTY_PANE_ID%")
     return int(wait_file((check.cwd if cwd is None else cwd) / f"{label}.txt"))

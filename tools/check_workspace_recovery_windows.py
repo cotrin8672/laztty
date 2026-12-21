@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+from functools import partial
 from pathlib import Path
 import secrets
 import shutil
@@ -176,8 +177,9 @@ def run(check):
     check.record("saved name protected and duplicate recovery redirected to attach")
     visible = shells(server, shell, 2)
     for fraction, expected in ((.25, left), (.75, right)):
-        click_fraction(restored, fraction)
-        assert ready_pane(check, restored, f"restored-{expected}", split=expected == right) == expected
+        pane = ready_pane(check, restored, f"restored-{expected}", split=expected == right,
+                          select=partial(click_fraction, restored, fraction))
+        assert pane == expected, (pane, expected)
     assert set(shells(server, shell, 2)) == set(visible)
     assert all(p.cmdline()[1:] == default for p in visible)
     check.record("only split tab started with fresh defaults", pids=[p.pid for p in visible])

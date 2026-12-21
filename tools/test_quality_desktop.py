@@ -39,6 +39,22 @@ class RecoveryReadinessTest(unittest.TestCase):
         self.assertFalse(recovery._visible(self.frame(self.APP, self.CMD)))
         self.assertTrue(recovery._visible(self.frame(self.APP, self.CMD), right=True))
 
+    def test_split_selection_clicks_once_after_both_prompts_in_the_same_frame(self):
+        for right in (False, True):
+            with self.subTest(right=right):
+                events = []
+                frames = iter([self.frame(self.CMD), self.frame(right=self.CMD), self.frame(self.CMD, self.CMD)])
+                client = Mock()
+                def image():
+                    events.append("sample")
+                    return next(frames)
+                client.image.side_effect = image
+                with patch.object(recovery.time, "sleep"), patch.object(recovery, "command", side_effect=lambda *_: events.append("type")), \
+                     patch.object(recovery, "wait_file", return_value="7"):
+                    self.assertEqual(recovery.ready_pane(Mock(), client, "pane", split=right, cwd=Path("."),
+                                                         select=lambda: events.append("click")), 7)
+                self.assertEqual(events, ["sample", "sample", "sample", "click", "type"])
+
     def test_recovered_shell_waits_before_input_and_checks_its_actual_directory(self):
         client = Mock(hwnd=42)
         cwd = Path("workspace/復旧 work")
