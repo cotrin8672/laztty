@@ -683,21 +683,20 @@ impl Live {
     ) -> Result<()> {
         let cwd = self.pane_cwd(source_pane, requested)?;
         let split = split.map(|direction| (source_pane, direction));
-        if let Some(pane) = self.open_pane(argv, ssh_host, cwd, split)? {
-            let tab = self.mux.tab_for_pane(pane).expect("created pane has a tab");
-            self.remember(id, Location { tab, pane })?;
-            self.layout_changed();
-        }
+        self.open_pane(Some(id), argv, ssh_host, cwd, split)?;
         Ok(())
     }
 
+    // Both GUI and control commands mutate the same mux. An unattached CLI
+    // has no view to navigate; keep its existing session-level focus semantics.
     fn open_pane(
         &mut self,
+        view: Option<u64>,
         argv: Vec<String>,
         ssh_host: Option<SshHost>,
         cwd: PathBuf,
         split: Option<(PaneId, Direction)>,
-    ) -> Result<Option<PaneId>> {
+    ) -> Result<Option<Location>> {
         let grid = if let Some((target, direction)) = split {
             let Some(grid) = self.mux.split_size_for(target, direction) else {
                 return Ok(None);
@@ -739,7 +738,17 @@ impl Live {
             return Err(error);
         }
         source.bind(pane_id);
-        Ok(Some(pane_id))
+        let tab = self
+            .mux
+            .tab_for_pane(pane_id)
+            .expect("created pane has a tab");
+        let location = Location { tab, pane: pane_id };
+        match view {
+            Some(id) => self.remember(id, location)?,
+            None => self.mux.record_focus(pane_id),
+        }
+        self.layout_changed();
+        Ok(Some(location))
     }
 
     fn focus_pane(&mut self, id: u64, pane: PaneId) -> Result<()> {

@@ -68,7 +68,7 @@ class QualityHistory(unittest.TestCase):
         self.assertEqual(details["loom-and-fuzz"]["result"], "failure")
         self.assertEqual(details["loom-and-fuzz"]["steps"], {
             "Corpus": None, "Loom": "success", "fuzz · grid_placement": "failure",
-            "fuzz · apc_stream": "skipped", "fuzz · resume_stream": None, "fuzz · pane_navigation": None,
+            "fuzz · apc_stream": "skipped", "fuzz · orzma_wire / orzma_deflate": None, "fuzz · resume_stream": None, "fuzz · pane_navigation": None,
         })
 
     def test_pending_schedule_is_not_reported_as_never_run(self):
@@ -82,6 +82,7 @@ class QualityHistory(unittest.TestCase):
             ("Model the session server wake", "success"),
             ("Generate bounded geometry cases", "success"),
             ("Vary chunk boundaries for valid registered-pane APC operations", "success"),
+            ("Fuzz Orzma APC control headers and compressed documents", "success"),
             ("Vary OSC 7577 read boundaries alongside normal terminal output", "failure"),
             ("Compare pane navigation with a cell grid after layout and focus changes", "skipped"),
         ]
@@ -97,7 +98,8 @@ class QualityHistory(unittest.TestCase):
         self.assertEqual(result["address-sanitizer"], {"id": 12, "result": "success", "steps": {"ASan": "success"}})
         self.assertEqual(result["loom-and-fuzz"], {"id": 13, "result": "failure", "steps": {
             "Corpus": "success", "Loom": "success", "fuzz · grid_placement": "success",
-            "fuzz · apc_stream": "success", "fuzz · resume_stream": "failure",
+            "fuzz · apc_stream": "success", "fuzz · orzma_wire / orzma_deflate": "success",
+            "fuzz · resume_stream": "failure",
             "fuzz · pane_navigation": "skipped",
         }})
 
