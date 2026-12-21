@@ -395,8 +395,8 @@ impl Bridge {
                 }
             }
         })();
-        // A pending SetEventOnCompletion registration is dropped by the kernel when
-        // its event handle closes, so closing after a timeout or loss is safe.
+        // The kernel keeps its own reference to the event object, so closing the
+        // handle is safe even while a SetEventOnCompletion registration is pending.
         // SAFETY: `event` was created above and is released exactly once here.
         let _ = unsafe { CloseHandle(event) };
         result

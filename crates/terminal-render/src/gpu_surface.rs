@@ -629,15 +629,28 @@ fn composition_wait_before_d3d12_gates_the_next_submission_on_release() -> Resul
     use crate::test_support::HiddenWindow;
     use rune_gpu::win_com::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
 
+    struct ReleaseOnDrop(ID3D12Fence);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            // SAFETY: CPU-signaling the live shared fence releases any queued wait.
+            let _ = unsafe { self.0.Signal(1) };
+        }
+    }
+
+    fn completed(fence: &ID3D12Fence) -> u64 {
+        // SAFETY: plain status query on a live D3D12 fence.
+        unsafe { fence.GetCompletedValue() }
+    }
+
     let window = HiddenWindow::with_size(windows::core::w!("Composition release gate"), 79, 53)?;
     let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
     let _overlay = surface.add_terminal_webview()?;
     let _frame = surface.acquire()?.expect("composition foreground");
     let raster = surface.raster.as_mut().expect("composition surfaces");
     let release = raster.test_release_fence();
-    raster.set_test_release_value(1);
-    raster.wait_before_d3d12(&surface.queue)?;
+    let _release_guard = ReleaseOnDrop(release.clone());
 
+    // First prove the queue drains a probe when it has no pending release wait.
     // SAFETY: the fence is created on this live D3D12 device and is only CPU-queried.
     let probe: ID3D12Fence = unsafe {
         surface
@@ -650,24 +663,49 @@ fn composition_wait_before_d3d12_gates_the_next_submission_on_release() -> Resul
         .queue
         .signal_d3d12_fence(&probe, 1)
         .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    for _ in 0..5 {
+    let start = std::time::Instant::now();
+    loop {
         let _ = surface.device.poll(rune_gpu::PollType::Poll);
-        // SAFETY: plain status query on the live probe fence.
-        let completed = unsafe { probe.GetCompletedValue() };
-        assert_eq!(
-            completed, 0,
-            "the D3D12 queue passed an unsignaled release fence"
+        let value = completed(&probe);
+        assert!(value != u64::MAX, "probe fence reported device loss");
+        if value == 1 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the unblocked D3D12 probe did not complete"
         );
+        std::thread::sleep(Duration::from_millis(1));
     }
+
+    // Now the queue must wait on the unsignaled release fence before signaling value 2.
+    raster.set_test_release_value(1);
+    raster.wait_before_d3d12(&surface.queue)?;
+    surface
+        .queue
+        .signal_d3d12_fence(&probe, 2)
+        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = surface.device.poll(rune_gpu::PollType::Poll);
+    let blocked = completed(&probe);
+    assert!(blocked != u64::MAX, "probe fence reported device loss");
+    assert_eq!(
+        blocked, 1,
+        "the D3D12 queue passed an unsignaled release fence"
+    );
+
     // SAFETY: CPU-signaling the live shared fence releases the queued GPU wait.
     unsafe { release.Signal(1) }
         .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
     let start = std::time::Instant::now();
     loop {
-        // SAFETY: plain status query on the live probe fence.
-        if unsafe { probe.GetCompletedValue() } >= 1 {
+        let _ = surface.device.poll(rune_gpu::PollType::Poll);
+        let value = completed(&probe);
+        assert!(value != u64::MAX, "probe fence reported device loss");
+        if value == 2 {
             break;
         }
+        assert_eq!(value, 1, "probe fence advanced to an unexpected value");
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "the queued D3D12 probe did not complete after releasing the fence"
