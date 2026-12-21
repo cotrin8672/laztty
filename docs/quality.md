@@ -130,7 +130,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 
 Cargo の互換性を保つ minor・patch 更新は1つの PR にまとめる。0.x の minor 更新や major 更新など、Cargo のバージョニング上で破壊的な更新は個別の PR で確認する。ただし `windows` と `windows-core` は WebView2 や Rune と共通の COM 型を使うため、破壊的な更新は Dependency Dashboard 上でまとめて承認待ちにする。
 
-Rune の更新では、Renovate が `rune` 本体とルート `Cargo.toml` の4件のパッチ（`wgpu-hal`、`naga`、`winit`、`parley_engine`）を5件揃ったときだけ1つの PR にまとめ、Cargo が `Cargo.lock` を更新する。レビューでは5件すべてが同じ `rev` を指し、`Cargo.lock` 上で4件とも Rune 由来で解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。
+Rune の更新は Dependency Dashboard で承認する前に、候補の `rev` にルート `Cargo.toml` の4件のパッチ（`wgpu-hal`、`naga`、`winit`、`parley_engine`）が残っていることを確認する。[上流の winit 削除](https://github.com/anomalyco/rune/commit/aa81e3a7c)以降は同じ構成で更新できないため、通常の更新ではなく移行 PR で扱う。レビューでは `rune`、`rune-gpu` と4件のパッチが同じ `rev` を指し、`Cargo.lock` でもその版に解決されることを確認する。`Desktop E2E` を含む Windows `check` の通過を必須にする。
 
 Orzma（`orzma_webview_host`）は独立した更新 PR が作成される。レビューではローカルの `orzma_vt` アダプターとの互換性を確認する。
 

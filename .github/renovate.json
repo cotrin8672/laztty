@@ -76,7 +76,8 @@
         "https://github.com/anomalyco/rune"
       ],
       "groupName": "Rune and workspace patches",
-      "minimumGroupSize": 5
+      "minimumGroupSize": 5,
+      "dependencyDashboardApproval": true
     },
     {
       "description": "Disable independent Cargo version updates for Rune-coupled wgpu, winit, and workspace patch crates",
