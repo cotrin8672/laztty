@@ -34,6 +34,8 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 Orzma v2 は通常の 6 件の探索とは別に、`orzma_v2/` と `ghostty/orzma.rs` の製品コード変更行を全件検査する。テストだけを変える PR や、変異検査の設定を変える PR では、同じ範囲の製品コード全体を再検査する。CI は 4 台に分け、ローカルでは `python tools/check_quality_mutants.py orzma-diff --base <比較元SHA>` で通し、必要なら `--shard 0/4` のように分担できる。cargo-mutants 27.1.0 と cargo-nextest 0.9.152 を使う。基準版はコアの全単体テストを通す。変異版は実際のテスト失敗をログで確認し、タイムアウトは捕捉に含めない。生存を許すのは [同等と説明できる変異](../tools/orzma_mutant_equivalents.json) に完全一致した場合だけ。
 
+キー列は Linux で `kani --output-format terse crates/laztty/src/keyboard/replay.rs`。3 打鍵までの保留中の最長一致、途中で不一致になったキーの再判定、タイムアウト、Lua が nil に相当する結果を返したときの再送を、独立した参照結果と照合する。別の証明は 3 個までの物理イベントの順序と内容を検査する。証明は Windows と共通の状態遷移が対象で、Windows の入力取得・IME・実際の Lua 呼び出し・PTY 符号化は対象外。これらの配線はネイティブテストと配布版のデスクトップ E2E で確かめる。
+
 Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing`。ID と座標表は全値、表示矩形は小さなグリッドですべてのパターンを検証する。Windows の画面側は `python tools/check_orzma_apc_windows.py <laztty.exe> <出力先> --unicode` で、登録だけでは表示されず、マーカー後に描画され、削除で消えることを確認する。
 
 `cargo-mutants` はまず変更していない状態でテストを通し、実装に変異を1件ずつ入れて同じテストを繰り返す。例えば `cargo mutants --list -p laztty-core -f crates/terminal-core/src/fractional_scroll.rs --re '\bscroll_position\b'` で対象を列挙できる。ローカルでテストしたい1件を選ぶか、下記の CI でまとめて実行する。

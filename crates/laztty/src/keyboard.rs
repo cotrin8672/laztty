@@ -2,6 +2,7 @@
 mod ime;
 mod physical;
 mod press;
+mod replay;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -12,8 +13,10 @@ use self::physical::filter_alt_graph;
 pub(crate) use self::physical::key_modifiers;
 pub(crate) use self::press::{HeldKey, KeyPress, uses_ime_commit};
 use self::press::{PendingKey, should_wait_for_text};
+#[cfg(test)]
+use self::shortcuts::prepare_shortcut_step;
 pub(crate) use self::shortcuts::{
-    KeyRoute, ShortcutDecision, ShortcutState, prepare_shortcut_step,
+    DeferredKeys, KeyRoute, SavedEvent, ShortcutDecision, ShortcutState, finish_shortcut_step,
 };
 use laztty_session::PaneId;
 use laztty_terminal_api::{KeyModifiers, Modifiers, PhysicalKeyEvent};
@@ -86,7 +89,7 @@ enum Pending {
 
 pub(crate) enum KeyboardEvent {
     Key(KeyPress),
-    Release(HeldKey, KeyModifiers),
+    Release(WinitPhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
     SystemF4(KeyPress),
@@ -332,13 +335,7 @@ impl Keyboard {
                     return Some(KeyboardEvent::Key(key));
                 }
                 Pending::Release(physical, mods) => {
-                    if let Some(held) = self
-                        .held
-                        .remove(&physical)
-                        .filter(|held| held.report_release)
-                    {
-                        return Some(KeyboardEvent::Release(held, mods));
-                    }
+                    return Some(KeyboardEvent::Release(physical, mods));
                 }
                 Pending::Text(text, repeats, alt) => {
                     return Some(KeyboardEvent::Text(text, repeats, alt));
@@ -360,6 +357,10 @@ impl Keyboard {
         if key.scan != 0 {
             self.suppressed_scans[(key.scan & 0xff) as usize] = true;
         }
+    }
+
+    pub fn take_release(&mut self, key: WinitPhysicalKey) -> Option<HeldKey> {
+        self.held.remove(&key).filter(|held| held.report_release)
     }
 
     pub fn held(&self, key: &KeyPress) -> Option<&HeldKey> {

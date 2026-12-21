@@ -2,7 +2,6 @@ use anyhow::{Context, Result, ensure};
 use laztty_session::{Direction, SshHost};
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
     num::NonZeroU16,
     path::{Component, Path, PathBuf},
     time::Duration,
@@ -16,9 +15,9 @@ mod tests;
 
 pub(crate) use self::colors::parse_rgb;
 pub use self::colors::{Colors, Palette};
-use self::keymap::key_chords;
-pub use self::keymap::{Binding, KeyMap, KeyTableActivation, Leader};
+pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
+pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
 pub(crate) use self::lua::ShellHandlers;
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
@@ -43,9 +42,8 @@ pub struct Config {
     pub win32_system_backdrop: Backdrop,
     pub colors: Colors,
     pub clipboard_read: ClipboardReadPolicy,
-    pub keys: Vec<Binding>,
-    pub key_tables: HashMap<String, Vec<Binding>>,
-    pub leader: Option<Leader>,
+    #[serde(skip)]
+    pub keymap: KeyMap,
     pub report_unmodified_auxiliary_buttons: bool,
     pub start_maximized: bool,
     /// Retained for Lua configuration compatibility under `deny_unknown_fields`;
@@ -80,9 +78,7 @@ impl Default for Config {
             win32_system_backdrop: Backdrop::Acrylic,
             colors: Colors::default(),
             clipboard_read: Default::default(),
-            keys: Vec::new(),
-            key_tables: HashMap::new(),
-            leader: None,
+            keymap: KeyMap::default(),
             report_unmodified_auxiliary_buttons: false,
             start_maximized: true,
             show_status_line: true,
@@ -236,7 +232,7 @@ fn deserialize_color_output<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 pub enum Decorations {
-    #[serde(rename = "TITLE | RESIZE", alias = "TITLE|RESIZE", alias = "FULL")]
+    #[serde(rename = "TITLE|RESIZE")]
     Full,
     #[serde(rename = "RESIZE")]
     Resize,
@@ -300,7 +296,6 @@ pub enum Action {
     ReleaseWebViewFocus,
     CloseCurrentPane(bool),
     ReloadConfiguration,
-    DisableDefaultAssignment,
     MinimizeWindow,
     ToggleMaximizeWindow,
     CopyOrInterrupt,
@@ -400,16 +395,19 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
         cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
         "default_prog must include an executable"
     );
-    for entry in cfg.launch_menu.iter().chain(
-        cfg.keys
-            .iter()
-            .chain(cfg.key_tables.values().flatten())
-            .filter_map(|binding| match &binding.action {
-                Action::SpawnCommandInNewWindow(command)
-                | Action::SpawnCommandInNewTab(command) => Some(command),
-                _ => None,
-            }),
-    ) {
+    for entry in cfg
+        .launch_menu
+        .iter()
+        .chain(
+            cfg.keymap
+                .bindings()
+                .filter_map(|binding| match &binding.action {
+                    Action::SpawnCommandInNewWindow(command)
+                    | Action::SpawnCommandInNewTab(command) => Some(command),
+                    _ => None,
+                }),
+        )
+    {
         ensure!(
             entry.args.first().is_some_and(|s| !s.trim().is_empty()),
             "launch command must include an executable"

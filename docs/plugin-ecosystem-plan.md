@@ -84,7 +84,7 @@ config.plugins = {
     { id = 'example/link-hints', load = 'mode', options = { labels = 'asdfghjkl' } },
     { id = 'example/usage-meter', load = 'ready', options = { slot = 'sidebar.bottom' } },
 }
-l.keymap.set('<C-S-f>', l.action.enter_mode('example/link-hints.pick'))
+l.keymap.set('n', '<C-S-f>', l.action.enter_mode('example/link-hints.pick'))
 return config
 ```
 

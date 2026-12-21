@@ -102,7 +102,7 @@ impl Layout {
 
 impl CommandPalette {
     pub fn new(keys: &KeyMap) -> Self {
-        let entries: Vec<_> = COMMANDS
+        let mut entries: Vec<_> = COMMANDS
             .iter()
             .map(|(name, action)| Entry {
                 name: (*name).to_owned(),
@@ -110,6 +110,15 @@ impl CommandPalette {
                 shortcut: keys.shortcut(action).unwrap_or_default(),
             })
             .collect();
+        entries.extend(keys.descriptions().map(|(name, mode, lhs, action)| Entry {
+            name: name.into(),
+            shortcut: if mode == "n" {
+                lhs.into()
+            } else {
+                format!("{mode}: {lhs}")
+            },
+            action: action.clone(),
+        }));
         Self {
             mode: Mode::Commands,
             filtered: (0..entries.len()).collect(),
