@@ -1,4 +1,4 @@
-use super::{Access, SessionMux, input::InputState, launch::Geometry};
+use super::{SessionMux, input::InputState, launch::Geometry};
 use crate::lock_or_recover;
 use crate::session_frame::{CellEpoch, EncodedCells};
 use crate::session_wire::{PaneEvent, SESSION_CHANGED_MESSAGE, ScrollAck, ShellEventFilter};
@@ -6,49 +6,14 @@ use anyhow::{Result, ensure};
 use laztty_session::{PaneId, TabId};
 use std::{
     collections::BTreeMap,
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Instant,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
 
-#[derive(Default)]
-pub(super) struct ViewWake {
-    seq: Mutex<u64>,
-    changed: Condvar,
-    closed: AtomicBool,
-}
-
-impl ViewWake {
-    pub fn seq(&self) -> u64 {
-        *lock_or_recover(&self.seq)
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-    }
-
-    pub fn notify(&self) {
-        let mut seq = lock_or_recover(&self.seq);
-        *seq = seq.wrapping_add(1);
-        self.changed.notify_all();
-    }
-
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.notify();
-    }
-
-    pub fn wait_timeout(&self, seen: u64, timeout: Duration) {
-        let guard = lock_or_recover(&self.seq);
-        if *guard != seen || self.is_closed() {
-            return;
-        }
-        let _ = self.changed.wait_timeout(guard, timeout);
-    }
-}
+mod wake;
+use std::sync as wake_sync;
+pub(super) use wake::ViewWake;
 
 #[derive(Clone, Copy)]
 pub(super) struct Location {
@@ -74,7 +39,8 @@ pub(super) struct EncodedViewCells {
 pub(super) type EncodedPaneCells = Arc<Mutex<EncodedViewCells>>;
 
 pub(super) struct View {
-    pub access: Access,
+    pub host_desktop: bool,
+    pub focus_epoch: Option<u64>,
     pub history: super::session::history::History,
     pub location: Location,
     pub encoded_cells: EncodedPaneCells,
@@ -92,9 +58,10 @@ pub(super) struct View {
 }
 
 impl View {
-    pub fn new(location: Location, preferred: Geometry, access: Access) -> Self {
+    pub fn new(location: Location, preferred: Geometry, host_desktop: bool) -> Self {
         Self {
-            access,
+            host_desktop,
+            focus_epoch: None,
             location,
             encoded_cells: EncodedPaneCells::default(),
             preferred,
@@ -201,6 +168,7 @@ pub(super) fn tab_order(mux: &SessionMux) -> Vec<TabId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn view_wake_recovers_from_poisoned_seq_mutex() {

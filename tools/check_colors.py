@@ -45,7 +45,14 @@ def draw():
 
 
 def get_screen(binary, child, check, destination):
-    process = subprocess.Popen([str(binary), "--no-config", "--", *child], cwd=ROOT)
+    # Require sixteen distinct colors: the built-in theme intentionally repeats bright colors.
+    palette = destination.with_name("palette.lua").resolve()
+    def array(values):
+        return "{" + ",".join(f"'#{value:06x}'" for value in values) + "}"
+    palette.write_text(f"return {{ colors = {{ ansi={array(ANSI[:8])}, brights={array(ANSI[8:])} }} }}",
+                       encoding="utf-8")
+    process = subprocess.Popen([str(binary), "--config-file", str(palette), "--background", "opaque",
+                                "--", *child], cwd=ROOT)
     hwnd = None
     try:
         hwnd, _ = wait_until(lambda: find_window(process.pid, "LazttyWindow"), 15, "terminal window")

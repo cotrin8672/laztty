@@ -1,5 +1,6 @@
 """Launch, drive and capture the owned window on a separate Windows desktop."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes as ct
 import msvcrt
@@ -15,7 +16,7 @@ import winreg
 from PIL import Image, ImageChops
 import psutil
 
-from distribution_desktop.pointer_evidence import enable_native_pointer_log
+from distribution_desktop.pointer_evidence import enable_native_pointer_log, use_hosted_cursor_alignment
 from win32_harness import ProbeTimeout, timeout_scale
 
 
@@ -88,6 +89,7 @@ client_to_screen = api(user32, "ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt
 client_rect = api(user32, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
 map_key = api(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
 gui_info = api(user32, "GetGUIThreadInfo", wt.BOOL, wt.DWORD, ct.POINTER(GuiThreadInfo))
+is_child = api(user32, "IsChild", wt.BOOL, wt.HWND, wt.HWND)
 attach_thread = api(user32, "AttachThreadInput", wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
 set_active = api(user32, "SetActiveWindow", wt.HWND, wt.HWND)
 set_focus = api(user32, "SetFocus", wt.HWND, wt.HWND)
@@ -105,6 +107,7 @@ select_object = api(gdi32, "SelectObject", wt.HANDLE, wt.HDC, wt.HANDLE)
 delete_object = api(gdi32, "DeleteObject", wt.BOOL, wt.HANDLE)
 
 DESKTOP_RIGHTS = 0x00C7  # Excludes DESKTOP_SWITCHDESKTOP.
+DESKTOP_SWITCHDESKTOP = 0x100
 WAIT_TIMEOUT = 258
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
@@ -292,27 +295,29 @@ def capture_client(hwnd):
         delete_dc(dc)
 
 
-def private_environment(case, port):
-    inherited_ipc = {"ORZMA_SOCK", "ORZMA_TOKEN", "LAZTTY_SURFACE_PIPE", "LAZTTY_SURFACE_TOKEN"}
-    env = {key: value for key, value in os.environ.items()
-           if key.upper() not in inherited_ipc and not key.upper().startswith("WEBVIEW2_")}
-    env.update(LOCALAPPDATA=str(case), WEBVIEW2_USER_DATA_FOLDER=str(case / "profile"))
+def private_environment(case, port, *, webview_profile_override=True):
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("WEBVIEW2_")}
+    env["LOCALAPPDATA"] = str(case)
+    if webview_profile_override:
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(case / "profile")
     if port is not None:
         env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
     return env
 
 
 class PrivateWindow:
-    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None, input_trace=None):
+    def __init__(self, binary, case, log_path, port, *, arguments=(), desktop_name=None,
+                 input_trace=None, trace_filter="warn", webview_profile_override=True, environment=None):
         self.process = ProcessInfo()
         self.hwnd = None
         # CreateDesktopW opens another handle when the server already owns this desktop.
         self.desktop_name = desktop_name or f"laztty_verification_{uuid4().hex}"
         self.desktop = check(create_desktop(self.desktop_name, None, None, 0, DESKTOP_RIGHTS, None))
         try:
-            env = private_environment(case, port)
+            env = (private_environment(case, port, webview_profile_override=webview_profile_override)
+                   if environment is None else dict(environment))
             if input_trace is not None:
-                enable_native_pointer_log(env, input_trace)
+                enable_native_pointer_log(env, input_trace, base_filter=trace_filter)
             launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
@@ -403,13 +408,103 @@ class PrivateWindow:
             check(post(self.hwnd, message, int(message == WM_LBUTTONDOWN), pack_point(*point)))
         return messages
 
-    def key(self, vk):
+    def aligned_click(self, enabled, *, after=None):
+        return self.aligned_pointer(enabled, self.click, after=after)
+
+    @contextmanager
+    def aligned_pointer(self, enabled, gesture, *, after=None):
+        if not use_hosted_cursor_alignment(enabled):
+            if after is not None:
+                raise RuntimeError("A hosted pointer callback requires the isolated input desktop")
+            yield gesture
+            return
         self.require_owner()
+        original_name = input_desktop_name()
+        if not self.desktop_name.startswith("laztty_verification_") or self.desktop_name == original_name:
+            raise RuntimeError("Expected this test's initially inactive desktop")
+        switch = api(user32, "SwitchDesktop", wt.BOOL, wt.HANDLE)
+        open_desktop = api(user32, "OpenDesktopW", wt.HANDLE, wt.LPCWSTR, wt.DWORD, wt.BOOL, wt.DWORD)
+        set_cursor = api(user32, "SetCursorPos", wt.BOOL, ct.c_int, ct.c_int)
+        get_cursor = api(user32, "GetCursorPos", wt.BOOL, ct.POINTER(wt.POINT))
+        from_point = api(user32, "WindowFromPoint", wt.HWND, wt.POINT)
+        root = api(user32, "GetAncestor", wt.HWND, wt.HWND, wt.UINT)
+        previous = wt.POINT()
+        check(get_cursor(ct.byref(previous)))
+        original = check(open_input_desktop(0, False, DESKTOP_SWITCHDESKTOP))
+        target = None
+        active = False
+        try:
+            target = check(open_desktop(self.desktop_name, 0, False, DESKTOP_SWITCHDESKTOP))
+            check(switch(target))
+            active = True
+            self.focus_terminal()
+
+            def align_and_post(point):
+                check(set_thread_desktop(self.desktop))
+                check(set_thread_dpi(ct.c_void_p(-4)))
+                self.require_owner()
+                screen, cursor = wt.POINT(*point), wt.POINT()
+                check(client_to_screen(self.hwnd, ct.byref(screen)))
+                if input_desktop_name() != self.desktop_name or root(from_point(screen), 2) != self.hwnd:
+                    raise RuntimeError("Cursor alignment target is not the owned window on the test input desktop")
+                check(set_cursor(screen.x, screen.y))
+                check(get_cursor(ct.byref(cursor)))
+                if (cursor.x, cursor.y) != (screen.x, screen.y) or root(from_point(cursor), 2) != self.hwnd:
+                    raise RuntimeError("Windows cursor did not reach the owned test point")
+                # Keep the original native button path. A fake move on a
+                # non-input desktop can let WM_MOUSELEAVE beat the press.
+                print(f"Aligned hosted cursor to owned window at {point}", flush=True)
+                result = gesture(point)
+                if after is not None:
+                    # Only this worker is attached to the input desktop.
+                    after()
+                return result
+
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                yield lambda point: worker.submit(align_and_post, point).result()
+        finally:
+            try:
+                if active:
+                    check(switch(original))
+                    if input_desktop_name() != original_name:
+                        raise RuntimeError("The original Windows input desktop was not restored")
+                    deadline = time.monotonic() + 1.0
+                    while True:
+                        check(set_cursor(previous.x, previous.y))
+                        restored = wt.POINT()
+                        check(get_cursor(ct.byref(restored)))
+                        if (restored.x, restored.y) == (previous.x, previous.y):
+                            break
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("The original Windows cursor position was not restored")
+                        time.sleep(.02)
+                    print("Restored hosted input desktop and cursor", flush=True)
+            finally:
+                try:
+                    if target is not None:
+                        check(close_desktop(target))
+                finally:
+                    check(close_desktop(original))
+
+    def owned_focus(self):
+        self.require_owner()
+        state = GuiThreadInfo(ct.sizeof(GuiThreadInfo))
+        check(gui_info(self.thread_id, ct.byref(state)))
+        if state.focus == self.hwnd or (state.focus and is_child(self.hwnd, state.focus)):
+            return state.focus
+        return None
+
+    def key(self, vk, *, focused_child=False):
+        self.require_owner()
+        hwnd = self.hwnd
+        if focused_child:
+            hwnd = self.owned_focus()
+            if not hwnd or hwnd == self.hwnd:
+                raise RuntimeError("The owned WebView child is not focused")
         scan = check(map_key(vk, 0))
-        # Queue keys with the other input. A synchronous send can overtake
-        # pending focus changes on the newly attached window.
-        check(post(self.hwnd, 0x0100, vk, 1 | (scan << 16)))
-        check(post(self.hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
+        # Queue keys with other input without switching the input desktop.
+        check(post(hwnd, 0x0100, vk, 1 | (scan << 16)))
+        check(post(hwnd, 0x0101, vk, 1 | (scan << 16) | (3 << 30)))
 
     def wheel(self, point, delta):
         self.require_owner()
@@ -426,6 +521,16 @@ class PrivateWindow:
         check(post(self.hwnd, WM_MOUSEMOVE, 0, target))
         check(post(self.hwnd, WM_MOUSEWHEEL, rotation, location))
         return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
+
+    def wheel_at_cursor(self, point, delta):
+        # aligned_pointer already moved the real cursor, checked the rooted HWND and
+        # keeps the private desktop active. Do not synthesize an outside/inside pair.
+        self.require_owner()
+        screen = wt.POINT(*point)
+        check(client_to_screen(self.hwnd, ct.byref(screen)))
+        check(post(self.hwnd, WM_MOUSEMOVE, 0, pack_point(*point)))
+        check(post(self.hwnd, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y)))
+        return (WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
     def size(self):
         self.require_owner()

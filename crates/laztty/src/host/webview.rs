@@ -1,5 +1,6 @@
 pub(crate) mod input;
 pub(crate) mod placement;
+use crate::session_wire::PlacementSize;
 #[cfg(test)]
 use crate::webview::Placement;
 use crate::{watch::PathWatcher, webview::WebView};
@@ -11,7 +12,6 @@ use laztty_render::GridPlacement;
 use laztty_session::PaneId;
 #[cfg(test)]
 use laztty_session::{PanePlacement, PaneRect};
-use laztty_surface::CellSize;
 use laztty_terminal_api::MouseButton;
 #[cfg(test)]
 use placement::*;
@@ -59,7 +59,7 @@ pub(crate) struct WebViewCells {
     pub(crate) owner: PaneId,
     pub(crate) origin: (i32, i32),
     pub(crate) displacement: u32,
-    pub(crate) size: CellSize,
+    pub(crate) size: PlacementSize,
 }
 
 #[cfg(test)]

@@ -518,10 +518,6 @@ impl AttachedWindow {
                 .view()
                 .and_then(crate::webview::WebView::placement);
             let scroll_ack = scene.scroll_ack;
-            // Return from WM_PAINT before entering a modal dialog loop.
-            if self.displayed_layout.is_none() && self.client.is_remote() {
-                let _ = self.output_proxy.send_event(super::Wake::WebView);
-            }
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;

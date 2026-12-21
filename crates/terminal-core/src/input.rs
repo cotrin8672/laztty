@@ -32,6 +32,18 @@ pub(crate) fn associated_text_bytes(text: &str) -> Vec<u8> {
 /// ConPTY's fallback translation through the keyboard layout loses characters
 /// with no corresponding key (box drawing, Powerline, supplementary planes).
 pub(crate) fn text_bytes(text: &str, win32_input: bool) -> Vec<u8> {
+    // ConPTY buffers a trailing raw ESC as the start of another VT sequence.
+    // Frame literal trailing Esc keys when it has negotiated Win32 input;
+    // complete VT sequences and ordinary PTYs keep their original bytes.
+    if win32_input && text.ends_with('\x1b') {
+        let body = text.trim_end_matches('\x1b');
+        let mut bytes = text_bytes(body, true);
+        let escape = win32_key(Key::Escape, Modifiers::default());
+        for _ in body.len()..text.len() {
+            bytes.extend_from_slice(&escape);
+        }
+        return bytes;
+    }
     if !win32_input || text.is_ascii() {
         return text.as_bytes().to_vec();
     }

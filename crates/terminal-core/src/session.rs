@@ -18,16 +18,6 @@ impl TerminalSession {
         self.latest_display().user_vars.clone()
     }
 
-    /// Allow the next notification even when a hidden pane wasn't drawn.
-    pub fn acknowledge_redraw(&self) {
-        self.shared.pending.store(false, Ordering::Release);
-    }
-
-    /// Consume and return whether this session queued a redraw since the last check.
-    pub fn take_redraw(&self) -> bool {
-        self.shared.pending.swap(false, Ordering::AcqRel)
-    }
-
     /// Limit notifications during continuous PTY output to the host display's refresh rate.
     /// Consumers without a display continue receiving changes immediately.
     pub fn set_output_refresh_rate(&self, hz: u32) {
@@ -87,10 +77,6 @@ impl TerminalSession {
             .unwrap_or_else(|_| self.latest_display().modes)
     }
 
-    pub fn exited(&self) -> bool {
-        self.shared.ended.load(Ordering::Acquire)
-    }
-
     pub fn shutdown(&self) {
         #[cfg(windows)]
         if let Some(watch) = &self.interrupt {
@@ -110,16 +96,20 @@ impl Drop for TerminalSession {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TerminalSession {
-    pub(crate) fn test_write(&self, bytes: &[u8]) {
+    /// Apply native terminal output in tests that do not own the PTY transport.
+    pub fn test_write(&self, bytes: &[u8]) {
         let bytes = bytes.to_vec();
         self.worker.update(false, move |screen| {
             screen.write_output(&bytes);
             ((), true)
         });
     }
+}
 
+#[cfg(test)]
+impl TerminalSession {
     pub(crate) fn test_session(
         create: impl FnOnce() -> Screen + Send + 'static,
         notify: impl Fn(TerminalEvent) + Send + Sync + 'static,

@@ -107,7 +107,8 @@ def require_tampered_rejection(result):
         raise RuntimeError("Expected modified fixture signature to fail before any control exchange")
 
 
-def verify_managed_pair(archive, expected_generation):
+def verify_managed_pair(archive, expected_generation, *, stopping_archive=None,
+                        stopping_generation=None):
     # Native modules are only loaded by the explicitly enabled Windows check.
     from _winapi import WaitNamedPipe
     import psutil
@@ -178,6 +179,26 @@ def verify_managed_pair(archive, expected_generation):
                         if primary is None:
                             raise
                         primary.add_note(f"Managed session cleanup: {type(error).__name__}")
+            if stopping_archive is not None:
+                # Stay within the existing High-integrity managed launch:
+                # the server has no store, and its one fixture session is closed.
+                newer = root / "newer"
+                expected_sha = sha256(stopping_archive)
+                new_binaries = extract(stopping_archive, newer, allow_split=True)
+                generation = verify_generation_manifest(newer, new_binaries)["generation_id"]
+                if (SERVER_IMAGE not in new_binaries or generation == expected_generation
+                        or generation != stopping_generation):
+                    raise RuntimeError("Expected the second independently signed fixture generation")
+                result = subprocess.run(
+                    [newer / "laztty.exe", "session", "save-and-exit", expected_generation],
+                    cwd=newer, env=env, capture_output=True, timeout=30,
+                )
+                if result.returncode:
+                    raise RuntimeError(f"Signed save and exit failed: {result.stderr!r}")
+                if server.wait(20) != 0 or observed.is_running():
+                    raise RuntimeError("The selected managed server did not exit successfully")
+                if sha256(stopping_archive) != expected_sha:
+                    raise RuntimeError("The newer immutable fixture archive changed")
             pid = server.pid
         require_absent(control(client, package, env, name))
 
@@ -193,5 +214,7 @@ def verify_managed_pair(archive, expected_generation):
             server_path_verified=True, archive_sha256=archive_hash,
             client_sha256=binaries["laztty.exe"]["sha256"], server_sha256=binaries[SERVER_IMAGE]["sha256"],
             absent_before_and_after=True, tampered_signature_rejected=True,
+            managed_empty_save_and_exit_checked=stopping_archive is not None,
+            persisted_save_and_exit_checked=False,
             independent_launch_checked=False, native_rollout_checked=False,
         )

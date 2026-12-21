@@ -1,22 +1,19 @@
 mod handlers;
 mod inbox;
 mod messages;
+mod offline;
 mod page;
 mod protocol;
-mod ssh;
 mod viewport;
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use laztty_render::CompositionOverlay;
-use laztty_surface::{ForwardChord, Navigation, PageOutcome};
-use serde_json::Value;
 use url::Url;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
@@ -38,10 +35,10 @@ use inbox::{Controller, Inbox, Live, Step};
 use page::allows_local_page;
 use protocol::{KeyboardFrames, ProtocolPage};
 
-use crate::session_wire::NativePageEvent;
 pub(crate) use inbox::ShortcutResolver;
+use offline::OfflineEnvironment;
+pub(crate) use offline::finish_offline_shutdown;
 pub(crate) use page::{FocusEvent, Page, Placement};
-pub(crate) use ssh::{SshEnvironment, finish_ssh_shutdown};
 
 enum Source {
     Local(Page),
@@ -60,7 +57,8 @@ pub(crate) struct WebView {
     placement: Option<Placement>,
     ready: bool,
     // COM objects and the visual are released before uninitializing the STA.
-    ssh: Option<Rc<ssh::Attachment>>,
+    offline: Option<Rc<offline::Attachment>>,
+    _offline_environment: Option<OfflineEnvironment>,
     _apartment: ComApartment,
 }
 
@@ -79,18 +77,17 @@ impl WebView {
         page: Page,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        Self::start_source(hwnd, overlay, Source::Local(page), wake, None)
+        Self::start_source(hwnd, overlay, Source::Local(page), wake)
     }
 
     pub(crate) fn start_session(
         hwnd: windows_sys::Win32::Foundation::HWND,
         overlay: CompositionOverlay,
         surface: &crate::session_wire::Surface,
-        ssh: Option<&SshEnvironment>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        let page = Rc::new(ProtocolPage::new(surface, ssh.is_some())?);
-        Self::start_source(hwnd, overlay, Source::Protocol(page), wake, ssh)
+        let page = Rc::new(ProtocolPage::new(surface)?);
+        Self::start_source(hwnd, overlay, Source::Protocol(page), wake)
     }
 
     pub(crate) fn set_layer(&self, layer: laztty_render::WebViewLayer) -> Result<()> {
@@ -106,10 +103,9 @@ impl WebView {
         overlay: CompositionOverlay,
         source: Source,
         wake: impl Fn() + Send + Sync + 'static,
-        ssh: Option<&SshEnvironment>,
     ) -> Result<Self> {
         let apartment = ComApartment::new().context("initialize WebView2 COM apartment")?;
-        let (profile_name, entry_url, environment_options) = match &source {
+        let entry_url = match &source {
             Source::Local(page) => {
                 // Virtual host mappings can be shared by WebViews in one browser process.
                 let host = format!(
@@ -117,17 +113,12 @@ impl WebView {
                     // SAFETY: `CoCreateGuid` has no pointer preconditions.
                     unsafe { CoCreateGuid()? }.to_u128()
                 );
-                ("webview", page.url(&host)?, None)
+                page.url(&host)?
             }
-            Source::Protocol(page) => {
-                // Environments sharing a browser process must register identical schemes.
-                (
-                    "webview-orzma",
-                    page.entry().clone(),
-                    Some(ProtocolPage::environment_options(false)),
-                )
-            }
+            Source::Protocol(page) => page.entry().clone(),
         };
+        let offline_environment =
+            matches!(&source, Source::Protocol(_)).then(OfflineEnvironment::default);
         let webview = Self {
             inbox: Rc::new(Inbox {
                 next: Cell::new(None),
@@ -153,17 +144,18 @@ impl WebView {
             entry_url,
             placement: None,
             ready: false,
-            ssh: ssh.map(SshEnvironment::attachment).transpose()?,
+            offline: offline_environment
+                .as_ref()
+                .map(OfflineEnvironment::attachment)
+                .transpose()?,
+            _offline_environment: offline_environment,
             _apartment: apartment,
         };
-        if let Some(ssh) = &webview.ssh {
-            ssh.subscribe(&webview.inbox);
+        if let Some(offline) = &webview.offline {
+            offline.subscribe(&webview.inbox);
             return Ok(webview);
         }
-        let profile =
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?)
-                .join("laztty")
-                .join(profile_name);
+        let profile = crate::app_dir::local()?.join("webview");
         std::fs::create_dir_all(&profile).context("create the WebView2 user data directory")?;
         let inbox = Rc::downgrade(&webview.inbox);
         let completion = wv::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
@@ -181,7 +173,7 @@ impl WebView {
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
                 &HSTRING::from(profile.as_path()),
-                environment_options.as_ref(),
+                None,
                 &completion,
             )
         }
@@ -204,10 +196,6 @@ impl WebView {
                 }
                 Step::Navigation(status) => {
                     if let Some(status) = status.context("read WebView2 navigation result")? {
-                        if self.protocol().is_some() {
-                            // Keep the controller and its history available for another navigation.
-                            continue;
-                        }
                         let page = match &self.source {
                             Source::Local(page) => {
                                 page.directory().join(&page.entry).display().to_string()
@@ -240,40 +228,9 @@ impl WebView {
         }
     }
 
-    pub(crate) fn page_ready(&self) -> bool {
-        self.ready && self.protocol().is_none_or(|page| page.document_ready())
-    }
-
-    pub(crate) fn controller_ready(&self) -> bool {
-        self.live.is_some() && self.protocol().is_none_or(|page| page.controller_ready())
-    }
-
-    pub(crate) fn drain_protocol_events(&self) -> Vec<NativePageEvent> {
-        self.protocol().map_or_else(Vec::new, |page| page.drain())
-    }
-
-    pub(crate) fn send_page_reply(&self, page_req: &str, outcome: &PageOutcome) -> Result<()> {
-        let (page, view) = self.live_protocol()?;
-        page.send_reply(view, page_req, outcome)
-            .context("send the Orzma page reply")
-    }
-
-    pub(crate) fn send_page_event(&self, event: &str, payload: &Value) -> Result<()> {
-        ensure!(self.page_ready(), "Orzma WebView2 page is still loading");
-        let (page, view) = self.live_protocol()?;
-        page.send_event(view, event, payload)
-            .context("send the Orzma page event")
-    }
-
-    pub(crate) fn navigate(&mut self, navigation: &Navigation) -> Result<()> {
-        let (page, view) = self.live_protocol()?;
-        page.navigate(view, navigation)
-    }
-
-    pub(crate) fn set_forward_keys(&self, keys: &[ForwardChord]) {
-        if let Some(page) = self.protocol() {
-            page.set_forward_keys(keys, self.live.as_ref().map(|live| &live.view), &self.inbox);
-        }
+    pub(crate) fn drain_asset_requests(&self) -> Vec<u64> {
+        self.protocol()
+            .map_or_else(Vec::new, |page| page.drain_requests())
     }
 
     pub(crate) fn set_shortcuts(&self, resolve: ShortcutResolver) {
@@ -281,8 +238,7 @@ impl WebView {
     }
 
     pub(crate) fn set_input_focus(&self, owned: bool) {
-        self.inbox
-            .update_input_focus(|focus| focus.owned = owned, self.protocol().map(Rc::as_ref));
+        self.inbox.update_input_focus(|focus| focus.owned = owned);
     }
 
     pub(crate) fn has_native_focus(&self) -> bool {
@@ -304,23 +260,10 @@ impl WebView {
         }
     }
 
-    fn live_protocol(&self) -> Result<(&ProtocolPage, &ICoreWebView2)> {
-        let page = self.protocol().context("not an Orzma WebView2 page")?;
-        ensure!(
-            self.controller_ready(),
-            "Orzma WebView2 controller is still loading"
-        );
-        let live = self
-            .live
-            .as_ref()
-            .context("Orzma WebView2 page is closed")?;
-        Ok((page, &live.view))
-    }
-
     fn begin_controller(&mut self, environment: ICoreWebView2Environment) -> Result<()> {
         let inbox = Rc::downgrade(&self.inbox);
-        let ssh = self.ssh.clone();
-        let creating = ssh.as_ref().map(ssh::Attachment::creating);
+        let offline = self.offline.clone();
+        let creating = offline.as_ref().map(offline::Attachment::creating);
         let completion = wv::CreateCoreWebView2CompositionControllerCompletedHandler::create(
             Box::new(move |status, composition| {
                 let _creating = creating;
@@ -328,7 +271,7 @@ impl WebView {
                     .and_then(|_| composition.ok_or_else(|| E_POINTER.into()))
                     .and_then(Controller::new)
                     .and_then(|mut controller| {
-                        if let Some(attachment) = &ssh {
+                        if let Some(attachment) = &offline {
                             controller.lease = Some(attachment.controller(&controller.base)?);
                         }
                         Ok(controller)
@@ -381,19 +324,13 @@ impl WebView {
                     .context("configure the Orzma WebView2 page")?;
             }
         }
-        self.inbox.keyboard_frames.attach(
-            &view,
-            &self.inbox,
-            self.protocol().cloned(),
-            self.entry_url.origin(),
-        )?;
-        configure_focus(
-            self.hwnd,
-            &controller.base,
-            &self.inbox,
-            self.protocol().cloned(),
-        )
-        .context("register WebView2 focus events")?;
+        if self.protocol().is_none() {
+            self.inbox
+                .keyboard_frames
+                .attach(&view, &self.inbox, self.entry_url.origin())?;
+        }
+        configure_focus(self.hwnd, &controller.base, &self.inbox)
+            .context("register WebView2 focus events")?;
         self.live = Some(Live { controller, view });
         self.apply_placement(self.placement, false, None)?;
         self.register_next_script(0)
@@ -401,15 +338,10 @@ impl WebView {
 
     fn register_next_script(&self, index: usize) -> Result<()> {
         let live = self.live.as_ref().context("missing WebView2 controller")?;
-        let script = if index == 0 {
-            Some(protocol::printable_script(
-                &self.inbox,
-                self.protocol().map(Rc::as_ref),
-            ))
-        } else {
-            self.protocol().and_then(|page| page.script(index - 1))
-        };
-        if let Some(script) = script {
+        if let Some(page) = self.protocol() {
+            page.start_navigation(&live.view)?;
+        } else if index == 0 {
+            let script = protocol::printable_script(&self.inbox);
             let inbox = Rc::downgrade(&self.inbox);
             let completion = wv::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
                 Box::new(move |status, _| {
@@ -424,8 +356,6 @@ impl WebView {
                 live.view
                     .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &completion)?
             };
-        } else if let Some(page) = self.protocol() {
-            page.start_navigation(&live.view)?;
         } else {
             self.reload()?;
         }

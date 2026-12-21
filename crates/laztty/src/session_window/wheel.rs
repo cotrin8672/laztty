@@ -5,8 +5,9 @@ use super::{
 use crate::{
     input_state::take_due,
     session_wire::{ScrollAck, WheelScroll},
-    wheel_curve::{WheelCurve, clamp_scroll_delta, history_wheel_allowed, retarget_wheel_curve},
+    wheel_curve::history_wheel_allowed,
 };
+use laztty_geometry::wheel_curve::{WheelCurve, clamp_scroll_delta, retarget_wheel_curve};
 use laztty_terminal_api::Modifiers;
 use std::time::{Duration, Instant};
 

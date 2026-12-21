@@ -11,7 +11,7 @@ use windows::{
 use super::{
     FocusEvent, Inbox, Page, Step, allows_local_page,
     messages::{read_shortcut, read_string},
-    protocol::{self, ProtocolPage},
+    protocol,
 };
 
 pub(super) fn configure_page_settings(
@@ -75,12 +75,11 @@ pub(super) fn configure_focus(
     hwnd: HWND,
     controller: &ICoreWebView2Controller,
     inbox: &Rc<Inbox>,
-    protocol: Option<Rc<ProtocolPage>>,
 ) -> windows::core::Result<()> {
     let inbox = Rc::downgrade(inbox);
-    let key_input = protocol::accelerator_handler(hwnd, inbox.clone(), protocol.clone());
-    let got_focus = focus_handler(inbox.clone(), protocol.clone(), FocusEvent::GotFocus);
-    let lost_focus = focus_handler(inbox.clone(), protocol, FocusEvent::LostFocus);
+    let key_input = protocol::accelerator_handler(hwnd, inbox.clone());
+    let got_focus = focus_handler(inbox.clone(), FocusEvent::GotFocus);
+    let lost_focus = focus_handler(inbox.clone(), FocusEvent::LostFocus);
     let move_focus = wv::MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
         if let Some(inbox) = inbox.upgrade() {
             // SAFETY: `args` is a live COM event-args pointer on this STA.
@@ -122,17 +121,10 @@ fn shortcut_handler(
     }))
 }
 
-fn focus_handler(
-    inbox: Weak<Inbox>,
-    page: Option<Rc<ProtocolPage>>,
-    event: FocusEvent,
-) -> ICoreWebView2FocusChangedEventHandler {
+fn focus_handler(inbox: Weak<Inbox>, event: FocusEvent) -> ICoreWebView2FocusChangedEventHandler {
     wv::FocusChangedEventHandler::create(Box::new(move |_, _| {
         if let Some(inbox) = inbox.upgrade() {
-            inbox.update_input_focus(
-                |focus| focus.native = matches!(event, FocusEvent::GotFocus),
-                page.as_deref(),
-            );
+            inbox.update_input_focus(|focus| focus.native = matches!(event, FocusEvent::GotFocus));
             inbox.post_focus(event);
         }
         Ok(())

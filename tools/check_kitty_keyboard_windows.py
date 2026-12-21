@@ -67,14 +67,14 @@ class ProcessInformation(ctypes.Structure):
 
 
 @contextmanager
-def private_desktop():
+def private_desktop(name=None):
     create = signature(user, "CreateDesktopW", w.HANDLE,
                        w.LPCWSTR, w.LPCWSTR, ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.c_void_p)
     get = signature(user, "GetThreadDesktop", w.HANDLE, w.DWORD)
     set_desktop = signature(user, "SetThreadDesktop", w.BOOL, w.HANDLE)
     close = signature(user, "CloseDesktop", w.BOOL, w.HANDLE)
     original = checked(get(kernel.GetCurrentThreadId()), "GetThreadDesktop")
-    name = f"laztty-keyboard-{uuid4().hex}"
+    name = name or f"laztty-keyboard-{uuid4().hex}"
     handle = checked(create(name, None, None, 0, 0x01FF, None), "CreateDesktopW")
     try:
         checked(set_desktop(handle), "SetThreadDesktop")
@@ -419,14 +419,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="laztty-keyboard-") as temp, private_desktop() as desktop:
         directory = Path(temp)
         config = directory / "keyboard.lua"
-        interrupt = """keymap.set('<C-c>', act.copy_or_interrupt())
-keymap.set('<F6>', act.copy_or_interrupt())
+        interrupt = """keymap.set('n', '<C-c>', act.copy_or_interrupt())
+keymap.set('n', '<F6>', act.copy_or_interrupt())
 """ if args.mapped_interrupt else ""
         config.write_text("""local laztty = require 'laztty'
 local act, keymap = laztty.action, laztty.keymap
-keymap.set('<A-F4>', act.toggle_maximize_window())
-keymap.set('<Super-y>', act.send_string('bound-super'))
-keymap.set('v', act.send_string('bound-plain'))
+keymap.set('n', '<A-F4>', act.toggle_maximize_window())
+keymap.set('n', '<D-y>', act.send_string('bound-super'))
+keymap.set('n', 'v', act.send_string('bound-plain'))
 """ + interrupt + "return {}\n", encoding="utf-8")
         command = [str(binary), *session, "--config-file", str(config), "--", sys._base_executable,
                    str(Path(__file__).resolve()), "--console-child", temp]

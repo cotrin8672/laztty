@@ -1,0 +1,37 @@
+name: Orzma transport
+on:
+  pull_request:
+    paths:
+      - .github/workflows/orzma-transport.yml
+      - docs/orzma-transport.md
+      - tools/check_orzma_transport_hosted.sh
+      - tools/orzma_transport_probe.py
+      - tools/test_orzma_transport_probe.py
+
+permissions:
+  contents: read
+
+jobs:
+  posix-transport:
+    name: Orzma POSIX, SSH and tmux transport
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the Ubuntu tmux package
+        run: |
+          sudo -n apt-get -q update
+          sudo -n apt-get -q install -y --no-install-recommends tmux
+      - name: Verify the transport observer
+        run: |
+          PYTHONPATH=tools python3 -m unittest test_orzma_transport_probe
+      - name: Exercise loopback OpenSSH and tmux
+        run: bash tools/check_orzma_transport_hosted.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: orzma-transport-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/orzma-transport/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,6 +1,9 @@
 //! Compare first and post-output searches using an identical ConPTY workload.
 
-use laztty_core::{CopyCommand, CopyMotion, MatchType, TerminalSession};
+use laztty_core::{
+    ColorOutput, CopyCommand, CopyMotion, FrameMode, MatchType, TerminalEvent, TerminalHooks,
+    TerminalSession,
+};
 use std::hint::black_box;
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
@@ -8,7 +11,6 @@ use std::time::{Duration, Instant};
 const COLS: u16 = 120;
 const ROWS: u16 = 36;
 const QUERY: &str = "日本語ログ.*値=[0-9]{5}";
-const WEBVIEW: &str = "0123456789abcdef0123456789abcdef";
 
 fn fixture() -> Vec<u8> {
     let mut data = Vec::with_capacity(1_176_000);
@@ -66,10 +68,22 @@ fn run(registered: bool, alacritty: bool) {
         "--child".to_owned(),
     ];
     let ready = Instant::now();
-    let session = TerminalSession::spawn(args, COLS, ROWS, || {}).unwrap();
-    if registered {
-        assert!(session.register_webview(WEBVIEW));
-    }
+    let session = TerminalSession::spawn_with_hooks(
+        args,
+        (COLS, ROWS),
+        (0, 0),
+        ColorOutput::Auto,
+        &std::env::current_dir().unwrap(),
+        &[],
+        TerminalHooks {
+            notify: |_: TerminalEvent| {},
+            clipboard: None,
+            kitty_graphics: Default::default(),
+            frame_mode: FrameMode::Cache,
+            offline_orzma_apc: registered,
+        },
+    )
+    .unwrap();
     wait_for_output(&session, "PROBE_READY");
     println!("registered={registered} ready_ms={:.6}", ms(ready));
 

@@ -1,7 +1,6 @@
+use super::Target;
 use crate::{
     attach_cli,
-    session_client::SessionClient,
-    session_pipe::Scope,
     session_wire::{Control, ControlReply, Reply, Request},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -15,7 +14,7 @@ const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 #[derive(Args)]
 pub(super) struct LaunchArgs {
-    /// Working directory for the new pane.
+    /// Working directory for the new pane, resolved on the host when using --via-ssh.
     #[arg(long, value_name = "DIR")]
     pub(super) cwd: Option<String>,
     /// Program and arguments to run in the new pane.
@@ -23,38 +22,47 @@ pub(super) struct LaunchArgs {
     pub(super) argv: Vec<String>,
 }
 
-pub(super) fn panes(name: String) -> Result<()> {
-    run_request(name, Control::Panes {})
+pub(super) fn panes(target: Target, name: String) -> Result<()> {
+    run_request(target, name, Control::Panes {})
 }
 
 pub(super) fn split(
+    target: Target,
     name: String,
     pane_id: u64,
     direction: Direction,
     launch: LaunchArgs,
 ) -> Result<()> {
+    let cwd = launch_cwd(&target, launch.cwd)?;
     run_request(
+        target,
         name,
         Control::Split {
             pane_id,
             direction,
-            cwd: absolute_cwd(launch.cwd)?,
+            cwd,
             argv: launch.argv,
         },
     )
 }
 
-pub(super) fn new_tab(name: String, launch: LaunchArgs) -> Result<()> {
+pub(super) fn new_tab(target: Target, name: String, launch: LaunchArgs) -> Result<()> {
+    let cwd = launch_cwd(&target, launch.cwd)?;
     run_request(
+        target,
         name,
         Control::NewTab {
-            cwd: absolute_cwd(launch.cwd)?,
+            cwd,
             argv: launch.argv,
         },
     )
 }
 
-fn absolute_cwd(cwd: Option<String>) -> Result<Option<String>> {
+fn launch_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String>> {
+    if matches!(target, Target::Ssh(_)) {
+        // The remote server resolves relative paths from the session/pane directory.
+        return Ok(cwd);
+    }
     cwd.map(|cwd| {
         std::path::absolute(&cwd)
             .with_context(|| format!("invalid working directory {cwd:?}"))?
@@ -65,13 +73,12 @@ fn absolute_cwd(cwd: Option<String>) -> Result<Option<String>> {
     .transpose()
 }
 
-fn run_request(name: String, operation: Control) -> Result<()> {
+fn run_request(target: Target, name: String, operation: Control) -> Result<()> {
     ensure!(
         attach_cli(STD_OUTPUT_HANDLE),
         "standard output is unavailable"
     );
-    let mut client = SessionClient::connect(Scope::Logon, false)
-        .context("could not connect to the session server")?;
+    let mut client = connect(target)?;
     let panes_requested = matches!(operation, Control::Panes {});
     let Reply::Controlled(reply) = client.request(control_request(name, None, operation))? else {
         bail!("unexpected session control response");
@@ -84,18 +91,24 @@ fn run_request(name: String, operation: Control) -> Result<()> {
     }
 }
 
-pub(super) fn run_stdio(name: String, session_id: Option<String>) -> Result<()> {
+pub(super) fn run_stdio(target: Target, name: String, session_id: Option<String>) -> Result<()> {
     ensure!(
         attach_cli(STD_INPUT_HANDLE) && attach_cli(STD_OUTPUT_HANDLE),
         "session control --stdio requires standard input and output"
     );
-    let mut client = SessionClient::connect(Scope::Logon, false)
-        .context("could not connect to the session server")?;
+    let mut client = connect(target)?;
     serve(io::stdin().lock(), io::stdout().lock(), |operation| {
         client
             .exchange(control_request(name.clone(), session_id.clone(), operation))
             .context("session control exchange failed")
     })
+}
+
+fn connect(target: Target) -> Result<crate::session_client::SessionClient> {
+    // Limit the SSH timeout to startup, not host commands or stdio lifetime.
+    target
+        .with_connection(false, Ok)
+        .context("could not connect to the session server")
 }
 
 fn control_request(name: String, session_id: Option<String>, operation: Control) -> Request {
@@ -155,6 +168,29 @@ fn write_json(output: &mut impl Write, reply: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_cwd_is_interpreted_on_the_host() {
+        let path = r"relative with spaces\子";
+        let remote = Target::Ssh("lab".parse().unwrap());
+        assert_eq!(
+            launch_cwd(&remote, Some(path.into())).unwrap().as_deref(),
+            Some(path)
+        );
+        assert_eq!(launch_cwd(&remote, None).unwrap(), None);
+        for scope in [
+            crate::session_pipe::Scope::Logon,
+            crate::session_pipe::Scope::SshShare,
+        ] {
+            let actual = launch_cwd(&Target::Local(scope), Some(path.into()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                std::path::Path::new(&actual),
+                std::path::absolute(path).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn stdio_recovers_after_invalid_utf8_oversized_and_rejected_requests() {

@@ -3,6 +3,7 @@ use super::{
     LocalAllocation, SecurityDescriptor, SidString, checked, create_private_directory,
     current_user_sid,
 };
+use crate::storage_policy::{Kind, PARENT_MANAGERS, owner_allowed};
 use std::{
     ffi::c_void,
     fs::{File, OpenOptions},
@@ -34,13 +35,6 @@ use windows_sys::Win32::{
     },
     System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    SharedParent,
-    PrivateDirectory,
-    PrivateFile,
-}
 
 /// Create a fresh user-owned file, even if the token's default owner is a group.
 pub fn create_private_file(path: &Path) -> io::Result<File> {
@@ -173,7 +167,7 @@ fn verify_access(file: &File, kind: Kind, user: &str) -> io::Result<()> {
     let owner = unsafe { SidString::new(owner) }?
         .to_utf8()
         .map_err(io::Error::other)?;
-    if owner != user {
+    if !owner_allowed(kind, &owner, user) {
         return Err(denied("workspace storage belongs to another user"));
     }
     // SAFETY: dacl is non-null and backed by the descriptor for the entire loop.
@@ -225,7 +219,7 @@ fn verify_grant(kind: Kind, user: &str, sid: &str, mask: u32, flags: u32) -> io:
     if kind == Kind::SharedParent {
         // Local System and the built-in Administrators group may also manage the parent.
         if sid != user
-            && !matches!(sid, "S-1-5-18" | "S-1-5-32-544")
+            && !PARENT_MANAGERS.contains(&sid)
             && mask & !(FILE_GENERIC_READ | FILE_GENERIC_EXECUTE) != 0
         {
             return Err(denied("another principal can modify the workspace parent"));
