@@ -461,7 +461,7 @@ fn cli_flags_override_lua_config_and_unset_flags_fall_back() {
     std::fs::write(
         &cfg_path,
         r#"return {
-            window_decorations = "TITLE | RESIZE",
+            window_decorations = "TITLE|RESIZE",
             font = "Cascadia Mono",
             font_size = 16,
             win32_system_backdrop = "Acrylic",
@@ -539,18 +539,20 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     let cfg = cfg_path.to_str().unwrap();
 
     // Decorations: CLI overrides Lua in both directions, and last CLI flag wins.
-    for lua_val in ["FULL", "TITLE|RESIZE", "TITLE | RESIZE"] {
+    std::fs::write(&cfg_path, r#"return {window_decorations = "TITLE|RESIZE"}"#).unwrap();
+    assert!(!parse(&["--config-file", cfg]).unwrap().resize_only);
+    assert!(
+        parse(&["--config-file", cfg, "--decorations", "resize"])
+            .unwrap()
+            .resize_only
+    );
+    for removed in ["FULL", "TITLE | RESIZE"] {
         std::fs::write(
             &cfg_path,
-            format!("return {{ window_decorations = {lua_val:?} }}"),
+            format!("return {{window_decorations={removed:?}}}"),
         )
         .unwrap();
-        assert!(!parse(&["--config-file", cfg]).unwrap().resize_only);
-        assert!(
-            parse(&["--config-file", cfg, "--decorations", "resize"])
-                .unwrap()
-                .resize_only
-        );
+        assert!(parse(&["--config-file", cfg]).is_err());
     }
     std::fs::write(&cfg_path, r#"return { window_decorations = "RESIZE" }"#).unwrap();
     assert!(parse(&["--config-file", cfg]).unwrap().resize_only);
@@ -652,7 +654,7 @@ fn config_source_precedence_and_reload_preserve_cli_overrides() {
         r#"return {
             font = "Default Font",
             font_size = 18,
-            window_decorations = "TITLE | RESIZE",
+            window_decorations = "TITLE|RESIZE",
         }"#,
     )
     .unwrap();
@@ -736,7 +738,7 @@ fn config_source_precedence_and_reload_preserve_cli_overrides() {
         r#"return {
             font = "Reloaded Font",
             font_size = 24,
-            window_decorations = "TITLE | RESIZE",
+            window_decorations = "TITLE|RESIZE",
         }"#,
     )
     .unwrap();

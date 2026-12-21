@@ -227,8 +227,7 @@ impl Options {
                 decorations.unwrap_or(cfg.window_decorations),
                 config::Decorations::Full
             ),
-            keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
-                .with_context(location)?,
+            keys: cfg.keymap,
             clipboard_read: cfg.clipboard_read,
             report_unmodified_auxiliary_buttons: cfg.report_unmodified_auxiliary_buttons,
             palette: cfg.colors.palette().with_context(location)?,

@@ -12,9 +12,7 @@ local config = laztty.config_builder()
 
 config.default_prog = { 'nu' } -- 見つからなければ Windows の標準シェルを使う
 config.font_size = 13
-config.keys = {
-  { key = 'F8', action = laztty.action.split_pane { direction = 'right' } },
-}
+laztty.keymap.set('n', '<F8>', laztty.action.split_pane { direction = 'right' })
 
 return config
 ```
@@ -50,14 +48,14 @@ return config
 | 設定 | 反映される範囲とタイミング |
 | --- | --- |
 | フォント・背景効果・枠・サイドバー・点滅間隔・分割線・選択色 | 各ウィンドウの起動時と再読み込み時 |
-| `keys`・`key_tables`・`leader`・イベント・`clipboard_read`・`launch_menu`・`webview` | 各ウィンドウの起動時と再読み込み時 |
+| キーマップ・イベント・`clipboard_read`・`launch_menu`・`webview` | 各ウィンドウの起動時と再読み込み時 |
 | 端末の文字色・背景色・ANSI 色・カーソル色・`default_cursor_style` | セッションで共有。再読み込みで既存の端末にも反映 |
 | `color_output` | セッションで共有。最も古い接続での再読み込み後に作るペインから適用 |
 | `default_prog`・`kitty_graphics` | セッションで共有。ホスト側の最も古いローカル接続での再読み込み後に作るペインから適用 |
 | [`program_resume`](reference.md#program-resume) | 通常権限のローカルセッションを作成・復旧するときのみ。既定は無効 |
 | `initial_cols`・`initial_rows`・`start_maximized` | ウィンドウの起動時のみ |
 
-再読み込みで設定エラーがあれば画面下端に表示し、修正するまで直前の設定を使います。ファイルを監視できない場合も起動できます。[キーに割り当てた `ReloadConfiguration`](keys.md) で手動で読み直せます。
+再読み込みで設定エラーがあれば画面下端に表示し、修正するまで直前の設定を使います。ファイルを監視できない場合も起動できます。[キーに割り当てた `reload_configuration()`](keys.md) で手動で読み直せます。
 
 ## クリップボードの読み取り
 

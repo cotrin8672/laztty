@@ -143,6 +143,8 @@ jobs:
       - run: cargo install --locked --version 0.68.0 kani-verifier
       - run: cargo kani setup
       - run: cargo metadata --locked --format-version 1 > /dev/null && cargo kani -p laztty-geometry
+      - name: Prove bounded key sequence and native input replay
+        run: kani --output-format terse crates/laztty/src/keyboard/replay.rs
       - name: Prove Orzma Unicode placeholder invariants
         run: cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing
 
