@@ -31,7 +31,7 @@ pub(crate) struct LeaderImeGate {
     hwnd: Cell<usize>,
     leader_deadline: Cell<Option<Instant>>,
     webview_focused: Cell<bool>,
-    skipped_translation: Cell<bool>,
+    skipped_translation: Cell<u32>,
 }
 
 impl LeaderImeGate {
@@ -52,15 +52,22 @@ impl LeaderImeGate {
     }
 
     pub(crate) fn mark_skipped(&self) {
-        self.skipped_translation.set(true);
+        self.skipped_translation
+            .set(self.skipped_translation.get().saturating_add(1));
     }
 
     pub(crate) fn take_skipped(&self) -> bool {
-        self.skipped_translation.replace(false)
+        let pending = self.skipped_translation.get();
+        if pending == 0 {
+            return false;
+        }
+        self.skipped_translation.set(pending - 1);
+        true
     }
 
-    pub(crate) fn clear_skipped(&self) {
-        self.skipped_translation.set(false);
+    #[cfg(test)]
+    pub(crate) fn skipped_pending(&self) -> bool {
+        self.skipped_translation.get() > 0
     }
 }
 

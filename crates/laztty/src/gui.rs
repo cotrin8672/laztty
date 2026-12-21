@@ -24,7 +24,7 @@ use windows_sys::Win32::{
         Threading::GetCurrentThreadId,
     },
     UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, HC_ACTION, HHOOK, MSG, SetWindowsHookExW,
+        CallNextHookEx, DispatchMessageW, HC_ACTION, HHOOK, MSG, PM_REMOVE, SetWindowsHookExW,
         UnhookWindowsHookEx, WH_GETMESSAGE, WM_NULL,
     },
 };
@@ -98,18 +98,19 @@ thread_local! {
 
 struct MessageHookGuard {
     hook: HHOOK,
+    previous: Option<Rc<LeaderImeGate>>,
 }
 
 impl Drop for MessageHookGuard {
     fn drop(&mut self) {
         // SAFETY: `hook` was installed on this thread by `install_message_hook`.
         unsafe { UnhookWindowsHookEx(self.hook) };
-        MESSAGE_HOOK_GATE.with(|slot| slot.borrow_mut().take());
+        MESSAGE_HOOK_GATE.with(|slot| *slot.borrow_mut() = self.previous.take());
     }
 }
 
 fn install_message_hook(gate: Rc<LeaderImeGate>) -> Result<MessageHookGuard> {
-    MESSAGE_HOOK_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    let previous = MESSAGE_HOOK_GATE.with(|slot| slot.borrow_mut().replace(gate));
     // SAFETY: the hook is thread-local and remains installed until the guard drops.
     let hook = unsafe {
         SetWindowsHookExW(
@@ -120,43 +121,40 @@ fn install_message_hook(gate: Rc<LeaderImeGate>) -> Result<MessageHookGuard> {
         )
     };
     if hook.is_null() {
-        MESSAGE_HOOK_GATE.with(|slot| slot.borrow_mut().take());
+        MESSAGE_HOOK_GATE.with(|slot| *slot.borrow_mut() = previous);
         anyhow::bail!(
             "install Rune message hook: {}",
             std::io::Error::last_os_error()
         );
     }
-    Ok(MessageHookGuard { hook })
+    Ok(MessageHookGuard { hook, previous })
 }
 
 unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
-        // SAFETY: `lp` points to the live Win32 `MSG` being retrieved by PeekMessage.
-        let msg = unsafe { &mut *(lp as *mut MSG) };
-        let bypass = MESSAGE_HOOK_GATE.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .is_some_and(|gate| gate.should_bypass(msg.hwnd, msg.message, Instant::now()))
-        });
-        if bypass {
-            MESSAGE_HOOK_GATE.with(|slot| {
-                if let Some(gate) = slot.borrow().as_ref() {
-                    gate.mark_skipped();
-                }
-            });
-            // SAFETY: `msg` is the dequeued message on this GUI thread; dispatch it
-            // directly so TranslateMessage cannot feed the leader key to the IME.
-            unsafe { DispatchMessageW(msg) };
-            MESSAGE_HOOK_GATE.with(|slot| {
-                if let Some(gate) = slot.borrow().as_ref() {
-                    gate.clear_skipped();
-                }
-            });
+    // Only a removing peek owns the message. A non-removing lookahead must not
+    // dispatch or mask a queued key.
+    if code == HC_ACTION as i32 && wp == PM_REMOVE as usize {
+        // SAFETY: `lp` points to the live Win32 `MSG` retrieved by PeekMessage.
+        let msg = unsafe { &*(lp as *mut MSG) };
+        let gate = MESSAGE_HOOK_GATE.with(|slot| slot.borrow().clone());
+        if let Some(gate) = gate
+            && gate.should_bypass(msg.hwnd, msg.message, Instant::now())
+        {
+            // The marker stays set until the corresponding Rune KeyboardInput
+            // event is delivered; Rune can buffer that event behind a nested pump.
+            gate.mark_skipped();
+            let dispatched = *msg;
+            // SAFETY: `dispatched` is the dequeued message on this GUI thread;
+            // dispatch it directly so TranslateMessage cannot feed the leader key to the IME.
+            unsafe { DispatchMessageW(&dispatched) };
+            // SAFETY: `lp` still points to the caller's MSG for this hook invocation.
+            let msg = unsafe { &mut *(lp as *mut MSG) };
             msg.message = WM_NULL;
-            return 0;
+            msg.wParam = 0;
+            msg.lParam = 0;
         }
     }
-    // SAFETY: forwards the hook chain unchanged for non-bypassed messages.
+    // SAFETY: forwards the current (possibly masked) message through the hook chain.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) }
 }
 
@@ -413,7 +411,7 @@ fn configured_font_zoom_keeps_the_base_size_and_limits() {
 #[cfg(test)]
 mod message_hook_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
     use windows_sys::Win32::{
         Foundation::{HINSTANCE, HWND},
         System::LibraryLoader::GetModuleHandleW,
@@ -421,20 +419,31 @@ mod message_hook_tests {
             Input::KeyboardAndMouse::VK_A,
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-                DispatchMessageW, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
-                TranslateMessage, UnregisterClassW, WM_CHAR, WM_KEYDOWN, WNDCLASSW,
+                DispatchMessageW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
+                RegisterClassW, TranslateMessage, UnregisterClassW, WM_CHAR, WM_KEYDOWN, WNDCLASSW,
             },
         },
     };
 
-    static KEY_DOWNS: AtomicUsize = AtomicUsize::new(0);
-    static CHARS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static KEY_DOWNS: Cell<usize> = const { Cell::new(0) };
+        static CHARS: Cell<usize> = const { Cell::new(0) };
+        static SKIPPED_DURING_DISPATCH: Cell<bool> = const { Cell::new(false) };
+    }
+
+    const KEY_LPARAM: LPARAM = 0x001e_0001;
 
     unsafe extern "system" fn probe_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if msg == WM_KEYDOWN {
-            KEY_DOWNS.fetch_add(1, Ordering::Relaxed);
+            KEY_DOWNS.with(|count| count.set(count.get() + 1));
+            let skipped = MESSAGE_HOOK_GATE.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|gate| gate.skipped_pending())
+            });
+            SKIPPED_DURING_DISPATCH.with(|value| value.set(skipped));
         } else if msg == WM_CHAR {
-            CHARS.fetch_add(1, Ordering::Relaxed);
+            CHARS.with(|count| count.set(count.get() + 1));
         }
         // SAFETY: forwards the unmodified message to the default window procedure.
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -474,10 +483,47 @@ mod message_hook_tests {
         }
     }
 
+    fn wait_message(hwnd: HWND, min: u32, max: u32, remove: u32) -> MSG {
+        let mut msg = MSG::default();
+        for _ in 0..100 {
+            // SAFETY: `hwnd` is live and `msg` is a valid output buffer.
+            if unsafe { PeekMessageW(&mut msg, hwnd, min, max, remove) } != 0 {
+                return msg;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("PeekMessage did not retrieve message {min}..={max}");
+    }
+
+    fn drain_characters(hwnd: HWND) -> usize {
+        let mut chars = CHARS.with(Cell::get);
+        let mut msg = MSG::default();
+        // SAFETY: `hwnd` is live and `msg` is a valid output buffer.
+        while unsafe { PeekMessageW(&mut msg, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE) } != 0 {
+            // SAFETY: `msg` is the retrieved window message.
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            chars = CHARS.with(Cell::get);
+        }
+        chars
+    }
+
+    fn destroy_window(hwnd: HWND, class_name: &str) {
+        // SAFETY: matching teardown for the probe window and its class.
+        unsafe {
+            DestroyWindow(hwnd);
+            let class: Vec<u16> = class_name.encode_utf16().chain(Some(0)).collect();
+            UnregisterClassW(class.as_ptr(), GetModuleHandleW(std::ptr::null()));
+        }
+    }
+
     #[test]
-    fn leader_gate_dispatches_keydown_without_translation() {
-        KEY_DOWNS.store(0, Ordering::Relaxed);
-        CHARS.store(0, Ordering::Relaxed);
+    fn leader_gate_dispatches_keydown_once_without_translation() {
+        KEY_DOWNS.with(|count| count.set(0));
+        CHARS.with(|count| count.set(0));
+        SKIPPED_DURING_DISPATCH.with(|value| value.set(false));
         let gate = Rc::new(LeaderImeGate::default());
         let hwnd = probe_window("LazttyMessageHookProbe");
         gate.bind(hwnd);
@@ -485,72 +531,53 @@ mod message_hook_tests {
             Some(Instant::now() + std::time::Duration::from_secs(10)),
             false,
         );
-        let _guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
         // SAFETY: `hwnd` is a live window created on this thread.
         unsafe {
-            assert_ne!(
-                PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0),
-                0,
-                "post WM_KEYDOWN"
-            );
-            let mut msg = MSG::default();
-            let mut retrieved = false;
-            for _ in 0..100 {
-                if PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 && msg.message == WM_NULL {
-                    retrieved = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            assert!(retrieved, "PeekMessage retrieves the keydown");
-            // The hook already dispatched the keydown and masked the message
-            // so Rune's loop cannot pass it through TranslateMessage.
+            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, KEY_LPARAM), 0);
+            // Non-removing lookahead must neither dispatch nor mask the key.
+            let peeked = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE);
+            assert_eq!(peeked.message, WM_KEYDOWN);
+            assert_eq!(KEY_DOWNS.with(Cell::get), 0);
+
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
             assert_eq!(msg.message, WM_NULL);
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
-            assert_eq!(KEY_DOWNS.load(Ordering::Relaxed), 1);
-            assert_eq!(CHARS.load(Ordering::Relaxed), 0);
+            assert_eq!(KEY_DOWNS.with(Cell::get), 1);
+            assert!(SKIPPED_DURING_DISPATCH.with(Cell::get));
+            assert_eq!(drain_characters(hwnd), 0);
         }
-        drop(_guard);
+        // The marker must survive until Rune delivers the matching KeyboardInput.
+        assert!(gate.skipped_pending());
+        assert!(gate.take_skipped());
         assert!(!gate.take_skipped());
-        // SAFETY: matching teardown for the probe window and its class.
-        unsafe {
-            DestroyWindow(hwnd);
-            let class: Vec<u16> = "LazttyMessageHookProbe"
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            UnregisterClassW(class.as_ptr(), GetModuleHandleW(std::ptr::null()));
-        }
+        drop(guard);
+        destroy_window(hwnd, "LazttyMessageHookProbe");
     }
 
     #[test]
-    fn message_hook_leaves_non_leader_messages_untouched() {
+    fn non_leader_keydown_still_translates_to_a_character() {
+        KEY_DOWNS.with(|count| count.set(0));
+        CHARS.with(|count| count.set(0));
+        SKIPPED_DURING_DISPATCH.with(|value| value.set(false));
         let gate = Rc::new(LeaderImeGate::default());
         let hwnd = probe_window("LazttyMessageHookProbePlain");
         gate.bind(hwnd);
         gate.sync(None, false);
-        let _guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
         // SAFETY: `hwnd` is a live window created on this thread.
         unsafe {
-            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0), 0);
-            let mut msg = MSG::default();
-            let mut retrieved = false;
-            for _ in 0..100 {
-                if PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 && msg.message == WM_KEYDOWN {
-                    retrieved = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            assert!(retrieved);
+            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, KEY_LPARAM), 0);
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
             assert_eq!(msg.message, WM_KEYDOWN);
-            DestroyWindow(hwnd);
-            let class: Vec<u16> = "LazttyMessageHookProbePlain"
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            UnregisterClassW(class.as_ptr(), GetModuleHandleW(std::ptr::null_mut()));
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            assert_eq!(KEY_DOWNS.with(Cell::get), 1);
+            assert_eq!(drain_characters(hwnd), 1);
         }
+        assert!(!gate.skipped_pending());
+        drop(guard);
+        destroy_window(hwnd, "LazttyMessageHookProbePlain");
     }
 }

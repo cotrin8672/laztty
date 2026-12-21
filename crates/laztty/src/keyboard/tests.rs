@@ -165,7 +165,9 @@ fn leader_ime_gate_bypasses_only_active_main_window_keydowns() {
     assert!(gate.take_skipped());
     assert!(!gate.take_skipped());
     gate.mark_skipped();
-    gate.clear_skipped();
+    gate.mark_skipped();
+    assert!(gate.take_skipped());
+    assert!(gate.take_skipped());
     assert!(!gate.take_skipped());
 }
 

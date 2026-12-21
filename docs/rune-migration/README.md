@@ -8,7 +8,7 @@
 
 ## 依存順：PR 1 描画 → PR 2 ウィンドウ
 
-実装は **2 本の直列スタック**。両方とも `dev` 宛てとし、親ブランチ宛ての PR は作らない。PR 2 は PR 1 のマージ後に分岐する。計画時点では製品の依存を変更しない。実装 PR 1 に計画文書と更新を含める。
+実装は **2 本の直列スタック**。PR 1 は `dev` 宛て、PR 2 は編集中は PR 1 ブランチ宛て（`codex/rune-render-dx12`）の Draft とし、PR 1 がマージされたら `dev` 宛てに付け替えて差分と必須 `check` を再確認する。計画時点では製品の依存を変更しない。実装 PR 1 に計画文書と更新を含める。
 
 | 段階 | 実装前の必須条件 | 変更範囲と終了条件 |
 |---|---|---|
@@ -20,13 +20,13 @@
 リリース用 checkout で pull/switch せず、各開始時に `git status -sb` と `git fetch origin`、`git rev-parse origin/dev` で先端を確認する。次の作成コマンドは元のリポジトリ直下で、それぞれの開始時にだけ実行する。
 
 ```powershell
-# PR 1
+# PR 1（origin/dev の先端から）
 git worktree add --no-track -b codex/rune-render-dx12 ../laztty-rune-render origin/dev
-# PR 2（PR 1 統合後に再 fetch してから）
-git worktree add --no-track -b codex/rune-window ../laztty-rune-window origin/dev
+# PR 2（PR 1 ブランチの先端から積む）
+git worktree add --no-track -b codex/rune-window ../laztty-rune-window codex/rune-render-dx12
 ```
 
-両実装シェルで同じ絶対パスの `$env:CARGO_TARGET_DIR` と `$env:RUSTC_WRAPPER = 'sccache'` を指定する。リリース用 target とは分離し、成果物はビルド直後に SHA とともに保存する。worktree は残してパスを報告する。各ゲートで不足が判明したら、最小再現・不足 API・判断案を報告して実装を停止する。実装後は `gh pr create --draft --base dev --head <branch>`。auto-merge は使わず、最新 dev 取り込み後の必須 `check` と人のレビューを経てマージコミットで統合する。
+両実装シェルで同じ絶対パスの `$env:CARGO_TARGET_DIR` と `$env:RUSTC_WRAPPER = 'sccache'` を指定する。リリース用 target とは分離し、成果物はビルド直後に SHA とともに保存する。worktree は残してパスを報告する。各ゲートで不足が判明したら、最小再現・不足 API・判断案を報告して実装を停止する。実装後は PR 1 を `gh pr create --draft --base dev --head codex/rune-render-dx12`、PR 2 を `gh pr create --draft --base codex/rune-render-dx12 --head codex/rune-window` で作り、PR 1 のマージ後に PR 2 を `gh pr edit --base dev` で付け替える。auto-merge は使わず、最新 dev 取り込み後の必須 `check` と人のレビューを経てマージコミットで統合する。
 
 ### PR 1 の実施内容
 
@@ -39,7 +39,7 @@ git worktree add --no-track -b codex/rune-window ../laztty-rune-window origin/de
 ### PR 2 の実施内容
 
 1. `crates/laztty/Cargo.toml` の `client` だけで `rune-window`（Windows）を有効化し、イベントループ・Wake・HWND・テストホストをまとめて置換する。ルートの `winit` パッチを削除する。
-2. `<leader>` 待ちの変換前処理は `WH_GETMESSAGE` フックで再現し、`TranslateMessage` の前にキー入力をディスパッチして `WM_NULL` に置き換える。単体試験で `WM_KEYDOWN` が 1 回届き `WM_CHAR` を生成しないことを確認する。UI クロームは挙動維持を優先し、`El` 化は別提案にする。
+2. `<leader>` 待ちの変換前処理は `WH_GETMESSAGE` フックで再現し、`PM_REMOVE` で取り出した対象キーだけを `TranslateMessage` 前にディスパッチして `WM_NULL` に置き換える。非破壊の `PM_NOREMOVE` 先読みではディスパッチも書き換えもしない。スキップ印はカウンタで保持し、対応する Rune の `KeyboardInput` が届くまで消費しない。単体試験で非 leader の `WM_CHAR` 生成、leader の非生成、`PM_NOREMOVE` の非ディスパッチ、ディスパッチ中の印を確認する。UI クロームは挙動維持を優先し、`El` 化は別提案にする。
 3. `winit` をロック・Renovate・分割ビルド検査・文書から除去する。全 Windows E2E、分割ビルド、配布 ZIP を確認する。
 
 **戻し方**：未統合なら該当 PR と後続を止める。統合後の入力回帰は PR 2、描画回帰は PR 1 まで依存の逆順に revert PR を作る。manifest・lock・更新規則・試験を同じ版に揃える。公開版の修正は混ぜない。

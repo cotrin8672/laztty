@@ -152,8 +152,8 @@ impl Keyboard {
                     raw_scan
                 };
                 self.suppressed_scans[usize::from(scan)] = false;
-                // Rune window suppresses system F4 presses. Keep the native key
-                // available for mappings and for forwarding to the terminal.
+                // Capture system F4 before Rune so Alt+F4 stays available for
+                // laztty mappings and forwarding to the terminal.
                 if message == WM_SYSKEYDOWN && vk == VK_F4 {
                     let physical_mods = input.system_modifiers();
                     self.pending.push_back(Pending::SystemF4(KeyPress {

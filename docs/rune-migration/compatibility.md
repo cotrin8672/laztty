@@ -37,11 +37,9 @@ COM ラッパーの型が違うため、所有権移転と借用、参照カウ�
 
 ## W1 — メッセージ変換前の IME 制御
 
-[gui.rs](../../crates/laztty/src/gui.rs) の `with_msg_hook` は leader 待ちに `TranslateMessage` を飛ばし、`DispatchMessageW` を一度だけ行う。[Rune の Windows ループ](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/win32/event_loop.rs#L433) は取り出した MSG を無条件に変換してから dispatch する。[Windows 拡張](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/platform/windows.rs) に同等の `with_msg_hook` は見当たらない。WndProc での対応では変換の抑止に遅い。
+旧実装の [gui.rs](../../crates/laztty/src/gui.rs) は winit の `with_msg_hook` で leader 待ちに `TranslateMessage` を飛ばし、`DispatchMessageW` を一度だけ行っていた。[Rune の Windows ループ](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/win32/event_loop.rs#L433) は取り出した MSG を無条件に変換してから dispatch する。Rune に同等の公開フックはない。
 
-**実施済みの PR 2**：winit の `with_msg_hook` 相当が Rune にないため、UI スレッドに `WH_GETMESSAGE` フックを付け、`PeekMessage` がメッセージを返す直前（`TranslateMessage` 前）に `DispatchMessageW` でキー入力を一度だけ処理し、メッセージを `WM_NULL` に置き換える。`LeaderImeGate` の状態と対象 HWND を確認する。単体試験で変換由来の `WM_CHAR` が発生しないことを確認し、実机 E2E で IME と通常入力を照合する。
-
-PR 2 では [event_loop](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/event_loop.rs) の `ApplicationHandler`・`EventLoopProxy<Wake>` を使い、`gui.rs`、`host/dispatch.rs`、`session_window{,/config,/events}` の起床・待機期限・終了を一体で移す。`keyboard/*`、`session_window/{keyboard,pointer}`、`wheel_curve.rs`、`window_state.rs`、`chrome/win32.rs`、`host/{win32,compose,pointer,dropped_files,webview}`、WebView プロトコルとテストも対象。`LazttyWindow`、透明化、独自ドロップ、アイコン、IME、モニター DPI を保つ。`git grep -n 'winit' -- crates tools .github` でテストと自動操作の仮定も再確認する。
+**実施済みの PR 2**：UI スレッドに `WH_GETMESSAGE` フックを付け、`HC_ACTION` かつ `PM_REMOVE` で取り出した対象 HWND の `WM_KEYDOWN`/`WM_SYSKEYDOWN` だけを、`DispatchMessageW` で一度だけ処理してメッセージを `WM_NULL` に無害化してから `CallNextHookEx` へ渡す。`PM_NOREMOVE` の先読みでは処理も変更もしない。`LeaderImeGate` のスキップ印はカウンタで `KeyboardInput` が消費するまで保持し、Rune がイベントをバッファした場合も対応付く。単体試験では通常キーの `WM_CHAR` 生成、leader キーの非生成、`PM_NOREMOVE` の非ディスパッチ、ディスパッチ中の印を確認する。共有フック一覧は [検証手順](validation.md) の W1 行で実機確認する。
 
 ## W2 — Win32 サブクラスと UI クローム
 
