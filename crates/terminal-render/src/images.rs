@@ -71,7 +71,7 @@ fn image_scene(scene: &ImageScene, _: &mut Cx<ImageScene>) -> El {
                 .size(width, height)
                 .mark(mark(tile.layer))
                 .pixels_wrap(&tile.pixels, tile.whole, PixelsWrap::Extend)
-                .image_filter(ImageFilter::Nearest)
+                .image_filter(ImageFilter::Linear)
         }))
 }
 
@@ -224,7 +224,7 @@ impl ImageRenderer {
                 &tile.pixels,
                 [width as f32, height as f32],
                 None,
-                ImageFilter::Nearest,
+                ImageFilter::Linear,
             );
         }
         self.scene.frame(0.);
