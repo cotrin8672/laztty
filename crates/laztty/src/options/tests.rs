@@ -204,10 +204,36 @@ fn validates_backdrop_settings() {
     assert!(parse(&["--opacity", "2"]).is_err());
     assert!(parse(&["--background", "opaque", "--opacity", ".8"]).is_err());
     assert!(parse(&["--background"]).is_err());
+    let transparent = parse(&["--background", "transparent"]).unwrap();
     assert_eq!(
-        parse(&["--background", "acrylic"]).unwrap().opacity,
-        0.0_f32
+        (transparent.background, transparent.opacity),
+        (Background::Transparent, 0.)
     );
+    assert_eq!(parse(&["--background", "acrylic"]).unwrap().opacity, 0.);
+}
+
+#[test]
+fn lua_and_cli_agree_at_opacity_limits() {
+    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    for (value, expected) in [
+        (0.0_f32.next_down(), None),
+        (0., Some(0.)),
+        (1., Some(1.)),
+        (1.0_f32.next_up(), None),
+    ] {
+        std::fs::write(
+            path,
+            format!("return {{window_background_opacity={value:e}}}"),
+        )
+        .unwrap();
+        for result in [
+            parse(&["--config-file", path]),
+            parse(&[&format!("--opacity={value:e}")]),
+        ] {
+            assert_eq!(result.ok().map(|opts| opts.opacity), expected, "{value:e}");
+        }
+    }
 }
 
 #[test]
