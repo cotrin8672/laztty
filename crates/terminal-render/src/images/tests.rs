@@ -221,15 +221,15 @@ fn kitty_layers_and_clipped_source_pixels() -> Result<()> {
                 [127, 0, 128, 255],
                 "stacked above-text images over the foreground"
             );
-            // The clipped samples are 15/16 toward column 1 and 1/4, then 3/4, toward row 2.
+            // Magnifying this KGP crop must never mix in the magenta column outside it.
             assert_eq!(
                 at(5 * cw - 1, ch),
-                [76, 60, 195, 255],
+                [0, 0, 255, 255],
                 "partly visible source row"
             );
             assert_eq!(
                 at(5 * cw - 1, ch + 1),
-                [195, 179, 76, 255],
+                [255, 255, 0, 255],
                 "remaining source rows"
             );
             assert_eq!(
@@ -409,6 +409,78 @@ fn kitty_texture_cache_reuses_generations_within_limits() -> Result<()> {
             pane: 1,
             generation: 10 + TEXTURE_COUNT as u64
         }));
+        Ok(())
+    })
+}
+
+#[cfg(feature = "gpu-audit")]
+#[test]
+#[ignore = "requires Windows DirectComposition and DX12 texture readback"]
+fn kitty_filter_preserves_native_pixels_and_tile_edges() -> Result<()> {
+    with_renderer(|renderer| {
+        let (cw, ch) = renderer.cell_size();
+        let width = 4 * cw;
+        renderer.resize(width, 2 * ch, 96)?;
+        let frame = blank_frame(4, 2);
+        let mut image = picture(10, [0; 4]);
+        image.placement.image.width = 5;
+        image.placement.image.height = 5;
+        image.placement.image.rgba = (0..25)
+            .flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] })
+            .collect();
+        image.placement.source = [0, 0, 5, 5];
+        image.placement.size = [5, 5];
+        let read = |r: &mut Renderer, img: &PaneImage| {
+            capture(
+                r,
+                &frame,
+                FrameOverlays {
+                    images: std::slice::from_ref(img),
+                    ..Default::default()
+                },
+                None,
+            )
+        };
+        let native = read(renderer, &image)?;
+        for y in 0..5 {
+            for x in 0..5 {
+                let gray = if (x + y) % 2 == 0 { 0 } else { 255 };
+                assert_eq!(pixel(&native, width, x, y), [gray, gray, gray, 255]);
+            }
+        }
+        image.placement.size = [20, 20];
+        let single = read(renderer, &image)?;
+        assert!(matches!(
+            pixel(&single, width, 2, 0),
+            [31, 31, 31, 255] | [32, 32, 32, 255]
+        ));
+        // Shrink an explicit crop: the two interior source texels are averaged,
+        // rather than switching every crop to nearest.
+        image.placement.source = [1, 0, 2, 1];
+        image.placement.size = [1, 1];
+        assert!(matches!(
+            pixel(&read(renderer, &image)?, width, 0, 0),
+            [127, 127, 127, 255] | [128, 128, 128, 255]
+        ));
+        image.placement.source = [0, 0, 5, 5];
+        image.placement.size = [20, 20];
+        // Force the production tile builder to use a smaller atlas, without
+        // changing Rune's process-wide GPU limit or requiring a 16K adapter.
+        let cache = renderer.images.as_mut().unwrap();
+        cache.textures.iter_mut().next().unwrap().1.tiles =
+            Tile::from_image(&image.placement.image, 3);
+        cache.cache_changed = true;
+        let tiled = read(renderer, &image)?;
+        for y in 0..20 {
+            for x in 0..20 {
+                let gray = if (x / 4 + y / 4) % 2 == 0 { 0 } else { 255 };
+                assert_eq!(
+                    pixel(&tiled, width, x, y),
+                    [gray, gray, gray, 255],
+                    "tile seam at ({x}, {y})"
+                );
+            }
+        }
         Ok(())
     })
 }

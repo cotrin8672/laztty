@@ -61,6 +61,7 @@ struct PaintTile {
     rect: [f32; 4],
     whole: [f32; 4],
     layer: ImageLayer,
+    filter: ImageFilter,
 }
 
 fn image_scene(scene: &ImageScene, _: &mut Cx<ImageScene>) -> El {
@@ -71,7 +72,7 @@ fn image_scene(scene: &ImageScene, _: &mut Cx<ImageScene>) -> El {
                 .size(width, height)
                 .mark(mark(tile.layer))
                 .pixels_wrap(&tile.pixels, tile.whole, PixelsWrap::Extend)
-                .image_filter(ImageFilter::Linear)
+                .image_filter(tile.filter)
         }))
 }
 
@@ -203,6 +204,13 @@ impl ImageRenderer {
                 let Some(texture) = self.textures.peek(&draw.key) else {
                     continue;
                 };
+                // Rune clamps to the whole texture, not a KGP source subrect.
+                // Preserve exact texels when a crop would bleed or a tile lacks its neighbour.
+                let filter = if texture.tiles.len() == 1 && draw.projection.linear_safe {
+                    ImageFilter::Linear
+                } else {
+                    ImageFilter::Nearest
+                };
                 scene.tiles.extend(texture.tiles.iter().filter_map(|tile| {
                     let (rect, whole) = draw.projection.tile(tile.source)?;
                     Some(PaintTile {
@@ -210,6 +218,7 @@ impl ImageRenderer {
                         rect,
                         whole,
                         layer: draw.layer,
+                        filter,
                     })
                 }));
             }
