@@ -468,11 +468,16 @@ class PrivateWindow:
                     check(switch(original))
                     if input_desktop_name() != original_name:
                         raise RuntimeError("The original Windows input desktop was not restored")
-                    check(set_cursor(previous.x, previous.y))
-                    restored = wt.POINT()
-                    check(get_cursor(ct.byref(restored)))
-                    if (restored.x, restored.y) != (previous.x, previous.y):
-                        raise RuntimeError("The original Windows cursor position was not restored")
+                    deadline = time.monotonic() + 1.0
+                    while True:
+                        check(set_cursor(previous.x, previous.y))
+                        restored = wt.POINT()
+                        check(get_cursor(ct.byref(restored)))
+                        if (restored.x, restored.y) == (previous.x, previous.y):
+                            break
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("The original Windows cursor position was not restored")
+                        time.sleep(.02)
                     print("Restored hosted input desktop and cursor", flush=True)
             finally:
                 try:
