@@ -7,12 +7,13 @@ import check_resize_windows as resize
 
 class ResizeGripTests(unittest.TestCase):
     # Client-relative reconstruction of the actual resume-2 failure (#255).
+    GOOD_GRIPS = {"top hit tests": [0, 12], "corners": [13, 14]}
     CLIENT = (0, 0, 1024, 720)
     OUTER = (-8, -8, 1032, 728)
     STALE = (OUTER, CLIENT, (85, 78, 1065, 557))
     READY = (OUTER, CLIENT, (0, 0, 1024, 720))
 
-    def exercise(self, frames, hits, zoomed=(), restore=False, ack=True, send_time=0):
+    def exercise(self, frames, hits, zoomed=(), restore=False, ack=True, send_time=0, dpi=144):
         clock = [0]
         def send(*args):
             clock[0] += send_time
@@ -20,7 +21,7 @@ class ResizeGripTests(unittest.TestCase):
         self.send = Mock(side_effect=send)
         self.user, self.record, self.hit = Mock(), Mock(), Mock(return_value=hits)
         self.user.IsZoomed.side_effect = [restore, *(zoomed or [False] * len(frames))]
-        self.user.GetDpiForWindow.return_value = 144
+        self.user.GetDpiForWindow.return_value = dpi
 
         def wait(probe, seconds, label):
             self.assertEqual(seconds, max(0, 5 - send_time))
@@ -31,15 +32,15 @@ class ResizeGripTests(unittest.TestCase):
                     return result
             raise TimeoutError(label)
 
-        with patch.object(resize, "user", self.user), patch.object(resize, "wait_until", wait), \
+        self.wait = Mock(side_effect=wait)
+        with patch.object(resize, "user", self.user), patch.object(resize, "wait_until", self.wait), \
                 patch.object(resize, "frame_rects", side_effect=frames), \
                 patch.object(resize, "frame_geometry", self.hit), patch.object(resize, "timeout_scale", return_value=1), \
                 patch.object(resize.time, "monotonic", side_effect=lambda: clock[0]):
             resize.check_restored_grips(7, "new-off", self.record, self.send)
 
     def test_actual_stale_coordinates_never_reach_hit_test_even_if_repeated(self):
-        valid = {"top hit tests": [0, 12], "corners": [13, 14]}
-        self.exercise([self.STALE, self.STALE, self.READY, self.READY, self.READY], valid,
+        self.exercise([self.STALE, self.STALE, self.READY, self.READY, self.READY], self.GOOD_GRIPS,
                       zoomed=[False, False, True, False, False], restore=True)
         self.hit.assert_called_once_with(7, self.READY)
         self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 2, 5000, None)
@@ -48,13 +49,34 @@ class ResizeGripTests(unittest.TestCase):
         self.assertEqual(info["first"], (False, 144, *self.STALE))
         self.assertEqual(info["last"], (False, 144, *self.READY))
 
+    def test_unacknowledged_restore_never_starts_the_geometry_wait(self):
+        # Even apparently ready coordinates must not hide failed delivery.
+        with self.assertRaisesRegex(resize.ProbeTimeout, "did not acknowledge SC_RESTORE"):
+            self.exercise([self.READY] * 3, self.GOOD_GRIPS, restore=True, ack=False, send_time=3)
+        self.wait.assert_not_called()
+        self.hit.assert_not_called()
+        self.assertEqual(self.record.call_args.kwargs["samples"], 1)  # Pre-dispatch only.
+
     def test_ack_requires_a_real_restore_and_uses_the_same_five_second_budget(self):
-        for ack, delay in [(False, 3), (True, 3), (True, 5)]:
-            with self.subTest(ack=ack, delay=delay), self.assertRaises((TimeoutError, resize.ProbeTimeout)):
-                self.exercise([self.READY] * 3, {}, zoomed=[True] * 3, restore=True,
-                              ack=ack, send_time=delay)
+        for delay in [3, 5]:
+            with self.subTest(delay=delay), self.assertRaises(TimeoutError):
+                self.exercise([self.READY] * 3, self.GOOD_GRIPS, zoomed=[True] * 3, restore=True, send_time=delay)
             self.hit.assert_not_called()
-            self.assertEqual(self.record.call_args.kwargs["restore_acknowledged"], ack)
+            self.assertTrue(self.record.call_args.kwargs["restore_acknowledged"])
+
+    def test_repeated_but_invalid_physical_geometry_never_reaches_hit_test(self):
+        outside_above = (0, self.OUTER[1] - 1, 1024, 720)
+        outside_below = (0, 0, 1024, self.OUTER[3] + 1)
+        for label, dpi, client, frame in [
+            ("client only outside", 144, outside_above, self.CLIENT),
+            ("frame only above", 144, self.CLIENT, outside_above),
+            ("frame only below", 144, self.CLIENT, outside_below),
+            ("empty vertical extent", 144, self.CLIENT, (0, 50, 1024, 50)),
+            ("DPI unavailable", 0, self.CLIENT, self.CLIENT),
+        ]:
+            with self.subTest(label=label), self.assertRaises(TimeoutError):
+                self.exercise([(self.OUTER, client, frame)] * 3, self.GOOD_GRIPS, dpi=dpi)
+            self.hit.assert_not_called()
 
     def test_a_bad_top_or_either_bad_corner_after_settle_fails_without_retry(self):
         for top, left, right in [(0, 13, 14), (12, 0, 14), (12, 13, 0)]:
@@ -68,7 +90,7 @@ class ResizeGripTests(unittest.TestCase):
         moved = tuple(tuple(v + 100 for v in rect) for rect in self.READY)
         for frames in ([self.STALE] * 3, [self.READY, moved, self.READY]):
             with self.subTest(frames=frames), self.assertRaises(TimeoutError):
-                self.exercise(frames, {})
+                self.exercise(frames, self.GOOD_GRIPS)
             self.hit.assert_not_called()
             self.assertEqual(self.record.call_args.kwargs["samples"], 3)
 
