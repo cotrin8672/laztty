@@ -485,6 +485,7 @@ impl AttachedWindow {
                 .borrow()
                 .leader_is_active(std::time::Instant::now());
         let copying = self.copying();
+        tracing::debug!(target: "laztty::restore_probe", "paint start");
         let presented = composite.paint(
             &mut self.visual.renderer,
             &self.window,
@@ -501,6 +502,7 @@ impl AttachedWindow {
                 cursor_color: self.cursor_color,
             },
         )?;
+        tracing::debug!(target: "laztty::restore_probe", presented, software_pending = self.visual.renderer.waiting_for_software_frame(), "paint end");
         super::SplitTransition::after_paint(
             &mut self.split_transition,
             &mut self.presented_split,

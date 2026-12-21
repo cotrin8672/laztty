@@ -145,9 +145,12 @@ impl WindowDispatch {
                 tracing::warn!("file drops unavailable: OLE registration failed: {error}")
             }
         }
+        tracing::debug!(target: "laztty::restore_probe", "before show");
         dispatch.show(maximized, w, h)?;
+        tracing::debug!(target: "laztty::restore_probe", "after show");
         crate::session_cli::launch::notify(Ok(()));
         dispatch.drain();
+        tracing::debug!(target: "laztty::restore_probe", "initial drain complete");
         Ok(dispatch)
     }
 
