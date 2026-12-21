@@ -52,7 +52,7 @@ uv run tools/check_distribution_desktop.py target/package/laztty-windows-x64.zip
 | G1 文字 | 同じフォントで通常・太字、全角・結合・絵文字・旗・罫線、合字上のカーソル移動 | セル境界、基準線、背景、選択、カーソル幅、フッター端を比較。新しい欠落・隣セル侵入なし。差のあるグリフ ID と画像を残し、期待値だけを書き換えない。 |
 | G2 画像・chrome | 単一／分割、半透明、Kitty 画像の 3 層、ペインカード、ズーム・別 DPI モニターへ移動 | 画像外の既定背景も含め色と alpha が一致。行列数不変でもセル物理寸法が Ghostty に反映され、カード外に漏れない。 |
 | G3 提示 | 連続リサイズ、最小化・復帰、WebView 追加・削除・再追加、デバイス再作成 | 古い寸法の提示・片面だけの更新・黒画面なし。再作成後も最新サイズと Visual 順序を保持。 |
-| G3 WARP | `warp_copies_the_complete_foreground_and_background_to_distinct_swapchains` と `warp_timeout_defers_present_and_resize_until_the_same_queue_recovers` を実行 | 前景・背景別の 79×53 全画素一致。現在の自動試験は初回 WARP フレームのタイムアウト 0 経路で非ブロックを確認し、待機中に 2 回 resize して解除後に同じ device・最新寸法へ復帰する。通常フレームの 5 秒上限は実 GPU の遅延試験で別途確認する。喪失時のみ再作成。 |
+| G3 WARP | `warp_copies_the_complete_foreground_and_background_to_distinct_swapchains` と `warp_timeout_defers_present_and_resize_until_the_same_queue_recovers` を実行 | 前景・背景別の 79×53 全画素一致。現在の自動試験は初回 WARP フレームのタイムアウト 0 経路で非ブロックを確認し、待機中に 2 回 resize して解除後に同じ device・最新寸法へ復帰する。通常フレームの 5 秒上限は遅延させた非初回 WARP スワップチェーンで別途確認する。喪失時のみ再作成。 |
 | G3 共移動 | 履歴端を避け左右分割。入力前に連続 2 枚一致、`WM_MOUSEWHEEL` を +120 と −120 各 1 回。実 GPU と WARP を別採取 | 各方向で異なる中間位置を複数採取。同一フレームの文字・背景・画像・WebView の変位が一致し、静止ペインと分割線は全フレーム不変。停止距離は物理セル高の 3 倍。終点だけでは不可。 |
 | WebView2 | Orzma v2 で登録・配置・部分スクロール・重なり・クリック・削除。ローカルと SSH 共有で同じ APC | 表示セルと DOM クリック先が一致。削除後に入力を奪わない。ループバックと別 PC は区別。 |
 | W1 入力 | 日本語 IME オン／オフで leader → キー、キャンセル、期限切れ、フォーカス移動、通常変換確定、AltGr・修飾・Kitty キー | leader 待ちの対象キーは一度だけ dispatch、余分な変換文字なし。通常入力は欠落・重複なし。合成済み `WM_IME_CHAR` の自動試験だけでなく実 IME で確認。 |

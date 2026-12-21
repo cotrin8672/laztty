@@ -83,7 +83,10 @@ impl CompositionSurfaces {
         }
         queue
             .wait_d3d12_fence(&self.bridge.release.d3d12, self.release_value)
-            .map_err(|_| device_lost())
+            .map_err(|_| {
+                self.bridge
+                    .removed_or_failure("failed waiting for composition release fence")
+            })
     }
 
     /// Leave rendered shared textures in COMMON before D3D11 reads them.
@@ -124,6 +127,16 @@ impl CompositionSurfaces {
     #[cfg(test)]
     pub(super) fn wait_released(&self) -> Result<()> {
         self.bridge.wait_released(self.release_value)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_release_fence(&self) -> rune_gpu::win_com::ID3D12Fence {
+        self.bridge.release.d3d12.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_release_value(&mut self, value: u64) {
+        self.release_value = value;
     }
 
     #[cfg(test)]
@@ -325,7 +338,8 @@ impl Bridge {
 
     fn wait_ready(&self, value: u64) -> Result<()> {
         // SAFETY: Both COM objects are live on this thread and share one adapter.
-        unsafe { self.context.Wait(&self.ready11, value) }.map_err(|_| device_lost())
+        unsafe { self.context.Wait(&self.ready11, value) }
+            .map_err(|_| self.removed_or_failure("failed waiting for composition ready fence"))
     }
 
     fn signal_release(&self, value: u64) -> Result<()> {
@@ -381,6 +395,8 @@ impl Bridge {
                 }
             }
         })();
+        // A pending SetEventOnCompletion registration is dropped by the kernel when
+        // its event handle closes, so closing after a timeout or loss is safe.
         // SAFETY: `event` was created above and is released exactly once here.
         let _ = unsafe { CloseHandle(event) };
         result

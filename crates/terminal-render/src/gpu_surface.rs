@@ -623,3 +623,56 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn composition_wait_before_d3d12_gates_the_next_submission_on_release() -> Result<()> {
+    use crate::test_support::HiddenWindow;
+    use rune_gpu::win_com::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
+
+    let window = HiddenWindow::with_size(windows::core::w!("Composition release gate"), 79, 53)?;
+    let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
+    let _overlay = surface.add_terminal_webview()?;
+    let _frame = surface.acquire()?.expect("composition foreground");
+    let raster = surface.raster.as_mut().expect("composition surfaces");
+    let release = raster.test_release_fence();
+    raster.set_test_release_value(1);
+    raster.wait_before_d3d12(&surface.queue)?;
+
+    // SAFETY: the fence is created on this live D3D12 device and is only CPU-queried.
+    let probe: ID3D12Fence = unsafe {
+        surface
+            .device
+            .raw_d3d12_device()
+            .CreateFence(0, D3D12_FENCE_FLAG_NONE)
+    }
+    .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    surface
+        .queue
+        .signal_d3d12_fence(&probe, 1)
+        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    for _ in 0..5 {
+        let _ = surface.device.poll(rune_gpu::PollType::Poll);
+        // SAFETY: plain status query on the live probe fence.
+        let completed = unsafe { probe.GetCompletedValue() };
+        assert_eq!(
+            completed, 0,
+            "the D3D12 queue passed an unsignaled release fence"
+        );
+    }
+    // SAFETY: CPU-signaling the live shared fence releases the queued GPU wait.
+    unsafe { release.Signal(1) }
+        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    let start = std::time::Instant::now();
+    loop {
+        // SAFETY: plain status query on the live probe fence.
+        if unsafe { probe.GetCompletedValue() } >= 1 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the queued D3D12 probe did not complete after releasing the fence"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
