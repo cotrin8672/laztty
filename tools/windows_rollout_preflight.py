@@ -1,9 +1,11 @@
 """Fail closed before native, independent Windows rollout acceptance."""
 
+from contextlib import contextmanager
 import csv
 import ctypes
 from ctypes import wintypes
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -47,3 +49,18 @@ def verified_archive(path, expected):
     if actual != expected.lower():
         raise ValueError(f"ZIP does not match its expected SHA-256: {path}")
     return path
+
+
+@contextmanager
+def native_result(path, mode):
+    """Never overwrite earlier VM evidence or pass a partially completed run."""
+    result = {"mode": mode, "stage": "preflight", "status": "failed"}
+    output = path.open("x", encoding="utf-8") if path else None
+    try:
+        yield result
+        result["status"] = "passed"
+    finally:
+        if output:
+            with output:
+                json.dump(result, output, indent=2)
+                output.write("\n")

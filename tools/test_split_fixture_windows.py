@@ -16,7 +16,7 @@ from build_split_fixture_windows import (
     IMAGES, PAIR_FILES, cargo_argv, package_fixture, run_native, verify_installed,
 )
 from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
-from windows_rollout_preflight import check_native_runner
+from windows_rollout_preflight import check_native_runner, native_result
 
 
 def pe_placeholder(image):
@@ -126,6 +126,25 @@ class SplitFixtureTest(unittest.TestCase):
         self.assertEqual(stop, [*second, "--save-and-exit"])
         self.assertNotIn("--save-and-exit", first)
 
+
+    def test_vm_result_requires_completed_scenario_and_cleanup(self):
+        report = self.root / "pass.json"
+        with native_result(report, "B-restores-A") as result:
+            result["stage"] = "cleanup"
+        self.assertEqual(json.loads(report.read_text()), {
+            "mode": "B-restores-A", "stage": "cleanup", "status": "passed"})
+        with self.assertRaises(FileExistsError), native_result(report, "A-restores-A"):
+            self.fail("would overwrite an existing report")
+
+    def test_vm_result_keeps_failed_stage_without_turning_it_into_a_pass(self):
+        for stage in ["preflight", "list-saved-workspace", "restore-gui", "cleanup"]:
+            report = self.root / f"{stage}.json"
+            with self.subTest(stage=stage), self.assertRaisesRegex(RuntimeError, "rejected"):
+                with native_result(report, "B-restores-A") as result:
+                    result["stage"] = stage
+                    raise RuntimeError("rejected")
+            self.assertEqual(json.loads(report.read_text()), {
+                "mode": "B-restores-A", "stage": stage, "status": "failed"})
 
     def test_debug_build_has_isolated_roles_and_link_versions(self):
         client = cargo_argv("laztty", "client", "8.1")
