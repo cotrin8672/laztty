@@ -15,10 +15,10 @@
 | 項目 | 現行仕様 |
 | --- | --- |
 | モジュール | `require 'laztty'` のみ利用可能（他モジュールや外部ファイルの読み込みは不可） |
-| 公開 API | `config_builder()`、`font(family)`、`keymap.set(lhs, action, options?)`、`action.*`、`on_user_var_set(name, handler)`、`on_command_finished(handler)` |
+| 公開 API | `config_builder()`、`font(family)`、`keymap.set(mode, lhs, rhs, opts?)`、`keymap.del(mode, lhs, opts?)`、`action.*`、`on_user_var_set(name, handler)`、`on_command_finished(handler)` |
 | 利用可能な標準グローバル | `assert`、`error`、`ipairs`、`pairs`、`next`、`type`、`tonumber`、`tostring`、`math`、`string`、`table`、`utf8`、`require`（`io`・`os`・`package`・`dofile`・`loadfile` 等は非公開） |
 | リソース上限 | メモリ上限 **32 MiB**、設定評価のタイムアウト **500 ms**、イベントハンドラのタイムアウト **10 ms / 回** |
-| 厳格な検証 | `config` および各入れ子テーブルで未知のフィールドはエラー。`default_prog` と `keys` は 1 始まりで欠番のない配列が必要 |
+| 厳格な検証 | `config` および各入れ子テーブルで未知のフィールドはエラー。`default_prog` は 1 始まりで欠番のない配列が必要 |
 
 ## 起動・端末（6 項目） { #launch-terminal }
 
@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | `default_prog` | `string[]`（先頭は空でない実行ファイル名またはパス） | `{ 'nu' }`、不在時は `%COMSPEC%`（未設定時は `cmd.exe`） | セッションで共有し、新規ペインに適用 |
 | [`program_resume`](#program-resume) | `laztty.ProgramResume` | `{ mode = 'off' }` | 通常権限のローカルセッションの作成時・復旧時 |
-| `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}` | 各ウィンドウの起動・再読み込み時に `ShowLauncher` に反映 |
+| `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}` | 各ウィンドウの起動・再読み込み時に `show_launcher()` に反映 |
 | `color_output` | `'auto'` / `'always'` / `'never'` | `'always'` | セッションで共有し、新規ペインに適用 |
 | `initial_cols` | 整数 `2`〜`32767` | `80` | ウィンドウ起動時のみ |
 | `initial_rows` | 整数 `1`〜`32767` | `25` | ウィンドウ起動時のみ |
@@ -103,10 +103,10 @@ return {
 | `font_size` | 数値 `0 < pt <= 256`（ポイント） | `11` | 各ウィンドウの起動・再読み込み時 |
 | `font_zoom_factor` | 数値 `1.01`〜`2` | `1.1` | 各ウィンドウの起動・再読み込み時 |
 | `synthetic_bold` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
-| `window_decorations` | `'RESIZE'` / <code>'TITLE &#124; RESIZE'</code>（別名 <code>'TITLE&#124;RESIZE'</code>, `'FULL'`） | `'RESIZE'` | 各ウィンドウの起動・再読み込み時 |
+| `window_decorations` | `'RESIZE'` / <code>'TITLE&#124;RESIZE'</code> | `'RESIZE'` | 各ウィンドウの起動・再読み込み時 |
 | `win32_system_backdrop` | `'Acrylic'` / `'Disable'` | `'Acrylic'`、DWM 不可時は不透明へフォールバック | 各ウィンドウの起動・再読み込み時。DWM 非対応環境では不透明表示 |
 | `window_background_opacity` | 数値 `0`〜`1` | `Acrylic`: `0`、`Disable`: `1` | 各ウィンドウの起動・再読み込み時。`Acrylic` なしで `1` 未満にすると透過背景になる |
-| `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7` | 各ウィンドウの起動・再読み込み時。`ToggleBackdrop` で Acrylic から透過へ切り替えたときの不透明度 |
+| `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7` | 各ウィンドウの起動・再読み込み時。`toggle_backdrop()` で Acrylic から透過へ切り替えたときの不透明度 |
 | `start_maximized` | 真偽値 | `true` | ウィンドウ起動時のみ |
 
 ## カーソル・色（3 項目） { #cursor-colors }
@@ -171,33 +171,25 @@ config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確�
 -- config.clipboard_read = 'deny' -- 常に拒否する
 ```
 
-## キーマップ（3 項目） { #keymaps }
+## キーマップ { #keymaps }
 
-書き方と修飾キー・キー名の詳細は [キーマップとイベント](keys.md) を参照してください。
+キー操作は、設定テーブルのフィールドではなく `require 'laztty'` が提供する API で登録します。
 
-| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
-| --- | --- | --- | --- |
-| `keys` | `KeyBinding[]`（欠番なし配列） | `{}` | 各ウィンドウの起動・再読み込み時 |
-| `key_tables` | `table<string, KeyBinding[]>`（テーブル名は空白不可） | `{}` | 各ウィンドウの起動・再読み込み時 |
-| `leader` | `Leader` テーブル | `nil` | 各ウィンドウの起動・再読み込み時 |
+| API | 用途 |
+| --- | --- |
+| `laztty.keymap.set(mode, lhs, rhs, opts?)` | キー列にアクション・関数・送信用のキー列を割り当てる |
+| `laztty.keymap.del(mode, lhs, opts?)` | 同じモードの割り当てを取り除く |
+| `laztty.g.mapleader` | `<leader>` に展開するキー（既定はバックスラッシュ）。割り当ての登録より先に設定 |
+| `laztty.o.timeoutlen` | キー列が続くのを待つミリ秒数（既定は 1000） |
 
-### `keys` / `key_tables` の各要素（`KeyBinding`）と `leader`
-
-| 対象 | フィールド | 型 | 必須 | 説明 |
-| --- | --- | --- | --- | --- |
-| `KeyBinding` | `key` | `string` | 必須 | キー名（英数字、F1〜F24、`Enter`・`Space`・矢印・`+`・`=`・`-` 等） |
-| `KeyBinding` | `mods` | `string` | 任意 | `CTRL`・`SHIFT`・`ALT`（`M`）・`SUPER`（`WIN`）・`LEADER` を <code>&#124;</code> 区切り。`key_tables` 内では `LEADER` 不可。`HYPER`・`META` は受理されるが現行 GUI 入力で発火しない |
-| `KeyBinding` | `action` | `laztty.Action` または関数 | 必須 | `laztty.action.*` で作成したアクション。関数は[キーに関数を割り当てる](keys.md#key-functions)を参照 |
-| `leader` | `key` | `string` | 必須 | Leader 前置キー名 |
-| `leader` | `mods` | `string` | 任意 | 修飾キー（`LEADER` 不可、`HYPER`・`META` は現行 GUI 入力で発火しない） |
-| `leader` | `timeout_milliseconds` | 整数（`u32`） | 任意 | 待機時間（ミリ秒、省略時は `1000`） |
+モード、修飾キー、`desc` と `unique` の使い方は [キーマップとイベント](keys.md) を参照してください。
 
 ## 画像・WebView（2 項目） { #graphics-webview }
 
 | 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `kitty_graphics` | `KittyGraphicsOptions` テーブル | `{ allow_local_media = false, image_storage_mib = 64 }` | セッションで共有し、新規ペインに適用 |
-| `webview` | `WebViewConfig` テーブル | `nil` | 各ウィンドウの起動・再読み込み時（`ReloadConfiguration` で変更なしでも再読み込み） |
+| `webview` | `WebViewConfig` テーブル | `nil` | 各ウィンドウの起動・再読み込み時（`reload_configuration()` で変更なしでも再読み込み） |
 
 ### `kitty_graphics` の入れ子項目（2 項目）
 

@@ -48,6 +48,18 @@ WebView のデモは HTML を APC で端末に送り、ページ内の操作を�
 
 起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.lua` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[Lua 設定ガイド](guide/docs/config/index.md)
 
+### 0.6 のキー設定への移行
+
+たとえば Ctrl+Shift+T でタブを開く割り当ては、設定ファイルの `return config` の前で次のように登録します。
+
+```lua
+-- 旧: config.keys = { { key = 't', mods = 'CTRL|SHIFT', action = act.SpawnTab } }
+local laztty = require 'laztty'
+laztty.keymap.set('n', '<C-S-t>', laztty.action.spawn_tab())
+```
+
+`config.keys`・`key_tables`・`leader` の旧書式は読み込めません。名前付きの表は第 1 引数のモードに、前置キーは `laztty.g.mapleader` に移します。[Leader・複数打鍵・削除の例](guide/docs/config/keys.md)
+
 ### Night Blue グリフ
 
 端末内でも Night Blue を1文字で表示できます。背景ありは `U+10F000`、背景なしは `U+10F001` です。直後に空白があれば2セル分を使って描画し、続けて文字を置くと1セルに収まります。プロンプトやステータス行で大きく表示するには、グリフの後ろに半角スペースを1つ入れます。
