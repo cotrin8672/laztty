@@ -105,9 +105,9 @@ fn release_point(lp: LPARAM) -> POINT {
     }
 }
 
-fn release_button(id: u32, wp: WPARAM) -> Option<winit::event::MouseButton> {
+fn release_button(id: u32, wp: WPARAM) -> winit::event::MouseButton {
     use winit::event::MouseButton;
-    Some(match id {
+    match id {
         WM_LBUTTONUP => MouseButton::Left,
         WM_RBUTTONUP => MouseButton::Right,
         WM_MBUTTONUP => MouseButton::Middle,
@@ -116,8 +116,8 @@ fn release_button(id: u32, wp: WPARAM) -> Option<winit::event::MouseButton> {
             2 => MouseButton::Forward,
             other => MouseButton::Other(other),
         },
-        _ => return None,
-    })
+        _ => MouseButton::Other(0),
+    }
 }
 
 // ReleaseCapture synchronously notifies this HWND while winit handles the last
@@ -145,12 +145,10 @@ pub(super) unsafe extern "system" fn window_proc(
         match id {
             WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => {
                 // winit may buffer events. Retain the point, not a second button event.
-                if let Some(button) = release_button(id, wp) {
-                    dispatch
-                        .release_points
-                        .borrow_mut()
-                        .push_back((button, release_point(lp)));
-                }
+                dispatch
+                    .release_points
+                    .borrow_mut()
+                    .push_back((release_button(id, wp), release_point(lp)));
                 let previous = dispatch.forwarding_mouse_up.replace(true);
                 let result = DefSubclassProc(hwnd, id, wp, lp);
                 dispatch.forwarding_mouse_up.set(previous);
