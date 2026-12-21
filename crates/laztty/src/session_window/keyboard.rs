@@ -241,7 +241,7 @@ impl AttachedWindow {
             key.repeat(),
             self.webview_focused(),
             Instant::now(),
-            Some(key),
+            self.active_pane().map(|pane| (pane, key)),
         );
         self.run_deferred_keys();
         let mut callback_error = None;
@@ -283,6 +283,14 @@ impl AttachedWindow {
     }
 
     fn finish_sequence(&mut self, mut sequence: DeferredKeys) {
+        // A page never queues native key events. A focus change must not
+        // turn an old terminal callback into input for the new focus owner.
+        let Some(&SavedEvent::Press(origin, _)) = sequence.first_event() else {
+            return;
+        };
+        if self.webview_focused() || self.active_pane() != Some(origin) {
+            return;
+        }
         let consumed = sequence.consume_exact(|action| {
             let action = match action {
                 Action::KeyCallback(n) => self.key_callback(n),
@@ -290,7 +298,7 @@ impl AttachedWindow {
             };
             match action {
                 Ok(Some(action)) => {
-                    if let Err(error) = self.perform(action, None) {
+                    if let Err(error) = self.perform(action, Some(origin)) {
                         self.show_notice(format!("{error:#}"));
                     }
                     true
@@ -304,11 +312,7 @@ impl AttachedWindow {
         });
         for event in sequence.remaining(consumed) {
             match event {
-                SavedEvent::Press(key) => {
-                    if let Some(pane) = self.active_pane() {
-                        self.send_key(&key, pane, false);
-                    }
-                }
+                SavedEvent::Press(pane, key) => self.send_key(&key, pane, false),
                 SavedEvent::Release(id, mods) => self.release_physical(id, mods),
             }
         }

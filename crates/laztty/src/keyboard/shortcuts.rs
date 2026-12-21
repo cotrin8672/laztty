@@ -7,21 +7,21 @@ use super::{
 };
 use crate::config::{
     Action, KeyMap, KeyTableActivation, PrintableShortcut, Shortcut, chord_pressed,
-    direct_over_webview,
+    direct_over_webview, page_prefix,
 };
 use laztty_terminal_api::KeyModifiers;
 use std::time::Instant;
 use winit::keyboard::PhysicalKey;
 
 pub(crate) enum SavedEvent {
-    Press(KeyPress),
+    Press(u64, KeyPress),
     Release(PhysicalKey, KeyModifiers),
 }
 pub(crate) type DeferredKeys = Replay<PhysicalKey, SavedEvent, Action>;
 #[derive(Clone, Copy)]
 struct Stroke<'a> {
     chord: (u16, u8),
-    source: Option<&'a KeyPress>,
+    source: Option<(u64, &'a KeyPress)>,
 }
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
@@ -104,7 +104,7 @@ impl ShortcutState {
         repeat: bool,
         webview: bool,
         now: Instant,
-        key: Option<&KeyPress>,
+        key: Option<(u64, &KeyPress)>,
     ) -> (Shortcut, bool) {
         let before = self.leader_deadline;
         self.expire_leader(now);
@@ -143,10 +143,10 @@ impl ShortcutState {
         stroke.chord.0 = vk;
         if self.leader_deadline.is_some() {
             if modifier || repeat {
-                if repeat && let Some(key) = stroke.source {
+                if repeat && let Some((pane, key)) = stroke.source {
                     self.sequence
                         .fallback
-                        .follow(key.identity(), || SavedEvent::Press(key.clone()));
+                        .follow(key.identity(), || SavedEvent::Press(pane, key.clone()));
                 }
                 return Shortcut::Consumed;
             }
@@ -179,6 +179,7 @@ impl ShortcutState {
             let (exact, longer) = self
                 .keys
                 .matching(mode, std::slice::from_ref(&stroke.chord));
+            let longer = longer && (!webview || exact.is_none() && page_prefix(stroke.chord));
             if longer {
                 self.mode.clear();
                 self.mode.push_str(mode);
@@ -190,13 +191,8 @@ impl ShortcutState {
                 if repeat {
                     return Shortcut::Consumed;
                 }
-                self.sequence.start(
-                    stroke.chord,
-                    saved_event(stroke),
-                    exact
-                        .filter(|a| !webview || direct_over_webview(a))
-                        .cloned(),
-                );
+                self.sequence
+                    .start(stroke.chord, saved_event(stroke), exact.cloned());
                 return self.wait(now);
             }
             if let Some(action) = exact {
@@ -219,7 +215,7 @@ impl ShortcutState {
             stroke.chord,
             |prefix| {
                 let (a, longer) = self.keys.matching(&self.mode, prefix);
-                (a.cloned(), longer)
+                (a.cloned(), longer && (!webview || a.is_none()))
             },
             || saved_event(stroke),
             |a| !webview || direct_over_webview(a),
@@ -260,7 +256,7 @@ impl ShortcutState {
         repeat: bool,
         webview: bool,
         now: Instant,
-        key: Option<&KeyPress>,
+        key: Option<(u64, &KeyPress)>,
     ) -> ResolvedShortcut {
         let (shortcut, leader_changed) = self.resolve(vk, mods, repeat, webview, now, key);
         let cancel_composition = leader_changed && !webview && self.leader_is_active(now);
@@ -275,7 +271,7 @@ impl ShortcutState {
 fn saved_event(stroke: Stroke<'_>) -> Option<(PhysicalKey, SavedEvent)> {
     stroke
         .source
-        .map(|key| (key.identity(), SavedEvent::Press(key.clone())))
+        .map(|(pane, key)| (key.identity(), SavedEvent::Press(pane, key.clone())))
 }
 
 pub(crate) enum ShortcutDecision {

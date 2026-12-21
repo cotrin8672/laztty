@@ -22,6 +22,11 @@ impl<K: Eq, E, A> Replay<K, E, A> {
         self.events.push((depth, key, event));
     }
 
+    #[cfg(any(windows, kani, test))]
+    pub(crate) fn first_event(&self) -> Option<&E> {
+        self.events.first().map(|(_, _, event)| event)
+    }
+
     pub(crate) fn follow(&mut self, key: K, event: impl FnOnce() -> E) -> bool {
         let Some((depth, _, _)) = self.events.iter().rev().find(|(_, id, _)| *id == key) else {
             return false;
@@ -74,6 +79,7 @@ mod tests {
                     prop_assert!(saved.follow(id, || event));
                 }
             }
+            prop_assert_eq!(saved.first_event(), model.first().map(|(_,e)|e));
             let consumed = saved.consume_exact(|()| callback_handles);
             let remaining = saved.remaining(consumed);
             let expected: Vec<_> = model.into_iter().filter(|(n,_)| !callback_handles || shorter>depth || *n>shorter)

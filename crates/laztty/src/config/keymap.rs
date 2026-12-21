@@ -101,6 +101,12 @@ pub(crate) fn direct_over_webview(action: &Action) -> bool {
         Action::CopyTo | Action::CopyOrInterrupt | Action::PasteFrom | Action::KeyCallback(_)
     )
 }
+// Unlike the terminal, Chromium owns editing, IME and the default behavior of
+// every trusted keystroke. Only reserve an explicit accelerator as a prefix.
+pub(crate) fn page_prefix((vk, mask): Chord) -> bool {
+    mask & (CTRL | ALT | SUPER) != 0 || matches!(vk, VK_F1..=VK_F24)
+}
+
 pub(crate) enum Shortcut {
     Pass,
     Consumed,
@@ -192,7 +198,8 @@ impl KeyMap {
                     let &(vk, mask) = seq.first()?;
                     (matches!(vk, 0x30..=0x39 | 0x41..=0x5a | VK_SPACE | VK_OEM_PLUS | VK_OEM_MINUS | VK_ADD | VK_SUBTRACT | VK_NUMPAD0)
                         && mask & !(SHIFT | SUPER) == 0
-                        && (mode != "n" || seq.len() > 1 || direct_over_webview(&b.action)))
+                        && (if seq.len() == 1 { mode != "n" || direct_over_webview(&b.action) }
+                            else { page_prefix((vk, mask)) && !m.contains_key(&seq[..1]) }))
                     .then_some(PrintableShortcut {
                         vk,
                         shift: mask & SHIFT != 0,

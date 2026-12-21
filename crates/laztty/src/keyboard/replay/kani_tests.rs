@@ -161,3 +161,21 @@ cases!(physical,
     ff: 2,0; pf: 2,1; fp: 2,2; pp: 2,3;
     fff: 3,0; pff: 3,1; fpf: 3,2; ppf: 3,3;
     ffp: 3,4; pfp: 3,5; fpp: 3,6; ppp: 3,7);
+
+/// A following event or a shorter accepted binding must never become the
+/// origin of a pending batch, even when physical keys alias.
+#[kani::proof]
+#[kani::unwind(5)]
+fn original_owner_survives_follow_and_shorter_action() {
+    let mut batch = Sequence::<u8, u8, u64, ()>::bounded_for_proof(3).fallback;
+    let first: u64 = kani::any();
+    let key: u8 = kani::any();
+    assert!(batch.first_event().is_none());
+    batch.push(1, key, first);
+    batch.exact = Some((1, ()));
+    batch.push(2, kani::any(), kani::any());
+    let other: u64 = kani::any();
+    batch.follow(key, || other);
+    batch.consume_exact(|()| kani::any());
+    assert_eq!(batch.first_event(), Some(&first));
+}

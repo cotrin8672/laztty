@@ -36,6 +36,7 @@ from distribution_desktop.window import (
 
 PAGE = (20, 173, 147)
 CLICKED = (180, 52, 213)
+TYPED = (44, 104, 234)
 MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52),
            (37, 207, 219), (214, 163, 53), (205, 122, 183))
 ENTRY = Path(__file__).resolve()
@@ -82,8 +83,15 @@ def child(case, mode):
         fixture.mark_ready(case)
         view = b"""<!doctype html><meta charset="utf-8">
 <style>html,body{margin:0;width:100%;height:100%;background:rgb(20,173,147)}</style>
-<body><script>document.body.addEventListener('click', () => {
-document.body.style.backgroundColor = 'rgb(180,52,213)';
+<body><input aria-label="page input"><script>
+const field = document.querySelector('input');
+document.body.addEventListener('click', () => {
+  field.focus();
+  document.body.style.backgroundColor = 'rgb(180,52,213)';
+});
+field.addEventListener('input', e => {
+  if (e.isTrusted && field.value === 'jzjk')
+    document.body.style.backgroundColor = 'rgb(44,104,234)';
 });</script>"""
         encoded = base64.b64encode(view).decode("ascii")
         count = {"enabled": 3, "unicode": 6}[mode]
@@ -201,10 +209,15 @@ def probe(windows, case, output, report, *, hosted, unicode):
                 lambda: (hwnd := window.owned_focus()) and hwnd != window.hwnd,
                 f"{label} native focus in the WebView child",
             )
+            for key in "JZJK":  # both a mismatch and a terminal-only 'jk' mapping
+                window.key(ord(key), focused_child=True)
+            window.until(lambda: bounds(window.capture(), TYPED),
+                         f"{label} page received the complete native text jzjk")
+            report.setdefault("webview_native_edit", {})[label] = "jzjk"
             window.key(0x75, focused_child=True)  # F6 routes to ReleaseWebViewFocus.
             window.until(lambda: window.owned_focus() == window.hwnd,
                          f"{label} focus returned to its terminal")
-            window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page still visible")
+            window.until(lambda: bounds(window.capture(), TYPED), f"{label} page still visible")
             report.setdefault("native_focus_release", {})[label] = True
 
         after = verify_focus_release if use_hosted_cursor_alignment(hosted) else None
@@ -217,7 +230,7 @@ def probe(windows, case, output, report, *, hosted, unicode):
             if not bounds(windows["ssh_guest"].capture(), PAGE):
                 raise RuntimeError("The owner's in-page click changed the guest's private WebView")
     send(2, "deleted", ["i=3;OK"])
-    removed("deleted page removed", CLICKED)
+    removed("deleted page removed", TYPED if use_hosted_cursor_alignment(hosted) else CLICKED)
     report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
 
     if unicode:
@@ -254,6 +267,7 @@ def run(args, output, case, report, *, ssh_share):
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
     (case / "laztty.lua").write_text(f"""local l = require "laztty"
 l.keymap.set('n', '<F6>', l.action.release_webview_focus())
+l.keymap.set('n', 'jk', l.action.release_webview_focus())
 return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12,

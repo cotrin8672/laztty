@@ -478,7 +478,7 @@ fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
                     false,
                     false,
                     start,
-                    Some(&key)
+                    Some((17, &key))
                 )
                 .0,
             Shortcut::Leader(_)
@@ -497,7 +497,7 @@ fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
         let batch = state.deferred.pop().unwrap();
         assert!(batch.exact.is_none());
         let mut events = batch.remaining(0);
-        let Some(SavedEvent::Press(replayed)) = events.next() else {
+        let Some(SavedEvent::Press(17, replayed)) = events.next() else {
             panic!("no replayed press")
         };
         assert_eq!(replayed.repeats, 2);
@@ -509,4 +509,60 @@ fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
         );
         assert!(events.next().is_none());
     }
+}
+
+#[test]
+fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
+    let cfg = crate::config::evaluate(
+        std::path::Path::new("page.lua"),
+        r#"
+        local l=require 'laztty'; local set=l.keymap.set
+        set('n','jk','mapped'); set('n','JZ','shifted'); set('n','<Tab>x','tab');
+        set('n','gg','long'); set('n','g','direct');
+        set('n','hh','long'); set('n','h',function() end);
+        set('n','<F8>r','resize'); set('n','<F8>rx','longer'); return {}"#,
+    )
+    .unwrap();
+    let mut state = ShortcutState::new(cfg.keymap);
+    let none = KeyModifiers::default();
+    let capture = state.printable_shortcuts();
+    for (vk, mods) in [
+        (u16::from(b'J'), none),
+        (
+            u16::from(b'J'),
+            KeyModifiers {
+                shift: true,
+                ..none
+            },
+        ),
+        (VK_TAB, none),
+        (u16::from(b'H'), none),
+    ] {
+        assert!(!capture.iter().any(|c| c.vk == vk && c.shift == mods.shift));
+        assert!(matches!(
+            state.resolve_webview(vk, mods, false).0,
+            Shortcut::Pass
+        ));
+        assert!(state.leader_deadline.is_none());
+    }
+    assert!(capture.iter().any(|c| c.vk == u16::from(b'G')));
+    assert!(matches!(state.resolve_webview(b'G'.into(),none,false).0,
+        Shortcut::Action(Action::SendString(s)) if s=="direct"));
+    assert!(matches!(
+        state.resolve_webview(VK_F8, none, false).0,
+        Shortcut::Leader(_)
+    ));
+    assert!(matches!(state.resolve_webview(b'R'.into(),none,false).0,
+        Shortcut::Action(Action::SendString(s)) if s=="resize"));
+    assert!(state.leader_deadline.is_none() && state.deferred.is_empty());
+    // The same unmodified jk mapping still runs in the terminal.
+    let now = Instant::now();
+    assert!(matches!(
+        state.resolve(b'J'.into(), none, false, false, now, None).0,
+        Shortcut::Leader(_)
+    ));
+    assert!(
+        matches!(state.resolve(b'K'.into(),none,false,false,now,None).0,
+        Shortcut::Action(Action::SendString(s)) if s=="mapped")
+    );
 }

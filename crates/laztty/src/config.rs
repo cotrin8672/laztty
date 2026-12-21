@@ -17,7 +17,7 @@ pub(crate) use self::colors::parse_rgb;
 pub use self::colors::{Colors, Palette};
 pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
-pub(crate) use self::keymap::{chord_pressed, direct_over_webview};
+pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
 pub(crate) use self::lua::ShellHandlers;
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
