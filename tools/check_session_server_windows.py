@@ -211,7 +211,6 @@ class Check:
             "events": [],
         }
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(root / "xdg"))
-        self.env["RUST_LOG"] = self.env.get("RUST_LOG", "warn") + ",laztty::restore_probe=debug"
         fixture = [sys.executable, str(Path(__file__).resolve()), "--fixture", str(root)]
         self.profile = root / "test.lua"
         argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
@@ -264,8 +263,6 @@ return {{
         from distribution_desktop.window import check, send, set_thread_dpi
         old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
         try:
-            self.record("before restore check", label=label, gui_tid=USER.GetWindowThreadProcessId(hwnd, None),
-                        foreground=USER.GetForegroundWindow() == hwnd)
             check_restored_grips(hwnd, label, self.record, send)
         finally:
             check(set_thread_dpi(old_context))

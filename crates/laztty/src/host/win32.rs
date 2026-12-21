@@ -71,10 +71,8 @@ fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
             rc: info.rcMonitor,
             ..Default::default()
         };
-        tracing::debug!(target: "laztty::restore_probe", edge, "appbar query start");
         // SAFETY: `bar.cbSize` and `bar.rc` are initialized for `ABM_GETAUTOHIDEBAREX`.
         let hwnd = unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) } as HWND;
-        tracing::debug!(target: "laztty::restore_probe", edge, "appbar query end");
         if !hwnd.is_null() {
             return Some(hwnd);
         }
@@ -247,12 +245,6 @@ pub(super) unsafe extern "system" fn window_proc(
             _ => (),
         }
         // Keep winit's key bookkeeping, capture, and leave tracking synchronized.
-        if id == WM_SYSCOMMAND && wp & 0xfff0 == 0xf120 {
-            tracing::debug!(target: "laztty::restore_probe", "SC_RESTORE WndProc entered");
-            let result = DefSubclassProc(hwnd, id, wp, lp);
-            tracing::debug!(target: "laztty::restore_probe", "SC_RESTORE WndProc returned");
-            return result;
-        }
         DefSubclassProc(hwnd, id, wp, lp)
     }
 }
