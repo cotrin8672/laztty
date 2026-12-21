@@ -462,6 +462,7 @@ impl AttachedWindow {
             &mut self.blink,
             PaintCursor {
                 animate: self.animations_enabled && self.split_transition.is_none(),
+                jump_trail: self.options.cursor_jump_trail,
                 copy_mode: copying,
                 pin_copy_cursor: false,
                 frame_interval: self.frame_interval,

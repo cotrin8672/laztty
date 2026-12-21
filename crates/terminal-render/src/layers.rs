@@ -144,6 +144,7 @@ pub(crate) struct FrameOverlays<'a> {
     pub(crate) scrolled: &'a [ScrolledPane],
     pub(crate) images: &'a [PaneImage],
     pub(crate) cursor_position: Option<[f32; 2]>,
+    pub(crate) cursor_trail: Option<crate::cursor_animation::Trail>,
     pub(crate) extra_positions: &'a [[f32; 2]],
     pub(crate) split: SplitLayers<'a>,
 }

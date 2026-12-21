@@ -220,6 +220,7 @@ fn lua_profile_applies_settings_and_named_mode_bindings() {
             config.initial_rows = 34
             config.default_cursor_style = 'SteadyBar'
             config.cursor_blink_rate = 420
+            config.cursor_jump_trail = true
             local set = laztty.keymap.set
             laztty.g.mapleader='<C-Space>'; laztty.o.timeoutlen=1000
             set('n','<F12>',act.toggle_full_screen())
@@ -254,6 +255,7 @@ fn lua_profile_applies_settings_and_named_mode_bindings() {
     assert!(!options.resize_only && !options.report_unmodified_auxiliary_buttons);
     assert_eq!(options.initial_grid, (92, 34));
     assert_eq!(options.blink_rate, 420);
+    assert!(options.cursor_jump_trail);
     assert_eq!(
         options.cursor_style.terminal(),
         (laztty_terminal_api::CursorShape::Beam, false)
@@ -459,6 +461,9 @@ fn appearance_recipe_uses_the_terminal_config() {
         (laztty_terminal_api::CursorShape::Beam, true)
     );
     assert_eq!(cfg.cursor_blink_rate, 500);
+    assert!(cfg.cursor_jump_trail);
+    let bare = super::super::evaluate(Path::new("laztty.lua"), "return {}").unwrap();
+    assert!(!bare.cursor_jump_trail);
     let palette = cfg.colors.palette().unwrap();
     let color = |hex| Some(super::super::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));

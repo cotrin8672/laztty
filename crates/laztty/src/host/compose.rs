@@ -46,6 +46,7 @@ pub(crate) struct PaintCursor {
     pub compose_color: Option<Rgb>,
     pub cursor_color: Option<Rgb>,
     pub animate: bool,
+    pub jump_trail: bool,
     pub copy_mode: bool,
     pub pin_copy_cursor: bool,
     pub frame_interval: Duration,
@@ -62,6 +63,7 @@ impl PaintCursor {
         (allowed && has_cursor).then(|| CursorAnimation {
             pane,
             cursor: frame.cursor,
+            jump_trail: self.jump_trail && !positioned,
             extra_cursors: frame.extra_cursors.clone(),
             frame_interval: self.frame_interval,
         })

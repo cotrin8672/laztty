@@ -186,6 +186,7 @@ impl Renderer {
                         scrolled: request.scrolled,
                         images: request.images,
                         cursor_position: None,
+                        cursor_trail: None,
                         extra_positions: &[],
                         split: request.split,
                     },
@@ -213,6 +214,7 @@ impl Renderer {
                     images: request.images,
                     cursor_position,
                     extra_positions,
+                    cursor_trail: motion.as_ref().and_then(|motion| motion.trail(now)),
                     split: SplitLayers::default(),
                 },
             )

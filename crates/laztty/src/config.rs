@@ -50,6 +50,7 @@ pub struct Config {
     pub initial_rows: u16,
     pub default_cursor_style: CursorStyle,
     pub cursor_blink_rate: u32,
+    pub cursor_jump_trail: bool,
     pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     #[serde(skip)]
     pub(crate) shell_handlers: ShellHandlers,
@@ -80,6 +81,7 @@ impl Default for Config {
             initial_rows: 25,
             default_cursor_style: Default::default(),
             cursor_blink_rate: 500,
+            cursor_jump_trail: false,
             kitty_graphics: Default::default(),
             shell_handlers: Default::default(),
         }
