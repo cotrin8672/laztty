@@ -127,7 +127,7 @@ def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
         (case / pane).mkdir()
     argv = (sys.executable, str(entry), fixture_mode, str(case))
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
-    backdrop = "  win32_system_backdrop = 'Acrylic',\n" if acrylic_cards else ""
+    backdrop = "Acrylic" if acrylic_cards else "Disable"
     opacity = 0 if acrylic_cards else 1
     focus_bindings = """
     { key = 'F2', action = laztty.action.ActivatePaneDirection 'Left' },
@@ -137,7 +137,9 @@ def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
 return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
-{backdrop}  colors = {{ background = '#17283f', foreground = '#efefef' }},
+  win32_system_backdrop = '{backdrop}', start_maximized = false,
+  initial_cols = {COLS}, initial_rows = {ROWS},
+  colors = {{ background = '#17283f', foreground = '#efefef' }},
   keys = {{
     {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }},
 {focus_bindings}  }},

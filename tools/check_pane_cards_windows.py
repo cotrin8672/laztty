@@ -96,6 +96,7 @@ def configure(case, focus_color, *, key_bindings=''):
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
 local config = laztty.config_builder()
 config.default_prog = {{{arguments}}}
+config.start_maximized = false
 config.win32_system_backdrop = 'Acrylic'
 config.font = laztty.font({json.dumps(profile['font'])})
 config.font_size = {profile['font_size']}
