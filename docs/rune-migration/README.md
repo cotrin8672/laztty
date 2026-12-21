@@ -39,7 +39,7 @@ git worktree add --no-track -b codex/rune-window ../laztty-rune-window codex/run
 ### PR 2 の実施内容
 
 1. `crates/laztty/Cargo.toml` の `client` だけで `rune-window`（Windows）を有効化し、イベントループ・Wake・HWND・テストホストをまとめて置換する。ルートの `winit` パッチを削除する。
-2. `<leader>` 待ちの変換前処理は `WH_GETMESSAGE` フックで再現し、`PM_REMOVE` で取り出した対象キーだけを `TranslateMessage` 前にディスパッチして `WM_NULL` に置き換える。非破壊の `PM_NOREMOVE` 先読みではディスパッチも書き換えもしない。スキップ印はカウンタで保持し、対応する Rune の `KeyboardInput` が届くまで消費しない。単体試験で非 leader の `WM_CHAR` 生成、leader の非生成、`PM_NOREMOVE` の非ディスパッチ、ディスパッチ中の印を確認する。UI クロームは挙動維持を優先し、`El` 化は別提案にする。
+2. `<leader>` 待ちの変換前処理は `WH_GETMESSAGE` フックで再現し、`PM_REMOVE` で取り出した対象キーだけを `TranslateMessage` 前にディスパッチして `WM_NULL` に置き換える。非破壊の `PM_NOREMOVE` 先読みではディスパッチも書き換えもしない。スキップ印はスキャンコード付きキューで保持し、合成でない物理キー押下の `KeyboardInput` が同じスキャンコードの印だけを消費する。単体試験で非 leader の `WM_CHAR` 生成、leader の非生成、`PM_NOREMOVE` の非ディスパッチ、ディスパッチ中の印を確認する。UI クロームは挙動維持を優先し、`El` 化は別提案にする。
 3. `winit` をロック・Renovate・分割ビルド検査・文書から除去する。全 Windows E2E、分割ビルド、配布 ZIP を確認する。
 
 **戻し方**：未統合なら該当 PR と後続を止める。統合後の入力回帰は PR 2、描画回帰は PR 1 まで依存の逆順に revert PR を作る。manifest・lock・更新規則・試験を同じ版に揃える。公開版の修正は混ぜない。
