@@ -175,7 +175,7 @@ def run(check):
     assert conflict.returncode != 0 and f"session attach {name}" in conflict.stderr, conflict
     check.record("saved name protected and duplicate recovery redirected to attach")
     visible = shells(server, shell, 2)
-    for fraction, expected in ((.25, left), (.75, right)):
+    for fraction, expected in ((.4, left), (.75, right)):
         click_fraction(restored, fraction)
         assert ready_pane(check, restored, f"restored-{expected}", split=expected == right) == expected
     assert set(shells(server, shell, 2)) == set(visible)
