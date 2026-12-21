@@ -22,7 +22,7 @@ from typing import NamedTuple
 import psutil
 
 from build_windows import VERSION, binary_arch, stage_conpty
-from check_resize_windows import frame_geometry
+from check_resize_windows import check_restored_grips
 from win32_harness import (
     ROOT,
     activate,
@@ -259,15 +259,13 @@ return {{
                 USER.SendMessageW(hwnd, 0x07, 0, 0)  # WM_SETFOCUS
         elif foreground:
             activate(hwnd)
-        # A maximized window intentionally has no native resize grips. Restore
-        # the real window before testing them (also when a partial profile was used).
-        if USER.IsZoomed(hwnd):
-            assert USER.PostMessageW(hwnd, 0x0112, 0xF120, 0)  # WM_SYSCOMMAND / SC_RESTORE
-            wait_until(lambda: not USER.IsZoomed(hwnd), 5, f"{label} restored window")
-        geometry = frame_geometry(hwnd)
-        # The RESIZE profile exposes native resize grips on all three top targets.
-        assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP
-        assert (geometry["corners"][0], geometry["corners"][-1]) == (13, 14), (label, geometry)
+        # DWM extended frame bounds are physical, even on a scaled monitor.
+        from distribution_desktop.window import check, set_thread_dpi
+        old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
+        try:
+            check_restored_grips(hwnd, label, self.record)
+        finally:
+            check(set_thread_dpi(old_context))
         return client
 
     def detach(self, client, force=False):
