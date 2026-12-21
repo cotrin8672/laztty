@@ -67,7 +67,7 @@ pub(crate) struct WindowDispatch {
     pub(super) file_drop_target: RefCell<Option<dropped_files::Registration>>,
     /// A native drag from this window is in its modal loop.
     dragging: Cell<bool>,
-    pub(super) release_points: RefCell<VecDeque<POINT>>,
+    pub(super) release_points: RefCell<VecDeque<(winit::event::MouseButton, POINT)>>,
     pub(super) forwarding_mouse_up: Cell<bool>,
     ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     pub(super) proxy: EventLoopProxy<Wake>,
@@ -191,16 +191,21 @@ impl WindowDispatch {
     pub(crate) fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
         // Pair positions with winit's releases in their delivery order, including
         // buffered events; never deliver a release before an earlier press.
-        let event = match event {
+        let release = match &event {
             WindowEvent::Winit(WinitEvent::MouseInput {
                 state: winit::event::ElementState::Released,
                 button,
                 ..
-            }) if let Some(point) = self.release_points.borrow_mut().pop_front() => {
-                WindowEvent::MouseReleased(button, point)
+            }) => {
+                let mut points = self.release_points.borrow_mut();
+                let index = points.iter().position(|(queued, _)| queued == button);
+                index.map(|i| (*button, points.remove(i).expect("index from position").1))
             }
-            other => other,
+            _ => None,
         };
+        let event = release.map_or(event, |(button, point)| {
+            WindowEvent::MouseReleased(button, point)
+        });
         self.enqueue(event);
         self.error.take().map_or(Ok(self.outcome.get()), Err)
     }

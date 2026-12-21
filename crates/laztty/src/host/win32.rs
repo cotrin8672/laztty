@@ -105,6 +105,21 @@ fn release_point(lp: LPARAM) -> POINT {
     }
 }
 
+fn release_button(id: u32, wp: WPARAM) -> Option<winit::event::MouseButton> {
+    use winit::event::MouseButton;
+    Some(match id {
+        WM_LBUTTONUP => MouseButton::Left,
+        WM_RBUTTONUP => MouseButton::Right,
+        WM_MBUTTONUP => MouseButton::Middle,
+        WM_XBUTTONUP => match (wp >> 16) as u16 {
+            1 => MouseButton::Back,
+            2 => MouseButton::Forward,
+            other => MouseButton::Other(other),
+        },
+        _ => return None,
+    })
+}
+
 // ReleaseCapture synchronously notifies this HWND while winit handles the last
 // button-up. It isn't external loss. A transfer to a different HWND still is.
 fn lost_capture(same_window: bool, released_to_none: bool, forwarding_up: bool) -> bool {
@@ -130,10 +145,12 @@ pub(super) unsafe extern "system" fn window_proc(
         match id {
             WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => {
                 // winit may buffer events. Retain the point, not a second button event.
-                dispatch
-                    .release_points
-                    .borrow_mut()
-                    .push_back(release_point(lp));
+                if let Some(button) = release_button(id, wp) {
+                    dispatch
+                        .release_points
+                        .borrow_mut()
+                        .push_back((button, release_point(lp)));
+                }
                 let previous = dispatch.forwarding_mouse_up.replace(true);
                 let result = DefSubclassProc(hwnd, id, wp, lp);
                 dispatch.forwarding_mouse_up.set(previous);
@@ -270,6 +287,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     dispatch.forwarding_mouse_up.get(),
                 ) =>
             {
+                dispatch.release_points.borrow_mut().clear();
                 let _ = dispatch.proxy.send_event(Wake::PointerCancelled);
             }
             _ => (),
@@ -381,7 +399,7 @@ mod capture_tests {
     #[test]
     fn native_release_point_keeps_signed_client_coordinates() {
         for (x, y) in [(30i16, 17i16), (-2, 31), (35, -9), (-1, -1)] {
-            let lp = ((y as u16 as u32) << 16) | (x as u16 as u32);
+            let lp = (u32::from(y.cast_unsigned()) << 16) | u32::from(x.cast_unsigned());
             let p = release_point(lp as LPARAM);
             assert_eq!((p.x, p.y), (i32::from(x), i32::from(y)));
         }

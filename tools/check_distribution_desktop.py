@@ -353,10 +353,11 @@ class Motion:
             self.click(browser, "fractional-webview", fractional, align=True)
             self.window.focus_terminal()
             self.window.click(self.point)
-            self.wheel("fractional-return", -20, fractional, animated=False)
+            final_offset = self.wheel("fractional-return", -20, fractional, animated=False)
             if len(browser.state()["clicks"]) != 3:
                 raise RuntimeError("The WebView received an extra click")
-            verify_capture(self.window, browser, self.baseline["webview"], self.report.setdefault("captured_releases", {}))
+            verify_capture(self.window, browser, self.expected(final_offset)["webview"],
+                           self.report.setdefault("captured_releases", {}))
         finally:
             browser.wire.close()
 
