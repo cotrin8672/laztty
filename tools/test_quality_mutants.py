@@ -16,11 +16,18 @@ from check_quality_mutants import (
 
 
 class MutationDiscovery(unittest.TestCase):
-    def test_stacked_orzma_tests_and_gate_changes_run_the_whole_core(self):
+    def test_orzma_production_changes_cover_both_scopes_without_widening_mixed_prs(self):
+        for path in ("orzma_v2/wire.rs", "ghostty/orzma.rs"):
+            target = "crates/terminal-core/src/" + path
+            self.assertEqual(orzma_mode([target]), "diff")
+            self.assertEqual(orzma_mode([target, "crates/terminal-core/src/ghostty/tests.rs"]), "diff")
+            self.assertEqual(orzma_mode([target, "tools/orzma_mutant_equivalents.json"]), "full")
+
+    def test_stacked_orzma_tests_and_gate_changes_run_the_whole_scope(self):
         prefix = "crates/terminal-core/src/orzma_v2/"
-        self.assertEqual(orzma_mode([prefix + "wire.rs"]), "diff")
-        for path in ["tools/orzma_mutant_equivalents.json", prefix + "transfer/tests.rs",
-                     prefix + "tests/model.rs", "crates/terminal-core/src/ghostty/orzma.rs"]:
+        for path in ("tools/orzma_mutant_equivalents.json", prefix + "transfer/tests.rs",
+                     prefix + "tests/model.rs", prefix + "test_support/fuzz.rs",
+                     "crates/terminal-core/src/ghostty/tests.rs"):
             self.assertEqual(orzma_mode([path]), "full", path)
         self.assertEqual(orzma_mode(["docs/quality.md"]), "none")
 

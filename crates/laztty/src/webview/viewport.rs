@@ -1,6 +1,5 @@
 //! Viewport placement, DirectComposition visual clipping, mouse/focus forwarding, and reload.
 use anyhow::{Context, Result};
-use laztty_surface::Navigation;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::{
     Win32::{
@@ -116,10 +115,7 @@ impl WebView {
 
     pub(crate) fn reload(&self) -> Result<()> {
         if let Some(live) = &self.live {
-            if let Some(page) = self.protocol() {
-                if page.controller_ready() {
-                    page.navigate(&live.view, &Navigation::Reload)?;
-                }
+            if self.protocol().is_some() {
                 return Ok(());
             }
             // SAFETY: `live.view` is a live `ICoreWebView2` on this STA.

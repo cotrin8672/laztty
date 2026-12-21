@@ -57,8 +57,8 @@ Ghostty の端末処理では型付きの安全な操作を使う。FFI 境界�
 
 ## ペイン内 WebView の検証
 
-- APC の受理条件を変更したら、[共有の入力例](tests/fixtures/orzma-apc.json)と端末コアを確認する。PTY の読み取り境界は任意なので、終端の ESC とバックスラッシュの間も分割して試す。
-- ソケットの登録・切断・ペイン所有権は `cargo test --locked -p laztty-surface --test socket` で確認できる。フォーカス・重なり順・部分スクロールは実ウィンドウで確認し、実行ファイルと ConPTY の版、表示セルとクリック先の DOM 座標を記録する。[検証実績](docs/validation.md)
+- APC の受理条件を変更したら、[Orzma v2 のワイヤーテスト](crates/terminal-core/src/orzma_v2/wire/tests.rs)と端末コアを確認する。PTY の読み取り境界は任意なので、終端の ESC とバックスラッシュの間も分割して試す。
+- [Windows の APC スモーク](tools/check_orzma_apc_windows.py)でローカルと SSH 共有接続の描画・クリック・削除を検査する。同じ APC シーケンスで同じ配置が得られるかを確認し、ループバックと別 PC の結果は分けて記録する。重なり順・部分スクロールは実ウィンドウで確認し、実行ファイルと ConPTY の版、表示セルとクリック先の DOM 座標を記録する。[検証実績](docs/validation.md)
 
 ## ペイン内画像の検証
 

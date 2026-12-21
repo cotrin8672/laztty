@@ -22,7 +22,6 @@ pub enum Background {
 
 pub struct Options {
     pub background: Background,
-    bundled_backdrop: bool,
     pub opacity: f32,
     pub backdrop_toggle_opacity: f32,
     pub command: Vec<String>,
@@ -53,6 +52,7 @@ pub struct Options {
     pub blink_rate: u32,
     pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
     pub(crate) shell_handlers: config::ShellHandlers,
+    pub(crate) resume_review: Option<config::ResumeReview>,
     parsed: ParsedArgs,
 }
 
@@ -156,7 +156,6 @@ impl Options {
         let window_args = parsed.window_args.clone();
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
         let explicit = config_file.is_some();
-        let use_bundled = !no_config && !explicit;
         if no_config {
             config_path = None;
         } else if let Some(path) = config_file {
@@ -169,48 +168,30 @@ impl Options {
                 None => None,
             },
         };
-        let bundled = use_bundled && config_text.is_none();
         let cfg = match (&config_path, &config_text) {
             (Some(path), Some(text)) => {
                 config::evaluate(path, text).with_context(|| format!("load {}", path.display()))?
             }
-            _ if bundled => config::bundled()?,
             _ => config::Config::default(),
         };
-        let opacity = opacity.or(if background == Some(Background::Opaque) {
-            None
-        } else {
-            cfg.window_background_opacity
-        });
-        let bundled_backdrop = bundled && background.is_none();
-        let background = background.unwrap_or(
-            if matches!(cfg.win32_system_backdrop, Some(config::Backdrop::Acrylic)) {
-                Background::Acrylic
-            } else if opacity.is_some_and(|v| v < 1.0) {
+        let tint = opacity.or(cfg.window_background_opacity);
+        let background = background.unwrap_or_else(|| match cfg.win32_system_backdrop {
+            config::Backdrop::Acrylic => Background::Acrylic,
+            config::Backdrop::Disable if tint.is_some_and(|alpha| alpha < 1.) => {
                 Background::Transparent
-            } else {
-                Background::Opaque
-            },
-        );
-        let opacity = opacity.unwrap_or(match background {
-            Background::Opaque => 1.0,
-            Background::Transparent => 0.85,
-            Background::Acrylic => 0.20,
+            }
+            config::Backdrop::Disable => Background::Opaque,
         });
+        let opacity = if background == Background::Opaque {
+            opacity.unwrap_or(1.)
+        } else {
+            tint.unwrap_or(0.)
+        };
         ensure!(
             background != Background::Opaque || opacity == 1.0,
             "opaque background requires opacity 1"
         );
-        let system_shell = || vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())];
-        let mut default_command = cfg.default_prog.unwrap_or_else(system_shell);
-        if bundled
-            && default_command.first().is_some_and(|program| {
-                program.eq_ignore_ascii_case("nu") || program.eq_ignore_ascii_case("nu.exe")
-            })
-            && !nu_available()
-        {
-            default_command = system_shell();
-        }
+        let default_command = default_command(cfg.default_prog, nu_available);
         if let Some(host) = &ssh_host {
             command = host.command();
         } else if command.is_empty() {
@@ -228,9 +209,8 @@ impl Options {
         cfg.kitty_graphics.validate().with_context(location)?;
         Ok(Self {
             background,
-            bundled_backdrop,
             opacity,
-            backdrop_toggle_opacity: cfg.backdrop_toggle_opacity.unwrap_or(0.7),
+            backdrop_toggle_opacity: cfg.backdrop_toggle_opacity,
             command,
             ssh_host,
             default_command,
@@ -239,37 +219,30 @@ impl Options {
             cwd,
             window_args,
             launch_menu: cfg.launch_menu,
-            color_output: cfg
-                .color_output
-                .unwrap_or(laztty_terminal_api::ColorOutput::Auto),
+            color_output: cfg.color_output,
             font: font.or(cfg.font),
-            font_size: font_size.or(cfg.font_size).unwrap_or(12.),
-            font_zoom_factor: cfg.font_zoom_factor.unwrap_or(1.1),
+            font_size: font_size.unwrap_or(cfg.font_size),
+            font_zoom_factor: cfg.font_zoom_factor,
             synthetic_bold: cfg.synthetic_bold,
             resize_only: !matches!(
-                decorations.or(cfg.window_decorations),
-                Some(config::Decorations::Full)
+                decorations.unwrap_or(cfg.window_decorations),
+                config::Decorations::Full
             ),
-            keys: KeyMap::new_with_tables(cfg.keys, cfg.leader, cfg.key_tables)
-                .with_context(location)?,
+            keys: cfg.keymap,
             clipboard_read: cfg.clipboard_read,
-            report_unmodified_auxiliary_buttons: cfg
-                .report_unmodified_auxiliary_buttons
-                .unwrap_or(true),
+            report_unmodified_auxiliary_buttons: cfg.report_unmodified_auxiliary_buttons,
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,
             start_maximized: cfg.start_maximized,
             status_line: cfg.status_line,
             webview: cfg.webview,
-            initial_grid: (
-                cfg.initial_cols.unwrap_or(100),
-                cfg.initial_rows.unwrap_or(30),
-            ),
+            initial_grid: (cfg.initial_cols, cfg.initial_rows),
             cursor_style: cfg.default_cursor_style,
-            blink_rate: cfg.cursor_blink_rate.unwrap_or(500),
+            blink_rate: cfg.cursor_blink_rate,
             kitty_graphics: cfg.kitty_graphics,
             shell_handlers: cfg.shell_handlers,
+            resume_review: None,
             parsed,
         })
     }
@@ -313,13 +286,11 @@ impl Options {
             return Ok(());
         }
         if let Err(error) = set_acrylic(enable) {
-            if enable {
-                // The DWM attribute may have succeeded before frame extension failed.
-                let _ = set_acrylic(false);
-            }
-            if !enable || !self.bundled_backdrop {
+            if !enable {
                 return Err(error);
             }
+            // The DWM attribute may have succeeded before frame extension failed.
+            let _ = set_acrylic(false);
             self.background = Background::Opaque;
             self.opacity = 1.;
         }
@@ -332,6 +303,18 @@ fn read_config_file(path: &Path, explicit: bool) -> Result<Option<String>> {
         Ok(text) => Ok(Some(text)),
         Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+fn default_command(command: Vec<String>, nu_available: impl FnOnce() -> bool) -> Vec<String> {
+    if command
+        .first()
+        .is_some_and(|name| name.eq_ignore_ascii_case("nu") || name.eq_ignore_ascii_case("nu.exe"))
+        && !nu_available()
+    {
+        vec![std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())]
+    } else {
+        command
     }
 }
 

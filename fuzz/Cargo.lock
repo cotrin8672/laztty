@@ -485,7 +485,6 @@ dependencies = [
  "portable-pty",
  "regex",
  "serde",
- "thiserror 2.0.21",
  "tracing",
  "url",
  "vte",

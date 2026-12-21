@@ -36,17 +36,25 @@ struct Save {
     ack: Option<Ack>,
 }
 
+impl Save {
+    fn finish(self, result: Result<()>) {
+        if let Some(ack) = self.ack {
+            ack.finish(result);
+        }
+    }
+}
+
 enum Ack {
     Caller(Sender<Result<()>>),
     Report(Report),
     Decision(PaneId, Outcome, Sender<Result<()>>),
-    Clean(Sender<Result<()>>),
+    Clean(Sender<Result<()>>, bool),
 }
 
 impl Ack {
     fn finish(self, result: Result<()>) {
         match self {
-            Self::Caller(tx) | Self::Decision(_, _, tx) | Self::Clean(tx) => {
+            Self::Caller(tx) | Self::Decision(_, _, tx) | Self::Clean(tx, _) => {
                 let _ = tx.send(result);
             }
             Self::Report(report) => drop(report),
@@ -292,11 +300,20 @@ impl Writer {
     }
 
     pub(crate) fn shutdown(&self, layout: Layout, candidates: Candidates) -> Result<Pending> {
+        self.seal(layout, candidates, false)
+    }
+
+    pub(crate) fn seal(
+        &self,
+        layout: Layout,
+        candidates: Candidates,
+        may_retry: bool,
+    ) -> Result<Pending> {
         let (tx, rx) = mpsc::channel();
         self.enqueue(Save {
             layout: Some(layout),
             candidates,
-            ack: Some(Ack::Clean(tx)),
+            ack: Some(Ack::Clean(tx, may_retry)),
         })?;
         Ok(Pending(Some(rx)))
     }
@@ -359,13 +376,21 @@ enum Phase {
     Unpublished,
     Published,
     Deleting(usize),
-    Shutdown,
+    Shutdown(bool),
 }
 
 impl Phase {
+    fn rejects_after_failed_seal(&self, save: &Save) -> bool {
+        matches!(self, Self::Shutdown(true)) && !matches!(save.ack, Some(Ack::Clean(_, _)))
+    }
+
+    fn keeps_failed_seal(&self, result: &Result<()>) -> bool {
+        matches!(self, Self::Shutdown(true)) && result.is_err()
+    }
+
     fn begin(&mut self, save: &Save) {
-        if matches!(save.ack, Some(Ack::Clean(_))) {
-            *self = Self::Shutdown;
+        if let Some(Ack::Clean(_, may_retry)) = &save.ack {
+            *self = Self::Shutdown(*may_retry);
         } else if save.layout.is_none() && !matches!(self, Self::Deleting(_)) {
             // An unpublished writer can already own a saved workspace.
             // A deletion must retire that binding even as its first request.
@@ -376,7 +401,7 @@ impl Phase {
     fn retry(&mut self, lease: &Lease, save: &Save, error: &anyhow::Error, retrying: bool) -> bool {
         match self {
             // Never advance the generation after save_initial fails.
-            Self::Unpublished | Self::Shutdown | Self::Deleting(0) => false,
+            Self::Unpublished | Self::Shutdown(_) | Self::Deleting(0) => false,
             Self::Published => {
                 (!retrying || super::disk::should_retry(error)) && lease.can_retry(save)
             }
@@ -396,7 +421,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
         serve(&mut lease, &rx, status, &mut phase)
     })) {
         Ok(finished) => finished,
-        Err(panic) if matches!(phase, Phase::Shutdown) => resume_unwind(panic),
+        Err(panic) if matches!(phase, Phase::Shutdown(_)) => resume_unwind(panic),
         Err(_) => {
             tracing::error!("workspace writer interrupted");
             status.notify();
@@ -409,7 +434,7 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
     let Some((ack, result)) = finished else {
         return;
     };
-    if matches!(phase, Phase::Shutdown) {
+    if matches!(phase, Phase::Shutdown(_)) {
         status.clean.store(result.is_ok(), Ordering::Release);
     } else {
         status.record_exit(result.is_ok());
@@ -420,6 +445,42 @@ fn run(mut lease: Lease, rx: Receiver<Save>, status: &Status) {
     }
 }
 
+/// Enforce the terminal save barrier, independent of the ordinary write
+/// queue, coalescing and retry policy. A failed explicit seal remains parked
+/// here until another seal arrives; late reports never advance the epoch.
+fn perform_write(
+    lease: &mut Lease,
+    status: &Status,
+    phase: &mut Phase,
+    save: Save,
+) -> Option<(Save, Result<()>)> {
+    #[cfg(not(test))]
+    let _ = status;
+    if phase.rejects_after_failed_seal(&save) {
+        save.finish(Err(anyhow::anyhow!(
+            "workspace is frozen pending another save"
+        )));
+        return None;
+    }
+    phase.begin(&save);
+    #[cfg(test)]
+    assert!(
+        !status.stop_worker.swap(false, Ordering::AcqRel),
+        "injected writer exit"
+    );
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        status.before_save(&save);
+        lease.save_layout(&save)
+    }))
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
+    if phase.keeps_failed_seal(&result) {
+        save.finish(result);
+        return None;
+    }
+    Some((save, result))
+}
+
 fn serve(
     lease: &mut Lease,
     rx: &Receiver<Save>,
@@ -427,8 +488,6 @@ fn serve(
     phase: &mut Phase,
 ) -> Option<(Option<Ack>, Result<()>)> {
     // A natural exit has no caller to repeat an interrupted deletion.
-    #[cfg(not(test))]
-    let _ = status; // fault-injection hooks below are test-only
     let mut retry = matches!(phase, Phase::Deleting(_)).then(|| Save {
         layout: None,
         candidates: Candidates::new(),
@@ -442,21 +501,10 @@ fn serve(
                 rx.recv_timeout(remaining).ok()
             });
         }
-        phase.begin(&save);
-        #[cfg(test)]
-        assert!(
-            !status.stop_worker.swap(false, Ordering::AcqRel),
-            "injected writer exit"
-        );
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            #[cfg(test)]
-            status.before_save(&save);
-            lease.save_layout(&save)
-        }))
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
-        // The clean snapshot is a terminal barrier. A late close or output
-        // report must never replace it, even when the final write failed.
-        if matches!(phase, Phase::Shutdown) || (result.is_ok() && save.layout.is_none()) {
+        let Some((mut save, result)) = perform_write(lease, status, phase, save) else {
+            continue;
+        };
+        if matches!(phase, Phase::Shutdown(_)) || (result.is_ok() && save.layout.is_none()) {
             return Some((save.ack, result));
         }
         let Err(error) = result else {
@@ -533,7 +581,7 @@ impl Lease {
         // taken before retry, so a delayed retry only saves the original tree.
         if let Some(Ack::Decision(pane, outcome, _)) = &save.ack {
             next.decide(self.decision(save, *pane)?, *outcome)?;
-        } else if matches!(save.ack, Some(Ack::Clean(_))) {
+        } else if matches!(save.ack, Some(Ack::Clean(_, _))) {
             next.shutdown_state = ShutdownState::Clean;
         }
         self.commit(next)
@@ -638,7 +686,7 @@ mod tests {
             Ack::Caller(ack.clone()),
             Ack::Decision(0, Outcome::Claimed, ack.clone()),
             Ack::Report(Report::new(&status)),
-            Ack::Clean(ack),
+            Ack::Clean(ack, false),
         ] {
             tx.send(Save {
                 layout: Some(super::super::tests::layout(())),

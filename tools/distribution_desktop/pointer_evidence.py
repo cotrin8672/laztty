@@ -75,10 +75,3 @@ def verify_click(window, browser, before, results, name, point, expected, *, cli
     elif (len(received) != 1 or not received[0]["trusted"] or received[0]["target"] != "probe"
           or any(abs(got - want) > 1 for got, want in zip(received[0]["point"], expected))):
         raise RuntimeError(f"{name}: expected one trusted DOM click at {expected}, received {received}")
-
-
-def verify_placement_hits(record, hits):
-    first, parent, again = hits
-    record("placement DOM replies", hits=hits)
-    assert first["x"] == again["x"] and first["y"] == again["y"], (first, again)
-    assert first["x"] < parent["x"] and first["y"] < parent["y"], (first, parent)

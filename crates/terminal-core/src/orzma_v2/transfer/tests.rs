@@ -161,3 +161,11 @@ fn accepts_base64_for_a_compressed_document() {
         text
     );
 }
+
+#[test]
+fn inflate_must_consume_input_or_produce_output_on_each_unfinished_step() {
+    assert!(stalled(5, 5, 0));
+    assert!(!stalled(5, 6, 0));
+    assert!(!stalled(5, 5, 1));
+    assert!(!stalled(5, 6, 1));
+}

@@ -1,5 +1,29 @@
 [
   {
+    "path": "crates/terminal-core/src/orzma_v2/placeholder.rs",
+    "function": "Marker::decode",
+    "source": "content: NonZeroU32::new(colors.foreground | (hi << 24))?,",
+    "offset": 43,
+    "replacement": "^",
+    "because": "Foreground occupies only the low 24 bits, disjoint from the shifted high byte, so XOR equals OR."
+  },
+  {
+    "path": "crates/terminal-core/src/orzma_v2/placeholder.rs",
+    "function": "Shape::rectangle",
+    "source": "(!self.ambiguous && width > 0 && height > 0 && width * height == self.count)",
+    "offset": 26,
+    "replacement": ">=",
+    "because": "Shape has a nonzero count whenever origin is present; zero width cannot satisfy the exact area check."
+  },
+  {
+    "path": "crates/terminal-core/src/orzma_v2/placeholder.rs",
+    "function": "Shape::rectangle",
+    "source": "(!self.ambiguous && width > 0 && height > 0 && width * height == self.count)",
+    "offset": 40,
+    "replacement": ">=",
+    "because": "Shape has a nonzero count whenever origin is present; zero height cannot satisfy the exact area check."
+  },
+  {
     "path": "crates/terminal-core/src/orzma_v2/transfer.rs",
     "function": "inflate",
     "source": "let mut buffer = [0; 16 * 1024];",

@@ -13,8 +13,8 @@ fn zip(text: &[u8]) -> String {
 fn accepts_only_direct_medium_and_document_bytes_that_match_their_format() {
     let (mut state, mut grid) = (State::default(), Mock::default());
     for (command, expected) in [
-        ("Oa=t,i=7,t=f;YQ==", "ENOTSUP"),
-        ("Oa=t,i=7,t=s;YQ==", "ENOTSUP"),
+        ("Oa=t,i=7,t=f;qg==", "ENOTSUP"),
+        ("Oa=t,i=7,t=s;qg==", "ENOTSUP"),
         ("Oa=t,i=7,orz_fmt=svg;bm90LXN2Zw==", "EINVAL"),
         ("Oa=t,i=7;", "EINVAL"),
         ("Oa=t,i=7;AA==", "EINVAL"),
@@ -290,7 +290,7 @@ fn feature_query_rejects_malformed_token_and_only_echoes_supported_flags() {
     for (probe, fields) in [
         ("Oa=q,i=17,e=e,U=1,C=1,o=z", "i=17"),
         ("Oa=q,i=17,e=t,U=1,C=1,o=z", "i=17,e=t,o=z"),
-        ("Oa=q,i=17,e=p,U=1,C=1,o=z", "i=17,e=p,C=1"),
+        ("Oa=q,i=17,e=p,U=1,C=1,o=z", "i=17,e=p,U=1,C=1"),
         ("Oa=q,i=17,e=d,U=1,C=1,o=z", "i=17,e=d"),
     ] {
         assert_eq!(

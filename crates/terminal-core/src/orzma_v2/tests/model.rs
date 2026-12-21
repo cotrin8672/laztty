@@ -49,6 +49,7 @@ impl Mount {
         let kind = match placement.anchor {
             wire::Anchor::Cursor { .. } => Kind::Cursor,
             wire::Anchor::Viewport => Kind::Viewport,
+            wire::Anchor::Virtual => Kind::Virtual,
             wire::Anchor::Relative { id, placement, .. } => {
                 assert_eq!(placement.get(), 1);
                 Kind::Child(id.get())
@@ -111,16 +112,13 @@ impl Step {
                 let name = name.map(|p| format!(",p={p}")).unwrap_or_default();
                 format!("Oa=d,d={kind}{target}{name}")
             }
-            Self::Query => "Oa=q,i=77,e=T,C=1,o=z,q=2".into(),
+            Self::Query => "Oa=q,i=77,e=T,U=1,C=1,o=z,q=2".into(),
         }
     }
 
     fn expected(self, model: &mut Oracle) -> Option<String> {
         match self {
             Self::Begin(target, mount, split) => {
-                if mount.is_some_and(|m| m.kind == Kind::Virtual) {
-                    return Some(model_reply(&target.field(), None, "ENOTSUP"));
-                }
                 if model.pending.is_some() {
                     return Some(model_reply(&target.field(), None, "EBUSY"));
                 }
@@ -143,9 +141,6 @@ impl Step {
                 }
             }
             Self::Place(target, mount) => {
-                if mount.kind == Kind::Virtual {
-                    return Some(model_reply(&target.field(), None, "ENOTSUP"));
-                }
                 let id = model.resolve(target);
                 let result = id.ok_or("ENOENT").and_then(|id| model.place(id, mount));
                 Some(outcome(target, Some(mount.name), result, None))
@@ -154,7 +149,7 @@ impl Step {
                 model.pending = None;
                 model.delete(target, name, release)
             }
-            Self::Query => Some(model_reply("i=77,e=T,C=1,o=z", None, "OK")),
+            Self::Query => Some(model_reply("i=77,e=T,U=1,C=1,o=z", None, "OK")),
         }
     }
 }

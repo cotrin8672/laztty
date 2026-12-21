@@ -5,18 +5,16 @@ use laztty_session::SshHost;
 use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
-Run laztty view [--cols N] [--rows N] FILE to open a form in this pane.
 Run laztty test [all|webview|kgp] to try the graphics features.
 Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.
 
-Without a configured opacity, opaque uses 1, transparent 0.85 and acrylic 0.2.
+Opaque always uses opacity 1; Acrylic and transparent use the configured opacity (default 0).
 Keyboard shortcuts are unbound until assigned in laztty.lua.
 Use Ctrl+Shift+left drag to move the window and Alt+left drag for block selection.
-Without a user file, the bundled profile opens Nu maximized with Acrylic and
-UDEV Gothic at 11 pt. If Windows cannot enable the bundled Acrylic background,
-the terminal opens opaque. Missing Nu falls back to COMSPEC. --no-config opens
-the generic 12 pt opaque COMSPEC profile.";
+Defaults: Nu, maximized, Acrylic and UDEV Gothic at 11 pt. If Windows cannot
+enable Acrylic, the window opens opaque. Missing Nu falls back to COMSPEC.
+--no-config skips the user file; it does not change these defaults.";
 
 pub fn help() -> String {
     Cli::command().render_help().to_string()

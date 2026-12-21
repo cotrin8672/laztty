@@ -5,6 +5,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 import json
 from pathlib import Path
+import subprocess
 import traceback
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ import psutil
 
 from check_session_protocol_windows import Wire, endpoint, sessions
 from check_session_server_windows import DesktopProcess
-from win32_harness import pane_keys_complete
+from win32_harness import pane_keys_complete, wait_until
 from . import fixture
 from .bundle import loaded_runtime
 from .window import (
@@ -23,8 +24,10 @@ from .window import (
 COLORS = {"left": fixture.GRID, "right": fixture.COLORS["stationary_sibling"]}
 FOCUS_KEYS = {"left": 0x71, "right": 0x72}  # F2 and F3, bound by fixture.prepare.
 FOCUS_NAMES = {"left": "F2", "right": "F3"}
-KEYS = {"F5": (0x74, "\x1b[15~"), "F6": (0x75, "\x1b[17~"),
-        "F7": (0x76, "\x1b[18~"), "F8": (0x77, "\x1b[19~")}
+KEYS = {"F5": ((0x74,), "\x1b[15~"), "F6": ((0x75,), "\x1b[17~"),
+        "F7": ((0x76,), "\x1b[18~"), "F8": ((0x77,), "\x1b[19~"),
+        "F10-F11": ((0x79, 0x7A), "seq\x1b"),
+        "F12-timeout": ((0x7B,), "\x1b[24~"), "F12-F6": ((0x7B, 0x75), "\x1b[24~\x1b[17~")}
 get_window_text = api(user32, "GetWindowTextW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
 
 
@@ -82,23 +85,47 @@ def gui(binary, case, output, desktop, label, *arguments):
 
 
 @contextmanager
-def session_server(binary, case, output, build, label, *, name=None, port=None):
-    # Hosted runners disallow job breakaway. Start the actual ZIP server in
+def session_server(binary, case, output, build, label, *, name=None, port=None, ssh_share=False):
+    # Hosted runners disallow job breakaway. Start the staged server in
     # this job, on the same non-input desktop as the clients and surface host.
     desktop = f"laztty_verification_{uuid4().hex}"
     handle = check(create_desktop(desktop, None, None, 0, DESKTOP_RIGHTS, None))
+    args = ["__session-server", "--ssh-share"] if ssh_share else ["__session-server"]
+    env = private_environment(case, port)
     try:
-        server = DesktopProcess(desktop, binary, ["__session-server"], case,
-                                private_environment(case, port), output / f"{label}-server.log")
+        server = DesktopProcess(desktop, binary, args, case, env, output / f"{label}-server.log")
         try:
-            # The pipe is keyed by the EXE hash and logon. Reject any other owner.
-            with closing(Wire(endpoint(build), {server.pid})) as control:
-                control.handshake(build)
+            if ssh_share:
+                from _winapi import WaitNamedPipe
+
+                if not name:
+                    raise ValueError("An SSH-share fixture needs a named session")
+                pipe = endpoint(build, ssh_share=True)
+
+                def listening():
+                    if server.poll() is not None:
+                        raise RuntimeError(f"SSH-share server exited with {server.returncode}")
+                    try:
+                        WaitNamedPipe(pipe, 100)
+                        return True
+                    except FileNotFoundError:
+                        return False
+
+                # The SSH-share pipe accepts the Laztty image, not a Python
+                # wire client. Let the real CLI create and close the session.
+                wait_until(listening, 15, "SSH-shared server pipe")
                 yield server.pid, desktop
-                running = sessions(control)
-                if len(running) != 1 or (name is not None and running != [name]):
-                    raise RuntimeError(f"Unexpected sessions after {label}: {running}")
-                control.ok({"Close": {"name": running[0]}})
+                subprocess.run([str(binary), "session", "close", name, "--ssh-share"],
+                               cwd=case, env=env, check=True, timeout=15)
+            else:
+                # The pipe is keyed by the EXE hash and logon. Reject any other owner.
+                with closing(Wire(endpoint(build), {server.pid})) as control:
+                    control.handshake(build)
+                    yield server.pid, desktop
+                    running = sessions(control)
+                    if len(running) != 1 or (name is not None and running != [name]):
+                        raise RuntimeError(f"Unexpected sessions after {label}: {running}")
+                    control.ok({"Close": {"name": running[0]}})
         finally:
             children = set(child_processes(server.pid)) | private_webviews(case)
             server.kill()
@@ -177,7 +204,7 @@ class Routing:
         probe["frame"] = path.name
 
     def press(self, window, pane, key, *, focus=False, click=None):
-        vk, sequence = KEYS[key]
+        vks, sequence = KEYS[key]
         self.expected[pane] += sequence
         probe = {"key": key, "pane": pane, "expected": self.expected.copy()}
         if focus:
@@ -204,7 +231,8 @@ class Routing:
                 window.key(FOCUS_KEYS[pane])
             if click is not None:
                 window.click(click)
-            window.key(vk)
+            for vk in vks:
+                window.key(vk)
             window.until(received, f"{key} via ConPTY to {pane} only")
         except Exception:
             self.record_failure(window, probe, f"{key}-to-{pane}")
@@ -216,6 +244,13 @@ class Routing:
     def switch_and_press(self, window):
         for pane, key in (("left", "F6"), ("right", "F7"), ("left", "F8")):
             self.press(window, pane, key, focus=True)
+        # The focus-switch checks above intentionally post focus and F-key
+        # together. A partially entered mapping, however, must be cancelled
+        # when a new active pane arrives. Exercise the mapping on the pane
+        # already confirmed active, without injecting a focus change between keys.
+        self.press(window, "left", "F10-F11")
+        self.press(window, "left", "F12-timeout")
+        self.press(window, "left", "F12-F6")
 
     def click_and_press(self, window):
         # Starting on the left after switch_and_press. Stay well inside each

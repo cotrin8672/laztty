@@ -1,0 +1,62 @@
+[
+  {
+    "label": "complete rectangle with left inheritance",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m",
+    "origins": [
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  {
+    "label": "partial viewport edge uses explicit source column",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[1;1H\u001b[38;5;42;58;5;7m􎻯̅̍􎻯\u001b[0m",
+    "origins": [
+      [
+        -1,
+        0
+      ]
+    ]
+  },
+  {
+    "label": "interior overwrite leaves no visual or pointer rectangle",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m\u001b[2;3HX",
+    "origins": []
+  },
+  {
+    "label": "restoration uses original declaration",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m\u001b[2;3HX\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m",
+    "origins": [
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  {
+    "label": "duplicate virtual reference fails closed",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m\u001b[3;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m",
+    "origins": []
+  },
+  {
+    "label": "Kitty placeholder is a different namespace",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻮̅̅􎻮􎻮\u001b[0m",
+    "origins": []
+  },
+  {
+    "label": "deleting visible physical placements does not delete templates",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m\u001b_Oa=d,d=A\u001b\\",
+    "origins": [
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  {
+    "label": "individual virtual placement deletion removes projection",
+    "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m\u001b_Oa=d,d=i,i=42,p=7\u001b\\",
+    "origins": []
+  }
+]

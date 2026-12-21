@@ -106,14 +106,14 @@ fn clipboard_query_is_answered_released_or_superseded_through_its_request() {
 
 #[test]
 fn repaint_deadline_and_synchronized_update_timeout_wake_without_more_output() {
-    for registered in [false, true] {
+    for offline_apc in [false, true] {
         for mode in [FrameMode::Cache, FrameMode::OnDemand] {
-            verify_repaint_deadline(registered, mode);
+            verify_repaint_deadline(offline_apc, mode);
         }
     }
 }
 
-fn verify_repaint_deadline(registered: bool, mode: FrameMode) {
+fn verify_repaint_deadline(offline_apc: bool, mode: FrameMode) {
     let (wake, wakes) = mpsc::channel();
 
     let (write, reads) = crossbeam_channel::bounded(2);
@@ -121,9 +121,10 @@ fn verify_repaint_deadline(registered: bool, mode: FrameMode) {
     let session = TerminalSession::test_session_with_frame_mode(
         move || {
             let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
-            if registered {
-                let id = InlineTicket::parse(b"0123456789abcdef0123456789abcdef").unwrap();
-                assert!(screen.ghostty.register(id));
+            if offline_apc {
+                assert!(screen.ghostty.enable_apc_v2());
+                screen.write_output(b"\x1b_Oa=T,i=1,p=1,r=1,c=1,C=1,q=2;YQ==\x1b\\");
+                assert_eq!(screen.ghostty.placements().len(), 1);
             }
             screen
         },

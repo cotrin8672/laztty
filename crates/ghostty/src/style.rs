@@ -69,8 +69,22 @@ impl Style {
         resolve_color(self.0.bg_color, colors)
     }
 
+    /// Kitty-style content and placement IDs use the color codes, not the
+    /// rendered colors. A palette value denotes the index even after OSC 4.
+    pub fn placeholder_colors(&self) -> (u32, u32) {
+        (color_id(self.0.fg_color), color_id(self.0.underline_color))
+    }
+
     pub fn underline_color(&self, colors: &RenderColors) -> Option<Rgb> {
         resolve_color(self.0.underline_color, colors)
+    }
+}
+
+fn color_id(color: StyleColor) -> u32 {
+    match color {
+        StyleColor::None => 0,
+        StyleColor::Palette(index) => u32::from(index.0),
+        StyleColor::Rgb(NativeRgb { r, g, b }) => u32::from_be_bytes([0, r, g, b]),
     }
 }
 
@@ -96,5 +110,25 @@ impl RenderColors {
     }
     pub fn palette(&self, index: u8) -> Rgb {
         display_rgb(self.0.palette[usize::from(index)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_ids_use_palette_indexes_and_rgb_bytes() {
+        let style = Style(style::Style {
+            fg_color: StyleColor::Palette(libghostty_vt::color::PaletteIndex(42)),
+            underline_color: StyleColor::Rgb(NativeRgb {
+                r: 0x12,
+                g: 0x34,
+                b: 0x56,
+            }),
+            ..Default::default()
+        });
+        assert!(style.underline().is_none());
+        assert_eq!(style.placeholder_colors(), (42, 0x12_3456));
     }
 }

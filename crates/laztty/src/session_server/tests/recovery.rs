@@ -127,7 +127,6 @@ fn ask_requires_the_additional_feature_even_when_storage_is_available() {
             pane_id: 0,
             command: Command::UseShell(0),
         };
-        assert!(!guest_can_request(&request));
         assert!(negotiated.check(&request).is_err());
     }
 }

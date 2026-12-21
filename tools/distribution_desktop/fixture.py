@@ -5,9 +5,6 @@ import ctypes as ct
 import json
 import os
 from pathlib import Path
-import re
-import socket
-import struct
 import sys
 import time
 import traceback
@@ -18,7 +15,9 @@ from .window import api, check, kernel32
 ESC = "\x1b"
 ST = ESC + "\\"
 COLS, ROWS = 100, 30
+HOSTED_MOTION_COLS = 64  # Fit the entire split window; each pane still holds the 24-column fixture.
 MARKER_ROW = 3
+SIBLING_ROW = 1  # Keep the ruler below the compositor-owned non-client border.
 VIEW_COL, VIEW_COLS, VIEW_ROWS = 3, 24, ROWS - 7
 GRID = (37, 192, 233)
 COLORS = {
@@ -66,45 +65,18 @@ class Console:
 
     def send(self, text):
         written = wt.DWORD()
-        check(self.write(self.stdout, text, len(text), ct.byref(written), None))
-        if written.value != len(text):
-            raise RuntimeError(f"ConPTY wrote {written.value} of {len(text)} characters")
+        units = len(text.encode("utf-16-le")) // 2
+        check(self.write(self.stdout, text, units, ct.byref(written), None))
+        if written.value != units:
+            raise RuntimeError(f"ConPTY wrote {written.value} of {units} UTF-16 units")
 
 
-def connect_control():
-    # Windows CPython lacks AF_UNIX connect address conversion. Use Winsock on its socket.
-    encoded = os.fsencode(os.environ["ORZMA_SOCK"])
-    if len(encoded) >= 108:
-        raise RuntimeError("ORZMA_SOCK exceeds the Windows AF_UNIX path limit")
-    address = struct.pack("H108s", 1, encoded)
-    winsock = ct.WinDLL("ws2_32")
-    connect = api(winsock, "connect", ct.c_int, ct.c_size_t, ct.c_char_p, ct.c_int)
-    wire = socket.socket(1, socket.SOCK_STREAM)
-    if connect(wire.fileno(), address, len(address)):
-        error = winsock.WSAGetLastError()
-        wire.close()
-        raise OSError(error, "Connect to the pane's Orzma socket")
-    wire.settimeout(10)
-    return wire
-
-
-def mount(console, control, *, cols=VIEW_COLS, rows=VIEW_ROWS):
-    def send(message):
-        control.sendall(json.dumps(message).encode("utf-8") + b"\n")
-
-    send({"op": "hello", "token": os.environ["ORZMA_TOKEN"]})
-    send({"op": "register", "kind": "dir", "root": str(PAGE.parent), "entry": PAGE.name, "interactive": True})
-    with control.makefile("rb") as source:
-        for line in source:
-            reply = json.loads(line)
-            if "ok" in reply:
-                break
-        else:
-            raise RuntimeError("The Orzma socket closed before registering the page")
-    if not reply["ok"] or not re.fullmatch(r"[0-9a-f]{32}", reply.get("instance", "")):
-        raise RuntimeError(f"The Orzma registration failed: {reply}")
+def mount(console, *, cols=VIEW_COLS, rows=VIEW_ROWS):
+    encoded = base64.b64encode(PAGE.read_bytes()).decode("ascii")
+    if len(encoded) > 4096:
+        raise RuntimeError("The desktop fixture must fit in one Orzma V2 APC chunk")
     console.send(cup(MARKER_ROW, VIEW_COL)
-                 + f"{ESC}_Omount;n={reply['instance']},r={rows},c={cols}{ST}")
+                 + f"{ESC}_Oa=T,i=7,r={rows},c={cols},C=1,q=2;{encoded}{ST}")
 
 
 def claim_pane(case):
@@ -126,11 +98,10 @@ def mark_ready(pane):
 
 def child(case, *, history_lines=None):
     pane = claim_pane(case)
-    control = None
     try:
         console = Console()
         color = GRID if pane.name == "left" else COLORS["stationary_sibling"]
-        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0, 0, color, 4))
+        console.send(f"{ESC}[?25l{ESC}[2J" + mark(0 if pane.name == "left" else SIBLING_ROW, 0, color, 4))
         mark_ready(pane)
         if pane.name == "left":
             dimensions = pane / "cell-height"
@@ -144,37 +115,37 @@ def child(case, *, history_lines=None):
             ink = cup(MARKER_ROW, 13) + f"{ESC}[38;2;{red};{green};{blue}mHHH{ESC}[0m"
             history = cup(ROWS - 1, 0) + "\r\n".join(history_lines or [""] * 25)
             console.send(history + mark(MARKER_ROW, 0, COLORS["cell_bg"], 2) + image(height) + ink)
-            control = connect_control()
-            mount(console, control)
+            mount(console)
             console.send(cup(ROWS - 1, 0))
-        # The socket and the normal terminal session stay live until the driver closes the window.
+        # Keep the terminal session live until the driver closes the window.
         time.sleep(120)
     except Exception:
         (pane / "child-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         raise
-    finally:
-        if control is not None:
-            control.close()
 
 
-def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture"):
+def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture", cols=COLS):
     for pane in ("left", "right"):
         (case / pane).mkdir()
     argv = (sys.executable, str(entry), fixture_mode, str(case))
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
-    backdrop = "  win32_system_backdrop = 'Acrylic',\n" if acrylic_cards else ""
+    backdrop = "Acrylic" if acrylic_cards else "Disable"
     opacity = 0 if acrylic_cards else 1
     focus_bindings = """
-    { key = 'F2', action = laztty.action.ActivatePaneDirection 'Left' },
-    { key = 'F3', action = laztty.action.ActivatePaneDirection 'Right' },
+map.set('n', '<F2>', act.activate_pane_direction 'left')
+map.set('n', '<F3>', act.activate_pane_direction 'right')
+map.set('n', '<F10><F11>', 'seq<Esc>')
+map.set('n', '<F12>', function() return nil end)
+map.set('n', '<F12><F11>', 'long')
 """ if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-return {{
+local act, map = laztty.action, laztty.keymap
+map.set('n', '<F9>', act.split_pane {{ direction = 'right' }})
+{focus_bindings}return {{
   default_prog = {{ {launch} }},
   font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
-{backdrop}  colors = {{ background = '#17283f', foreground = '#efefef' }},
-  keys = {{
-    {{ key = 'F9', action = laztty.action.SplitPane {{ direction = 'Right' }} }},
-{focus_bindings}  }},
+  win32_system_backdrop = '{backdrop}', start_maximized = false,
+  initial_cols = {cols}, initial_rows = {ROWS},
+  colors = {{ background = '#17283f', foreground = '#efefef' }},
 }}
 """, encoding="utf-8")

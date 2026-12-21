@@ -143,6 +143,10 @@ jobs:
       - run: cargo install --locked --version 0.68.0 kani-verifier
       - run: cargo kani setup
       - run: cargo metadata --locked --format-version 1 > /dev/null && cargo kani -p laztty-geometry
+      - name: Prove bounded key sequence and native input replay
+        run: kani --output-format terse crates/laztty/src/keyboard/replay.rs
+      - name: Prove Orzma Unicode placeholder invariants
+        run: cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing
 
   mutation:
     name: Scroll and APC mutations
@@ -359,24 +363,6 @@ jobs:
           . "$env:RUNNER_TEMP/coverage-env.ps1"
           python tools/check_coverage_panes.py $env:COVERAGE_STAGE --output target/quality/host-coverage/panes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure shared WebView coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --trace-bootstrap --binary $env:COVERAGE_EXE --out target/quality/host-coverage/webview
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure WebView placement coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_shared_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --placement --out target/quality/host-coverage/placement
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure SSH WebView recovery coverage
-        shell: pwsh
-        run: |
-          . "$env:RUNNER_TEMP/coverage-env.ps1"
-          python tools/check_ssh_webview_windows.py --managed-server --binary $env:COVERAGE_EXE --recovery --out target/quality/host-coverage/ssh-webview
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise offline Orzma APC without a dialog on a private desktop
         id: apc
         shell: pwsh
@@ -385,7 +371,7 @@ jobs:
           cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
             --output-path target/quality/host-coverage/pre-orzma-apc-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted
+          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted --unicode
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate Windows workspace coverage reports
         if: ${{ !cancelled() && (success() || steps.apc.outcome == 'failure') }}
@@ -676,7 +662,7 @@ jobs:
     env:
       SOURCE_SHA: ${{ needs.source.outputs.sha }}
       RCA_REV: 50f61cd7b675beda39d006f40ef8d1cd5f53153b
-      RCA_ROOT: ${{ github.workspace }}/../rust-code-analysis
+      RCA_ROOT: ${{ github.workspace }}/target/quality-tools/rca-install
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -688,13 +674,23 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.RCA_ROOT }}
-          key: rust-code-analysis-cli-${{ env.RCA_REV }}-${{ runner.os }}
+          key: rust-code-analysis-cli-${{ env.RCA_REV }}-${{ runner.os }}-${{ runner.arch }}
       # crates.io stopped at 0.0.25 (2023), so the CLI is built from a pinned upstream commit.
+      - name: Check out the pinned analyzer without its test repositories
+        if: steps.rca.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mozilla/rust-code-analysis
+          ref: ${{ env.RCA_REV }}
+          path: target/quality-tools/rca-source
+          submodules: false
+          persist-credentials: false
       - name: Build rust-code-analysis
         if: steps.rca.outputs.cache-hit != 'true'
         run: |
-          cargo +stable install --locked --git https://github.com/mozilla/rust-code-analysis --rev "$RCA_REV" \
-            rust-code-analysis-cli --root "$RCA_ROOT"
+          source=target/quality-tools/rca-source
+          test "$(git -C "$source" rev-parse HEAD)" = "$RCA_REV"
+          cargo +stable install --locked --path "$source/rust-code-analysis-cli" --root "$RCA_ROOT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.rca.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:

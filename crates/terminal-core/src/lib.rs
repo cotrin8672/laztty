@@ -52,6 +52,8 @@ pub use kitty_drop::{
 pub use launcher::resume_command_line;
 pub use laztty_display::SmolStr;
 pub use laztty_ghostty::KittyGraphicsOptions;
+#[cfg(feature = "apc-fuzzing")]
+pub use orzma_v2::fuzz_support::{fuzz_orzma_deflate, fuzz_orzma_wire};
 pub use progress::{ProgressState, TerminalProgress};
 pub use search::{HistorySearch, MatchType};
 pub use selection::SelectionKind;
@@ -59,10 +61,7 @@ pub use user_vars::UserVars;
 #[cfg(feature = "apc-fuzzing")]
 #[doc(hidden)]
 pub use webview_placement::check_apc_stream;
-pub use webview_placement::{
-    AnchorKind, InlineTicket, RelativeTo, SurfaceLayout, SurfaceUpdate, WebviewChange,
-    WebviewError, WebviewPlacement, WebviewState,
-};
+pub use webview_placement::{InlineTicket, WebviewPlacement};
 pub use worker::{ClipboardReadRequest, lock_or_recover, read_or_recover, write_or_recover};
 
 pub(crate) use laztty_ghostty::Scroll;

@@ -1,6 +1,5 @@
 use super::*;
 use crate::session_server::{
-    Access,
     persistence::VerificationSummary,
     session::{
         DormantState, PaneKind, Session,
@@ -162,7 +161,7 @@ fn paused_job(root: &Path) -> (Session, Plan) {
     record.verification_summary.relationship = Relationship::DirectShellChild;
     let resolved = lookup.resolve();
     let session = paused();
-    session.attach(1, true, Access::Owner).unwrap();
+    session.attach(1, true, true).unwrap();
     session.focus_window(1, true, 1, false).unwrap();
     let plan = {
         let mut guard = session.lock_live();
@@ -224,7 +223,7 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
     use std::sync::mpsc;
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
-    session.attach(2, true, Access::Owner).unwrap();
+    session.attach(2, true, true).unwrap();
     session.focus_window(2, true, 1, false).unwrap();
     let (hook, peer) = mpsc::channel::<()>();
     let prepared = session
@@ -264,7 +263,7 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
 fn approved_job_survives_resize_and_split_in_its_window() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
-    session.attach(2, true, Access::Owner).unwrap();
+    session.attach(2, true, true).unwrap();
     session.focus_window(2, true, 1, false).unwrap();
 
     let prepared = session
@@ -343,6 +342,8 @@ fn automatic_resume_requires_matching_evidence_boundary_and_exact_arguments() {
     assert!(!allowed(&lookup, &rule));
     rule.cwd_under = lookup.saved.to_str().unwrap().into();
     assert!(allowed(&lookup, &rule));
+    // Ask has no rules: even an otherwise fully verified candidate needs consent.
+    assert!(!lookup.resolve().allowed(&lookup, &[]));
     let record = Arc::make_mut(&mut lookup.record);
     record.owner_kind = OwnerKind::Job;
     record.verification_summary.relationship = Relationship::DirectShellChild;
@@ -361,4 +362,71 @@ fn automatic_resume_requires_matching_evidence_boundary_and_exact_arguments() {
         change(Arc::make_mut(&mut changed.record));
         assert!(!allowed(&changed, &rule));
     }
+}
+
+#[test]
+fn approval_never_overrides_recorded_owner_or_shutdown_evidence() {
+    use ExitState::{ExitPending, Running};
+    use OwnerKind::{Job, Root};
+    use Relationship::{DirectShellChild, Other, Root as RootRelation};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut lookup, rule) = fixture(dir.path());
+    let rules = std::slice::from_ref(&rule);
+    let resolved = lookup.resolve();
+    // This only compares evidence against a rule: the fixture is never launched.
+    for (owner, relation, pair_ok) in [
+        (Root, RootRelation, true),
+        (Root, DirectShellChild, false),
+        (Root, Other, false),
+        (Job, RootRelation, false),
+        (Job, DirectShellChild, true),
+        (Job, Other, false),
+    ] {
+        for (confirm, exit, clean_record) in [
+            (false, Running, true),
+            (true, Running, false),
+            (false, ExitPending, false),
+            (true, ExitPending, false),
+        ] {
+            let rec = Arc::make_mut(&mut lookup.record);
+            rec.owner_kind = owner;
+            rec.verification_summary.relationship = relation;
+            rec.confirm = confirm;
+            rec.exit_state = exit;
+            assert_eq!(
+                resolved.candidate_image(&lookup).is_some(),
+                pair_ok && clean_record,
+                "a Lua callback must not receive an unverified candidate"
+            );
+            assert_eq!(
+                resolved.allowed(&lookup, rules),
+                pair_ok && clean_record,
+                "{owner:?}/{relation:?} confirm={confirm} {exit:?}"
+            );
+            assert!(
+                !resolved.allowed(&lookup, &[]),
+                "ask never authorizes a launch"
+            );
+        }
+    }
+}
+
+#[test]
+fn matching_rule_does_not_approve_another_image_or_a_missing_reported_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut lookup, rule) = fixture(dir.path());
+    let rules = std::slice::from_ref(&rule);
+    let sibling = dir.path().join("another");
+    fs::create_dir(&sibling).unwrap();
+    let same_basename = sibling.join("tool.exe");
+    copy_exe(&same_basename);
+    assert!(lookup.resolve().allowed(&lookup, rules));
+    let original = lookup.record.verification_summary.image.clone();
+    Arc::make_mut(&mut lookup.record).verification_summary.image = same_basename;
+    assert!(!lookup.resolve().allowed(&lookup, rules));
+    let record = Arc::make_mut(&mut lookup.record);
+    record.verification_summary.image = original;
+    record.cwd_source = CwdSource::Reported;
+    record.cwd = Some(dir.path().join("missing"));
+    assert!(!lookup.resolve().allowed(&lookup, rules));
 }

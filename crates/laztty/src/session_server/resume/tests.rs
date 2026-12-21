@@ -285,7 +285,6 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         Clipboard::default(),
         DndOutbox::default(),
         Arc::new(policy),
-        false,
     )
     .unwrap();
     context.watch_shell_events(crate::session_wire::ShellEventFilter {
@@ -295,7 +294,7 @@ fn real_pty_reports_reach_only_the_local_receiver() {
     let (terminal, _, source) = context
         .start(0, argv, None, &context.directory, geometry)
         .unwrap();
-    source.bind(0, &mut Default::default());
+    source.bind(0);
     let policy = context.resume_policy();
     let pane = lock_or_recover(&policy.panes)[&0].upgrade().unwrap();
     assert!(laztty_core::bundled_conpty_loaded());

@@ -2,7 +2,6 @@
 mod clipboard;
 mod config;
 mod configured;
-mod consent;
 mod dnd;
 mod events;
 mod history;
@@ -15,7 +14,6 @@ mod scene;
 mod surfaces;
 mod wheel;
 
-use crate::host::dropped_files::DropHost;
 use crate::host::{
     motion::{SplitTransition, client_animations_enabled},
     split_motion::SplitFrame,
@@ -110,6 +108,7 @@ pub(crate) struct AttachedWindow {
     clipboard_reads: clipboard::ReadGate<ClipboardReadPrompt>,
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
+    resume_review: Option<crate::config::ResumeReview>,
 }
 
 impl AttachedWindow {
@@ -146,7 +145,7 @@ impl AttachedWindow {
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,
-        options: Options,
+        mut options: Options,
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
         ime_gate: std::rc::Rc<LeaderImeGate>,
@@ -195,6 +194,7 @@ impl AttachedWindow {
             shortcut: std::rc::Rc::new(std::cell::RefCell::new(ShortcutState::new(
                 options.keys.clone(),
             ))),
+            resume_review: options.resume_review.take(),
             options,
             scene: None,
             keys: Keyboard::default(),
@@ -267,7 +267,6 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::WebView) => {
-                self.allow_surfaces()?;
                 self.poll_configured()?;
                 self.poll_surfaces()?;
                 if !self.focused
@@ -299,10 +298,6 @@ impl AttachedWindow {
                     self.poll_shell_events();
                 }
                 ended
-            }
-            GuiEvent::FilesDropped(point, paths) => {
-                self.legacy_file_drop(point, paths)?;
-                false
             }
             GuiEvent::NonClientMove(point) => {
                 self.chrome_pointer(Some(point));
@@ -696,6 +691,10 @@ impl AttachedWindow {
         if crate::input_state::take_due(&mut self.software_retry, now) {
             self.window.request_redraw();
         }
+        if self.shortcut.borrow_mut().expire_leader(now) {
+            self.window.request_redraw();
+        }
+        self.run_deferred_keys();
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,

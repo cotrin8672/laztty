@@ -280,29 +280,36 @@ impl Resolved {
             .then_some(current)
     }
 
-    pub fn allowed(&self, lookup: &Lookup, rules: &[ProgramRule]) -> bool {
-        let Some(image) = &self.image else {
-            return false;
-        };
+    /// Provenance is independent from authorization to run the proposed arguments.
+    pub(super) fn candidate_image(&self, lookup: &Lookup) -> Option<&PathBuf> {
+        let image = self.image.as_ref()?;
         let record = &lookup.record;
         let verified = &record.verification_summary;
-        !record.confirm
+        (!record.confirm
             && record.exit_state == ExitState::Running
             && matches!(
                 (record.owner_kind, verified.relationship),
                 (OwnerKind::Root, Relationship::Root)
                     | (OwnerKind::Job, Relationship::DirectShellChild)
             )
-            && executable(&verified.image).as_ref() == Some(image)
-            && rules.iter().any(|rule| {
-                executable(Path::new(&rule.image)).as_ref() == Some(image)
-                    && directory(Path::new(&rule.cwd_under))
-                        .is_some_and(|base| self.cwd.starts_with(base))
-                    && record
-                        .argv
-                        .get(1..)
-                        .is_some_and(|args| matches_args(args, &rule.args))
-            })
+            && executable(&verified.image).as_ref() == Some(image))
+        .then_some(image)
+    }
+
+    pub fn allowed(&self, lookup: &Lookup, rules: &[ProgramRule]) -> bool {
+        let Some(image) = self.candidate_image(lookup) else {
+            return false;
+        };
+        let record = &lookup.record;
+        rules.iter().any(|rule| {
+            executable(Path::new(&rule.image)).as_ref() == Some(image)
+                && directory(Path::new(&rule.cwd_under))
+                    .is_some_and(|base| self.cwd.starts_with(base))
+                && record
+                    .argv
+                    .get(1..)
+                    .is_some_and(|args| matches_args(args, &rule.args))
+        })
     }
 }
 

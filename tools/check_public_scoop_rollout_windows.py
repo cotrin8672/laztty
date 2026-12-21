@@ -1,4 +1,4 @@
-"""Verify public monolithic Scoop 0.4.0 → staged monolithic 0.5.0, reset, and clean install."""
+"""Exercise the public 0.4 → 0.5 or 0.5 → split fixture with a disposable Scoop bucket."""
 
 import hashlib
 from contextlib import contextmanager
@@ -15,15 +15,18 @@ from threading import Thread
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-from package_windows import X64_BINARIES, RUNTIME_MANIFEST, render_manifest
+from release_version import release_layout
+from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, SPLIT_SERVER, X64_BINARIES, render_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOOP_ROOT = ROOT / "target/scoop"
 ARCHIVE_SHA256 = "0316daa57c2d8be6c2ffd868c70819f9b9a102bf45d1ea47c8c94313b249a92c"
 MANIFEST_SHA256 = "61904bc3658f2b0a701344b378b3965c8b19be4efbeeb52c59fcd2f460ad5f74"
-RELEASE = "https://github.com/cotrin8672/laztty/releases/download/v0.4.0/"
+MONO_05_ARCHIVE_SHA256 = "d22b041d24443be4d6514426caa46af403c392e14614b5d45c2b7a6cdf1bad73"
+MONO_05_MANIFEST_SHA256 = "54d0fb99f8011ed12686dbf919a98fa8287d6f4f4caa5f79f4fa9b6a82b1318f"
 ARCHIVE = "laztty-windows-x64.zip"
+VIEWER_RELEASE = "0.4.0"
 CANDIDATE_VERSION = "0.5.0"
 SCOOP_REV = "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f"
 BASE = "https://github.com/cotrin8672/laztty/releases/download/v"
@@ -83,7 +86,9 @@ def install_manifest(manifest, uri, target):
     target.write_text(json.dumps(manifest), encoding="utf-8")
 
 
-def verify_phase(archives, phase, version, expected, old):
+def verify_phase(archives, phase, version, expected):
+    old = version == VIEWER_RELEASE
+    split = release_layout(version) == "split"
     installed = SCOOP_ROOT / "apps/laztty/current"
     shims = SCOOP_ROOT / "shims"
     require(installed.resolve(strict=True).name == version, f"{phase}: wrong current version")
@@ -100,19 +105,28 @@ def verify_phase(archives, phase, version, expected, old):
                     require(sha(installed / member.filename) == hashlib.file_digest(src, "sha256").hexdigest(),
                             f"{phase}: installed bytes differ: {member.filename}")
     if not old:
-        require(not (installed / "laztty-view.exe").exists() and not (installed / "laztty-server.exe").exists(),
-                "Expected one laztty application image; no split server or old viewer")
+        require(not (installed / "laztty-view.exe").exists() and (installed / SPLIT_SERVER).is_file() == split
+                and (installed / RUNTIME_SIGNATURE).is_file() == split,
+                f"{phase}: wrong installed package layout")
         runtime = json.loads((installed / RUNTIME_MANIFEST).read_bytes())
-        require(runtime == {name: sha(installed / name) for name in X64_BINARIES},
-                "Expected monolithic runtime with both roles in laztty.exe")
-    commands = [[binary], [shims / "laztty-view.exe"]] if old else [[binary], [binary, "view"]]
+        images = (*X64_BINARIES, SPLIT_SERVER) if split else X64_BINARIES
+        identity = {name: sha(installed / name) for name in images}
+        if split:
+            identity["format"] = "laztty-split-v1"
+        require(runtime == identity, f"{phase}: installed runtime manifest does not match its images")
+    commands = [[binary], [shims / "laztty-view.exe"]] if old else [[binary], [binary, "test"]]
+    if expected == MONO_05_ARCHIVE_SHA256:  # Only the pinned public 0.5 includes this retired CLI.
+        commands.append([binary, "view"])
     for command in commands:
         help = subprocess.run([*command, "--help"], capture_output=True, check=True, env=isolated_env())
         require(b"--help" in help.stdout, f"{phase}: CLI help failed for {command}")
+        if split:
+            expected_cli = " ".join(["laztty", *command[1:]]).encode()
+            require(expected_cli in help.stdout, f"{phase}: wrong CLI entry point for {command}")
     require(sha(archives) == expected, f"{phase}: mutated archive")
     print(json.dumps({"phase": phase, "version": version, "archive_sha256": expected,
                       "installed_client_sha256": sha(installed / "laztty.exe"),
-                      "viewer_shim": old, "public_help": True, "gui_pty_checked": False}), flush=True)
+                      "viewer_shim": old, "split_server": split, "public_help": True, "gui_pty_checked": False}), flush=True)
 
 
 def git(repo, *args):
@@ -135,7 +149,7 @@ def candidate_manifest(candidate):
                            download_base=BASE+CANDIDATE_VERSION, digest=digest)
 
 
-def test(candidate, isolated_local=False):
+def test(candidate, isolated_local=False, *, split=False):
     require(os.name == "nt", "Windows is required")
     hosted = os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
     if not hosted:
@@ -147,22 +161,33 @@ def test(candidate, isolated_local=False):
     checkout = SCOOP_ROOT / "apps/scoop/current"
     rev = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
     require(rev == SCOOP_REV, "Isolated Scoop checkout must be pinned")
-    next_manifest = candidate_manifest(candidate)
+    # The split caller already verified the candidate signature, ZIP and manifest
+    # with its ephemeral key. Only the disposable bucket rewrites the download URL.
+    if split:
+        next_manifest = json.loads(candidate.with_name("laztty.json").read_bytes())
+        require(release_layout(next_manifest["version"]) == "split" and next_manifest["bin"] == ["laztty.exe"]
+                and next_manifest["architecture"]["64bit"]["hash"] == sha(candidate),
+                "Expected the exact verified split fixture")
+        prior, prior_hash, manifest_hash = CANDIDATE_VERSION, MONO_05_ARCHIVE_SHA256, MONO_05_MANIFEST_SHA256
+    else:
+        next_manifest = candidate_manifest(candidate)
+        prior, prior_hash, manifest_hash = VIEWER_RELEASE, ARCHIVE_SHA256, MANIFEST_SHA256
+    version = next_manifest["version"]
     candidate_hash = next_manifest["architecture"]["64bit"]["hash"]
     for path in ("shims", "buckets"):
         (SCOOP_ROOT / path).mkdir(exist_ok=True)
     require(not (SCOOP_ROOT / "apps/laztty").exists(), "Scoop root was not fresh")
     with TemporaryDirectory(prefix="laztty-scoop-") as folder:
         root = Path(folder)
-        old_file = root / "v0.4.0" / ARCHIVE
+        old_file = root / f"v{prior}" / ARCHIVE
         old_file.parent.mkdir()
-        download(RELEASE + ARCHIVE, old_file, ARCHIVE_SHA256)
+        download(f"{BASE}{prior}/{ARCHIVE}", old_file, prior_hash)
         old_metadata = old_file.with_name("laztty.json")
-        download(RELEASE + old_metadata.name, old_metadata, MANIFEST_SHA256)
+        download(f"{BASE}{prior}/{old_metadata.name}", old_metadata, manifest_hash)
         previous = json.loads(old_metadata.read_bytes())
-        require(previous["version"] == "0.4.0" and previous["bin"] == ["laztty.exe", "laztty-view.exe"]
-                and previous["architecture"]["64bit"]["hash"] == ARCHIVE_SHA256,
-                "Expected current public 0.4.0 release metadata")
+        prior_shims = ["laztty.exe", "laztty-view.exe"] if prior == VIEWER_RELEASE else ["laztty.exe"]
+        require(previous["version"] == prior and previous["bin"] == prior_shims
+                and previous["architecture"]["64bit"]["hash"] == prior_hash, "Wrong public release metadata")
         new_file = root / "candidate" / ARCHIVE
         new_file.parent.mkdir()
         shutil.copyfile(candidate, new_file)
@@ -172,31 +197,31 @@ def test(candidate, isolated_local=False):
         published = remote / "bucket/laztty.json"
         published.parent.mkdir()
         with serve(root) as uri:
-            install_manifest(previous, f"{uri}/v0.4.0/{ARCHIVE}", published)
+            install_manifest(previous, f"{uri}/v{prior}/{ARCHIVE}", published)
             git(remote, "init", "--initial-branch=main")
             git(remote, "add", "bucket/laztty.json")
             git(remote, "-c", "user.name=Scoop test", "-c", "user.email=scoop-test@example.invalid",
-                "commit", "-m", "Pin untouched public 0.4.0")
+                "commit", "-m", f"Pin untouched public {prior}")
             scoop_command("bucket", "add", "laztty", remote.as_uri())
             scoop_command("install", "--no-update-scoop", "laztty/laztty")
-            verify_phase(old_file, "public old install", "0.4.0", ARCHIVE_SHA256, old=True)
+            verify_phase(old_file, "public old install", prior, prior_hash)
             install_manifest(next_manifest, f"{uri}/candidate/{ARCHIVE}", published)
             git(remote, "add", "bucket/laztty.json")
             git(remote, "-c", "user.name=Scoop test", "-c", "user.email=scoop-test@example.invalid",
-                "commit", "-m", "Offer release-build monolithic 0.5.0 candidate")
+                "commit", "-m", f"Offer {version} candidate")
             # Refresh only the local test bucket; keep the Scoop runtime pinned.
             git(SCOOP_ROOT / "buckets/laztty", "pull", "--ff-only")
             # Equivalent to the timestamp set by Scoop's bucket update.
             from datetime import datetime
             scoop_command("config", "LAST_UPDATE", datetime.now().isoformat())
             scoop_command("update", "laztty")
-            verify_phase(new_file, "update", CANDIDATE_VERSION, candidate_hash, old=False)
-            scoop_command("reset", "laztty@0.4.0")
-            verify_phase(old_file, "rollback", "0.4.0", ARCHIVE_SHA256, old=True)
+            verify_phase(new_file, "update", version, candidate_hash)
+            scoop_command("reset", f"laztty@{prior}")
+            verify_phase(old_file, "rollback", prior, prior_hash)
             scoop_command("uninstall", "laztty")
             require(not (SCOOP_ROOT / "apps/laztty").exists(), "Old installation was not removed")
             scoop_command("install", "--no-update-scoop", "laztty/laztty")
-            verify_phase(new_file, "clean install", CANDIDATE_VERSION, candidate_hash, old=False)
+            verify_phase(new_file, "clean install", version, candidate_hash)
 
 
 if __name__ == "__main__":

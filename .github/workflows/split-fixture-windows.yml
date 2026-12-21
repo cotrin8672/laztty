@@ -1,5 +1,20 @@
 name: Split Windows ZIP fixture
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/split-fixture-windows.yml'
+      - 'crates/laztty/src/persistence/writer.rs'
+      - 'crates/laztty/src/session_pipe.rs'
+      - 'crates/laztty/src/session_pipe/identity.rs'
+      - 'crates/laztty/src/session_pipe/io_pipe.rs'
+      - 'crates/laztty/src/session_pipe/save_exit.rs'
+      - 'crates/laztty/src/session_server/shutdown.rs'
+      - 'crates/laztty/src/session_server/session/shutdown.rs'
+      - 'tools/build_split_fixture_windows.py'
+      - 'tools/check_session_generations_windows.py'
+      - 'tools/split_managed_smoke.py'
+      - 'tools/test_split_managed_smoke.py'
+      - 'tools/windows_rollout_preflight.py'
   workflow_dispatch:
 
 permissions:
@@ -27,9 +42,18 @@ jobs:
       - name: Install the script runner
         run: python -m pip install uv==0.12.19
       - name: Verify the fixture packager
-        run: uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
+        run: |
+          uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_fixture_windows.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --python 3.13 --with cryptography==50.0.0 python -m unittest discover -s tools -p test_split_managed_smoke.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build both pairs, package, install, and run the public shim
-        run: uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures --check-scoop
+        run: |
+          $source = git rev-parse HEAD
+          $tree = git rev-parse 'HEAD^{tree}'
+          uv run --python 3.13 --script tools/build_split_fixture_windows.py --out target/split-fixtures --check-scoop --check-managed-connect --expect-source $source --expect-tree $tree
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content -Raw target/split-fixtures/fixture-report.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: split-debug-fixtures-not-releases

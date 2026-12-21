@@ -1,17 +1,13 @@
 """Verify recorded pointer failures cannot become successful gestures."""
 
-import json
 import os
 from pathlib import Path
-import subprocess
-import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from ci_quality_checks import desktop_required, required_jobs
 from distribution_desktop.pointer_evidence import (
-    enable_native_pointer_log, use_hosted_cursor_alignment, verify_click, verify_placement_hits,
+    enable_native_pointer_log, use_hosted_cursor_alignment, verify_click,
 )
 
 
@@ -124,40 +120,6 @@ class PointerEvidence(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "document changed"):
             self.click()
-
-    def test_placement_keeps_negative_parent_and_still_requires_the_correct_order(self):
-        child = {"x": 63, "y": 57, "n": 1}
-        again = {"x": 63, "y": 57, "n": 2}
-        parent = {"x": -1, "y": -1, "n": 1, "pointer_events": [self.down, self.up]}
-        record = Mock()
-        with self.assertRaises(AssertionError):
-            verify_placement_hits(record, [child, parent, again])
-        record.assert_called_once_with("placement DOM replies", hits=[child, parent, again])
-        verify_placement_hits(record, [child, parent | {"x": 83, "y": 98}, again])
-
-    def test_bootstrap_fixture_runs_under_its_isolated_python_flags(self):
-        script = Path(__file__).resolve().with_name("check_shared_webview_windows.py")
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            python = sys._base_executable
-            # A second Python stands in for laztty: "session attach" emits
-            # the expected rejection and "view" returns immediately.
-            (root / "session").write_text(
-                "import sys; print('session is unavailable', file=sys.stderr); sys.exit(1)\n",
-                encoding="utf-8",
-            )
-            (root / "view").touch()
-            (root / "window-ready").touch()
-            result = subprocess.run(
-                [python, "-I", "-S", script, "--fixture", python, "--read-keys"],
-                cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
-            )
-            launch = root / "launch.json"
-            self.assertTrue(launch.is_file(), result.stderr)
-            status, diagnostic = json.loads(launch.read_text(encoding="utf-8"))
-            self.assertEqual((status, diagnostic.strip()), (1, "session is unavailable"))
-            # EOF on the fixture terminal input stops the subprocess promptly.
-            self.assertIn("EOFError", result.stderr)
 
     def test_native_trace_is_narrow_and_ci_runs_both_users_of_the_helper(self):
         env = {"unrelated": "unchanged", "LAZTTY_LOG_FILE": "previous"}

@@ -1,11 +1,8 @@
-use super::{
-    Attachment, GUEST_REQUEST_DENIED, Server, guest_can_request, session::PollOutcome,
-    view::ViewWake,
-};
+use super::{Attachment, Server, session::PollOutcome, view::ViewWake};
 use crate::lock_or_recover;
 use crate::{
     session_frame::{WireImageMetaCache, WireImageSent},
-    session_pipe::{Access, Pipe},
+    session_pipe::Pipe,
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -52,23 +49,18 @@ impl WindowReply {
     }
 }
 
-fn subscribe(
+fn subscribe_webviews(
     pipe: &Pipe,
     writer: &Arc<Mutex<Pipe>>,
     codec: WireCodec,
     attachment: &Attachment,
-    access: Access,
     large_views: bool,
-) -> Result<Option<PushSink>> {
+) -> Result<()> {
     if !large_views {
-        return Ok(None);
+        return Ok(());
     }
     let sink = push_sink(pipe, writer, codec)?;
-    if access == Access::Guest {
-        return Ok(Some(sink));
-    }
-    attachment.session.subscribe_webviews(attachment.id, sink)?;
-    Ok(None)
+    attachment.session.subscribe_webviews(attachment.id, sink)
 }
 
 impl Server {
@@ -76,7 +68,6 @@ impl Server {
         &self,
         pipe: &mut Pipe,
         attachment: &Attachment,
-        access: Access,
         large_views: bool,
         codec: WireCodec,
     ) -> Result<()> {
@@ -89,7 +80,7 @@ impl Server {
         let output_wake = wake.clone();
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
-        let push = subscribe(pipe, &writer, codec, attachment, access, large_views)?;
+        subscribe_webviews(pipe, &writer, codec, attachment, large_views)?;
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
@@ -181,16 +172,8 @@ impl Server {
                 }
             })?;
 
-        let result = self.receive_window(
-            pipe,
-            attachment,
-            access,
-            codec,
-            &polls,
-            &feedback,
-            wake.as_deref(),
-            push,
-        );
+        let result =
+            self.receive_window(pipe, attachment, codec, &polls, &feedback, wake.as_deref());
         pipe.cancel();
         if let Some(wake) = &wake {
             wake.close();
@@ -198,17 +181,14 @@ impl Server {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn receive_window(
         &self,
         pipe: &mut Pipe,
         attachment: &Attachment,
-        access: Access,
         codec: WireCodec,
         polls: &mpsc::SyncSender<ViewPoll>,
         feedback: &Arc<Mutex<Feedback>>,
         wake: Option<&ViewWake>,
-        mut push: Option<PushSink>,
     ) -> Result<()> {
         // Requests arrive in input order while frame capture, encoding and
         // transport writes run on a separate worker. The window asks for one
@@ -216,19 +196,7 @@ impl Server {
         let mut clipboard_reply = ClipboardParts::default();
         loop {
             let request = wire::read_with(pipe, codec)?;
-            if access == Access::Guest && !guest_can_request(&request) {
-                lock_or_recover(feedback).notice = Some(GUEST_REQUEST_DENIED.into());
-                if let Some(wake) = wake {
-                    wake.notify();
-                }
-                continue;
-            }
             let reply = match request {
-                Request::EnableWebviews => {
-                    let sink = push.take().context("unexpected WebView subscription")?;
-                    attachment.session.subscribe_webviews(attachment.id, sink)?;
-                    continue;
-                }
                 Request::Webview(request) => attachment
                     .session
                     .webview(attachment.id, request)

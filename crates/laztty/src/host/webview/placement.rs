@@ -1,10 +1,10 @@
 use super::WebViewCells;
 use crate::host::split_motion::{PanePixels, SplitFrame};
+use crate::session_wire::PlacementSize;
 use crate::webview::Placement;
 use laztty_geometry::{ExtentRect, PixelPoint, PixelRect, SurfacePlacement, place_surface};
 use laztty_render::GridPlacement;
 use laztty_session::{PanePlacement, PaneRect};
-use laztty_surface::CellSize;
 use windows::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::POINT;
 
@@ -83,7 +83,7 @@ pub(crate) fn pointer_in_viewport(placement: Placement, point: POINT) -> (POINT,
 
 pub(crate) fn placement(
     origin: (i32, i32),
-    size: CellSize,
+    size: PlacementSize,
     cell_size: (u32, u32),
     grid: GridPlacement,
     pane_clip: ExtentRect,

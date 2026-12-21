@@ -4,8 +4,8 @@ use crate::{
     clipboard::get as get_clipboard,
     config::{Action, Shortcut},
     keyboard::{
-        HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, ShortcutDecision,
-        is_window_close_chord, prepare_shortcut_step, uses_ime_commit,
+        DeferredKeys, HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, SavedEvent,
+        ShortcutDecision, finish_shortcut_step, is_window_close_chord, uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
     terminal_input::append_text,
@@ -91,9 +91,9 @@ impl AttachedWindow {
                     self.send_standalone_text(&mut text, commit);
                     self.process_key(key)?;
                 }
-                KeyboardEvent::Release(held, mods) => {
+                KeyboardEvent::Release(id, mods) => {
                     self.send_standalone_text(&mut text, commit);
-                    self.release_key(&held, mods);
+                    self.key_released(id, mods);
                 }
                 KeyboardEvent::ImeCommit(pane, ime_text) => {
                     self.send_standalone_text(&mut text, commit);
@@ -117,7 +117,7 @@ impl AttachedWindow {
                         self.process_key(key)?;
                         continue;
                     }
-                    match self.resolve_shortcut(VK_F4, mods, key.repeat())? {
+                    match self.resolve_shortcut(&key)? {
                         KeyRoute::Forward => (),
                         route => {
                             self.route_key(&key, route);
@@ -165,7 +165,7 @@ impl AttachedWindow {
             return Ok(());
         }
         self.keys.suppress_character(&key);
-        let route = self.resolve_shortcut(key.vk, key.shortcut_modifiers(), key.repeat())?;
+        let route = self.resolve_shortcut(&key)?;
         self.route_key(&key, route);
         Ok(())
     }
@@ -223,41 +223,35 @@ impl AttachedWindow {
         }
     }
 
-    fn resolve_shortcut(&mut self, vk: u16, mods: KeyModifiers, repeat: bool) -> Result<KeyRoute> {
-        let empty_vars = laztty_terminal_api::UserVars::default();
-        let (handlers, active, vars) = match &self.scene {
-            Some(scene) => (
-                Some(&self.options.shell_handlers),
-                scene.active,
-                Some(
-                    scene
-                        .active_frame()
-                        .map_or(&empty_vars, |frame| &frame.user_vars),
-                ),
-            ),
-            None => (None, 0, None),
+    fn key_callback(&self, index: usize) -> Result<Option<Action>> {
+        let Some(scene) = &self.scene else {
+            return Ok(None);
         };
-        let mut callback_error = None;
-        let step = prepare_shortcut_step(
-            &mut self.shortcut.borrow_mut(),
-            vk,
-            mods,
-            repeat,
+        let empty = Default::default();
+        let vars = scene
+            .active_frame()
+            .map_or(&empty, |frame| &frame.user_vars);
+        self.options.shell_handlers.key(index, scene.active, vars)
+    }
+
+    fn resolve_shortcut(&mut self, key: &KeyPress) -> Result<KeyRoute> {
+        let resolved = self.shortcut.borrow_mut().resolve_step(
+            key.vk,
+            key.shortcut_modifiers(),
+            key.repeat(),
             self.webview_focused(),
             Instant::now(),
-            |index| {
-                let (Some(handlers), Some(vars)) = (handlers, vars) else {
-                    return Shortcut::Pass;
-                };
-                match handlers.key(index, active, vars) {
-                    Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
-                    Err(error) => {
-                        callback_error = Some(error);
-                        Shortcut::Pass
-                    }
-                }
-            },
+            self.active_pane().map(|pane| (pane, key)),
         );
+        self.run_deferred_keys();
+        let mut callback_error = None;
+        let step = finish_shortcut_step(resolved, |index| match self.key_callback(index) {
+            Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+            Err(error) => {
+                callback_error = Some(error);
+                Shortcut::Pass
+            }
+        });
         if let Some(error) = callback_error {
             self.show_notice(format!("{error:#}"));
         }
@@ -279,6 +273,61 @@ impl AttachedWindow {
             ShortcutDecision::Route(route) => return Ok(route),
         }
         Ok(KeyRoute::Consumed)
+    }
+
+    pub(super) fn run_deferred_keys(&mut self) {
+        let sequences = std::mem::take(&mut self.shortcut.borrow_mut().deferred);
+        for sequence in sequences {
+            self.finish_sequence(sequence);
+        }
+    }
+
+    fn finish_sequence(&mut self, mut sequence: DeferredKeys) {
+        // A page never queues native key events. A focus change must not
+        // turn an old terminal callback into input for the new focus owner.
+        let Some(&SavedEvent::Press(origin, _)) = sequence.first_event() else {
+            return;
+        };
+        if self.webview_focused() || self.active_pane() != Some(origin) {
+            return;
+        }
+        let consumed = sequence.consume_exact(|action| {
+            let action = match action {
+                Action::KeyCallback(n) => self.key_callback(n),
+                action => Ok(Some(action)),
+            };
+            match action {
+                Ok(Some(action)) => {
+                    if let Err(error) = self.perform(action, Some(origin)) {
+                        self.show_notice(format!("{error:#}"));
+                    }
+                    true
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    self.show_notice(format!("{error:#}"));
+                    false
+                }
+            }
+        });
+        for event in sequence.remaining(consumed) {
+            match event {
+                SavedEvent::Press(pane, key) => self.send_key(&key, pane, false),
+                SavedEvent::Release(id, mods) => self.release_physical(id, mods),
+            }
+        }
+    }
+
+    fn key_released(&mut self, id: winit::keyboard::PhysicalKey, mods: KeyModifiers) {
+        if !self.shortcut.borrow_mut().record_release(id, mods) {
+            self.release_physical(id, mods);
+        }
+    }
+
+    fn release_physical(&mut self, id: winit::keyboard::PhysicalKey, mods: KeyModifiers) {
+        if let Some(held) = self.keys.take_release(id) {
+            self.release_key(&held, mods);
+        }
     }
 
     fn note_key_input(&mut self) {
@@ -469,7 +518,14 @@ impl AttachedWindow {
                 self.restore_terminal_focus();
                 return Ok(());
             }
-            Action::DisableDefaultAssignment | Action::KeyCallback(_) => return Ok(()),
+            Action::KeyCallback(index) => {
+                if !self.webview_focused()
+                    && let Some(action) = self.key_callback(index)?
+                {
+                    self.perform(action, source_pane)?;
+                }
+                return Ok(());
+            }
         };
         if let Some(pane) = source_pane {
             self.client.send_from_pane(pane, command)?;

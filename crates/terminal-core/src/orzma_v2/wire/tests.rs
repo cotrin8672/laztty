@@ -15,6 +15,7 @@ fn accepts_typed_query_and_rotation_free_relative_position() {
                     id: id(55),
                     action: Some(b'T'),
                     stationary: false,
+                    virtual_placement: true,
                     compressed: false
                 },
                 b""
@@ -55,8 +56,20 @@ fn keeps_namespace_actions_and_range_unambiguous() {
         assert_eq!(parse(bytes).unwrap_err().code, Code::Invalid, "{bytes:?}");
     }
     assert_eq!(parse(b"Oa=e,i=1;QXJ0").unwrap_err().code, Code::Unsupported);
+    let Frame {
+        operation: Operation::Place(_, place),
+        ..
+    } = parse(b"Oa=p,i=1,r=1,c=297,U=1").unwrap()
+    else {
+        panic!("expected virtual placement")
+    };
+    assert_eq!(place.anchor, Anchor::Virtual);
     assert_eq!(
-        parse(b"Oa=p,i=1,r=1,c=1,U=1").unwrap_err().code,
+        parse(b"Oa=p,i=1,r=1,c=298,U=1").unwrap_err().code,
+        Code::Invalid
+    );
+    assert_eq!(
+        parse(b"Oa=p,i=1,r=1,c=1,U=1,X=1").unwrap_err().code,
         Code::Unsupported
     );
     assert_eq!(
@@ -103,5 +116,30 @@ fn cursor_movement_is_default_for_normal_placement_only() {
             panic!("expected a placement");
         };
         assert_eq!(placed.anchor, wanted);
+    }
+}
+
+#[test]
+fn virtual_id_matches_the_placeholder_underline_color_width() {
+    let valid = b"Oa=p,i=6,p=16777215,U=1,c=1,r=2";
+    let requested = parse(valid).unwrap().operation;
+    let Operation::Place(_, placement) = requested else {
+        panic!("expected placement")
+    };
+    assert_eq!(placement.id.unwrap().get(), 0xff_ffff);
+    let invalid = b"Oa=p,i=6,p=16777216,U=1,c=1,r=2";
+    assert_eq!(parse(invalid).unwrap_err().code, Code::Invalid);
+}
+
+#[test]
+fn capability_queries_require_a_single_ascii_action_letter() {
+    for bad in [
+        b"Oa=q,i=55,e=5".as_slice(),
+        b"Oa=q,i=55,e=TT",
+        "Oa=q,i=55,e=é".as_bytes(),
+    ] {
+        let reject = parse(bad).unwrap_err();
+        assert_eq!(reject.code, Code::Invalid);
+        assert_eq!(reject.reference, Some(Ref::Id(id(55))));
     }
 }

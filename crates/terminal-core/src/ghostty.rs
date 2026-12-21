@@ -26,23 +26,19 @@ pub(crate) use rows::RowCommand;
 pub(crate) use search_capture::SearchCapture;
 
 use crate::InlineTicket;
-use crate::webview_placement::Command;
-#[cfg(test)]
-use crate::webview_placement::{Extent, WebviewChange, WebviewState};
 use crate::{CursorShape, Scroll, Size, frame::ConfiguredColors};
 use anyhow::Result;
 use laztty_ghostty::Terminal as NativeTerminal;
 use laztty_ghostty::{GridPoint, GridSpace, Pin, SelectionRange};
-use placements::{Anchor, PlacementChange};
+use placements::Anchor;
 #[cfg(test)]
-use placements::{MAX_PENDING_CHANGES, MAX_PLACEMENTS};
-use std::collections::HashSet;
+use placements::MAX_PLACEMENTS;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Terminal {
     apc_payload_len: Option<usize>,
-    awaiting_st: Option<Command>,
-    registrations: HashSet<InlineTicket>,
     apc_tickets: HashSet<InlineTicket>,
+    apc_virtuals: HashMap<InlineTicket, bool>,
     apc_v2: Option<orzma::OfflineApc>,
     awaiting_v2: Option<Vec<u8>>,
     apc_events: Vec<NativeEvent>,
@@ -50,8 +46,6 @@ pub(crate) struct Terminal {
     next_mount_seq: u64,
     /// Ordered by the most recent successful mount of each instance.
     anchors: Vec<Anchor>,
-    changes: Vec<PlacementChange>,
-    delivered: Vec<InlineTicket>,
     hold: Option<hold::HeldFrame>,
     mouse_selection: Option<selection::MouseSelection>,
     selection_contents: Option<Vec<u8>>,
@@ -73,17 +67,14 @@ impl Terminal {
     pub(crate) fn new(size: Size) -> Result<Self> {
         let mut terminal = Self {
             apc_payload_len: None,
-            awaiting_st: None,
-            registrations: HashSet::new(),
             apc_tickets: HashSet::new(),
+            apc_virtuals: HashMap::new(),
             apc_v2: None,
             awaiting_v2: None,
             apc_events: Vec::new(),
             cell_size: (1, 1),
             next_mount_seq: 0,
             anchors: Vec::new(),
-            changes: Vec::new(),
-            delivered: Vec::new(),
             hold: None,
             mouse_selection: None,
             selection_contents: None,
@@ -178,21 +169,33 @@ impl Terminal {
 
     pub(crate) fn resize(&mut self, size: Size) -> Result<()> {
         let shorter = size.rows < self.native.rows();
+        let previous_anchors = self.anchors.len();
         self.native.resize(size.cols, size.rows)?;
         self.reconcile_attached_viewports_after_resize();
         self.observe_hold(None);
         self.reconcile_anchors_after_resize(size, shorter);
+        self.sync_evicted_apc_anchors(previous_anchors);
         self.refresh_selection_contents();
         Ok(())
     }
 
     pub(crate) fn clear_scrollback(&mut self) {
         if !self.native.alternate() {
+            let previous_anchors = self.anchors.len();
             let selection = self.selected_history();
             self.native.clear_scrollback();
             self.reset_attached_history();
             self.invalidate_purged_selection(selection);
             self.reconcile();
+            self.sync_evicted_apc_anchors(previous_anchors);
+        }
+    }
+
+    // Explicit native grid operations bypass the APC-aware VT write.
+    // A hidden but still pinned view keeps its route; an evicted one does not.
+    fn sync_evicted_apc_anchors(&mut self, previous: usize) {
+        if self.anchors.len() < previous {
+            self.update_apc_anchors(false);
         }
     }
 
