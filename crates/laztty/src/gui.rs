@@ -4,23 +4,29 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
-use std::{marker::PhantomData, rc::Rc, time::Instant};
-use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, POINT, WPARAM},
-    Graphics::Dwm::{
-        DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
-    },
-    System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-    UI::WindowsAndMessaging::{DispatchMessageW, MSG},
-};
-use winit::{
+use rune_window::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{StartCause, WindowEvent as WinitEvent},
+    event::{StartCause, WindowEvent as RuneWindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     platform::windows::{EventLoopBuilderExtWindows, IconExtWindows, WindowAttributesExtWindows},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{CursorIcon, Icon, Theme, Window, WindowId},
+};
+use std::{cell::RefCell, marker::PhantomData, rc::Rc, time::Instant};
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Graphics::Dwm::{
+        DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
+    },
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        Threading::GetCurrentThreadId,
+    },
+    UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, HC_ACTION, HHOOK, MSG, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_GETMESSAGE, WM_NULL,
+    },
 };
 
 const APP_ICON_RESOURCE: u16 = 1;
@@ -46,11 +52,11 @@ pub(crate) enum WindowEvent {
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
     /// Win32 button-up carries its own client coordinates, even after CursorLeft.
-    MouseReleased(winit::event::MouseButton, POINT),
+    MouseReleased(rune_window::event::MouseButton, POINT),
     NonClientLeave,
     /// A click released on the Maximize button reported as `HTMAXBUTTON`.
     MaximizeButton,
-    Winit(WinitEvent),
+    Rune(RuneWindowEvent),
     Wake(Wake),
 }
 
@@ -64,26 +70,12 @@ where
     F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>, Rc<LeaderImeGate>) -> Result<Rc<D>>,
 {
     let ime_gate = Rc::new(LeaderImeGate::default());
-    let hook_gate = Rc::clone(&ime_gate);
     let event_loop = EventLoop::<Wake>::with_user_event()
         // Libtest runs the dedicated window fixture on a worker thread.
         .with_any_thread(cfg!(test))
-        .with_msg_hook(move |msg| {
-            // Skip TranslateMessage while awaiting the key after <leader> so an
-            // active IME never captures it as composition text or candidates.
-            // SAFETY: winit passes a valid pointer to the dequeued `MSG` for the hook duration.
-            let msg = unsafe { &*(msg as *const MSG) };
-            if hook_gate.should_bypass(msg.hwnd, msg.message, Instant::now()) {
-                hook_gate.mark_skipped();
-                // SAFETY: `msg` is a valid Win32 `MSG` pointer being dispatched on the GUI thread.
-                unsafe { DispatchMessageW(msg) };
-                hook_gate.clear_skipped();
-                return true;
-            }
-            false
-        })
         .build()
-        .context("create winit event loop")?;
+        .context("create rune-window event loop")?;
+    let message_hook = install_message_hook(Rc::clone(&ime_gate))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = Application {
         create: Some(create),
@@ -93,15 +85,87 @@ where
         error: None,
     };
     let result = event_loop.run_app(&mut app);
+    drop(message_hook);
     drop(app.state.take());
     crate::webview::finish_offline_shutdown();
-    result.context("run winit event loop")?;
+    result.context("run rune-window event loop")?;
     app.error.map_or(Ok(()), Err)
 }
 
+thread_local! {
+    static MESSAGE_HOOK_GATE: RefCell<Option<Rc<LeaderImeGate>>> = const { RefCell::new(None) };
+}
+
+struct MessageHookGuard {
+    hook: HHOOK,
+}
+
+impl Drop for MessageHookGuard {
+    fn drop(&mut self) {
+        // SAFETY: `hook` was installed on this thread by `install_message_hook`.
+        unsafe { UnhookWindowsHookEx(self.hook) };
+        MESSAGE_HOOK_GATE.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+fn install_message_hook(gate: Rc<LeaderImeGate>) -> Result<MessageHookGuard> {
+    MESSAGE_HOOK_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    // SAFETY: the hook is thread-local and remains installed until the guard drops.
+    let hook = unsafe {
+        SetWindowsHookExW(
+            WH_GETMESSAGE,
+            Some(message_hook),
+            std::ptr::null_mut(),
+            GetCurrentThreadId(),
+        )
+    };
+    if hook.is_null() {
+        MESSAGE_HOOK_GATE.with(|slot| slot.borrow_mut().take());
+        anyhow::bail!(
+            "install Rune message hook: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(MessageHookGuard { hook })
+}
+
+unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: `lp` points to the live Win32 `MSG` being retrieved by PeekMessage.
+        let msg = unsafe { &mut *(lp as *mut MSG) };
+        let bypass = MESSAGE_HOOK_GATE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|gate| gate.should_bypass(msg.hwnd, msg.message, Instant::now()))
+        });
+        if bypass {
+            MESSAGE_HOOK_GATE.with(|slot| {
+                if let Some(gate) = slot.borrow().as_ref() {
+                    gate.mark_skipped();
+                }
+            });
+            // SAFETY: `msg` is the dequeued message on this GUI thread; dispatch it
+            // directly so TranslateMessage cannot feed the leader key to the IME.
+            unsafe { DispatchMessageW(msg) };
+            MESSAGE_HOOK_GATE.with(|slot| {
+                if let Some(gate) = slot.borrow().as_ref() {
+                    gate.clear_skipped();
+                }
+            });
+            msg.message = WM_NULL;
+            return 0;
+        }
+    }
+    // SAFETY: forwards the hook chain unchanged for non-bypassed messages.
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) }
+}
+
 pub(crate) fn hwnd(window: &Window) -> Result<HWND> {
-    let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
-        anyhow::bail!("winit did not create a Win32 window");
+    let handle = window
+        .window_handle()
+        .map_err(|error| anyhow::anyhow!("window handle unavailable: {error:?}"))?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        anyhow::bail!("rune-window did not create a Win32 window");
     };
     Ok(handle.hwnd.get() as HWND)
 }
@@ -135,7 +199,7 @@ pub(crate) fn window_dpi(window: &Window) -> u32 {
     dpi
 }
 
-pub(crate) fn refresh_rate(monitor: Option<&winit::monitor::MonitorHandle>) -> u32 {
+pub(crate) fn refresh_rate(monitor: Option<&rune_window::monitor::MonitorHandle>) -> u32 {
     monitor
         .and_then(|monitor| monitor.refresh_rate_millihertz())
         .map(|rate| rate.div_ceil(1000))
@@ -203,7 +267,7 @@ pub(crate) fn create_gui_window(
                 .with_drag_and_drop(false)
                 .with_transparent(true),
         )
-        .context("create winit window")?;
+        .context("create rune-window window")?;
     let hwnd = hwnd(&window)?;
     window.set_ime_allowed(true);
     options.apply_backdrop(Background::Opaque, |enable| set_acrylic(hwnd, enable))?;
@@ -322,8 +386,8 @@ where
         self.dispatch(event_loop, WindowEvent::Wake(event));
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WinitEvent) {
-        self.dispatch(event_loop, WindowEvent::Winit(event));
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: RuneWindowEvent) {
+        self.dispatch(event_loop, WindowEvent::Rune(event));
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -344,4 +408,149 @@ fn configured_font_zoom_keeps_the_base_size_and_limits() {
     assert_eq!(scaled_font_size(10., -1, 1.25), (-1, 8.));
     assert_eq!(scaled_font_size(10., i32::MAX, 1.01).1, 256.);
     assert_eq!(scaled_font_size(10., i32::MIN, 1.01).1, 1.);
+}
+
+#[cfg(test)]
+mod message_hook_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows_sys::Win32::{
+        Foundation::{HINSTANCE, HWND},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Input::KeyboardAndMouse::VK_A,
+            WindowsAndMessaging::{
+                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+                DispatchMessageW, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
+                TranslateMessage, UnregisterClassW, WM_CHAR, WM_KEYDOWN, WNDCLASSW,
+            },
+        },
+    };
+
+    static KEY_DOWNS: AtomicUsize = AtomicUsize::new(0);
+    static CHARS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn probe_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == WM_KEYDOWN {
+            KEY_DOWNS.fetch_add(1, Ordering::Relaxed);
+        } else if msg == WM_CHAR {
+            CHARS.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: forwards the unmodified message to the default window procedure.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    fn probe_window(class_name: &str) -> HWND {
+        let class: Vec<u16> = class_name.encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = "message hook probe".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: class and title are NUL-terminated UTF-16 strings live for the call.
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(std::ptr::null());
+            let class = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(probe_proc),
+                hInstance: instance,
+                lpszClassName: class.as_ptr(),
+                ..Default::default()
+            };
+            let atom = RegisterClassW(&class);
+            assert_ne!(atom, 0, "register probe window class");
+            let hwnd = CreateWindowExW(
+                0,
+                class.lpszClassName,
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null(), "create probe window");
+            hwnd
+        }
+    }
+
+    #[test]
+    fn leader_gate_dispatches_keydown_without_translation() {
+        KEY_DOWNS.store(0, Ordering::Relaxed);
+        CHARS.store(0, Ordering::Relaxed);
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyMessageHookProbe");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        let _guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` is a live window created on this thread.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0),
+                0,
+                "post WM_KEYDOWN"
+            );
+            let mut msg = MSG::default();
+            let mut retrieved = false;
+            for _ in 0..100 {
+                if PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 && msg.message == WM_NULL {
+                    retrieved = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(retrieved, "PeekMessage retrieves the keydown");
+            // The hook already dispatched the keydown and masked the message
+            // so Rune's loop cannot pass it through TranslateMessage.
+            assert_eq!(msg.message, WM_NULL);
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            assert_eq!(KEY_DOWNS.load(Ordering::Relaxed), 1);
+            assert_eq!(CHARS.load(Ordering::Relaxed), 0);
+        }
+        drop(_guard);
+        assert!(!gate.take_skipped());
+        // SAFETY: matching teardown for the probe window and its class.
+        unsafe {
+            DestroyWindow(hwnd);
+            let class: Vec<u16> = "LazttyMessageHookProbe"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            UnregisterClassW(class.as_ptr(), GetModuleHandleW(std::ptr::null()));
+        }
+    }
+
+    #[test]
+    fn message_hook_leaves_non_leader_messages_untouched() {
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyMessageHookProbePlain");
+        gate.bind(hwnd);
+        gate.sync(None, false);
+        let _guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` is a live window created on this thread.
+        unsafe {
+            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0), 0);
+            let mut msg = MSG::default();
+            let mut retrieved = false;
+            for _ in 0..100 {
+                if PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 && msg.message == WM_KEYDOWN {
+                    retrieved = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(retrieved);
+            assert_eq!(msg.message, WM_KEYDOWN);
+            DestroyWindow(hwnd);
+            let class: Vec<u16> = "LazttyMessageHookProbePlain"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            UnregisterClassW(class.as_ptr(), GetModuleHandleW(std::ptr::null_mut()));
+        }
+    }
 }

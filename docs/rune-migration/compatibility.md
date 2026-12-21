@@ -1,6 +1,6 @@
 # 移植先 API と着手前に解消する差分
 
-[PR 一覧](README.md) · [試験手順](validation.md)。以下の上流リンクはすべて同じ調査 SHA。ソースにあることと、laztty の feature で実際に利用できることを区別する。G1–G3 は PR 1 の前提、W1–W3 は PR 2 の前提（PR 2 は上流の W1 API ができるまで保留）。
+[PR 一覧](README.md) · [試験手順](validation.md)。以下の上流リンクはすべて同じ調査 SHA。ソースにあることと、laztty の feature で実際に利用できることを区別する。G1–G3 は PR 1 の前提、W1–W3 は PR 2 の前提。
 
 ## G1 — 端末グリッドと文字
 
@@ -39,7 +39,7 @@ COM ラッパーの型が違うため、所有権移転と借用、参照カウ�
 
 [gui.rs](../../crates/laztty/src/gui.rs) の `with_msg_hook` は leader 待ちに `TranslateMessage` を飛ばし、`DispatchMessageW` を一度だけ行う。[Rune の Windows ループ](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/win32/event_loop.rs#L433) は取り出した MSG を無条件に変換してから dispatch する。[Windows 拡張](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/platform/windows.rs) に同等の `with_msg_hook` は見当たらない。WndProc での対応では変換の抑止に遅い。
 
-**先行して上流に提案**：対象スレッドの dequeue 後・変換前に処理済みを返せるフック。未処理なら従来どおり、処理済みなら変換も再 dispatch もしない。上流でのテストと laztty 実機試験が通る SHA に揃える。採用待ちなら PR 1 で止め、恒久 fork や IME 機能削除は別途判断する。
+**実施済みの PR 2**：winit の `with_msg_hook` 相当が Rune にないため、UI スレッドに `WH_GETMESSAGE` フックを付け、`PeekMessage` がメッセージを返す直前（`TranslateMessage` 前）に `DispatchMessageW` でキー入力を一度だけ処理し、メッセージを `WM_NULL` に置き換える。`LeaderImeGate` の状態と対象 HWND を確認する。単体試験で変換由来の `WM_CHAR` が発生しないことを確認し、実机 E2E で IME と通常入力を照合する。
 
 PR 2 では [event_loop](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/event_loop.rs) の `ApplicationHandler`・`EventLoopProxy<Wake>` を使い、`gui.rs`、`host/dispatch.rs`、`session_window{,/config,/events}` の起床・待機期限・終了を一体で移す。`keyboard/*`、`session_window/{keyboard,pointer}`、`wheel_curve.rs`、`window_state.rs`、`chrome/win32.rs`、`host/{win32,compose,pointer,dropped_files,webview}`、WebView プロトコルとテストも対象。`LazttyWindow`、透明化、独自ドロップ、アイコン、IME、モニター DPI を保つ。`git grep -n 'winit' -- crates tools .github` でテストと自動操作の仮定も再確認する。
 

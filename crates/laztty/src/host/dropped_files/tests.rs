@@ -10,6 +10,11 @@ use std::{
 use super::POINT;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use rune_window::{
+    application::ApplicationHandler,
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    platform::windows::EventLoopBuilderExtWindows,
+};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HANDLE, POINTL},
@@ -27,11 +32,6 @@ use windows::{
         UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
     },
     core::PCWSTR,
-};
-use winit::{
-    application::ApplicationHandler,
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
-    platform::windows::EventLoopBuilderExtWindows,
 };
 
 use crate::{host::Wake, options::Options};
@@ -245,8 +245,8 @@ impl ApplicationHandler<Wake> for NativeDropTest {
     fn window_event(
         &mut self,
         _: &ActiveEventLoop,
-        _: winit::window::WindowId,
-        _: winit::event::WindowEvent,
+        _: rune_window::window::WindowId,
+        _: rune_window::event::WindowEvent,
     ) {
     }
 }

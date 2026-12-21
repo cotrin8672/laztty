@@ -8,9 +8,9 @@ import re
 import subprocess
 
 from windows_split_build import ROLES, TARGET, split_artifact, split_options
-CLIENT = {"laztty-render", "webview2-com", "winit", "rune", "rune-gpu", "embed-resource", "embed-manifest"}
+CLIENT = {"laztty-render", "webview2-com", "rune-window", "rune", "rune-gpu", "embed-resource", "embed-manifest"}
 SERVER = {"laztty-core", "laztty-ghostty", "libghostty-vt", "libghostty-vt-sys", "portable-pty"}
-LEGACY_GRAPHICS = {"wgpu", "wgpu-hal", "naga", "parley_engine"}
+LEGACY_GRAPHICS = {"wgpu", "wgpu-hal", "naga", "parley_engine", "winit"}
 SHARED = {"laztty", "laztty-wire", "laztty-terminal-api", "laztty-session", "laztty-win-ipc"}
 REJECTED = {
     "client": [("__session-server",)],

@@ -23,7 +23,7 @@ cargo tree --locked -p laztty --no-default-features --features server-bin -e nor
 
 - 両 PR：比較対象と同じ GPU とフォントで下表の関連行を実行。テストフィルターの一致 0 件、実 adapter 不明、キャプチャ欠落は合格に数えない。
 - 事前確認：外部プロジェクトの manifest、lock の Rune SHA、Windows SDK、実行コマンド、G1–G3 ごとの成功画像または最初の診断を残す。W1 は `TranslateMessage` 前後のイベント列を記録。未解決なら該当切替 PR を止める。
-- 両 PR：`cargo tree --locked -e features -p laztty-render` と `cargo metadata --locked --format-version 1` も保存。PR 1 で旧 GPU・Parley 直接依存とパッチ、PR 2 で旧 winit 依存とパッチが消えていること。`wgpu`、`wgpu-hal`、`naga`、`parley_engine`、`winit` が残れば逆依存を調べ、別用途の推移依存と製品経路を区別する。サーバーには `laztty-render`・Rune 系・WebView2・ウィンドウ系を入れない。CI の分離検査も通す。
+- 両 PR：`cargo tree --locked -e features -p laztty-render` と `cargo metadata --locked --format-version 1` も保存。PR 1 で旧 GPU・Parley 直接依存とパッチ、PR 2 で `winit` 依存とパッチが消えていること。`wgpu`、`wgpu-hal`、`naga`、`parley_engine`、`winit` が残れば逆依存を調べ、別用途の推移依存と製品経路を区別する。サーバーには `laztty-render`・Rune 系・WebView2・ウィンドウ系を入れない。CI の分離検査も通す。
 - 最終検証：新規チェックアウトで `--locked` ビルド、`check`、配布 ZIP、Scoop manifest、同梱 DLL、ライセンスを確認。試験専用 exe の成功を出荷版の証跡にしない。
 
 `cargo metadata --locked --format-version 1` の `packages` で PR 1 は `wgpu`・`wgpu-hal`・`naga`、PR 2 は加えて `winit` が全件ゼロであること。残存理由の説明だけでは合格にしない。カバレッジ・認知的複雑度・cargo-mutants は同条件のベースと品質サマリーを比較し、新しい未検出の退行を調べる。

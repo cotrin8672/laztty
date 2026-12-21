@@ -87,7 +87,7 @@ pub(super) fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) 
         Some(text.get(..start)?.encode_utf16().count()..text.get(..end)?.encode_utf16().count())
     });
     let target = range.clone().filter(|r| !r.is_empty() && r.len() != units);
-    // With a selected clause, winit's range doesn't include the separate
+    // With a selected clause, rune-window's range doesn't include the separate
     // insertion caret. IMM reports it in UTF-16 units.
     let mut caret = range.map_or(units, |r| r.start);
     // SAFETY: `hwnd` is live; any non-null `HIMC` is released with `ImmReleaseContext`.

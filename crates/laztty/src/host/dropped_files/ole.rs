@@ -76,7 +76,7 @@ impl Registration {
         hwnd: windows_sys::Win32::Foundation::HWND,
         dispatch: &Rc<WindowDispatch>,
     ) -> Result<Self> {
-        // SAFETY: winit pumps the STA's messages on this live HWND's owning thread.
+        // SAFETY: rune-window pumps the STA's messages on this live HWND's owning thread.
         unsafe { OleInitialize(None)? };
         let apartment = OleApartment;
         let hwnd = HWND(hwnd);

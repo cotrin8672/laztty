@@ -12,6 +12,11 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers};
+use rune_window::{
+    event::{Ime, KeyEvent},
+    keyboard::ModifiersState,
+    window::Fullscreen,
+};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -19,11 +24,6 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW, WM_CLOSE,
     },
-};
-use winit::{
-    event::{Ime, KeyEvent},
-    keyboard::ModifiersState,
-    window::Fullscreen,
 };
 
 /// The legacy form of a mapped interrupt, which writes ETX like Ctrl+C.
@@ -318,13 +318,13 @@ impl AttachedWindow {
         }
     }
 
-    fn key_released(&mut self, id: winit::keyboard::PhysicalKey, mods: KeyModifiers) {
+    fn key_released(&mut self, id: rune_window::keyboard::PhysicalKey, mods: KeyModifiers) {
         if !self.shortcut.borrow_mut().record_release(id, mods) {
             self.release_physical(id, mods);
         }
     }
 
-    fn release_physical(&mut self, id: winit::keyboard::PhysicalKey, mods: KeyModifiers) {
+    fn release_physical(&mut self, id: rune_window::keyboard::PhysicalKey, mods: KeyModifiers) {
         if let Some(held) = self.keys.take_release(id) {
             self.release_key(&held, mods);
         }

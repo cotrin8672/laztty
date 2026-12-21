@@ -1,6 +1,7 @@
 use super::dispatch::WindowDispatch;
 use crate::gui::{Wake, WindowEvent, window_dpi};
 use anyhow::{Result, ensure};
+use rune_window::window::Fullscreen;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
@@ -13,7 +14,6 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
-use winit::window::Fullscreen;
 
 pub(super) const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 
@@ -80,7 +80,7 @@ fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
     None
 }
 
-// Look at native ingress before winit can buffer a button event. Pair this
+// Look at native ingress before rune-window can buffer a button event. Pair this
 // with the same opt-in target on host cancellation and SendMouseInput.
 #[inline]
 fn trace_webview_pointer(hwnd: HWND, message: u32, lp: LPARAM) {
@@ -105,8 +105,8 @@ fn release_point(lp: LPARAM) -> POINT {
     }
 }
 
-fn release_button(id: u32, wp: WPARAM) -> winit::event::MouseButton {
-    use winit::event::MouseButton;
+fn release_button(id: u32, wp: WPARAM) -> rune_window::event::MouseButton {
+    use rune_window::event::MouseButton;
     match id {
         WM_LBUTTONUP => MouseButton::Left,
         WM_RBUTTONUP => MouseButton::Right,
@@ -120,13 +120,13 @@ fn release_button(id: u32, wp: WPARAM) -> winit::event::MouseButton {
     }
 }
 
-// ReleaseCapture synchronously notifies this HWND while winit handles the last
+// ReleaseCapture synchronously notifies this HWND while rune-window handles the last
 // button-up. It isn't external loss. A transfer to a different HWND still is.
 fn lost_capture(same_window: bool, released_to_none: bool, forwarding_up: bool) -> bool {
     !(same_window || released_to_none && forwarding_up)
 }
 
-// winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
+// rune-window owns the HWND, message pump, lifecycle, capture, and pointer tracking.
 // Keep native handling for terminal input details absent from its public events:
 // physical control-key scans/repeats, IMM target clauses, legacy file drops,
 // and native hit testing for the status row and undecorated resize edges.
@@ -144,7 +144,7 @@ pub(super) unsafe extern "system" fn window_proc(
         trace_webview_pointer(hwnd, id, lp);
         match id {
             WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => {
-                // winit may buffer events. Retain the point, not a second button event.
+                // rune-window may buffer events. Retain the point, not a second button event.
                 dispatch
                     .release_points
                     .borrow_mut()
@@ -172,7 +172,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     && IsZoomed(hwnd) == 0
                     && dispatch.window.fullscreen().is_none() =>
             {
-                // winit removes every undecorated border; keep the terminal's
+                // rune-window removes every undecorated border; keep the terminal's
                 // native resize frame on the left, right, and bottom.
                 let mut frame = RECT::default();
                 let style = WS_POPUP
@@ -290,7 +290,7 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             _ => (),
         }
-        // Keep winit's key bookkeeping, capture, and leave tracking synchronized.
+        // Keep rune-window's key bookkeeping, capture, and leave tracking synchronized.
         DefSubclassProc(hwnd, id, wp, lp)
     }
 }
@@ -391,7 +391,7 @@ mod capture_tests {
             assert!(lost_capture(false, false, forwarding)); // Other HWND took capture.
         }
         assert!(lost_capture(false, true, false)); // Cancelled independent of button-up.
-        assert!(!lost_capture(false, true, true)); // winit's synchronous ReleaseCapture.
+        assert!(!lost_capture(false, true, true)); // rune-window's synchronous ReleaseCapture.
     }
 
     #[test]

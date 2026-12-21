@@ -1,16 +1,16 @@
 use super::physical::{filter_alt_graph, key_text, physical_key, single_printable, terminal_key};
 use laztty_session::PaneId;
 use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey, PhysicalKeyEvent};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use winit::{
+use rune_window::{
     event::KeyEvent,
-    keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysicalKey},
+    keyboard::{Key as RuneKey, KeyCode, PhysicalKey as RunePhysicalKey},
     platform::{
         modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
     },
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// Winit can publish a textless key before its translated CHAR and omits
+/// Rune window can publish a textless key before its translated CHAR and omits
 /// native repeat counts. Store the native annotations until the batch is ready.
 pub(super) struct PendingKey {
     pub(super) event: Option<KeyEvent>,
@@ -75,10 +75,10 @@ impl KeyPress {
         })
     }
 
-    pub(crate) fn identity(&self) -> WinitPhysicalKey {
+    pub(crate) fn identity(&self) -> RunePhysicalKey {
         self.event
             .as_ref()
-            .map_or(WinitPhysicalKey::Code(KeyCode::F4), |event| {
+            .map_or(RunePhysicalKey::Code(KeyCode::F4), |event| {
                 event.physical_key
             })
     }
@@ -165,7 +165,7 @@ impl KeyPress {
             }),
             text,
             composing: self.composing
-                || event.is_some_and(|event| matches!(event.logical_key, WinitKey::Dead(_))),
+                || event.is_some_and(|event| matches!(event.logical_key, RuneKey::Dead(_))),
         }
     }
 }
