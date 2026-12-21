@@ -86,16 +86,17 @@ def marker(frame, pane):
 
 
 def configure(case, focus_color, *, key_bindings=''):
-    defaults_path = Path(__file__).resolve().parents[1] / "crates/laztty/src/config/defaults.json"
-    defaults = json.loads(defaults_path.read_text(encoding="utf-8"))
-    profile = {name: defaults[name] for name in ("font", "font_size", "window_background_opacity")}
-    profile.update(foreground=defaults["colors"]["foreground"], background=defaults["colors"]["background"])
+    # These are fixture inputs, not a second source of application defaults.
+    # Pin them so both recordings measure the same font, colors and opacity.
+    profile = dict(font="UDEV Gothic 35NFLG", font_size=11, window_background_opacity=0,
+                   foreground="#ffffff", background="#16181a")
     command = [sys.executable, str(Path(__file__).resolve()), "--child", str(case)]
     arguments = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
     glow = f", pane_focus_glow={json.dumps(focus_color)}" if focus_color else ""
     (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
 local config = laztty.config_builder()
 config.default_prog = {{{arguments}}}
+config.start_maximized = false
 config.win32_system_backdrop = 'Acrylic'
 config.font = laztty.font({json.dumps(profile['font'])})
 config.font_size = {profile['font_size']}

@@ -96,6 +96,9 @@ def lua(path, command, background):
 l.keymap.set('n', '<F9>', l.action.reload_configuration())
 return {{
     default_prog = {{ {values} }},
+    -- The pixel probe checks the exact shared background, not an Acrylic composite.
+    win32_system_backdrop = "Disable", window_background_opacity = 1,
+    start_maximized = false,
     colors = {{ background = "{background}", split = "#e46d29" }},
 }}
 """, encoding="utf-8")

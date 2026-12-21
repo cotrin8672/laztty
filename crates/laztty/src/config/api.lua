@@ -147,7 +147,7 @@ local function bytes(chord)
   return m & 2 ~= 0 and '\27'..s or s
 end
 
-module.g, module.o = {mapleader='\\'}, {timeoutlen=1000}
+module.g, module.o = {mapleader='\\'}, {timeoutlen=...}
 module.keymap = {}
 local mappings = {}
 local function change(mode, lhs, rhs, opts)

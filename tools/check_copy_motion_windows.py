@@ -43,6 +43,8 @@ local c = l.config_builder()
 c.default_prog = {{{launch}}}
 c.font = l.font('Consolas')
 c.font_size = 12
+c.start_maximized = false
+c.win32_system_backdrop = 'Disable'
 c.window_background_opacity = 1
 c.default_cursor_style = 'SteadyBlock'
 c.colors = {{background='#17283f', foreground='#efefef', cursor_bg='#fd3fa9',

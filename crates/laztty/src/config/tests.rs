@@ -196,9 +196,9 @@ fn invalid_key_notation_and_removed_config_spellings_are_rejected() {
 
 #[test]
 fn shortcuts_are_opt_in() {
-    let cfg = bundled().unwrap();
-    let map = cfg.keymap;
+    let map = Config::default().keymap;
     assert!(map.bindings().next().is_none());
+    assert_eq!(map.timeout, keymap("").timeout);
     let guide = include_str!("../../../../guide/docs/config/keys.md");
     let source = guide
         .split_once("```lua")

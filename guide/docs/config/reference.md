@@ -6,8 +6,7 @@
 - [起動・端末](#launch-terminal) · [フォント・ウィンドウ・背景](#font-window) · [カーソル・色](#cursor-colors) · [サイドバー・タイトルバー](#status-line) · [クリップボード・入力](#clipboard-input) · [キーマップ](#keymaps) · [画像・WebView](#graphics-webview)
 - [色の詳細（`colors` 全 12 項目）](#colors-fields)
 
-!!! note "既定値の見方"
-    表の「ファイル内省略時」は、`laztty.lua` が読み込まれたときに該当項目を省略した場合（または `--no-config` 起動時）の値です。設定ファイル自体が存在しないときの組み込みプロファイルとの違いは [設定ファイルの探索と既定値のちがい](index.md#discovery-defaults) で比較できます。
+ファイルがない場合・設定を省略した場合・`--no-config` は同じ既定値を使います。[探索順とコマンドライン指定](index.md#discovery-defaults)
 
 ## Lua 実行環境と検証ルール { #lua-runtime }
 
@@ -25,14 +24,14 @@
 
 共有する色とカーソルは最も古い接続から、既定プログラムと Kitty Graphics はホスト側の最も古いローカル接続から更新できます。[設定の反映時期と引き継ぎ](index.md#reload)を参照してください。
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
+| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
-| `default_prog` | `string[]`（先頭は空でない実行ファイル名またはパス） | `%COMSPEC%` または `cmd.exe`（組み込み: `{ 'nu' }`、不在時は `%COMSPEC%`） | セッションで共有し、新規ペインに適用 |
-| [`program_resume`](#program-resume) | `laztty.ProgramResume` | `{ mode = 'off' }`（組み込みも同じ） | 通常権限のローカルセッションの作成時・復旧時 |
-| `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}`（組み込み: `{}`） | 各ウィンドウの起動・再読み込み時に `show_launcher()` に反映 |
-| `color_output` | `'auto'` / `'always'` / `'never'` | `'auto'`（組み込み: `'always'`） | セッションで共有し、新規ペインに適用 |
-| `initial_cols` | 整数 `2`〜`32767` | `100`（組み込み: `80`） | ウィンドウ起動時のみ |
-| `initial_rows` | 整数 `1`〜`32767` | `30`（組み込み: `25`） | ウィンドウ起動時のみ |
+| `default_prog` | `string[]`（先頭は空でない実行ファイル名またはパス） | `{ 'nu' }`、不在時は `%COMSPEC%`（未設定時は `cmd.exe`） | セッションで共有し、新規ペインに適用 |
+| [`program_resume`](#program-resume) | `laztty.ProgramResume` | `{ mode = 'off' }` | 通常権限のローカルセッションの作成時・復旧時 |
+| `launch_menu` | `LaunchCommand[]`（下の入れ子表を参照） | `{}` | 各ウィンドウの起動・再読み込み時に `show_launcher()` に反映 |
+| `color_output` | `'auto'` / `'always'` / `'never'` | `'always'` | セッションで共有し、新規ペインに適用 |
+| `initial_cols` | 整数 `2`〜`32767` | `80` | ウィンドウ起動時のみ |
+| `initial_rows` | 整数 `1`〜`32767` | `25` | ウィンドウ起動時のみ |
 
 ### アプリの再開候補を保存する（`program_resume`） { #program-resume }
 
@@ -98,44 +97,44 @@ return {
 
 実用例は [フォント・背景・カーソル](appearance.md) を参照してください。CLI オプションの `--font`・`--font-size`・`--background`・`--opacity`・`--decorations` が指定された場合は設定ファイルの値より優先します。
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
+| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
-| `font` | 空白以外の文字列（`laztty.font('名前')` 可） | 端末既定フォント（組み込み: `'UDEV Gothic 35NFLG'`） | 各ウィンドウの起動・再読み込み時 |
-| `font_size` | 数値 `0 < pt <= 256`（ポイント） | `12`（組み込み: `11`） | 各ウィンドウの起動・再読み込み時 |
-| `font_zoom_factor` | 数値 `1.01`〜`2` | `1.1`（組み込み: `1.1`） | 各ウィンドウの起動・再読み込み時 |
-| `synthetic_bold` | 真偽値 | `false`（組み込み: `true`） | 各ウィンドウの起動・再読み込み時 |
-| `window_decorations` | `'RESIZE'` / <code>'TITLE&#124;RESIZE'</code> | `'RESIZE'` 相当（組み込み: `'RESIZE'`） | 各ウィンドウの起動・再読み込み時 |
-| `win32_system_backdrop` | `'Acrylic'` / `'Disable'` | 指定なし（組み込み: `'Acrylic'`、DWM 不可時は不透明へフォールバック） | 各ウィンドウの起動・再読み込み時。明示的な `'Acrylic'` は DWM 非対応環境でエラー |
-| `window_background_opacity` | 数値 `0`〜`1` | `Acrylic` 時は `0.55`、通常は `1`（組み込み: `0`） | 各ウィンドウの起動・再読み込み時。`Acrylic` なしで `1` 未満にすると透過背景になる |
-| `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7`（組み込み: `0.7`） | 各ウィンドウの起動・再読み込み時。`toggle_backdrop()` で Acrylic から透過へ切り替えたときの不透明度 |
-| `start_maximized` | 真偽値 | `false`（組み込み: `true`） | ウィンドウ起動時のみ |
+| `font` | 空白以外の文字列（`laztty.font('名前')` 可） | `'UDEV Gothic 35NFLG'` | 各ウィンドウの起動・再読み込み時 |
+| `font_size` | 数値 `0 < pt <= 256`（ポイント） | `11` | 各ウィンドウの起動・再読み込み時 |
+| `font_zoom_factor` | 数値 `1.01`〜`2` | `1.1` | 各ウィンドウの起動・再読み込み時 |
+| `synthetic_bold` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+| `window_decorations` | `'RESIZE'` / <code>'TITLE&#124;RESIZE'</code> | `'RESIZE'` | 各ウィンドウの起動・再読み込み時 |
+| `win32_system_backdrop` | `'Acrylic'` / `'Disable'` | `'Acrylic'`、DWM 不可時は不透明へフォールバック | 各ウィンドウの起動・再読み込み時。DWM 非対応環境では不透明表示 |
+| `window_background_opacity` | 数値 `0`〜`1` | `Acrylic`: `0`、`Disable`: `1` | 各ウィンドウの起動・再読み込み時。`Acrylic` なしで `1` 未満にすると透過背景になる |
+| `backdrop_toggle_opacity` | 数値 `0`〜`1` | `0.7` | 各ウィンドウの起動・再読み込み時。`toggle_backdrop()` で Acrylic から透過へ切り替えたときの不透明度 |
+| `start_maximized` | 真偽値 | `true` | ウィンドウ起動時のみ |
 
 ## カーソル・色（3 項目） { #cursor-colors }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
+| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
-| `default_cursor_style` | `'BlinkingBlock'` / `'SteadyBlock'` / `'BlinkingBar'` / `'SteadyBar'` / `'BlinkingUnderline'` / `'SteadyUnderline'` | `'BlinkingBlock'`（組み込み: `'BlinkingBlock'`） | セッション作成・復旧時と共有設定の再読み込み時 |
-| `cursor_blink_rate` | 1 以上の整数（ミリ秒、`0` 不可） | `500`（組み込み: `500`） | 各ウィンドウの起動・再読み込み時 |
-| `colors` | `Colors` テーブル（下の全 12 項目を参照） | 各項目未設定（組み込み: ダーク配色） | 下の `colors` 表を参照 |
+| `default_cursor_style` | `'BlinkingBlock'` / `'SteadyBlock'` / `'BlinkingBar'` / `'SteadyBar'` / `'BlinkingUnderline'` / `'SteadyUnderline'` | `'BlinkingBlock'` | セッション作成・復旧時と共有設定の再読み込み時 |
+| `cursor_blink_rate` | 1 以上の整数（ミリ秒、`0` 不可） | `500` | 各ウィンドウの起動・再読み込み時 |
+| `colors` | `Colors` テーブル（下の全 12 項目を参照） | ダーク配色 | 下の `colors` 表を参照 |
 
 ### `colors` の全 12 項目 { #colors-fields }
 
 色文字列はすべて `#RRGGBB` 形式（7 文字、16 進数 6 桁）で指定します。
 
-| フィールド | 型 | ファイル内省略時（組み込みプロファイル） | 適用範囲 |
+| フィールド | 型 | 既定値 | 適用範囲 |
 | --- | --- | --- | --- |
-| `foreground` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | セッションで共有 |
-| `background` | `#RRGGBB` | 端末既定（組み込み: `#16181a`） | セッションで共有 |
-| `ansi` | `#RRGGBB` × 8 の配列 | 端末既定（組み込み: 8 色定義） | セッションで共有 |
-| `brights` | `#RRGGBB` × 8 の配列 | 端末既定（組み込み: 8 色定義） | セッションで共有 |
-| `cursor_fg` | `#RRGGBB` | 端末既定（組み込み: `#16181a`） | セッションで共有 |
-| `cursor_bg` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | セッションで共有 |
-| `cursor_border` | `#RRGGBB` | 端末既定（組み込み: `#ffffff`） | セッションで共有 |
-| `split` | `#RRGGBB` | 既定色（組み込み: `#7b8496`） | 各ウィンドウが分割線に使用 |
-| `pane_focus_glow` | `#RRGGBB` | `#8edbb4`（組み込み: `#8edbb4`） | 各ウィンドウが Acrylic 光彩に使用 |
-| `compose_cursor` | `#RRGGBB` | 未設定（組み込み: `#ffbd5e`） | 各ウィンドウが Leader 待機・IME 変換中に使用 |
-| `selection_fg` | `#RRGGBB` | 背景色反転（組み込み: `#ffffff`） | 各ウィンドウが描画に使用 |
-| `selection_bg` | `#RRGGBB` | 文字色反転（組み込み: `#3c4048`） | 各ウィンドウが描画に使用 |
+| `foreground` | `#RRGGBB` | `#ffffff` | セッションで共有 |
+| `background` | `#RRGGBB` | `#16181a` | セッションで共有 |
+| `ansi` | `#RRGGBB` × 8 の配列 | 8 色定義 | セッションで共有 |
+| `brights` | `#RRGGBB` × 8 の配列 | 8 色定義 | セッションで共有 |
+| `cursor_fg` | `#RRGGBB` | `#16181a` | セッションで共有 |
+| `cursor_bg` | `#RRGGBB` | `#ffffff` | セッションで共有 |
+| `cursor_border` | `#RRGGBB` | `#ffffff` | セッションで共有 |
+| `split` | `#RRGGBB` | `#7b8496` | 各ウィンドウが分割線に使用 |
+| `pane_focus_glow` | `#RRGGBB` | `#8edbb4` | 各ウィンドウが Acrylic 光彩に使用 |
+| `compose_cursor` | `#RRGGBB` | `#ffbd5e` | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `selection_fg` | `#RRGGBB` | `#ffffff` | 各ウィンドウが描画に使用 |
+| `selection_bg` | `#RRGGBB` | `#3c4048` | 各ウィンドウが描画に使用 |
 
 共有する色は現在最も長く接続しているローカルウィンドウから更新できます。その他の色は各ウィンドウで設定を再読み込みすると反映されます。[設定の反映時期](index.md#reload)
 
@@ -143,10 +142,10 @@ return {
 
 タブ一覧は左サイドバーに、ウィンドウボタンは上端ホバー時のタイトルバーに表示されます（下部ステータスバーは廃止）。設定キーは互換性のため `status_line`・`show_status_line` のままです。
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
+| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
-| `show_status_line` | 真偽値 | `false`（組み込み: `true`）。互換用に受理されるが現在の描画では未使用 | 互換用（描画には反映されない） |
-| `status_line` | `StatusLineOptions` テーブル | 下表の既定値（組み込みも同じ） | 各ウィンドウの起動・再読み込み時 |
+| `show_status_line` | 真偽値 | `true`。互換用に受理されるが現在の描画では未使用 | 互換用（描画には反映されない） |
+| `status_line` | `StatusLineOptions` テーブル | 下表の既定値 | 各ウィンドウの起動・再読み込み時 |
 
 ### `status_line` の入れ子項目（5 項目）
 
@@ -160,10 +159,10 @@ return {
 
 ## クリップボード・入力（2 項目） { #clipboard-input }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
+| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
-| `clipboard_read` | `'ask'` / `'allow'` / `'deny'` | `'ask'`（組み込み: `'ask'`） | 各ウィンドウの起動・再読み込み時。フォーカス中ウィンドウの選択中ペインのみ対象 |
-| `report_unmodified_auxiliary_buttons` | 真偽値 | `true`（組み込み: `false`） | 各ウィンドウの起動・再読み込み時。マウス報告有効時に修飾なしの左以外ボタンを端末へ送るか制御 |
+| `clipboard_read` | `'ask'` / `'allow'` / `'deny'` | `'ask'` | 各ウィンドウの起動・再読み込み時。フォーカス中ウィンドウの選択中ペインのみ対象 |
+| `report_unmodified_auxiliary_buttons` | 真偽値 | `false` | 各ウィンドウの起動・再読み込み時。マウス報告有効時に修飾なしの左以外ボタンを端末へ送るか制御 |
 
 既定の確認を保つ場合の例です。次の行は設定テーブルを返す前に書きます。
 
@@ -188,10 +187,10 @@ config.clipboard_read = 'ask' -- 既定。要求ごとにダイアログで確�
 
 ## 画像・WebView（2 項目） { #graphics-webview }
 
-| 項目 | 型・値の範囲 | ファイル内省略時（組み込みプロファイル） | 反映時期 |
+| 項目 | 型・値の範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `kitty_graphics` | `KittyGraphicsOptions` テーブル | `{ allow_local_media = false, image_storage_mib = 64 }` | セッションで共有し、新規ペインに適用 |
-| `webview` | `WebViewConfig` テーブル | `nil`（組み込み: `nil`） | 各ウィンドウの起動・再読み込み時（`reload_configuration()` で変更なしでも再読み込み） |
+| `webview` | `WebViewConfig` テーブル | `nil` | 各ウィンドウの起動・再読み込み時（`reload_configuration()` で変更なしでも再読み込み） |
 
 ### `kitty_graphics` の入れ子項目（2 項目）
 

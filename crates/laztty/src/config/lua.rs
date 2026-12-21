@@ -170,7 +170,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     let api: Table = lua
         .load(include_str!("api.lua"))
         .set_name("laztty API")
-        .eval()?;
+        .call(super::keymap::DEFAULT_TIMEOUT_MS)?;
     let finish: Function = api.get("finish")?;
     api.set("finish", Value::Nil)?;
     let handlers = Rc::new(RefCell::new(Some(Handlers::default())));
@@ -241,7 +241,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
         })?,
     )?;
     let data: Table = lua
-        .load(source.trim_start_matches('\u{feff}'))
+        .load(source)
         .set_mode(ChunkMode::Text)
         .set_name(format!("@{}", path.display()))
         .set_environment(env)
@@ -264,7 +264,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<Config> {
     }
     let mut cfg: Config = lua.from_value(Value::Table(data))?;
     ensure!(
-        cfg.cursor_blink_rate != Some(0),
+        cfg.cursor_blink_rate != 0,
         "cursor_blink_rate must be positive"
     );
     let mut keys = Vec::new();

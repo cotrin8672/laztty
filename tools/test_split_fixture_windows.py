@@ -4,6 +4,7 @@ import ctypes
 import json
 from pathlib import Path
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -16,7 +17,7 @@ from build_split_fixture_windows import (
     IMAGES, PAIR_FILES, cargo_argv, package_fixture, run_native, verify_installed,
 )
 from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
-from windows_rollout_preflight import check_native_runner
+from windows_rollout_preflight import check_native_runner, native_result, verified_archive
 
 
 def pe_placeholder(image):
@@ -126,6 +127,50 @@ class SplitFixtureTest(unittest.TestCase):
         self.assertEqual(stop, [*second, "--save-and-exit"])
         self.assertNotIn("--save-and-exit", first)
 
+
+    def test_vm_result_marks_normal_return_passed_and_refuses_overwrite(self):
+        report = self.root / "pass.json"
+        with native_result(report, "B-restores-A") as result:
+            result["stage"] = "cleanup"
+        self.assertEqual(json.loads(report.read_text()), {
+            "mode": "B-restores-A", "stage": "cleanup", "status": "passed"})
+        with self.assertRaises(FileExistsError), native_result(report, "A-restores-A"):
+            self.fail("would overwrite an existing report")
+
+    def test_vm_result_keeps_failed_stage_without_turning_it_into_a_pass(self):
+        for stage in ["preflight", "list-saved-workspace", "restore-gui", "cleanup"]:
+            report = self.root / f"{stage}.json"
+            with self.subTest(stage=stage), self.assertRaisesRegex(RuntimeError, "rejected"):
+                with native_result(report, "B-restores-A") as result:
+                    result["stage"] = stage
+                    raise RuntimeError("rejected")
+            self.assertEqual(json.loads(report.read_text()), {
+                "mode": "B-restores-A", "stage": stage, "status": "failed",
+                "error": {"type": "RuntimeError"}})
+
+    def test_vm_failure_identifies_check_without_exporting_private_path_or_command(self):
+        report = self.root / "missing.json"
+        with self.assertRaises(FileNotFoundError), native_result(report, "B-restores-A"):
+            verified_archive(self.root / "private-path", "0" * 64)
+        error = json.loads(report.read_text())["error"]
+        self.assertRegex(error.pop("check"), r"^windows_rollout_preflight\.py:\d+$")
+        self.assertEqual(error, {"type": "FileNotFoundError", "errno": 2})
+        self.assertNotIn("private-path", report.read_text())
+        report = self.root / "cli.json"
+        with self.assertRaises(subprocess.CalledProcessError), native_result(report, "B-restores-A"):
+            raise subprocess.CalledProcessError(7, ["private-argument"], stderr="sensitive-output")
+        self.assertEqual(json.loads(report.read_text())["error"], {"type": "CalledProcessError", "exit_code": 7})
+        self.assertNotIn("private-argument", report.read_text())
+        self.assertNotIn("sensitive-output", report.read_text())
+
+    def test_vm_failure_exports_only_known_assertion_text(self):
+        for i, reason in enumerate(["workspace did not return on the running B server", "private-path"]):
+            report = self.root / f"assertion-{i}.json"
+            with self.assertRaises(AssertionError), native_result(report, "B-restores-A"):
+                raise AssertionError(reason)
+            error = json.loads(report.read_text())["error"]
+            self.assertEqual(error.get("reason"), None if i else reason)
+            self.assertNotIn("private-path", report.read_text())
 
     def test_debug_build_has_isolated_roles_and_link_versions(self):
         client = cargo_argv("laztty", "client", "8.1")

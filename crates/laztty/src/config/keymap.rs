@@ -114,10 +114,20 @@ pub(crate) enum Shortcut {
     Action(Action),
 }
 
-#[derive(Clone, Default)]
+pub(super) const DEFAULT_TIMEOUT_MS: u32 = 1000;
+
+#[derive(Clone)]
 pub struct KeyMap {
     tables: HashMap<String, std::collections::BTreeMap<Vec<Chord>, Binding>>,
     pub(crate) timeout: std::time::Duration,
+}
+impl Default for KeyMap {
+    fn default() -> Self {
+        Self {
+            timeout: std::time::Duration::from_millis(u64::from(DEFAULT_TIMEOUT_MS)),
+            tables: HashMap::new(),
+        }
+    }
 }
 impl KeyMap {
     pub(super) fn compile(tables: HashMap<String, Vec<Binding>>, timeout: u32) -> Result<Self> {
