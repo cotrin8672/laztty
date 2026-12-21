@@ -83,9 +83,12 @@ def child(case, mode):
         fixture.mark_ready(case)
         view = b"""<!doctype html><meta charset="utf-8">
 <style>html,body{margin:0;width:100%;height:100%;background:rgb(20,173,147)}</style>
-<body><input aria-label="page input"><script>
-const field = document.querySelector('input');
+<body><script>
+const field = document.createElement('input');
+field.setAttribute('aria-label', 'page input');
+field.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0';
 document.body.addEventListener('click', () => {
+  if (!field.isConnected) document.body.append(field);
   field.focus();
   document.body.style.backgroundColor = 'rgb(180,52,213)';
 });
@@ -171,17 +174,31 @@ def probe(windows, case, output, report, *, hosted, unicode):
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
         return frames
 
-    def shown(name, color):
-        locations = {}
-        for label, window in windows.items():
-            def page_pixels():
+    def shown(name, color, *, moved_from=None):
+        # A DSR from the server does not acknowledge either GUI's next paint.
+        # Score the same geometry invariant, after all views actually show it.
+        last = {}
+        def projected():
+            for label, window in windows.items():
                 require_no_modal(window)
-                return bounds(window.capture(), color)
+                last[label] = bounds(window.capture(), color)
+            rect = last["owner"]
+            if not rect or any(other != rect for other in last.values()):
+                return None
+            if moved_from:
+                old = moved_from["owner"]
+                # Initial 22x7 and replacement 12x3 must occupy whole cells.
+                if ((rect[2] - rect[0]) * 22 != (old[2] - old[0]) * 12 or
+                        (rect[3] - rect[1]) * 7 != (old[3] - old[1]) * 3):
+                    return None
+            return last.copy()
 
-            locations[label] = window.until(page_pixels, f"{label} {name}", timeout=20)
+        try:
+            locations = windows["owner"].until(projected, f"{name} matching rendered rectangles", timeout=20)
+        except RuntimeError as error:
+            raise RuntimeError(f"{name}: last rendered locations: {last}") from error
+        for label, window in windows.items():
             window.capture().save(output / f"{label}-{name}.png")
-        if any(location != locations["owner"] for location in locations.values()):
-            raise RuntimeError(f"{name}: attachments projected different locations: {locations}")
         if not private_webviews(case):
             raise RuntimeError(f"{name}: rendered page did not use a private browser profile")
         report.setdefault("placements", {})[name] = locations
@@ -196,7 +213,7 @@ def probe(windows, case, output, report, *, hosted, unicode):
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
     mounted = shown("page", PAGE)
     send(1, "placed-again", ["i=3,p=1;OK"])
-    moved = shown("moved", PAGE)
+    moved = shown("moved", PAGE, moved_from=mounted)
     if mounted["owner"] == moved["owner"]:
         raise RuntimeError("a=p did not move or resize the presentation")
 
