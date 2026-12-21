@@ -517,6 +517,15 @@ class PrivateWindow:
         check(post(self.hwnd, WM_MOUSEWHEEL, rotation, location))
         return (WM_MOUSEMOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL)
 
+    def wheel_at_cursor(self, point, delta):
+        # aligned_pointer already moved the real cursor, checked the rooted HWND and
+        # keeps the private desktop active. Do not synthesize an outside/inside pair.
+        self.require_owner()
+        screen = wt.POINT(*point)
+        check(client_to_screen(self.hwnd, ct.byref(screen)))
+        check(post(self.hwnd, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, pack_point(screen.x, screen.y)))
+        return (WM_MOUSEWHEEL,)
+
     def size(self):
         self.require_owner()
         rect = wt.RECT()
