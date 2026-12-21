@@ -22,7 +22,7 @@ impl SessionClient {
         pipe: session_pipe::Pipe,
         scope: Option<Scope>,
         name: &str,
-    ) -> (WindowConnection, mpsc::Receiver<()>) {
+    ) -> (WindowConnection, mpsc::Receiver<()>, bool) {
         let mut client = Self::handshake(
             pipe.clone(),
             pipe.clone(),
@@ -34,7 +34,12 @@ impl SessionClient {
         client
             .execute(Request::Attach { name: name.into() })
             .unwrap();
-        start_window(client)
+        let reports_owner = client
+            .features
+            .iter()
+            .any(|f| f == wire::FEATURE_LOCAL_SESSION);
+        let (window, ready) = start_window(client);
+        (window, ready, reports_owner)
     }
 }
 
@@ -713,7 +718,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
 }
 
 #[test]
-fn stalled_gui_limits_assets_without_losing_the_session_or_resync() {
+fn a_stalled_gui_rejects_large_assets_but_preserves_close_order() {
     use wire::{PagePush, WindowPush};
     let mut state = WindowState {
         push_bytes: 96 << 20,
@@ -725,73 +730,28 @@ fn stalled_gui_limits_assets_without_losing_the_session_or_resync() {
         generation: 3,
         action,
     };
-    state
-        .queue_webview(push(PagePush::Asset {
-            request: 7,
-            status: 200,
-            mime: "image/png".into(),
-            bytes: vec![1, 2],
-        }))
-        .unwrap();
-    assert!(state.queue_webview(push(PagePush::Resync)).unwrap());
-    assert!(!state.take_event_gap());
-    assert!(matches!(state.pushes.pop_front().unwrap().action,
-        PagePush::Asset{request:7,status:503,bytes,..} if bytes.is_empty()));
-    assert!(state.take_event_gap());
-    assert!(!state.take_event_gap());
-}
-
-#[test]
-fn stalled_window_coalesces_event_loss_and_preserves_replies() {
-    use wire::{PagePush, WindowPush};
-    let mut state = WindowState::default();
-    let push = |action| WindowPush {
-        pane: 1,
-        id: 2,
-        generation: 3,
-        action,
-    };
-    let event = || {
-        push(PagePush::Event {
-            event: "changed".into(),
-            payload: serde_json::Value::Null,
-        })
-    };
-    for _ in 0..1024 {
-        state.queue_webview(event()).unwrap();
-    }
-    assert_eq!(state.pushes.len(), 256);
-    assert!(!state.take_event_gap());
-    state
-        .queue_webview(push(PagePush::Reply {
-            page_req: "o1".into(),
-            outcome: Ok(serde_json::Value::Null),
-        }))
-        .unwrap();
-    assert!(matches!(
-        state.pushes.back().unwrap().action,
-        PagePush::Reply { .. }
-    ));
-    assert!(!state.needs_page_drain());
-    for _ in 0..128 {
+    assert!(
         state
-            .queue_webview(push(PagePush::Navigate(laztty_surface::Navigation::Back)))
-            .unwrap();
-    }
+            .queue_webview(push(PagePush::Asset {
+                request: 7,
+                status: 200,
+                mime: "text/html".into(),
+                bytes: vec![1, 2],
+            }))
+            .unwrap()
+    );
+    assert!(state.queue_webview(push(PagePush::Closed)).unwrap());
     assert!(state.needs_page_drain());
-    while let Some(item) = state.pushes.pop_front() {
-        state.push_bytes -= item.cost();
-    }
-    assert_eq!(state.push_bytes, 0);
-    assert!(!state.needs_page_drain());
-    assert!(state.take_event_gap());
-    assert!(!state.take_event_gap());
-    assert!(state.queue_webview(event()).unwrap());
-    assert_eq!(state.pushes.len(), 1);
+    assert!(matches!(state.pushes.pop_front().unwrap().action,
+        PagePush::Asset { request: 7, status: 503, bytes, .. } if bytes.is_empty()));
+    assert!(matches!(
+        state.pushes.pop_front().unwrap().action,
+        PagePush::Closed
+    ));
 }
 
 #[test]
-fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume() {
+fn full_input_queue_delivers_latest_focus_when_writes_resume() {
     let (peer, mut server) = connected_streams();
     let shutdown = peer.try_clone().unwrap();
     let (resume, paused) = mpsc::sync_channel(1);
@@ -839,11 +799,9 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
         window.send(Command::TakeSize).unwrap_err().to_string(),
         "session input queue is full"
     );
-    window.enable_webviews().unwrap();
     for focused in [true, false, true, true] {
         window.focus(focused).unwrap();
     }
-
     write_reply(
         &mut server,
         &WindowReply {
@@ -873,10 +831,6 @@ fn full_input_queue_delivers_latest_focus_and_webview_consent_when_writes_resume
             epoch: 3,
             clipboard_transfer: true,
         }
-    ));
-    assert!(matches!(
-        wire::read(&mut server).unwrap(),
-        Request::EnableWebviews
     ));
     let mut index = 0;
     let mut polled = false;

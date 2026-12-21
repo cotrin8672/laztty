@@ -2,7 +2,6 @@
 mod clipboard;
 mod config;
 mod configured;
-mod consent;
 mod dnd;
 mod events;
 mod history;
@@ -267,7 +266,6 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::WebView) => {
-                self.allow_surfaces()?;
                 self.poll_configured()?;
                 self.poll_surfaces()?;
                 if !self.focused

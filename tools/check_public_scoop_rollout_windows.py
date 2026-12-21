@@ -15,6 +15,7 @@ from threading import Thread
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+from release_version import release_layout
 from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, SPLIT_SERVER, X64_BINARIES, render_manifest
 
 
@@ -25,6 +26,7 @@ MANIFEST_SHA256 = "61904bc3658f2b0a701344b378b3965c8b19be4efbeeb52c59fcd2f460ad5
 MONO_05_ARCHIVE_SHA256 = "d22b041d24443be4d6514426caa46af403c392e14614b5d45c2b7a6cdf1bad73"
 MONO_05_MANIFEST_SHA256 = "54d0fb99f8011ed12686dbf919a98fa8287d6f4f4caa5f79f4fa9b6a82b1318f"
 ARCHIVE = "laztty-windows-x64.zip"
+VIEWER_RELEASE = "0.4.0"
 CANDIDATE_VERSION = "0.5.0"
 SCOOP_REV = "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f"
 BASE = "https://github.com/cotrin8672/laztty/releases/download/v"
@@ -85,8 +87,8 @@ def install_manifest(manifest, uri, target):
 
 
 def verify_phase(archives, phase, version, expected):
-    old = version == "0.4.0"
-    split = version == "0.6.0"
+    old = version == VIEWER_RELEASE
+    split = release_layout(version) == "split"
     installed = SCOOP_ROOT / "apps/laztty/current"
     shims = SCOOP_ROOT / "shims"
     require(installed.resolve(strict=True).name == version, f"{phase}: wrong current version")
@@ -112,7 +114,9 @@ def verify_phase(archives, phase, version, expected):
         if split:
             identity["format"] = "laztty-split-v1"
         require(runtime == identity, f"{phase}: installed runtime manifest does not match its images")
-    commands = [[binary], [shims / "laztty-view.exe"]] if old else [[binary], [binary, "view"], [binary, "test"]]
+    commands = [[binary], [shims / "laztty-view.exe"]] if old else [[binary], [binary, "test"]]
+    if expected == MONO_05_ARCHIVE_SHA256:  # Only the pinned public 0.5 includes this retired CLI.
+        commands.append([binary, "view"])
     for command in commands:
         help = subprocess.run([*command, "--help"], capture_output=True, check=True, env=isolated_env())
         require(b"--help" in help.stdout, f"{phase}: CLI help failed for {command}")
@@ -161,13 +165,13 @@ def test(candidate, isolated_local=False, *, split=False):
     # with its ephemeral key. Only the disposable bucket rewrites the download URL.
     if split:
         next_manifest = json.loads(candidate.with_name("laztty.json").read_bytes())
-        require(next_manifest["version"] == "0.6.0" and next_manifest["bin"] == ["laztty.exe"]
+        require(release_layout(next_manifest["version"]) == "split" and next_manifest["bin"] == ["laztty.exe"]
                 and next_manifest["architecture"]["64bit"]["hash"] == sha(candidate),
                 "Expected the exact verified split fixture")
-        prior, prior_hash, manifest_hash = "0.5.0", MONO_05_ARCHIVE_SHA256, MONO_05_MANIFEST_SHA256
+        prior, prior_hash, manifest_hash = CANDIDATE_VERSION, MONO_05_ARCHIVE_SHA256, MONO_05_MANIFEST_SHA256
     else:
         next_manifest = candidate_manifest(candidate)
-        prior, prior_hash, manifest_hash = "0.4.0", ARCHIVE_SHA256, MANIFEST_SHA256
+        prior, prior_hash, manifest_hash = VIEWER_RELEASE, ARCHIVE_SHA256, MANIFEST_SHA256
     version = next_manifest["version"]
     candidate_hash = next_manifest["architecture"]["64bit"]["hash"]
     for path in ("shims", "buckets"):
@@ -181,7 +185,7 @@ def test(candidate, isolated_local=False, *, split=False):
         old_metadata = old_file.with_name("laztty.json")
         download(f"{BASE}{prior}/{old_metadata.name}", old_metadata, manifest_hash)
         previous = json.loads(old_metadata.read_bytes())
-        prior_shims = ["laztty.exe", "laztty-view.exe"] if prior == "0.4.0" else ["laztty.exe"]
+        prior_shims = ["laztty.exe", "laztty-view.exe"] if prior == VIEWER_RELEASE else ["laztty.exe"]
         require(previous["version"] == prior and previous["bin"] == prior_shims
                 and previous["architecture"]["64bit"]["hash"] == prior_hash, "Wrong public release metadata")
         new_file = root / "candidate" / ARCHIVE

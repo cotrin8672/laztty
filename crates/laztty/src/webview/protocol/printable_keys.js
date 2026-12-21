@@ -1,4 +1,4 @@
-function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
+function installPrintableKeys(shortcutNonce, initialShortcuts) {
     if (!window.chrome?.webview) return;
 
     const transport = window.chrome.webview;
@@ -30,7 +30,6 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
     const releaseKey = captured.delete.bind(captured);
     const discardKeys = captured.clear.bind(captured);
     const now = Date.now.bind(Date);
-    let configuration = initial;
     let shortcuts = initialShortcuts;
     let ready = !child;
 
@@ -42,13 +41,8 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
         const data = event.data;
         if (!data || data.document !== documentId) return;
         if (child && data.channel === 'laztty.keyboard-state') {
-            configuration = data.frame.keys;
-            updateShortcuts(data.frame.shortcuts);
+            updateShortcuts(data.frame);
             ready = true;
-        }
-        if (data?.channel === 'laztty.printable-keys' &&
-                typeof data.frame?.version === 'string' && Array.isArray(data.frame.rules)) {
-            configuration = data.frame;
         }
         if (data?.channel === 'laztty.shortcut-capture' &&
                 typeof data.frame?.leaderUntil === 'number' && Array.isArray(data.frame.keys)) {
@@ -87,35 +81,6 @@ function installPrintableKeys(nonce, initial, shortcutNonce, initialShortcuts) {
             return;
         }
 
-        for (let i = 0; i < configuration.rules.length; i++) {
-            const rule = configuration.rules[i];
-            const matched = rule.character !== undefined
-                ? rule.character === text
-                : !altGr && rule.code === code && rule.shift === shift;
-            if (!matched || rule.meta !== superKey) continue;
-
-            // Keep the authentication value in a null-prototype message made
-            // by this listener, and invoke the original WebView2 transport.
-            const frame = create(null);
-            frame.kind = 'laztty.printable-key';
-            frame.nonce = nonce;
-            frame.inputLease = shortcuts.inputLease;
-            if (child) frame.document = documentId;
-            frame.version = configuration.version;
-            frame.index = rule.index;
-            frame.code = code;
-            frame.text = text;
-            frame.shift = shift;
-            frame.meta = superKey;
-            frame.altGr = altGr;
-            frame.vk = vk;
-            frame.repeat = readRepeat(event);
-            post(frame);
-            cancel(event);
-            stop(event);
-            retainKey(code);
-            return;
-        }
     }, true);
 
     window.addEventListener('keyup', event => {

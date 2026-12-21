@@ -1,6 +1,6 @@
 # laztty ドキュメント
 
-laztty は Windows 向けのネイティブターミナルです。起動シェル、フォント、配色、キーマップ、シェルイベントを `laztty.lua` で設定できます。
+Windows ターミナル laztty のガイドです。まずは設定を一つ試すか、端末の中で開きたいコンテンツに合った方式を選んでください。
 
 <div class="grid cards" markdown>
 
@@ -32,9 +32,21 @@ laztty は Windows 向けのネイティブターミナルです。起動シェ�
 
     ---
 
-    最上位 27 項目・色 12 項目の全リファレンスと、全 39 アクションを用途別に引けます。
+    設定名から既定値と許容範囲を、操作名からキーに割り当てられるアクションを引けます。
 
     [設定項目リファレンス](config/reference.md) · [アクション一覧](config/actions.md)
+
+-   **端末に WebView を表示する**
+
+    ---
+
+    [Orzma v2 で端末出力に HTML や SVG を置く](protocol/orzma-v2.md)。
+
+-   **テスト結果を読む**
+
+    ---
+
+    [品質レポート](https://cotrin8672.github.io/laztty/quality/)で計測元のコミットを確認し、[各検査が何を確かめるか](quality-methods.md)を調べられます。
 
 </div>
 

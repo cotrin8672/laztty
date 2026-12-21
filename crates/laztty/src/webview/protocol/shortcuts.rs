@@ -1,7 +1,7 @@
 //! Printable-key preload script, shortcut capture synchronization, and accelerator handling.
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::rc::{Rc, Weak};
+use std::rc::Weak;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use laztty_terminal_api::KeyModifiers;
@@ -10,18 +10,20 @@ use serde_json::{Value, json};
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
+    UI::Input::KeyboardAndMouse::{
+        GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    },
     UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
 };
+use winit::keyboard::ModifiersState;
 
-use super::{Inbox, ProtocolPage, keys, post_message};
+use super::{Inbox, post_message};
 use crate::{
     config::{PrintableShortcut, Shortcut},
     keyboard::is_window_close_chord,
 };
 
 const PRINTABLE_KEYS_SCRIPT: &str = include_str!("printable_keys.js");
-pub(super) const PRINTABLE_KEYS_CHANNEL: &str = "laztty.printable-keys";
-pub(super) const PRINTABLE_KEY_KIND: &str = "laztty.printable-key";
 const SHORTCUT_CAPTURE_CHANNEL: &str = "laztty.shortcut-capture";
 pub(super) const SHORTCUT_KEY_KIND: &str = "laztty.shortcut-key";
 
@@ -42,16 +44,10 @@ pub(super) struct ShortcutKey {
     repeat: bool,
 }
 
-pub(in crate::webview) fn printable_script(inbox: &Inbox, page: Option<&ProtocolPage>) -> String {
-    let nonce = page.map_or("", |page| page.printable_nonce.as_str());
-    let rules = page.map_or_else(
-        || json!({ "version": "0", "rules": [] }),
-        |page| page.forward_keys.borrow().printable_rules(),
-    );
-    let shortcut_nonce = json!(inbox.shortcut_nonce);
+pub(in crate::webview) fn printable_script(inbox: &Inbox) -> String {
+    let nonce = json!(inbox.shortcut_nonce);
     let capture = shortcut_capture(inbox);
-    let nonce = json!(nonce);
-    format!("({PRINTABLE_KEYS_SCRIPT})({nonce}, {rules}, {shortcut_nonce}, {capture});")
+    format!("({PRINTABLE_KEYS_SCRIPT})({nonce}, {capture});")
 }
 
 pub(super) fn handle_shortcut_json(
@@ -161,7 +157,6 @@ pub(super) fn epoch_millis() -> u64 {
 pub(in crate::webview) fn accelerator_handler(
     hwnd: HWND,
     inbox: Weak<Inbox>,
-    page: Option<Rc<ProtocolPage>>,
 ) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
     let mut captured = HashSet::new();
     let mut captured_lease = None;
@@ -200,7 +195,7 @@ pub(in crate::webview) fn accelerator_handler(
                 if !repeated {
                     captured.remove(&identity);
                 }
-                let keys = keys::current_modifiers();
+                let keys = current_modifiers();
                 let modifiers = KeyModifiers {
                     shift: keys.shift_key(),
                     ctrl: keys.control_key(),
@@ -250,15 +245,19 @@ pub(in crate::webview) fn accelerator_handler(
             }
             _ => return Ok(()),
         }
-        if let Some(page) = &page
-            && page.has_room(0)
-            && let Some(event) = page
-                .forward_keys
-                .borrow_mut()
-                .handle(&args, kind, status, vkey)?
-        {
-            page.post(event, 0, &inbox);
-        }
         Ok(())
     }))
+}
+
+fn current_modifiers() -> ModifiersState {
+    let pressed = |key: VIRTUAL_KEY| {
+        // SAFETY: `GetKeyState` takes only a virtual-key value.
+        unsafe { GetKeyState(i32::from(key.0)) < 0 }
+    };
+    let mut modifiers = ModifiersState::empty();
+    modifiers.set(ModifiersState::CONTROL, pressed(VK_CONTROL));
+    modifiers.set(ModifiersState::ALT, pressed(VK_MENU));
+    modifiers.set(ModifiersState::SHIFT, pressed(VK_SHIFT));
+    modifiers.set(ModifiersState::SUPER, pressed(VK_LWIN) || pressed(VK_RWIN));
+    modifiers
 }

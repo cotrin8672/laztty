@@ -1,4 +1,4 @@
-use super::{Access, Command, Geometry, Live, Reply, tab_order};
+use super::{Command, Geometry, Live, Reply, tab_order};
 use anyhow::{Context, Result};
 use laztty_session::{Direction, PaneId, TabId};
 
@@ -138,7 +138,16 @@ impl Live {
     }
 
     fn reload_settings(&mut self, id: u64, settings: crate::session_wire::Reload) -> Result<()> {
-        settings.validate()?;
+        let host_desktop = self
+            .views
+            .get(&id)
+            .context("attachment has ended")?
+            .host_desktop;
+        if host_desktop {
+            settings.validate()?;
+        } else {
+            settings.filter.validate()?;
+        }
         let crate::session_wire::Reload {
             default_command,
             style,
@@ -148,23 +157,82 @@ impl Live {
             filter,
         } = settings;
         self.watch_shell_events(id, filter)?;
-        // Attachment IDs increase monotonically. The oldest remaining
-        // local owner controls shared settings, independent of PTY sizing.
-        let owner = self
+        // Display ownership and host settings are separate. The first live view
+        // controls shared colors, while the first native host view still owns
+        // the shell defaults and graphics resource limits.
+        let display =
+            (self.views.first_key_value().map(|(&owner, _)| owner) == Some(id)).then(|| {
+                self.mux.for_each(|terminal| {
+                    if palette_changed {
+                        style.apply_palette(terminal);
+                    }
+                    style.apply_cursor(terminal);
+                });
+                (style, color)
+            });
+        let first_host = self
             .views
             .iter()
-            .find(|(_, view)| view.access == Access::Owner);
-        if !matches!(owner, Some((&owner, _)) if owner == id) {
-            return Ok(());
-        }
-        self.mux.for_each(|terminal| {
-            if palette_changed {
-                style.apply_palette(terminal);
-            }
-            style.apply_cursor(terminal);
-        });
-        self.launch
-            .reload(default_command, style, color, kitty_graphics);
+            .find_map(|(&owner, view)| view.host_desktop.then_some(owner));
+        let host =
+            (host_desktop && first_host == Some(id)).then_some((default_command, kitty_graphics));
+        self.launch.reload(display, host);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::session_server::{
+        NewName, Scope,
+        tests::{Harness, fixture},
+    };
+    use crate::session_wire::{LaunchStyle, Reload};
+    use laztty_core::{ColorOutput, CursorShape};
+
+    #[test]
+    fn older_bridge_can_reload_style_without_owning_host_shell_defaults() {
+        let mut harness = Harness::new();
+        harness.server.scope = Scope::SshShare;
+        let launch = fixture();
+        let initial_default = launch.default_command.clone();
+        let initial = harness
+            .server
+            .create(NewName::Explicit("reload-test".into()), launch, None)
+            .unwrap();
+        let session = initial.session.clone();
+        drop(initial);
+        let bridge = harness
+            .server
+            .attach_as(session.clone(), false, false)
+            .unwrap();
+        let host = harness.server.attach(session.clone(), false).unwrap();
+        let settings = |command: Vec<String>| Reload {
+            default_command: command,
+            style: LaunchStyle {
+                foreground: None,
+                background: None,
+                ansi: [None; 16],
+                cursor: CursorShape::Beam,
+                cursor_blinking: false,
+                cursor_foreground: None,
+                cursor_background: None,
+                cursor_border: None,
+            },
+            palette_changed: false,
+            color: ColorOutput::Auto,
+            kitty_graphics: Default::default(),
+            filter: Default::default(),
+        };
+        let mut guard = session.lock_live();
+        let live = guard.as_mut().unwrap();
+        live.reload_settings(bridge.id, settings(Vec::new()))
+            .unwrap();
+        assert_eq!(live.launch.default_command, initial_default);
+        let mut updated = initial_default;
+        updated.push("--test-threads=1".into());
+        live.reload_settings(host.id, settings(updated.clone()))
+            .unwrap();
+        assert_eq!(live.launch.default_command, updated);
     }
 }

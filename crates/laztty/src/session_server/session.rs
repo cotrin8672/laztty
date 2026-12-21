@@ -12,7 +12,7 @@ mod shutdown;
 mod surface_wire;
 
 use super::{
-    Access, PaneSlot, SessionKey, SessionMux, Wake,
+    PaneSlot, SessionKey, SessionMux, Wake,
     clipboard::Clipboard,
     dnd::DndOutbox,
     input,
@@ -118,7 +118,7 @@ impl Session {
         );
         let mut recovery =
             recovered.then(|| recovery::Recovery::new(writer.as_mut(), resume.keep_candidates()));
-        let (mut launch, argv, geometry) = SpawnContext::new(
+        let (launch, argv, geometry) = SpawnContext::new(
             wake,
             &id,
             launch,
@@ -148,7 +148,7 @@ impl Session {
                 cwd,
                 program,
             );
-            source.bind(mux.active_id(), &mut launch.surfaces);
+            source.bind(mux.active_id());
             mux
         };
         let last = Location::current(&mux);
@@ -245,14 +245,14 @@ impl Session {
         Ok(reply)
     }
 
-    pub fn attach(&self, id: u64, supports_recovery: bool, access: Access) -> Result<()> {
+    pub fn attach(&self, id: u64, supports_recovery: bool, host_desktop: bool) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let mut view = View::new(live.last, live.geometry, access);
+        let mut view = View::new(live.last, live.geometry, host_desktop);
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
@@ -314,29 +314,17 @@ impl Session {
     pub fn webview(&self, id: u64, request: crate::session_wire::PageRequest) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        // Clicks on inactive splits send FocusPane first. A delayed focus or
-        // shortcut from the old pane must not regain control after a switch.
-        use crate::session_wire::{NativePageEvent, PageAction};
-        if matches!(
-            request.action,
-            PageAction::Focus(true) | PageAction::Protocol(NativePageEvent::ForwardKey { .. })
-        ) && live
-            .views
-            .get(&id)
-            .is_none_or(|view| view.location.pane != request.pane)
-        {
-            return Ok(());
-        }
         live.launch.surfaces.request(id, request, &live.mux)
     }
 
     pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
-        let view = live.views.get(&id).context("attachment has ended")?;
-        if !live.launch.surfaces.focus(id, focused, epoch) {
+        let view = live.views.get_mut(&id).context("attachment has ended")?;
+        if view.focus_epoch.is_some_and(|seen| epoch <= seen) {
             return Ok(());
         }
+        view.focus_epoch = Some(epoch);
         live.launch.notify_ready();
         live.programs.focus(id, focused);
         live.clipboard
@@ -436,7 +424,6 @@ impl Session {
         };
         let dirty_shell_views = live.collect_shell_events();
         let mut dirty_panes = Vec::new();
-        live.update_surfaces(&mut dirty_panes);
         live.mux.for_each_pane(|pane_id, terminal| {
             if terminal.take_redraw() {
                 dirty_panes.push(pane_id);
@@ -658,13 +645,6 @@ impl Live {
         Ok(())
     }
 
-    fn update_surfaces(&mut self, dirty: &mut Vec<PaneId>) {
-        let select = self.launch.surfaces.update(&self.mux, &self.views, dirty);
-        for (id, pane) in select {
-            let _ = self.focus_pane(id, pane);
-        }
-    }
-
     fn apply_geometry(&mut self, geometry: Geometry) -> Result<()> {
         if self.geometry != geometry {
             if let Err(error) = self.mux.resize_all(geometry.grid, geometry.cell_px) {
@@ -758,7 +738,7 @@ impl Live {
                 .resize_all(self.geometry.grid, self.geometry.cell_px);
             return Err(error);
         }
-        source.bind(pane_id, &mut self.launch.surfaces);
+        source.bind(pane_id);
         Ok(Some(pane_id))
     }
 
@@ -850,7 +830,6 @@ impl Live {
         view.select(location);
         if previous != view.location.pane {
             view.input.release_buttons(&self.mux);
-            self.launch.surfaces.release_focus(id, previous);
             self.programs.dismiss(id);
         }
         self.last = view.location;
@@ -927,10 +906,7 @@ impl Live {
             }
             panes.push((placement, frame, history));
         }
-        let surfaces = self
-            .launch
-            .surfaces
-            .snapshot(id, &mut panes, view.preferred.cell_px);
+        let surfaces = self.launch.surfaces.snapshot(id, &mut panes, &self.mux);
         let cells: usize = panes.iter().map(|(_, frame, _)| frame.cells.len()).sum();
         ensure!(
             cells <= MAX_FRAME_CELLS,

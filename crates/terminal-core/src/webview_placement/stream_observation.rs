@@ -1,8 +1,6 @@
-use super::{Extent, InlineTicket, WebviewChange, WebviewPlacement};
+use super::WebviewPlacement;
 use crate::{Screen, Size, control_strings::ControlStrings};
 
-pub(super) const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
-pub(super) const OTHER: &str = "fedcba9876543210fedcba9876543210";
 pub(super) const COLS: u16 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,23 +8,12 @@ pub(super) struct Observation {
     pub(super) cells: Vec<String>,
     cursor: Option<(u16, u16)>,
     pub(super) placements: Vec<WebviewPlacement>,
-    pub(super) changes: Vec<WebviewChange>,
     pub(super) replies: Vec<Vec<u8>>,
 }
 
-pub(super) fn observe(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> Observation {
+pub(super) fn capture(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> Observation {
     let mut screen = Screen::new(Size::new(COLS, 6).unwrap()).unwrap();
-    // Existing placements make each type of unmount observable.
-    for (instance, col) in [(INSTANCE, 0), (OTHER, 2)] {
-        let id = InlineTicket::parse(instance.as_bytes()).unwrap();
-        assert!(screen.ghostty.register(id));
-        screen
-            .ghostty
-            .mount(id, col, 0, Extent::new(2, 1).unwrap())
-            .unwrap();
-    }
-    screen.ghostty.take_changes();
-
+    assert!(screen.ghostty.enable_apc_v2());
     let mut controls = ControlStrings::default();
     let mut start = 0;
     for end in cuts.into_iter().chain([output.len()]) {
@@ -34,6 +21,19 @@ pub(super) fn observe(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> O
         start = end;
     }
     let frame = screen.frame_with_overscan(false);
+    let mut placements = frame.webviews;
+    // Each Terminal has a different namespace; identify the exact same
+    // placement serials across splits without hiding within-pane mismatch.
+    let mut namespace = None;
+    for placement in &mut placements {
+        let id = &mut placement.id;
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let (prefix, _) = id.split_at(16);
+        let prefix = u64::from_str_radix(prefix, 16).unwrap();
+        assert_eq!(*namespace.get_or_insert(prefix), prefix);
+        id.replace_range(..16, "0000000000000000");
+    }
     Observation {
         cells: frame
             .cells
@@ -41,8 +41,7 @@ pub(super) fn observe(output: &[u8], cuts: impl IntoIterator<Item = usize>) -> O
             .map(|cell| cell.text.to_string())
             .collect(),
         cursor: frame.input_position,
-        placements: frame.webviews,
-        changes: screen.ghostty.take_changes(),
+        placements,
         replies: screen.take_replies(),
     }
 }

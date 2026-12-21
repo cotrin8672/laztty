@@ -9,9 +9,8 @@ use std::{
     },
 };
 
-use super::{Inbox, NativePageEvent, ProtocolPage};
-use crate::page_asset::{Asset, Body, MAX_ASSET_BYTES};
-use url::Url;
+use super::{Inbox, ProtocolPage};
+use crate::page_asset::MAX_ASSET_BYTES;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Deferral, ICoreWebView2Environment, ICoreWebView2WebResourceRequestedEventArgs,
 };
@@ -39,11 +38,10 @@ impl ProtocolPage {
             "HEAD" => true,
             _ => return reject((405, "Method Not Allowed")),
         };
-        if !Url::parse(&url).is_ok_and(|uri| uri.scheme() == "orzma" && self.site.allows(&uri)) {
+        if url != self.url.as_str() {
             return reject((403, "Forbidden"));
         }
-        let bytes = url.len();
-        if self.resources.pending.borrow().len() >= MAX_PAGE_REQUESTS || !self.has_room(bytes) {
+        if self.resources.pending.borrow().len() >= MAX_PAGE_REQUESTS {
             return reject((503, "Service Unavailable"));
         }
         // Each request has one COM deferral owned solely by the UI thread.
@@ -61,7 +59,8 @@ impl ProtocolPage {
                 _deferral: deferral,
             },
         );
-        self.post(NativePageEvent::Asset { request, url }, bytes, inbox);
+        self.requests.borrow_mut().push(request);
+        (inbox.wake)();
         Ok(())
     }
 
@@ -76,7 +75,7 @@ impl ProtocolPage {
         let Some(pending) = pending else {
             return;
         };
-        let response = remote_asset(status, mime, bytes, pending.head, self.ssh);
+        let response = received_asset(status, mime, bytes, pending.head);
         let result = match response {
             Ok(asset) => respond(
                 &pending.args,
@@ -97,12 +96,17 @@ impl ProtocolPage {
     }
 }
 
-fn remote_asset(
+struct Asset {
+    content_type: String,
+    length: u64,
+    body: Option<Arc<Vec<u8>>>,
+}
+
+fn received_asset(
     status: u16,
     mime: String,
     bytes: Vec<u8>,
     head: bool,
-    ssh: bool,
 ) -> std::result::Result<Asset, (i32, &'static str)> {
     if status != 200 {
         return Err(match status {
@@ -123,8 +127,7 @@ fn remote_asset(
     Ok(Asset {
         content_type: mime,
         length: bytes.len() as u64,
-        body: (!head).then(|| Body::Inline(Arc::new(bytes))),
-        ssh,
+        body: (!head).then(|| Arc::new(bytes)),
     })
 }
 
@@ -150,11 +153,7 @@ fn respond(
     (status, reason): (i32, &str),
     asset: Option<Asset>,
 ) -> Result<()> {
-    let policy = if asset.as_ref().is_some_and(|a| a.ssh) {
-        "\r\nContent-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'\r\nX-DNS-Prefetch-Control: off"
-    } else {
-        ""
-    };
+    let policy = "\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'\r\nX-DNS-Prefetch-Control: off";
     let (content_type, length, stream) = match asset {
         Some(Asset {
             content_type,
@@ -164,7 +163,7 @@ fn respond(
         }) => (
             content_type,
             length,
-            body.map(|body| body.into_stream(length)),
+            body.map(|body| stream::inline_stream(body, length)),
         ),
         None => ("text/plain".into(), 0, None),
     };
@@ -186,14 +185,10 @@ fn respond(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use windows::{
         Win32::{
             Foundation::{S_FALSE, S_OK},
-            System::Com::{
-                IAgileObject, STATFLAG_NONAME, STATSTG, STREAM_SEEK_CUR, STREAM_SEEK_END,
-                STREAM_SEEK_SET,
-            },
+            System::Com::{IAgileObject, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET},
         },
         core::Interface,
     };
@@ -202,102 +197,35 @@ mod tests {
     fn remote_metadata_cannot_add_headers_or_issue_redirects() {
         for mime in ["", "text/html\r\nSet-Cookie: forged", "text/css\0"] {
             assert!(matches!(
-                remote_asset(200, mime.into(), vec![], false, true),
+                received_asset(200, mime.into(), vec![], false),
                 Err((502, _))
             ));
         }
         assert!(matches!(
-            remote_asset(302, "text/html".into(), vec![], false, true),
+            received_asset(302, "text/html".into(), vec![], false),
             Err((502, _))
         ));
         assert!(matches!(
-            remote_asset(503, String::new(), vec![], false, true),
+            received_asset(503, String::new(), vec![], false),
             Err((503, _))
         ));
     }
 
     #[test]
-    fn remote_head_preserves_length_and_ssh_policy_without_a_body() {
-        let head = remote_asset(200, "text/css".into(), b"a{}".to_vec(), true, true).unwrap();
+    fn head_preserves_length_without_a_body() {
+        let head = received_asset(200, "text/css".into(), b"a{}".to_vec(), true).unwrap();
         assert_eq!(head.length, 3);
-        assert!(head.body.is_none() && head.ssh);
-    }
-
-    fn file_stream(path: &std::path::Path) -> anyhow::Result<windows::Win32::System::Com::IStream> {
-        let file = std::fs::File::open(path)?;
-        let length = file.metadata()?.len();
-        Ok(Body::File(Arc::new(file)).into_stream(length))
+        assert!(head.body.is_none());
     }
 
     #[test]
-    fn file_stream_caps_growth() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("later.txt");
-        std::fs::write(&path, b"data")?;
-        let stream = file_stream(&path)?;
-        assert!(stream.cast::<IAgileObject>().is_ok());
-
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)?
-            .write_all(b"more")?;
-        let mut stat = STATSTG::default();
-        // SAFETY: `stream` is a live COM `IStream` and `stat` is a valid out-pointer.
-        unsafe { stream.Stat(&mut stat, STATFLAG_NONAME)? };
-        assert_eq!(stat.cbSize, 4);
-        let mut bytes = [0u8; 8];
-        let mut count = 0;
-        assert_eq!(
-            // SAFETY: `bytes` has 8 writable bytes and `count` is a valid out-pointer.
-            unsafe { stream.Read(bytes.as_mut_ptr().cast(), 8, Some(&mut count)) },
-            S_FALSE
-        );
-        assert_eq!(count, 4);
-        assert_eq!(&bytes[..4], b"data");
-
-        // SAFETY: `stream` is a live COM `IStream`.
-        let copy = unsafe { stream.Clone()? };
-        // SAFETY: `copy` is a live COM `IStream`.
-        unsafe { copy.Seek(1, STREAM_SEEK_SET, None)? };
-        assert_eq!(
-            // SAFETY: `bytes` has at least 3 writable bytes and `count` is a valid out-pointer.
-            unsafe { copy.Read(bytes.as_mut_ptr().cast(), 3, Some(&mut count)) },
-            S_OK
-        );
-        assert_eq!(count, 3);
-        assert_eq!(&bytes[..3], b"ata");
-        assert_eq!(
-            // SAFETY: `bytes` has at least 1 writable byte and `count` is a valid out-pointer.
-            unsafe { stream.Read(bytes.as_mut_ptr().cast(), 1, Some(&mut count)) },
-            S_FALSE
-        );
-        assert_eq!(count, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn asset_stream_reads_large_files_and_inline_chunks_across_scratch_boundaries()
-    -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("big.bin");
+    fn asset_stream_reads_and_seeks_across_chunks() -> anyhow::Result<()> {
         let payload: Vec<u8> = (0..40_000)
             .map(|i| u8::try_from(i % 251).unwrap())
             .collect();
-        std::fs::write(&path, &payload)?;
-
-        let file = file_stream(&path)?;
-        let mut out = vec![0xAAu8; payload.len() + 16];
-        let mut count = 0;
-        assert_eq!(
-            // SAFETY: `out` has `out.len()` writable bytes and `count` is a valid out-pointer.
-            unsafe { file.Read(out.as_mut_ptr().cast(), out.len() as u32, Some(&mut count)) },
-            S_FALSE
-        );
-        assert_eq!(count as usize, payload.len());
-        assert_eq!(&out[..payload.len()], payload.as_slice());
-
         let inline_stream =
-            Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64 + 100);
+            stream::inline_stream(Arc::new(payload.clone()), payload.len() as u64 + 100);
+        let mut count = 0;
         let mut part = vec![0u8; 20_000];
         assert_eq!(
             // SAFETY: `part` has at least 20_000 writable bytes and `count` is a valid out-pointer.
@@ -323,10 +251,9 @@ mod tests {
             (-500, STREAM_SEEK_CUR, 1024),
             (-100, STREAM_SEEK_END, 256),
         ];
-        for stream in [
-            file_stream(&path)?,
-            Body::Inline(Arc::new(payload.clone())).into_stream(payload.len() as u64),
-        ] {
+        let stream = stream::inline_stream(Arc::new(payload.clone()), payload.len() as u64);
+        assert!(stream.cast::<IAgileObject>().is_ok());
+        {
             for (disp, origin, want) in ops {
                 let mut pos = 0u64;
                 // SAFETY: `stream` is a live COM `IStream` and `pos` is a valid out-pointer.
@@ -343,23 +270,6 @@ mod tests {
             }
         }
 
-        // Truncated file shorter than its opened length yields a clean short read.
-        std::fs::write(&path, b"short")?;
-        let truncated = Body::File(Arc::new(std::fs::File::open(&path)?)).into_stream(128);
-        let mut short_buf = vec![0x55u8; 32];
-        assert_eq!(
-            // SAFETY: `short_buf` has 32 writable bytes and `count` is a valid out-pointer.
-            unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
-            S_FALSE
-        );
-        assert_eq!(count, 5);
-        assert_eq!(&short_buf[..5], b"short");
-        assert_eq!(
-            // SAFETY: `short_buf` has 32 writable bytes and `count` is a valid out-pointer.
-            unsafe { truncated.Read(short_buf.as_mut_ptr().cast(), 32, Some(&mut count)) },
-            S_FALSE
-        );
-        assert_eq!(count, 0);
         Ok(())
     }
 }

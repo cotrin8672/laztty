@@ -57,8 +57,6 @@ mod terminal_input;
 #[cfg(all(windows, feature = "client"))]
 mod test_command;
 #[cfg(all(windows, feature = "client"))]
-mod view_cli;
-#[cfg(all(windows, feature = "client"))]
 mod watch;
 #[cfg(all(windows, feature = "client"))]
 mod webview;
@@ -105,7 +103,6 @@ pub mod client {
             Entry::Window => launch_window(args),
             Entry::Session => session_cli::run(args),
             Entry::SessionWindow => session_cli::launch::child(args),
-            Entry::View => view_cli::run(args),
             Entry::Test => test_command::run(args),
             #[cfg(feature = "server")]
             Entry::Server => run_server(args),

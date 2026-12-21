@@ -68,7 +68,7 @@ def main():
             for name in ("laztty.exe", "conpty.dll", "OpenConsole.exe"):
                 with (installed / name).open("rb") as stream:
                     assert hashlib.file_digest(stream, "sha256").hexdigest() == runtime[name], name
-            for command in ([], ["test"], ["view"]):
+            for command in ([], ["test"]):
                 result = subprocess.run([str(cli), *command, "--help"], stdout=subprocess.PIPE,
                                         check=True, timeout=30)
                 assert b"--help" in result.stdout, result.stdout

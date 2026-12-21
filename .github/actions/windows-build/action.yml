@@ -7,12 +7,15 @@ inputs:
   build-cache-scope:
     description: Share build outputs across jobs that use identical build settings.
     default: ''
+  probe-warm-cache:
+    description: Check for an already published exact cache before restoring build outputs (optional warmer only).
+    default: 'false'
 outputs:
   build-cache-key:
     description: Cache key for saving this job's dependency build outputs.
     value: ${{ steps.build-key.outputs.key }}
   build-cache-hit:
-    description: Whether this job restored the exact build cache key.
+    description: Whether the exact build cache was restored or confirmed by this optional warmer.
     value: ${{ steps.build-cache.outputs.cache-hit }}
 runs:
   using: composite
@@ -68,3 +71,4 @@ runs:
       with:
         key: ${{ steps.build-key.outputs.key }}
         restore-prefix: ${{ steps.build-key.outputs.prefix }}
+        probe-warm-cache: ${{ inputs.probe-warm-cache }}

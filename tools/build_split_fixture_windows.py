@@ -142,6 +142,9 @@ def run_native(legacy, a, b, legacy_sha256):
         subprocess.run([sys.executable, str(harness), "--previous-zip", str(previous),
                         "--previous-sha256", previous_sha, "--zip", str(candidate),
                         "--sha256", candidate_sha], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, str(harness), "--previous-zip", str(a),
+                    "--previous-sha256", a_sha256, "--zip", str(b), "--sha256", sha256(b),
+                    "--save-and-exit"], cwd=ROOT, check=True)
 
 
 def main():
@@ -201,7 +204,8 @@ def main():
               "scoop_shim_checked": args.check_scoop,
               "native_rollout_checked": args.legacy_zip is not None}
     if args.check_managed_connect:
-        proof = verify_managed_pair(b, second["generation_id"])
+        proof = verify_managed_pair(a, first["generation_id"], stopping_archive=b,
+                                    stopping_generation=second["generation_id"])
         verify_source(ROOT, args.expect_source, args.expect_tree)
         report["managed_connect"] = proof | dict(source_sha=args.expect_source, source_tree=args.expect_tree)
     (output / "fixture-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

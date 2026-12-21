@@ -5,7 +5,8 @@
 """Exercise a ZIP upgrade and rollback through public session commands on a private desktop."""
 
 import argparse
-from _winapi import CloseHandle, CreateFile, GENERIC_READ, OPEN_EXISTING
+from _winapi import (CloseHandle, CreateFile, GENERIC_READ, GetExitCodeProcess,
+                     OPEN_EXISTING, OpenProcess, WAIT_OBJECT_0, WaitForSingleObject)
 from contextlib import contextmanager
 import ctypes
 import json
@@ -28,7 +29,7 @@ from distribution_desktop.bundle import (
 )
 from package_windows import RUNTIME_MANIFEST, runtime_manifest
 from win32_harness import find_window, wait_until
-from windows_rollout_preflight import check_native_runner, require_assertions, verified_archive
+from windows_rollout_preflight import check_native_runner, native_result, require_assertions, verified_archive
 
 
 SHELL = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
@@ -267,6 +268,68 @@ def scenario(commands, a, b):
         assert {name: sha256(b.binary.parent / name) for name in names} == before
 
 
+
+def save_and_exit_scenario(commands, a, b, result, *, recover_on_current=False):
+    if not a.split or not b.split:
+        raise RuntimeError("Save and exit requires two independently signed split fixtures")
+    result.update(stage="create-and-save", saved_generation=a.report["sha256"],
+                  expected_restore_generation=(b if recover_on_current else a).report["sha256"],
+                  zip_a_sha256=a.report["archive"]["sha256"], zip_b_sha256=b.report["archive"]["sha256"])
+    name, untouched = (f"save-exit-{secrets.token_hex(6)}" for _ in range(2))
+    original_directory, previous, shell = commands.gui(a, a, "new", name)
+    _, current, other_shell = commands.gui(b, b, "new", untouched)
+    pane, = commands.cli(a, "panes", name)
+    commands.cli(a, "split", name, "--pane-id", str(pane["pane_id"]), "--right", "--cwd", str(a.root))
+    commands.cli(a, "new-tab", name, "--cwd", str(a.cli.parent))
+
+    def shape(panes):
+        return sorted((p["tab_id"], p["pane_id"], p["rect"], str(Path(p["cwd"]).resolve())) for p in panes)
+
+    before = shape(commands.cli(a, "panes", name))
+    assert len(before) == 3 and len({p[0] for p in before}) == 2
+    # Only the new client is invoked here. The selected old PID must exit,
+    # not just disappear from a client session list.
+    handle = OpenProcess(0x00101000, False, previous.pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    try:
+        commands.cli(b, "save-and-exit", a.report["sha256"])
+        assert WaitForSingleObject(handle, 20_000) == WAIT_OBJECT_0, "the old server did not exit"
+        assert GetExitCodeProcess(handle) == 0, "the old server did not exit successfully"
+    finally:
+        CloseHandle(handle)
+    wait_until(lambda: not shell.is_running(), 10, "saved workspace shell exit")
+    assert current.is_running() and other_shell.is_running()
+    target = b if recover_on_current else a
+    result["stage"] = "list-saved-workspace"
+    entry, = commands.cli(target, "recover", "--list")
+    result["restore_reason"] = entry["reason"]
+    assert entry["name"] == name, "unexpected saved workspace"
+    # This is A's persisted shutdown state, not B's process state.
+    assert entry["reason"] == "clean shutdown", f"unexpected recovery reason: {entry['reason']}"
+    result["stage"] = "restore-gui"
+    with commands.launch(target, ("recover", name)) as (proc, _):
+        hwnd, gui_pid = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 60, "restored workspace window")
+        # find_window also searches descendants: a forwarded window is not evidence for B.
+        result["gui_is_invoked_client"] = gui_pid == proc.pid and Path(psutil.Process(gui_pid).exe()).samefile(target.cli)
+        assert result["gui_is_invoked_client"], "recovery window did not belong to the invoked client"
+        result["stage"] = "verify-restored-workspace"
+        assert shape(commands.cli(target, "panes", name)) == before
+        # Reads the persisted owner and verifies its generation, server image and command.
+        directory, recovered = workspace(target, name)
+        assert directory.samefile(original_directory) and recovered != previous
+        if recover_on_current:
+            assert recovered == current, "workspace did not return on the running B server"
+        assert current.is_running() and other_shell.is_running()
+        loaded_runtime(recovered.pid, target.binaries, server_name=target.binary.name,
+                       staged_dir=target.binary.parent)
+        if not USER.PostMessageW(hwnd, 0x0010, 0, 0):
+            raise ctypes.WinError()
+    commands.cli(target, "close", name)
+    assert other_shell.is_running()
+    commands.cli(b, "close", untouched)
+    result.update(cross_generation_restore_checked=recover_on_current, restored_generation=target.report["sha256"],
+                  restored_panes=len(before), restored_server_pid=recovered.pid,
+                  old_pid=previous.pid, untouched_pid=current.pid)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
@@ -274,33 +337,54 @@ def main():
                         help="previous release ZIP; use both ZIPs without rewriting their binaries")
     parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
     parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
+    parser.add_argument("--save-and-exit", action="store_true", help="test the fixed local control path with two signed split fixtures")
+    parser.add_argument("--recover-on-current", action="store_true",
+                        help="with --save-and-exit, require B itself to restore A (no forwarding)")
+    parser.add_argument("--result-json", type=Path, help="write save-and-exit VM evidence to a new file (never overwrite)")
     args = parser.parse_args()
-    require_assertions()
+    if args.result_json and not args.save_and_exit:
+        parser.error("--result-json requires --save-and-exit")
+    if args.recover_on_current and not args.save_and_exit:
+        parser.error("--recover-on-current requires --save-and-exit")
+    if args.save_and_exit and args.previous_zip is None:
+        parser.error("--save-and-exit requires two signed split fixture ZIPs")
     if args.previous_zip is not None:
         if args.previous_sha256 is None or args.sha256 is None:
             parser.error("--previous-zip requires both --previous-sha256 and --sha256")
+    elif args.previous_sha256 is not None or args.sha256 is not None:
+        parser.error("SHA-256 pins require --previous-zip")
+    mode = "B-restores-A" if args.recover_on_current else "A-restores-A"
+    with native_result(args.result_json, mode) as result:
+        run(args, result)
+    if args.save_and_exit:
+        print(json.dumps({"save_and_exit": "passed", **result}), flush=True)
+
+
+def run(args, result):
+    require_assertions()
+    if args.previous_zip is not None:
         check_native_runner()
-        try:
-            args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
-            args.zip = verified_archive(args.zip, args.sha256)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-    else:
-        if args.previous_sha256 is not None or args.sha256 is not None:
-            parser.error("SHA-256 pins require --previous-zip")
-        if ctypes.windll.shell32.IsUserAnAdmin():
-            raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
+        args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
+        args.zip = verified_archive(args.zip, args.sha256)
+    elif ctypes.windll.shell32.IsUserAnAdmin():
+        raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
     with TemporaryDirectory(prefix="laztty-generation-") as tmp, private_desktop() as (desktop, _):
         root = Path(tmp).resolve()
+        result["stage"] = "prepare-fixtures"
         a, b = generations(root, args.zip, args.previous_zip,
                            previous_sha256=args.previous_sha256, sha256_pin=args.sha256)
         commands = Commands(root, desktop)
         try:
-            scenario(commands, a, b)
+            if args.save_and_exit:
+                save_and_exit_scenario(commands, a, b, result, recover_on_current=args.recover_on_current)
+                result["stage"] = "cleanup"
+            else:
+                scenario(commands, a, b)
         finally:
             cleanup_servers(a)
             cleanup_servers(b)
-    print("ZIP upgrade, rollback, recovery and runtime cleanup passed")
+    if not args.save_and_exit:
+        print("ZIP upgrade, rollback, recovery and runtime cleanup passed")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 /target/
+/crates/terminal-core/kani/target/
 /guide/site/
 /guide/.cache/
 /docs/measurements/history-search*.json

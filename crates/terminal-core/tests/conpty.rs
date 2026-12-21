@@ -118,6 +118,7 @@ fn direct_launch_strips_resume_token_even_after_overrides() {
             clipboard: None,
             kitty_graphics: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
+            offline_orzma_apc: false,
         },
     )
     .unwrap();
@@ -168,6 +169,7 @@ fn server_launch_uses_the_creators_path_and_environment() {
                 clipboard: None,
                 kitty_graphics: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
+            offline_orzma_apc: false,
             },
         )
     };
@@ -363,6 +365,7 @@ fn terminal_root_matches_the_process_reporting_from_its_own_pty() {
             clipboard: None,
             kitty_graphics: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
+            offline_orzma_apc: false,
         },
     )
     .unwrap();
@@ -401,6 +404,7 @@ fn ctrl_c_interrupts_a_foreground_program_and_shell_remains_usable() {
             clipboard: None,
             kitty_graphics: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
+            offline_orzma_apc: false,
         },
     )
     .unwrap();

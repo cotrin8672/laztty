@@ -62,6 +62,22 @@ doc = false
 bench = false
 required-features = ["fuzzing", "session"]
 
+[[bin]]
+name = "orzma_deflate"
+path = "fuzz_targets/orzma_deflate.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "terminal-streams"]
+
+[[bin]]
+name = "orzma_wire"
+path = "fuzz_targets/orzma_wire.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "terminal-streams"]
+
 [patch.crates-io]
 # This standalone workspace needs the same Windows launcher API as laztty.
 portable-pty = { path = "../vendor/portable-pty" }
