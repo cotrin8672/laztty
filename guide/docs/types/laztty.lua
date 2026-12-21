@@ -40,6 +40,14 @@
 ---@field mode 'off'|'ask'|'allowlist' # 既定は 'off'。自動再開には正常な終了と規則への一致が必要
 ---@field rules? laztty.ResumeRule[] # 'allowlist' のときだけ必須
 
+---@class (exact) laztty.ResumeCandidate
+---@field executable string # 確認済みの実行ファイルの絶対パス
+---@field owner 'shell'|'root'
+---@field cwd string # 作業フォルダー
+---@field argv string[] # argv[0] を先頭に含む、申告された引数列
+
+---@alias laztty.ResumeReview fun(p: laztty.ResumeCandidate): 'ask'|'skip'
+
 ---@class (exact) laztty.ResumeRule
 ---@field executable string # 実行ファイルの絶対パス
 ---@field cwd_under string # 作業フォルダーの基点の絶対パス
@@ -77,7 +85,7 @@
 
 ---@class (exact) laztty.Config
 ---@field default_prog? string[] # 実行ファイルと引数（ファイル内省略時は %COMSPEC% / cmd.exe）
----@field program_resume? 'off'|'ask'|laztty.ProgramResume # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
+---@field program_resume? 'off'|'ask'|laztty.ProgramResume|laztty.ResumeReview # 作成時・復旧時に適用。'off' で復旧すると保存済みの再開候補は失効
 ---@field launch_menu? laztty.LaunchCommand[] # ShowLauncher の起動候補
 ---@field color_output? laztty.ColorOutput # 端末出力の色方針（ファイル内省略時は 'auto'）
 ---@field font? string # フォントファミリー（ファイル内省略時は端末の既定フォント）
