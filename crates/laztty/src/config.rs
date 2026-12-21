@@ -346,15 +346,15 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
         (1.01..=2.).contains(&cfg.font_zoom_factor),
         "font_zoom_factor must be between 1.01 and 2"
     );
-    ensure!(
-        cfg.window_background_opacity
-            .is_none_or(|opacity| (0. ..=1.).contains(&opacity)),
-        "window_background_opacity must be between 0 and 1"
-    );
-    ensure!(
-        (0. ..=1.).contains(&cfg.backdrop_toggle_opacity),
-        "backdrop_toggle_opacity must be between 0 and 1"
-    );
+    for (name, opacity) in [
+        ("window_background_opacity", cfg.window_background_opacity),
+        ("backdrop_toggle_opacity", Some(cfg.backdrop_toggle_opacity)),
+    ] {
+        ensure!(
+            opacity.is_none_or(|value| (0. ..=1.).contains(&value)),
+            "{name} must be between 0 and 1"
+        );
+    }
     ensure!(
         cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
         "default_prog must include an executable"

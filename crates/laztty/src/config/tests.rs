@@ -291,6 +291,42 @@ fn removed_show_status_line_is_an_unknown_setting() {
 }
 
 #[test]
+fn background_settings_accept_inclusive_opacities_and_keep_validation_order() {
+    let path = Path::new("opacity.lua");
+    let absent = evaluate(path, "return {}").unwrap();
+    assert_eq!(absent.window_background_opacity, None);
+    assert_eq!(absent.backdrop_toggle_opacity, 0.7);
+    for (window, toggle) in [(0., 1.), (1., 0.)] {
+        let source = format!(
+            "return {{ window_background_opacity = {window}, backdrop_toggle_opacity = {toggle} }}"
+        );
+        let cfg = evaluate(path, &source).unwrap();
+        assert_eq!(cfg.window_background_opacity, Some(window));
+        assert_eq!(cfg.backdrop_toggle_opacity, toggle);
+    }
+    for field in ["window_background_opacity", "backdrop_toggle_opacity"] {
+        for invalid in ["-0.1", "1.1", "0 / 0", "1 / 0", "-1 / 0"] {
+            let source = format!("return {{ {field} = {invalid} }}");
+            let error = evaluate(path, &source).err().expect("invalid opacity");
+            assert_eq!(
+                error.to_string(),
+                format!("{field} must be between 0 and 1")
+            );
+        }
+    }
+    let error = evaluate(
+        path,
+        "return { window_background_opacity = 2, backdrop_toggle_opacity = 2 }",
+    )
+    .err()
+    .expect("both opacities invalid");
+    assert_eq!(
+        error.to_string(),
+        "window_background_opacity must be between 0 and 1"
+    );
+}
+
+#[test]
 fn rejects_malformed_settings_and_unsupported_actions() {
     for source in [
         "return { typo=true }",
