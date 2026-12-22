@@ -191,7 +191,7 @@ mod tests {
     )]
     fn inactive_pane_tints_color_glyph_and_keeps_its_alpha_mask() {
         let (device, queue) = warp_device();
-        let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+        let mut grid = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
         let font = RuneFont::new(96, Some("Consolas"), 11., false).unwrap();
         font.configure(&mut grid.runtime);
         let (cw, ch) = font.cell_size();

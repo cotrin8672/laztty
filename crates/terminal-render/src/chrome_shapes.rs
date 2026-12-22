@@ -109,52 +109,52 @@ impl Instance {
 }
 
 pub(crate) struct ShapePipeline {
-    pipeline: wgpu::RenderPipeline,
-    backdrop: wgpu::RenderPipeline,
+    pipeline: rune_gpu::RenderPipeline,
+    backdrop: rune_gpu::RenderPipeline,
 }
 
 impl ShapePipeline {
     pub fn new(surface: &GpuSurface) -> Self {
         let device = &surface.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(rune_gpu::ShaderModuleDescriptor {
             label: Some("chrome shapes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("chrome_shapes.wgsl").into()),
+            source: rune_gpu::ShaderSource::Wgsl(include_str!("chrome_shapes.wgsl").into()),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = device.create_pipeline_layout(&rune_gpu::PipelineLayoutDescriptor {
             label: Some("chrome shapes"),
             bind_group_layouts: &[],
             immediate_size: 0,
         });
         let make = |label, entry_point, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline(&rune_gpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
+                vertex: rune_gpu::VertexState {
                     module: &shader,
                     entry_point: Some("quad"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
+                    buffers: &[Some(rune_gpu::VertexBufferLayout {
                         array_stride: size_of::<Instance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![
+                        step_mode: rune_gpu::VertexStepMode::Instance,
+                        attributes: &rune_gpu::vertex_attr_array![
                             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
                         ],
                     })],
                 },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                primitive: rune_gpu::PrimitiveState {
+                    topology: rune_gpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
                 depth_stencil: None,
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(rune_gpu::FragmentState {
                     module: &shader,
                     entry_point: Some(entry_point),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(rune_gpu::ColorTargetState {
                         format: surface.format,
                         blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: rune_gpu::ColorWrites::ALL,
                     })],
                 }),
                 multiview_mask: None,
@@ -165,9 +165,9 @@ impl ShapePipeline {
             pipeline: make(
                 "chrome shapes",
                 "shape",
-                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                rune_gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             ),
-            backdrop: make("chrome backdrop", "solid", wgpu::BlendState::REPLACE),
+            backdrop: make("chrome backdrop", "solid", rune_gpu::BlendState::REPLACE),
         }
     }
 }
@@ -215,7 +215,12 @@ impl ShapeBuffer {
     }
 
     /// Draw within a scissor of x, y, width, height, already fitted to the target.
-    pub fn draw(&self, pipeline: &ShapePipeline, pass: &mut wgpu::RenderPass<'_>, clip: [u32; 4]) {
+    pub fn draw(
+        &self,
+        pipeline: &ShapePipeline,
+        pass: &mut rune_gpu::RenderPass<'_>,
+        clip: [u32; 4],
+    ) {
         let Some(buffer) = self
             .buffer
             .buffer()

@@ -19,10 +19,10 @@ pub(crate) struct BackgroundStyle {
 }
 
 impl BackgroundStyle {
-    pub fn clear_color(self) -> wgpu::Color {
+    pub fn clear_color(self) -> rune_gpu::Color {
         let a = f64::from(self.opacity);
         let channel = |value: u8| f64::from(value) / 255. * a;
-        wgpu::Color {
+        rune_gpu::Color {
             r: channel(self.color.r),
             g: channel(self.color.g),
             b: channel(self.color.b),
@@ -74,7 +74,7 @@ impl WindowBackground {
 
     pub fn draw(
         &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         surface: &GpuSurface,
         style: BackgroundStyle,
         focus: Option<&PaneFocus>,
@@ -105,7 +105,7 @@ impl WindowBackground {
 
     pub fn draw_dividers(
         &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         surface: &GpuSurface,
         style: BackgroundStyle,
         split: SplitLayers<'_>,
@@ -248,5 +248,20 @@ mod tests {
                 "encode mismatch at {channel}: actual={actual_enc} legacy={legacy_enc}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use crate::test_support::HiddenWindow;
+    use windows::core::{Result, w};
+
+    #[test]
+    fn pane_background_pipeline_initializes_on_dx12() -> Result<()> {
+        let window = HiddenWindow::new(w!("pane background pipeline"))?;
+        let surface = GpuSurface::new(window.0, 80, 60)?;
+        let _rects = BackgroundRects::new(&surface);
+        surface.check_device()
     }
 }

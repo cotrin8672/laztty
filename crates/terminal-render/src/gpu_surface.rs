@@ -18,20 +18,22 @@ use windows::{
     core::{Error, Result},
 };
 
+// SurfaceTexture is retained for one frame; boxing it would allocate per frame.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RenderTarget {
-    Swapchain(wgpu::SurfaceTexture, Option<wgpu::Texture>),
-    Composition(wgpu::Texture),
+    Swapchain(rune_gpu::SurfaceTexture, Option<rune_gpu::Texture>),
+    Composition(rune_gpu::Texture),
 }
 
 impl RenderTarget {
-    pub(crate) fn texture(&self) -> &wgpu::Texture {
+    pub(crate) fn texture(&self) -> &rune_gpu::Texture {
         match self {
             Self::Swapchain(frame, raster) => raster.as_ref().unwrap_or(&frame.texture),
             Self::Composition(texture) => texture,
         }
     }
 
-    fn finish_pair(&self, background: Option<&Self>, encoder: &mut wgpu::CommandEncoder) {
+    fn finish_pair(&self, background: Option<&Self>, encoder: &mut rune_gpu::CommandEncoder) {
         for target in background.into_iter().chain(std::iter::once(self)) {
             if let Self::Swapchain(frame, Some(raster)) = target {
                 encoder.copy_texture_to_texture(
@@ -50,15 +52,15 @@ pub(crate) struct GpuSurface {
     background: Option<Swapchain>,
     raster: Option<CompositionSurfaces>,
     raster_incomplete: bool,
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
+    instance: rune_gpu::Instance,
+    adapter: rune_gpu::Adapter,
     software: bool,
     first_warp_frame: bool,
     pub(super) warp_pending: bool,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    pub format: wgpu::TextureFormat,
-    config: wgpu::SurfaceConfiguration,
+    pub device: rune_gpu::Device,
+    pub queue: rune_gpu::Queue,
+    pub format: rune_gpu::TextureFormat,
+    config: rune_gpu::SurfaceConfiguration,
     lost: Arc<AtomicBool>,
     fault: PendingError,
     suspended: bool,
@@ -77,6 +79,8 @@ impl GpuSurface {
         height: u32,
         force_fallback_adapter: bool,
     ) -> Result<Self> {
+        static REGISTER_WGSL: std::sync::Once = std::sync::Once::new();
+        REGISTER_WGSL.call_once(rune::gpu::register_wgsl_compiler);
         let composition = Composition::new(hwnd)?;
         let resources = Resources::new(&composition, width, height, force_fallback_adapter)?;
         Ok(Self {
@@ -87,7 +91,7 @@ impl GpuSurface {
             instance: resources.instance,
             first_warp_frame: true,
             warp_pending: false,
-            software: resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
+            software: resources.adapter.get_info().device_type == rune_gpu::DeviceType::Cpu,
             adapter: resources.adapter,
             device: resources.device,
             queue: resources.queue,
@@ -192,7 +196,7 @@ impl GpuSurface {
         }
         self.foreground = resources.foreground;
         self.instance = resources.instance;
-        self.software = resources.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        self.software = resources.adapter.get_info().device_type == rune_gpu::DeviceType::Cpu;
         self.first_warp_frame = true;
         self.warp_pending = false;
         self.adapter = resources.adapter;
@@ -226,13 +230,19 @@ impl GpuSurface {
                 .as_ref()
                 .is_none_or(|raster| !raster.matches(&self.config, layered))
             {
-                self.raster = Some(CompositionSurfaces::new(
+                let created = CompositionSurfaces::new(
                     &self.device,
-                    &self.queue,
                     &self.composition.device,
                     &self.config,
                     layered,
-                )?);
+                );
+                match created {
+                    Ok(raster) => self.raster = Some(raster),
+                    Err(error) => {
+                        self.check_device()?;
+                        return Err(error);
+                    }
+                }
                 if let Some(background) = &mut self.background {
                     background.needs_paint = true;
                 }
@@ -272,16 +282,34 @@ impl GpuSurface {
         output
     }
 
+    fn submit_frame(
+        &mut self,
+        frame: &RenderTarget,
+        background: Option<&RenderTarget>,
+        mut encoder: rune_gpu::CommandEncoder,
+    ) {
+        frame.finish_pair(background, &mut encoder);
+        #[cfg(test)]
+        record_present_order("submit");
+        self.queue.submit([encoder.finish()]);
+    }
+
     /// Keep WARP clears and tile draws off the composition buffers. Copy only
     /// the completed raster and include the copy in the same bounded wait.
     pub fn present(
         &mut self,
         frame: RenderTarget,
         background: Option<RenderTarget>,
-        mut encoder: wgpu::CommandEncoder,
+        mut encoder: rune_gpu::CommandEncoder,
     ) -> Result<bool> {
-        frame.finish_pair(background.as_ref(), &mut encoder);
-        self.queue.submit([encoder.finish()]);
+        let composition_frame = matches!(frame, RenderTarget::Composition(_));
+        if let Some(raster) = &self.raster
+            && composition_frame
+        {
+            raster.transition_for_d3d11(&mut encoder, background.is_some());
+            raster.wait_before_d3d12(&self.queue)?;
+        }
+        self.submit_frame(&frame, background.as_ref(), encoder);
         let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..))).then(|| {
             // A cold WARP submission can take seconds. Let the HWND process input
             // while it warms up; the next draw uses the latest size and scene.
@@ -301,10 +329,12 @@ impl GpuSurface {
             (RenderTarget::Composition(_), None | Some(RenderTarget::Composition(_))) => {
                 self.raster_incomplete = true;
                 let raster = self.raster.as_mut().ok_or_else(device_lost)?;
+                let ready_value = raster.signal_after_d3d12(&self.queue)?;
                 raster.stage(
                     &self.composition.foreground,
                     &self.composition.root,
                     paint_background,
+                    ready_value,
                 )?;
                 self.check_device()?;
                 self.raster_incomplete = false;
@@ -330,7 +360,7 @@ impl GpuSurface {
         Ok(true)
     }
 
-    fn check_device(&self) -> Result<()> {
+    pub(super) fn check_device(&self) -> Result<()> {
         self.poll_device(None).map(drop)
     }
 
@@ -338,13 +368,9 @@ impl GpuSurface {
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
         }
-        let completed = if let Some(timeout) = wait {
-            warp_completed(&self.device, timeout)?
-        } else {
-            self.device
-                .poll(wgpu::PollType::Poll)
-                .map_err(|_| device_lost())?;
-            true
+        let completed = match wait {
+            Some(timeout) => warp_completed(&self.device, timeout)?,
+            None => poll_nonblocking(&self.device)?,
         };
         if self.lost.load(Ordering::Acquire) {
             return Err(device_lost());
@@ -361,27 +387,57 @@ impl GpuSurface {
     }
 }
 
-fn warp_completed(device: &wgpu::Device, timeout: Duration) -> Result<bool> {
+fn poll_nonblocking(device: &rune_gpu::Device) -> Result<bool> {
+    use rune_gpu::health::{self, PollFailed};
+    match health::poll(device, rune_gpu::PollType::Poll) {
+        Ok(_) => Ok(true),
+        Err(PollFailed::Lost) => Err(device_lost()),
+        Err(PollFailed::Wait(error)) => Err(failure(format!("rune-gpu DX12 poll: {error}"))),
+    }
+}
+
+fn warp_completed(device: &rune_gpu::Device, timeout: Duration) -> Result<bool> {
     use rune_gpu::health::{self, PollFailed};
     // Rune also checks for DX12 removal, which can stall a fence before
-    // wgpu delivers the device-lost callback.
-    let poll = wgpu::PollType::Wait {
+    // Rune delivers the device-lost callback.
+    let poll = rune_gpu::PollType::Wait {
         submission_index: None,
         timeout: Some(timeout),
     };
     match health::poll(device, poll) {
         Ok(_) => Ok(true),
-        Err(PollFailed::Wait(wgpu::PollError::Timeout)) => Ok(false),
+        Err(PollFailed::Wait(rune_gpu::PollError::Timeout)) => Ok(false),
         Err(PollFailed::Lost) => Err(device_lost()),
-        Err(PollFailed::Wait(error)) => Err(failure(format!("wgpu DX12 poll: {error}"))),
+        Err(PollFailed::Wait(error)) => Err(failure(format!("rune-gpu DX12 poll: {error}"))),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PRESENT_ORDER: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_present_order(event: &'static str) {
+    TEST_PRESENT_ORDER.with(|order| order.borrow_mut().push(event));
+}
+
+#[cfg(test)]
+fn clear_present_order() {
+    TEST_PRESENT_ORDER.with(|order| order.borrow_mut().clear());
+}
+
+#[cfg(test)]
+fn present_order() -> Vec<&'static str> {
+    TEST_PRESENT_ORDER.with(|order| order.borrow().clone())
 }
 
 #[test]
 fn warp_copies_the_complete_foreground_and_background_to_distinct_swapchains() -> Result<()> {
     use crate::test_support::{HiddenWindow, read_surface_texture};
 
-    fn destination(target: &RenderTarget) -> &wgpu::Texture {
+    fn destination(target: &RenderTarget) -> &rune_gpu::Texture {
         let RenderTarget::Swapchain(frame, _) = target else {
             panic!("expected a DXGI swapchain");
         };
@@ -393,7 +449,7 @@ fn warp_copies_the_complete_foreground_and_background_to_distinct_swapchains() -
     assert!(surface.software);
     // Request readback only here. Keep both buffers acquired until the copies
     // have been checked, since DXGI owns their contents again after Present.
-    surface.config.usage |= wgpu::TextureUsages::COPY_SRC;
+    surface.config.usage |= rune_gpu::TextureUsages::COPY_SRC;
     surface.foreground.reconfigure = true;
     surface.background = Some(Swapchain::new(
         &surface.instance,
@@ -403,24 +459,24 @@ fn warp_copies_the_complete_foreground_and_background_to_distinct_swapchains() -
     let background = surface.acquire_background()?.expect("background");
     let mut encoder = surface.device.create_command_encoder(&Default::default());
     for (target, color) in [
-        (&foreground, wgpu::Color::RED),
-        (&background, wgpu::Color::GREEN),
+        (&foreground, rune_gpu::Color::RED),
+        (&background, rune_gpu::Color::GREEN),
     ] {
         // Erase the destination last so direct rendering and omitted copies
         // both leave black pixels, independent of the initial buffer contents.
         for (texture, clear) in [
             (target.texture(), color),
-            (destination(target), wgpu::Color::BLACK),
+            (destination(target), rune_gpu::Color::BLACK),
         ] {
             let view = texture.create_view(&Default::default());
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            let _pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+                color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Store,
+                    ops: rune_gpu::Operations {
+                        load: rune_gpu::LoadOp::Clear(clear),
+                        store: rune_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
@@ -444,7 +500,7 @@ fn warp_copies_the_complete_foreground_and_background_to_distinct_swapchains() -
 
 #[test]
 fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Result<()> {
-    use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
+    use rune_gpu::win_com::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
 
     let window = crate::test_support::HiddenWindow::new(windows::core::w!("Deferred WARP resize"))?;
     let mut surface = GpuSurface::with_adapter(window.0, 160, 160, true)?;
@@ -452,9 +508,15 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
     let frame = surface.acquire()?.expect("initial swapchain texture");
     // SAFETY: Both the fence and queue belong to this live DX12 test device.
     let fence = unsafe {
-        let dx12 = surface.device.as_hal::<wgpu::hal::api::Dx12>().unwrap();
-        let fence: ID3D12Fence = dx12.raw_device().CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
-        dx12.raw_queue().Wait(&fence, 1)?;
+        let fence: ID3D12Fence = surface
+            .device
+            .raw_d3d12_device()
+            .CreateFence(0, D3D12_FENCE_FLAG_NONE)
+            .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        surface
+            .queue
+            .wait_d3d12_fence(&fence, 1)
+            .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
         fence
     };
     // Release on panic or a blocking configure regression as well as on success.
@@ -469,7 +531,7 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
         frame
             .texture()
             .usage()
-            .contains(wgpu::TextureUsages::COPY_SRC)
+            .contains(rune_gpu::TextureUsages::COPY_SRC)
     );
     let encoder = surface.device.create_command_encoder(&Default::default());
     let start = std::time::Instant::now();
@@ -498,5 +560,190 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
     let encoder = surface.device.create_command_encoder(&Default::default());
     assert!(surface.present(frame, None, encoder)?);
     assert!(!surface.foreground.needs_paint);
+    Ok(())
+}
+
+/// Exercises shared D3D12/D3D11 staging across same-size frame reuse and resize.
+/// The second frame is submitted before waiting on the first frame's release fence,
+/// and pixel checks use the D3D11 view of both shared textures. DirectComposition
+/// atlas placement itself is exercised by the desktop E2E checks.
+#[test]
+fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()> {
+    use crate::test_support::HiddenWindow;
+
+    fn clear(
+        encoder: &mut rune_gpu::CommandEncoder,
+        texture: &rune_gpu::Texture,
+        color: rune_gpu::Color,
+    ) {
+        let view = texture.create_view(&Default::default());
+        let _pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+            color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: rune_gpu::Operations {
+                    load: rune_gpu::LoadOp::Clear(color),
+                    store: rune_gpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+
+    let window = HiddenWindow::with_size(windows::core::w!("Composition shared staging"), 79, 53)?;
+    let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
+    let _overlay = surface.add_terminal_webview()?;
+    assert!(surface.composition.transactional.get());
+    for (width, height, frames) in [
+        (
+            79,
+            53,
+            [
+                (rune_gpu::Color::RED, rune_gpu::Color::BLUE),
+                (rune_gpu::Color::GREEN, rune_gpu::Color::RED),
+            ],
+        ),
+        (
+            93,
+            61,
+            [
+                (rune_gpu::Color::BLUE, rune_gpu::Color::GREEN),
+                (rune_gpu::Color::RED, rune_gpu::Color::BLUE),
+            ],
+        ),
+    ] {
+        surface.resize(width, height)?;
+        for (index, (foreground_color, background_color)) in frames.into_iter().enumerate() {
+            let frame = surface.acquire()?.expect("composition foreground");
+            let backdrop = surface
+                .acquire_background()?
+                .expect("composition background");
+            let RenderTarget::Composition(texture) = &frame else {
+                panic!("expected a DirectComposition foreground surface");
+            };
+            let RenderTarget::Composition(backdrop_texture) = &backdrop else {
+                panic!("expected a DirectComposition background surface");
+            };
+            assert_eq!((texture.width(), texture.height()), (width, height));
+            assert_eq!(
+                (backdrop_texture.width(), backdrop_texture.height()),
+                (width, height)
+            );
+            let foreground = texture.clone();
+            let background = backdrop_texture.clone();
+            let mut encoder = surface.device.create_command_encoder(&Default::default());
+            clear(&mut encoder, &foreground, foreground_color);
+            clear(&mut encoder, &background, background_color);
+            assert!(surface.present(frame, Some(backdrop), encoder)?);
+            if index == 1 {
+                let raster = surface.raster.as_ref().expect("composition surfaces");
+                raster.wait_released()?;
+                surface.commit_composition()?;
+                let (fg_bgra, bg_bgra) = match (width, height) {
+                    (79, 53) => ([0, 255, 0, 255], [0, 0, 255, 255]),
+                    _ => ([0, 0, 255, 255], [255, 0, 0, 255]),
+                };
+                let fg_pixels = raster.read_shared_pixels(false)?;
+                let bg_pixels = raster.read_shared_pixels(true)?;
+                assert_eq!(fg_pixels[0], fg_bgra);
+                assert_eq!(bg_pixels[0], bg_bgra);
+                assert!(fg_pixels.iter().all(|&pixel| pixel == fg_bgra));
+                assert!(bg_pixels.iter().all(|&pixel| pixel == bg_bgra));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> {
+    use crate::test_support::HiddenWindow;
+    use rune_gpu::win_com::ID3D12Fence;
+
+    struct ReleaseOnDrop(ID3D12Fence, u64);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            // SAFETY: CPU-signaling the live shared fence releases any queued wait.
+            let _ = unsafe { self.0.Signal(self.1) };
+        }
+    }
+
+    fn completed(fence: &ID3D12Fence) -> u64 {
+        // SAFETY: plain status query on a live D3D12 fence.
+        unsafe { fence.GetCompletedValue() }
+    }
+
+    let window = HiddenWindow::with_size(windows::core::w!("Composition release gate"), 79, 53)?;
+    let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
+    let _overlay = surface.add_terminal_webview()?;
+    let frame = surface.acquire()?.expect("composition foreground");
+    let backdrop = surface
+        .acquire_background()?
+        .expect("composition background");
+    let (release_fence, ready_fence) = {
+        let raster = surface.raster.as_mut().expect("composition surfaces");
+        (raster.test_release_fence(), raster.test_ready_fence())
+    };
+    let _guard = ReleaseOnDrop(release_fence.clone(), 2);
+    // Frame 1 completes normally and advances both fences to value 1.
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(surface.present(frame, Some(backdrop), encoder)?);
+    surface
+        .raster
+        .as_ref()
+        .expect("composition surfaces")
+        .wait_released()?;
+    assert_eq!(completed(&ready_fence), 1);
+
+    // Frame 2 waits for release value 2. Signal it from another thread after a
+    // delay so removing the wait (or signaling ready before waiting) makes
+    // present return immediately and fail the elapsed-time check.
+    let frame = surface.acquire()?.expect("composition foreground");
+    let backdrop = surface
+        .acquire_background()?
+        .expect("composition background");
+    surface
+        .raster
+        .as_mut()
+        .expect("composition surfaces")
+        .set_test_release_value(2);
+    let signal_fence = release_fence.clone();
+    let (start_signal, signal_rx) = std::sync::mpsc::channel::<()>();
+    let signaller = std::thread::spawn(move || {
+        signal_rx.recv().expect("test signals start");
+        std::thread::sleep(Duration::from_millis(250));
+        // SAFETY: the shared fence is live until the test joins this thread.
+        let result = unsafe { signal_fence.Signal(2) };
+        result.map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    });
+    clear_present_order();
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(surface.present(frame, Some(backdrop), encoder)?);
+    assert_eq!(
+        present_order(),
+        ["wait", "submit", "ready"],
+        "the release wait must precede the queue submission"
+    );
+    assert_eq!(
+        completed(&ready_fence),
+        1,
+        "present advanced ready before the release fence"
+    );
+    let started = std::time::Instant::now();
+    start_signal.send(()).expect("start signaller");
+    surface
+        .raster
+        .as_ref()
+        .expect("composition surfaces")
+        .wait_released()?;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "presentation completed before the release fence was signaled: {elapsed:?}"
+    );
+    assert!(completed(&ready_fence) >= 2);
+    assert!(completed(&release_fence) >= 3);
+    signaller.join().expect("signaler thread")?;
     Ok(())
 }

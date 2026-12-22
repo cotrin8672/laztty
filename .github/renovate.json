@@ -9,20 +9,7 @@
   ],
   "enabledManagers": [
     "cargo",
-    "custom.regex",
     "github-actions"
-  ],
-  "customManagers": [
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^Cargo\\.toml$/"
-      ],
-      "matchStrings": [
-        "(?:^|\\r?\\n)(?<depName>wgpu-hal|naga|winit|parley_engine)[ \\t]*=[ \\t]*\\{[ \\t]*git[ \\t]*=[ \\t]*\"(?<packageName>https://github\\.com/anomalyco/rune)\"[ \\t]*,[ \\t]*rev[ \\t]*=[ \\t]*\"(?<currentDigest>[0-9a-f]{40})\""
-      ],
-      "datasourceTemplate": "git-refs"
-    }
   ],
   "ignorePaths": [
     "**/vendor/**"
@@ -30,6 +17,19 @@
   "prConcurrentLimit": 2,
   "automerge": false,
   "packageRules": [
+    {
+      "description": "Group Rune and renderer dependencies and require dashboard approval for upstream breaking updates",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "rune",
+        "rune-gpu"
+      ],
+      "groupName": "Rune and renderer dependencies",
+      "minimumGroupSize": 2,
+      "dependencyDashboardApproval": true
+    },
     {
       "description": "Group non-breaking minor and patch Cargo updates for weekly review",
       "matchManagers": [
@@ -68,27 +68,12 @@
       "groupName": "github-actions"
     },
     {
-      "description": "Update Rune and all four workspace patches together",
-      "matchDatasources": [
-        "git-refs"
-      ],
-      "matchPackageNames": [
-        "https://github.com/anomalyco/rune"
-      ],
-      "groupName": "Rune and workspace patches",
-      "minimumGroupSize": 5
-    },
-    {
-      "description": "Disable independent Cargo version updates for Rune-coupled wgpu, winit, and workspace patch crates",
+      "description": "Keep the Rune winit fork patch pinned while the window host migration is deferred",
       "matchManagers": [
         "cargo"
       ],
       "matchDepNames": [
-        "wgpu-hal",
-        "naga",
-        "winit",
-        "parley_engine",
-        "wgpu"
+        "winit"
       ],
       "enabled": false
     }
