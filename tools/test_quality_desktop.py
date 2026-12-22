@@ -18,10 +18,13 @@ class SshPaletteTraceTest(unittest.TestCase):
         bg = {"r": 57, "g": 88, "b": 121}
         settings = {"style": {"background": bg}, "palette_changed": True, "default_command": ["ignored"]}
         msg = {"Command": {"layout": None, "command": {"Reload": settings}}}
-        self.assertEqual(link_trace.reload_evidence(msg), {"background": bg, "changed": True})
+        self.assertEqual(link_trace.reload_evidence(msg), {"background": [57, 88, 121], "changed": True})
         pane = {"id": 7, "frame": {"default_bg": bg, "cells": b"not evidence"}}
-        self.assertEqual(link_trace.pane_backgrounds({"Snapshot": {"panes": [pane]}}), {7: bg})
+        self.assertEqual(link_trace.pane_backgrounds({"Snapshot": {"panes": [pane]}}), {7: [57, 88, 121]})
         self.assertIsNone(link_trace.reload_evidence({"Command": {"command": "UseShell"}}))
+        self.assertIsNone(link_trace.reload_evidence({"Command": {"command": {"Reload": {}}}}))
+        self.assertIsNone(link_trace.reload_evidence("StartWindow"))
+        self.assertEqual(link_trace.pane_backgrounds({"Snapshot": {"panes": [None]}}), {})
         self.assertIsNone(link_trace.pane_backgrounds("Unchanged"))
 
 

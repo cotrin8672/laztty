@@ -23,7 +23,7 @@ from check_session_server_windows import USER, for_json, isolated_check, show_co
 from distribution_desktop import link_trace
 from distribution_desktop.fixture import Console
 from distribution_desktop.pane_input import require_children, session_server
-from distribution_desktop.window import PrivateWindow, bounds, child_processes, pack_point, reap
+from distribution_desktop.window import PrivateWindow, bounds, child_processes, owner, pack_point, reap
 from win32_harness import ProbeTimeout, wait_until
 
 ENTRY = Path(__file__).resolve()
@@ -357,7 +357,7 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
     finally:
         # Do not mask the original assertion or skip cleanup if its HWND disappeared.
         hwnd, pid = remote.hwnd, remote.pid
-        hwnd_thread = USER.GetWindowThreadProcessId(hwnd, None)
+        hwnd_thread = owner(hwnd, None)
         children = child_processes(remote.pid)
         exit_code = remote.close()
         reap(children)

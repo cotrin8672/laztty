@@ -35,16 +35,27 @@ def forward(destination, item):
 
 
 def reload_evidence(msg):
-    request = msg.get("Command") if isinstance(msg, dict) else None
-    command = request.get("command") if isinstance(request, dict) else None
-    if isinstance(command, dict) and "Reload" in command:
-        settings = command["Reload"]
-        return {"changed": settings["palette_changed"], "background": settings["style"]["background"]}
+    match msg:
+        case {"Command": {"command": {"Reload": {"palette_changed": bool() as changed,
+                                                 "style": {"background": bg}}}}}:
+            return {"changed": changed, "background": rgb(bg)}
+
+
+def rgb(color):
+    match color:
+        case {"r": int() as r, "g": int() as g, "b": int() as b}:
+            return [r, g, b]
 
 
 def pane_backgrounds(view):
-    if isinstance(view, dict) and "Snapshot" in view:
-        return {pane["id"]: pane["frame"]["default_bg"] for pane in view["Snapshot"]["panes"]}
+    match view:
+        case {"Snapshot": {"panes": list() as panes}}:
+            colors = {}
+            for pane in panes:
+                match pane:
+                    case {"id": int() as identifier, "frame": {"default_bg": bg}}:
+                        colors[identifier] = rgb(bg)
+            return colors
 
 
 def relay(binary, output, fixture_url):
@@ -115,7 +126,9 @@ def relay(binary, output, fixture_url):
                 continue
             reply = cbor2.loads(bytes(view))
             view.clear()
-            backgrounds = pane_backgrounds(reply["view"])
+            if not isinstance(reply, dict):
+                continue
+            backgrounds = pane_backgrounds(reply.get("view"))
             if backgrounds is not None and backgrounds != last_backgrounds:
                 record("response", backgrounds=backgrounds)
                 last_backgrounds = backgrounds
