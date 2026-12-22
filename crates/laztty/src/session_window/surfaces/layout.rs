@@ -1,19 +1,13 @@
 use super::{AttachedWindow, Id, Scene, Surfaces, WebViewLayer};
-use crate::{
-    host::{
-        split_motion::{PanePixels, SplitFrame},
-        webview::placement::to_rect,
-    },
-    webview::Placement,
-};
-use laztty_geometry::{GridPlacement, place_surface, surface::SurfaceOffset};
+use crate::host::split_motion::{PanePixels, SplitFrame};
+use laztty_geometry::{GridPlacement, SurfacePlacement, place_surface, surface::SurfaceOffset};
 use laztty_terminal_api::WebviewPlacement;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(in crate::session_window) struct Target {
     pub(super) id: Id,
-    pub(super) placement: Placement,
+    pub(super) placement: SurfacePlacement,
     pub(super) interactive: bool,
     pub(super) zindex: i32,
 }
@@ -35,8 +29,8 @@ fn projected(
     cell: (u32, u32),
     scroll: u32,
     chrome: u32,
-) -> Option<Placement> {
-    let placed = place_surface(
+) -> Option<SurfacePlacement> {
+    place_surface(
         (anchor.col, anchor.row),
         (anchor.cols, anchor.rows),
         cell,
@@ -51,11 +45,7 @@ fn projected(
             own: (anchor.offset_x, anchor.offset_y),
             inherited: (anchor.parent_offset_x, anchor.parent_offset_y),
         },
-    )?;
-    Some(Placement {
-        bounds: to_rect(placed.bounds),
-        clip: to_rect(placed.clip),
-    })
+    )
 }
 
 fn stack_order(targets: &mut [Target]) -> Vec<(Id, WebViewLayer)> {
@@ -239,7 +229,7 @@ mod tests {
             id: (5, id),
             zindex,
             interactive: true,
-            placement: Placement {
+            placement: SurfacePlacement {
                 bounds: Default::default(),
                 clip: Default::default(),
             },
