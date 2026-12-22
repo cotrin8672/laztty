@@ -1,5 +1,5 @@
-use crate::cell_row::{blank, write_text};
-use laztty_core::{Cursor, CursorShape, Frame, HistorySearch, Rgb};
+use crate::cell_row::write_text;
+use laztty_core::{Cell, Cursor, CursorShape, Frame, HistorySearch, Rgb};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -67,7 +67,7 @@ pub(super) fn draw(search: &HistorySearch, frame: &mut Frame, foreground: Rgb, b
     }
     frame.sized_text.retain(|block| !block.clips.is_empty());
     let cells = &mut frame.cells_mut()[bar..bar + cols];
-    cells.fill(blank(fg, bg, false));
+    cells.fill(Cell::blank(fg, bg, false));
     let prefix = if cols >= 12 { "Search: " } else { "/" };
     let available = cols.saturating_sub(prefix.len() + 1);
     let mut width = 0;
