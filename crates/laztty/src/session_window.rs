@@ -317,7 +317,10 @@ impl AttachedWindow {
                 self.handle_dnd_events();
                 false
             }
-            GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
+            GuiEvent::Winit(event @ (WindowEvent::CloseRequested | WindowEvent::Destroyed)) => {
+                tracing::debug!(target: "laztty::window_lifetime", reason = "native_close", ?event);
+                true
+            }
             GuiEvent::Winit(event) => {
                 self.event(event)?;
                 false
@@ -378,6 +381,7 @@ impl AttachedWindow {
         let WindowUpdate::Snapshot(mut snapshot) =
             snapshot.context("connection to the session server was lost")?
         else {
+            tracing::debug!(target: "laztty::window_lifetime", reason = "session_ended");
             return Ok(true);
         };
         if self

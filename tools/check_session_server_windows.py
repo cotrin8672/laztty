@@ -244,12 +244,18 @@ return {{
     def open(self, label, args, cwd, *, foreground=True, desktop=None):
         log = self.output / f"{label}-stderr.txt"
         desktop = desktop or self.desktop
+        env = self.env
+        if desktop and self.report.get("managed_server"):
+            # A window can disappear before the process finishes. Retain its
+            # exit decision even when the normal GUI exit status will be zero.
+            env = dict(env, RUST_LOG="warn,laztty::window_lifetime=debug",
+                       LAZTTY_LOG_FILE=str(self.output / f"{label}-lifetime.log"))
         if desktop is None:
             with log.open("wb") as err:
-                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
+                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=env,
                                            stdout=subprocess.DEVNULL, stderr=err)
         else:
-            process = DesktopProcess(desktop, self.binary, args, cwd, self.env, log)
+            process = DesktopProcess(desktop, self.binary, args, cwd, env, log)
         self.launches.append(Client(process, 0))
 
         def window():
@@ -274,6 +280,29 @@ return {{
         old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
         try:
             check_restored_grips(hwnd, label, self.record, send)
+        except (AssertionError, OSError, RuntimeError):
+            # Capture process state before finish()/cleanup closes our clients.
+            status = process.poll()
+            live = bool(USER.IsWindow(hwnd))
+            settled_status = status
+            if not live and status is None:
+                # Post-failure only: never retry a hit or change its expectation.
+                try:
+                    settled_status = process.wait(1)
+                except subprocess.TimeoutExpired:
+                    pass
+            servers = []
+            for c in self.launches:
+                if not c.hwnd and c.process.poll() is None:
+                    try:
+                        peers = psutil.Process(c.process.pid).children(recursive=True)
+                        servers.append((c.process.pid, [(p.pid, p.name()) for p in peers]))
+                    except psutil.Error:
+                        servers.append((c.process.pid, None))
+            self.record("resize grip failure", label=label, hwnd=hwnd, pid=process.pid,
+                        client_exit=status, settled_client_exit=settled_status,
+                        hwnd_live=live, live_managed_server_children=servers)
+            raise
         finally:
             check(set_thread_dpi(old_context))
         return client
