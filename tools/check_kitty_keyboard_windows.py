@@ -319,7 +319,7 @@ def run_checks(directory, hwnd, alternate, mapped_interrupt):
     def terminal_focus(focused):
         focus(hwnd if focused else alternate)
         # An inactive desktop can change its input queue's focus without
-        # delivering the active-focus notifications winit uses.
+        # delivering the active-focus notifications rune-window uses.
         post(hwnd, WM_NCACTIVATE, int(focused), 0)
         post(hwnd, WM_SETFOCUS if focused else WM_KILLFOCUS, alternate, 0)
 

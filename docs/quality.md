@@ -138,7 +138,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 
 Cargo の互換性を保つ minor・patch 更新は1つの PR にまとめる。0.x の minor 更新や major 更新など、Cargo のバージョニング上で破壊的な更新は個別の PR で確認する。ただし `windows` と `windows-core` は WebView2 や Rune と共通の COM 型を使うため、破壊的な更新は Dependency Dashboard 上でまとめて承認待ちにする。
 
-Rune の更新では、Renovate が `rune` と `rune-gpu` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューでは両方が同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` はウィンドウ移行まで従来の Rune フォーク版（`0.30.13`）を `[patch.crates-io]` で固定し、独立した更新の対象にしない。
+Rune の更新では、Renovate が `rune`、`rune-gpu`、`rune-window` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューではすべてが同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` は依存グラフから除去し、再導入を禁止する。
 
 Orzma（`orzma_webview_host`）は独立した更新 PR が作成される。レビューではローカルの `orzma_vt` アダプターとの互換性を確認する。
 
