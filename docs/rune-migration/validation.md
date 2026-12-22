@@ -17,6 +17,9 @@ cargo test --locked -p laztty --test output_wake_loom
 cargo test --locked -p laztty-geometry --lib surface::tests
 cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests
 cargo test --locked -p laztty --bin laztty host::pointer::input::routing
+cargo test --locked -p laztty --lib gui::message_hook_tests
+cargo test --locked -p laztty --lib keyboard::ime::tests
+cargo test --locked -p laztty --lib session_window::keyboard::tests::skip_marker
 cargo tree --locked -p laztty --no-default-features --features client -e normal,build
 cargo tree --locked -p laztty --no-default-features --features server-bin -e normal,build
 ```

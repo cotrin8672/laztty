@@ -57,10 +57,14 @@ impl LeaderImeGate {
             && self.leader_deadline.get().is_some_and(|end| now < end)
     }
 
+    fn prune_skipped(queue: &mut VecDeque<(u32, Instant)>, now: Instant) {
+        queue.retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(30));
+    }
+
     pub(crate) fn mark_skipped(&self, scan: u32) {
         let now = Instant::now();
         let mut queue = self.skipped_keys.borrow_mut();
-        queue.retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(30));
+        Self::prune_skipped(&mut queue, now);
         if queue.len() == 8 {
             queue.pop_front();
         }
@@ -70,7 +74,7 @@ impl LeaderImeGate {
     pub(crate) fn take_skipped(&self, scan: u32) -> bool {
         let now = Instant::now();
         let mut queue = self.skipped_keys.borrow_mut();
-        queue.retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(30));
+        Self::prune_skipped(&mut queue, now);
         let Some(index) = queue.iter().position(|(pending, _)| *pending == scan) else {
             return false;
         };
@@ -148,12 +152,13 @@ mod tests {
     }
 
     #[test]
-    fn skipped_markers_expire_after_thirty_seconds() {
-        let gate = LeaderImeGate::default();
-        gate.mark_skipped(0x1e);
-        gate.skipped_keys.borrow_mut()[0].1 -= Duration::from_secs(31);
-        assert!(!gate.take_skipped(0x1e));
-        assert!(!gate.skipped_pending());
+    fn skipped_markers_expire_at_exactly_thirty_seconds() {
+        let base = Instant::now();
+        let mut queue = VecDeque::from([(1, base), (2, base)]);
+        LeaderImeGate::prune_skipped(&mut queue, base + Duration::from_secs(29));
+        assert_eq!(queue.len(), 2, "29 seconds must remain valid");
+        LeaderImeGate::prune_skipped(&mut queue, base + Duration::from_secs(30));
+        assert!(queue.is_empty(), "30 seconds must expire");
     }
 
     #[test]

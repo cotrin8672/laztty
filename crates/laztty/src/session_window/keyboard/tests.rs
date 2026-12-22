@@ -64,10 +64,23 @@ fn skip_marker_consumption_keeps_webview_and_synthetic_rules() {
     let scan = PhysicalKey::Code(KeyCode::KeyA).to_scancode().unwrap();
     gate.mark_skipped(scan);
     // Synthetic events must leave the marker for the real Rune event.
-    assert!(!super::consume_skip_marker(&gate, &event(), true));
+    assert_eq!(
+        super::consume_skip_marker(&gate, &event(), true, false),
+        None
+    );
     assert!(gate.skipped_pending());
-    // Focus filtering happens after this consumption; either way it clears.
-    assert!(super::consume_skip_marker(&gate, &event(), false));
+    // A focused WebView drops the key event but still consumes the marker before
+    // the focus filter, preventing a stale marker after focus returns.
+    assert_eq!(
+        super::consume_skip_marker(&gate, &event(), false, true),
+        None
+    );
+    assert!(!gate.skipped_pending());
+    gate.mark_skipped(scan);
+    assert_eq!(
+        super::consume_skip_marker(&gate, &event(), false, false),
+        Some(true)
+    );
     assert!(!gate.skipped_pending());
     gate.mark_skipped(scan);
     gate.mark_skipped(scan);

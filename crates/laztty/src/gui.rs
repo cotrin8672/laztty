@@ -147,7 +147,8 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                 && msg.wParam as u16 == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
             if !swallowed_f4 {
                 let raw = ((msg.lParam.cast_unsigned() >> 16) & 0xff) as u32;
-                let scan = if raw == 0 {
+                let extended = (msg.lParam.cast_unsigned() >> 24) & 1 != 0;
+                let raw_scan = if raw == 0 {
                     // SAFETY: MapVirtualKeyW takes only scalar values.
                     unsafe {
                         windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW(
@@ -155,10 +156,13 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                             windows_sys::Win32::UI::Input::KeyboardAndMouse::MAPVK_VK_TO_VSC_EX,
                         )
                     }
-                } else if (msg.lParam.cast_unsigned() >> 24) & 1 != 0 {
-                    raw | 0xe000
                 } else {
                     raw
+                };
+                let scan = if extended {
+                    raw_scan | 0xe000
+                } else {
+                    raw_scan
                 };
                 gate.mark_skipped(scan);
             }
@@ -683,13 +687,28 @@ mod message_hook_tests {
         // SAFETY: same thread-local probe window; scan bits deliberately zero.
         unsafe {
             assert_ne!(
-                PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0x0000_0001),
+                PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT as usize, 0x0100_0001),
                 0
             );
             let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
             assert_eq!(msg.message, WM_NULL);
         }
         drop(guard);
+        let right_scan = rune_scan(rune_window::keyboard::KeyCode::ArrowRight);
+        assert_ne!(right_scan, 0x4d, "extended scan must set the E0 prefix");
+        assert!(gate.take_skipped(right_scan));
+        // A non-extended raw-zero message must still map to the unextended scan.
+        let guard2 = install_message_hook(Rc::clone(&gate)).expect("reinstall hook");
+        // SAFETY: same thread-local probe window.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0x0000_0001),
+                0
+            );
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_NULL);
+        }
+        drop(guard2);
         assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::KeyA)));
         destroy_window(hwnd, "LazttyHookScan");
     }

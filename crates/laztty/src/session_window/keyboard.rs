@@ -42,12 +42,13 @@ fn consume_skip_marker(
     gate: &crate::keyboard::LeaderImeGate,
     event: &KeyEvent,
     synthetic: bool,
-) -> bool {
+    webview_focused: bool,
+) -> Option<bool> {
     if synthetic {
-        false
-    } else {
-        take_skipped_translation(gate, event)
+        return None;
     }
+    let skip_late_text = take_skipped_translation(gate, event);
+    (!webview_focused).then_some(skip_late_text)
 }
 
 impl AttachedWindow {
@@ -76,8 +77,9 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        let skip_late_text = consume_skip_marker(&self.ime_gate, &event, synthetic);
-        if !synthetic && !self.webview_focused() {
+        if let Some(skip_late_text) =
+            consume_skip_marker(&self.ime_gate, &event, synthetic, self.webview_focused())
+        {
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
         }
