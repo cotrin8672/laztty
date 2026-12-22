@@ -159,6 +159,8 @@ def probe(windows, case, output, report, *, hosted, unicode):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
         frames = {}
+        reply_data = None
+        reply_path = case / f"reply-{phase}"
         for label, window in windows.items():
             def rendered():
                 require_no_modal(window)
@@ -166,12 +168,18 @@ def probe(windows, case, output, report, *, hosted, unicode):
                 if error.is_file():
                     raise RuntimeError(error.read_text(encoding="utf-8"))
                 frame = window.capture()
-                return frame if bounds(frame, MARKERS[phase]) and (case / f"reply-{phase}").is_file() else None
+                if not bounds(frame, MARKERS[phase]):
+                    return None
+                try:
+                    data = reply_path.read_bytes()
+                except (FileNotFoundError, PermissionError):
+                    return None
+                return frame, data
 
-            frame = window.until(rendered, f"{label} {name}: terminal output after APC")
+            frame, reply_data = window.until(rendered, f"{label} {name}: terminal output after APC")
             frame.save(output / f"{label}-{name}.png")
             frames[label] = frame
-        replies = json.loads((case / f"reply-{phase}").read_bytes())
+        replies = json.loads(reply_data)
         report.setdefault("pty_replies", {})[name] = replies
         if replies != expected:
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")

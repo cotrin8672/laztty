@@ -514,7 +514,7 @@ jobs:
           python -m venv "$dir\venv"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $python = "$dir\venv\Scripts\python.exe"
-          # Hard links retain the private ACL of the runner administrator窶冱 uv cache.
+          # Hard links retain the private ACL of the runner administrator’s uv cache.
           uv pip install --link-mode copy --python $python -r tools/check_session_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($env:SHARD -eq 'resume-2') {
