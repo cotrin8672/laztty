@@ -24,6 +24,7 @@ import zipfile
 from check_changed_coverage import MIN_LINES, display
 from check_line_coverage import CORE, HOST
 from quality_complexity import COMPLEXITY_LIMITS, moved_functions
+from quality_methods import kani_metric, miri_metric, proptest_metric
 
 
 SCHEMA = 1
@@ -247,6 +248,13 @@ def build(args):
     measured.update(mutation_metrics(args.mutations))
     measured.update(dependency_metric(getattr(args, "dependency_log", None)))
     measured.update(timings_metric(getattr(args, "timings_log", None)))
+    for job, key, metric in (("kani", "kani", kani_metric), ("miri", "miri", miri_metric)):
+        if job not in checks or checks[job] == "success":
+            measured.update(metric(getattr(args, f"{key}_log", None)))
+        if checks.get(job) == "success" and key not in measured:
+            raise ValueError(f"{job} succeeded but its log has no result")
+    if getattr(args, "source_root", None):
+        measured.update(proptest_metric(args.source_root))
     functions = read_json(args.complexity)
     measured["complexity"] = complexity_metric(functions)
     changed = getattr(args, "changed_coverage", None)
@@ -349,6 +357,25 @@ def metric_rows(head, base):
             worse = ht["missed"] > bt["missed"]
         carried = any(not v.get("measured") for k, v in hm.items() if k.startswith("mutation."))
         rows.append(("変異テスト (cargo-mutants)", text(bt), text(ht), delta, worse, carried))
+
+    for key, label, good, bad, unit in (("kani", "Kani の証明", "verified", "failed", "ハーネス"),
+                                        ("miri", "Miri のテスト", "passed", "failed", "件")):
+        h, b = hm.get(key), bm.get(key)
+        if not h and not b:
+            continue
+        def text(m, g=good, f=bad):
+            return "—" if not m else f"{m[g]} 成功 / {m[f]} 失敗"
+        delta = worse = None
+        if h and b:
+            delta = f"{h[good] - b[good]:+d} {unit}"
+            worse = h[bad] > b[bad] or h[good] < b[good]
+        rows.append((label, text(b), text(h), delta, worse, bool(h) and not h.get("measured")))
+    h, b = hm.get("proptest"), bm.get("proptest")
+    if h:
+        bv = b.get("properties") if b else None
+        rows.append(("proptest の性質", "—" if bv is None else str(bv), str(h["properties"]),
+                     None if bv is None else f"{h['properties'] - bv:+d}",
+                     None if bv is None else h["properties"] < bv, False))
     return rows
 
 
@@ -541,6 +568,9 @@ def main():
                               help="Windows workspace tests before the session E2E run")
     build_parser.add_argument("--dependency-log", type=Path, help="cargo-deny log, or the artifact directory")
     build_parser.add_argument("--timings-log", type=Path, help="Timings log, or the artifact directory")
+    build_parser.add_argument("--kani-log", type=Path, help="Directory of the Kani step logs")
+    build_parser.add_argument("--miri-log", type=Path, help="Directory of the Miri step logs")
+    build_parser.add_argument("--source-root", type=Path, help="Checkout to count proptest properties in")
     build_parser.add_argument("--checks", help="JSON of the summary job's needs context")
     build_parser.add_argument("--previous", type=Path)
     build_parser.add_argument("--output", type=Path, required=True)

@@ -1,11 +1,18 @@
 """Collect recent independent Actions results for the quality page."""
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import zipfile
 
+from quality_methods import runtime_methods_from_logs
+
+
+# Runtime quality uploads its Loom, corpus, fuzz and ASan logs under this name prefix.
+RUNTIME_LOGS = "runtime-quality-logs"
 
 DESKTOP_STEP = "Verify scroll, WebView clicks and pane input using the packaged ZIP"
 PREVIOUS_DESKTOP_STEP = "Verify scroll, WebView clicks and pane input on private desktops"
@@ -32,9 +39,27 @@ RUNTIME_CHECKS = {
 LOOKUP_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
 
-def api(endpoint):
-    result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=True, timeout=15)
-    return json.loads(result.stdout)
+def api(endpoint, binary=False):
+    result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=True, timeout=60 if binary else 15)
+    return result.stdout if binary else json.loads(result.stdout)
+
+
+def runtime_logs(actions, run_id):
+    """Parsed results from the log artifacts of one Runtime quality run."""
+    artifacts = api(f"{actions}/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    logs = {}
+    found = False
+    for artifact in artifacts:
+        if not artifact["name"].startswith(RUNTIME_LOGS) or artifact.get("expired"):
+            continue
+        found = True
+        data = api(f"{actions}/artifacts/{artifact['id']}/zip", binary=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if info.is_dir() or not info.filename.endswith(".log"):
+                    continue
+                logs[Path(info.filename).name] = archive.read(info).decode("utf-8", errors="replace")
+    return runtime_methods_from_logs(logs) if found else None
 
 
 def runtime_jobs(actions, run_id):
@@ -71,6 +96,11 @@ def runtime(actions, event="schedule"):
         entry["jobs"] = runtime_jobs(actions, run["id"])
     except LOOKUP_ERRORS as error:
         print(f"::warning::Could not read {event} jobs ({type(error).__name__})")
+    try:
+        if (methods := runtime_logs(actions, run["id"])) is not None:
+            entry["methods"] = methods
+    except (*LOOKUP_ERRORS, zipfile.BadZipFile) as error:
+        print(f"::warning::Could not read {event} logs ({type(error).__name__})")
     return entry
 
 

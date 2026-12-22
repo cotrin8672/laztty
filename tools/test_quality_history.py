@@ -1,13 +1,43 @@
+import io
 import os
 from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import quality_history as history
 
 
+def zipped(files):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return data.getvalue()
+
+
 class QualityHistory(unittest.TestCase):
+    def test_runtime_logs_are_read_from_every_log_artifact(self):
+        artifacts = {"artifacts": [
+            {"id": 1, "name": "runtime-quality-logs-loom-and-fuzz"},
+            {"id": 2, "name": "runtime-quality-logs-asan"},
+            {"id": 3, "name": "fuzz-failure"},
+            {"id": 4, "name": "runtime-quality-logs-old", "expired": True},
+        ]}
+        loom = zipped({"loom.log": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured\n",
+                       "apc-stream-fuzz.log": "#10\tDONE   cov: 5 ft: 6 corp: 2/3b\nDone 10 runs in 1 second(s)\n"})
+        asan = zipped({"address-sanitizer.log": "test result: ok. 90 passed; 0 failed; 2 ignored; 0 measured\n"})
+        with patch.object(history, "api", side_effect=[artifacts, loom, asan]) as api:
+            methods = history.runtime_logs("actions", 17)
+        self.assertEqual([call.args[0] for call in api.call_args_list[1:]],
+                         ["actions/artifacts/1/zip", "actions/artifacts/2/zip"])
+        self.assertEqual(methods["loom"], {"passed": 6, "failed": 0, "ignored": 0})
+        self.assertEqual(methods["asan"]["ignored"], 2)
+        self.assertEqual(methods["fuzz"]["apc_stream"]["executions"], 10)
+        with patch.object(history, "api", return_value={"artifacts": []}):
+            self.assertIsNone(history.runtime_logs("actions", 18))
+
     def test_desktop_history_requires_shard_reports_even_if_motion_passed(self):
         runs = {"workflow_runs": [{"id": 35, "event": "pull_request", "head_branch": "topic"}]}
         motion = {"name": "Desktop E2E (session)", "id": 41, "steps": [
@@ -33,7 +63,7 @@ class QualityHistory(unittest.TestCase):
         verified = {"jobs": [{"name": "Desktop E2E", "id": 72, "steps": [
             {"name": history.PREVIOUS_DESKTOP_STEP, "conclusion": "success", "completed_at": "2026-12-11T01:00:00Z"}]}]}
         empty = {"workflow_runs": []}
-        responses = [scheduled, subprocess.TimeoutExpired("gh", 15), empty, empty, windows, skipped, setup, verified]
+        responses = [scheduled, subprocess.TimeoutExpired("gh", 15), {"artifacts": []}, empty, empty, windows, skipped, setup, verified]
         with patch.dict(os.environ, GITHUB_RUN_ID="14"), patch("builtins.print"), \
                 patch.object(history, "api", side_effect=responses) as api:
             results = history.history("owner/repo")
@@ -56,7 +86,7 @@ class QualityHistory(unittest.TestCase):
                 {"name": "Vary chunk boundaries for valid registered-pane APC operations", "conclusion": "skipped"},
             ]},
         ]}
-        responses = [empty, empty, manual, jobs, subprocess.TimeoutExpired("gh", 15)]
+        responses = [empty, empty, manual, jobs, {"artifacts": []}, subprocess.TimeoutExpired("gh", 15)]
         with patch.object(history, "api", side_effect=responses) as api, patch("builtins.print"):
             results = history.history("owner/repo")
         self.assertIn("event=workflow_dispatch", api.call_args_list[2].args[0])
