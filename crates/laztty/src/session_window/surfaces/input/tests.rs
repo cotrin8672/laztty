@@ -4,7 +4,6 @@ use laztty_geometry::{PixelRect, SurfacePlacement};
 fn target(id: u64) -> Target {
     Target {
         id: (1, id),
-        interactive: true,
         zindex: 0,
         placement: SurfacePlacement {
             bounds: PixelRect {
@@ -40,24 +39,22 @@ fn clipped_page_uses_full_origin_and_capture_survives_reordering() {
     let hit = surfaces.hit(clipped).unwrap();
     assert_eq!(hit.0.id, (1, 2));
     assert_eq!(hit.1.x, 95);
-    surfaces.targets[0].interactive = false;
+    surfaces.targets.remove(0);
     assert!(surfaces.hit(clipped).is_none());
 }
 
 #[test]
-fn publishing_an_input_only_change_exposes_the_page_below() {
+fn removing_the_top_placement_exposes_the_page_below() {
     let mut surfaces = Surfaces {
         targets: vec![target(1), target(2)],
         ..Default::default()
     };
     let point = POINT { x: 20, y: 30 };
-    let mut next = surfaces.targets.clone();
-    next[1].interactive = false;
     assert_eq!(surfaces.hit(point).unwrap().0.id, (1, 2));
-    surfaces.targets = next;
+    surfaces.targets.pop();
     assert!(!surfaces.accepts((1, 2)));
     assert_eq!(surfaces.hit(point).unwrap().0.id, (1, 1));
-    surfaces.targets[0].interactive = false;
+    surfaces.targets.remove(0);
     assert!(surfaces.hit(point).is_none());
 }
 

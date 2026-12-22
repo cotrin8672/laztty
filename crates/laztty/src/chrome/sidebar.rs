@@ -1,7 +1,7 @@
 //! Sidebar tab titles, cell rows, and rounded-pill vector shapes.
-use super::layout::{STATUS_DOT_DIP, SidebarLayout, SidebarMetrics, dips};
+use super::layout::{STATUS_DOT_DIP, SidebarMetrics, dips};
 use crate::{
-    cell_row::{Row, blank},
+    cell_row::Row,
     status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
 };
 use laztty_render::ChromeShape;
@@ -145,7 +145,7 @@ pub(super) fn sidebar_cells(
             mix_rgb(options.background, foreground, 0.72)
         };
         let mut line = Row {
-            cells: vec![blank(fg, options.background, true); cols],
+            cells: vec![Cell::blank(fg, options.background, true); cols],
             pos: 0,
         };
         line.push(title, fg, options.background, false);
@@ -180,7 +180,7 @@ fn tab_status_color(tab: &TabLabel) -> Option<Rgb> {
 /// optional right-aligned status dot per visible row.
 pub(super) fn sidebar_shapes(
     tabs: &[TabLabel],
-    sidebar: SidebarLayout,
+    sidebar: SidebarMetrics,
     foreground: Rgb,
     hovered_tab: Option<usize>,
 ) -> Vec<ChromeShape> {

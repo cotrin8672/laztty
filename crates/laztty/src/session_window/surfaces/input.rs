@@ -30,7 +30,7 @@ impl Surfaces {
         self.targets
             .iter()
             .rev()
-            .filter(|t| t.interactive && (!captured || Some(t.id) == self.focused))
+            .filter(|t| !captured || Some(t.id) == self.focused)
             .find_map(|&target| {
                 let (local, inside) = pointer_in_viewport(target.placement, point);
                 (captured || inside).then_some((target, local))
