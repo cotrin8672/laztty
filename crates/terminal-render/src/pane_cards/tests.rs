@@ -54,26 +54,17 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
         assert_eq!(single_pixels(&mut renderer, &classic)?[0], expected);
     }
     renderer.set_pane_cards(true);
-    renderer.show_status_line(true);
     let inset = renderer.card_inset();
     assert_eq!(inset, 14);
-    assert_eq!(renderer.grid_placement().origin, (14, 15));
+    assert_eq!(renderer.grid_placement().origin, (14, 14));
 
     let (cw, ch) = renderer.cell_size();
     let width = 2 * inset + 4 * cw;
-    let height = 2 * inset + 3 * ch + renderer.reserved_height();
+    let height = 2 * inset + 3 * ch;
     renderer.resize(width, height, 96)?;
     let mut frame = empty(4, 3);
     fill(&mut frame, 0, EXPLICIT);
-    let footer = Rgb {
-        r: 13,
-        g: 158,
-        b: 62,
-    };
-    let mut status = frame.cells[0].clone();
-    status.bg = footer;
-    renderer.status_cells().unwrap().push(status);
-    let (x, y) = (inset, inset + renderer.content_top());
+    let (x, y) = (inset, inset);
     let x_mid = x + 2 * cw;
     for (opacity, base_alpha, card_alpha) in
         [(0., 0, 36), (0.5, 128, 145), (1., 255, 255), (0., 0, 36)]
@@ -131,7 +122,11 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
         }
         assert_eq!(at(x, y), bgra(EXPLICIT), "first cell's corner");
         assert_eq!(at(x + cw - 1, y + ch - 1), bgra(EXPLICIT));
-        assert_eq!(at(width - 1, height - 1), bgra(footer), "full-width footer");
+        assert_eq!(
+            at(width - 1, height - 1),
+            base,
+            "bottom corner outside card"
+        );
     }
 
     renderer.set_pane_focus_glow(Rgb { r: 255, g: 0, b: 0 });
@@ -160,11 +155,7 @@ fn single_card_corners_alpha_and_explicit_cells() -> Result<()> {
     // A clamped grid can have cells larger than the drawable viewport.
     let visible = (cw / 2, ch / 2);
     let narrow = 2 * inset + visible.0;
-    renderer.resize(
-        narrow,
-        2 * inset + visible.1 + renderer.reserved_height(),
-        96,
-    )?;
+    renderer.resize(narrow, 2 * inset + visible.1, 96)?;
     let pixels = single_pixels(&mut renderer, &frame)?;
     let at = |x, y| pixel(&pixels, narrow, x, y);
     assert_eq!(at(x + visible.0 - 1, y + visible.1 - 1), bgra(EXPLICIT));

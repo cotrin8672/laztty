@@ -6,7 +6,7 @@ use super::{
     pane_cards::{CardStyle, PaneCards},
     rune_grid::{GridCursors, GridPane, RuneGrid},
 };
-use laztty_display::{Frame, ImageLayer, SmolStr};
+use laztty_display::{Frame, ImageLayer};
 use windows::core::Result;
 
 struct CellsPassContext<'a> {
@@ -88,10 +88,6 @@ impl Renderer {
                 dpi: self.glyphs.dpi(),
                 glow: focused.then_some(self.pane_focus_glow),
                 inset: self.card_inset(),
-                bottom: self
-                    .size
-                    .1
-                    .saturating_sub(u32::from(self.status_line.is_some()) * self.cell_size().1),
                 chrome_overlay: self.chrome_overlay,
             }),
         }
@@ -133,7 +129,6 @@ impl Renderer {
         let has_images = self.prepare_images(overlays.images);
         self.prepare_body(frame, style.placement, focused, &overlays)?;
         let overlay_clips = self.prepare_overlay_panes(style, focused, &overlays)?;
-        self.prepare_footer(style.cell_size)?;
         self.prepare_chrome(clear)?;
 
         let mut encoder = self
@@ -308,46 +303,6 @@ impl Renderer {
         Ok(clips)
     }
 
-    fn prepare_footer(&mut self, cell_size: (u32, u32)) -> Result<()> {
-        let (cw, ch) = cell_size;
-        let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) else {
-            self.footer = None;
-            return Ok(());
-        };
-        let footer = self.footer.get_or_insert_with(|| {
-            Box::new(RuneGrid::new(
-                &self.surface.device,
-                &self.surface.queue,
-                self.surface.format,
-            ))
-        });
-        // Paint the status background through the final partial column.
-        let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
-        let original_len = row.len();
-        if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
-            let mut fill = last.clone();
-            fill.text = SmolStr::default();
-            fill.underline = None;
-            fill.strikeout = false;
-            fill.wide = false;
-            fill.wide_spacer = false;
-            row.resize(usize::from(cols), fill);
-        }
-        let result = footer.prepare(
-            &mut self.glyphs,
-            row,
-            cols,
-            1,
-            GridPlacement {
-                viewport: self.size,
-                origin: (0, self.size.1.saturating_sub(ch) as i32),
-            },
-            GridCursors::default(),
-        );
-        row.truncate(original_len);
-        result
-    }
-
     fn prepare_chrome(&mut self, clear: rune_gpu::Color) -> Result<()> {
         let backdrop = [
             clear.r as f32,
@@ -439,16 +394,7 @@ impl Renderer {
         view: &rune_gpu::TextureView,
         ctx: &CellsPassContext<'_>,
     ) {
-        let ch = ctx.style.cell_size.1;
-        // Terminal text stops at the footer.
-        let body_clip = [
-            0,
-            0,
-            self.size.0,
-            self.size
-                .1
-                .saturating_sub(u32::from(self.status_line.is_some()) * ch),
-        ];
+        let body_clip = [0, 0, self.size.0, self.size.1];
         let cards = ctx.style.cards.and(self.cards.as_deref());
         let images = ctx.has_images.then_some(self.images.as_deref()).flatten();
         let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
@@ -495,9 +441,6 @@ impl Renderer {
                 self.size,
                 &mut pass,
             );
-            if let Some(footer) = &mut self.footer {
-                footer.draw(&mut pass);
-            }
         }
     }
 
@@ -519,9 +462,6 @@ impl Renderer {
             self.size,
             &mut pass,
         );
-        if let Some(footer) = &mut self.footer {
-            footer.draw(&mut pass);
-        }
     }
 }
 

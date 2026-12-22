@@ -24,7 +24,7 @@ MANUAL = (
     "trial::powerline_diagonals_reach_cell_edges_without_leaking",
     "trial::focused_and_inactive_cursor_pixels",
     "trial::split_pane_cursor_pixels",
-    "trial::rune_body_and_status_pixels",
+    "trial::rune_body_and_chrome_pixels",
     "trial::layered_default_and_explicit_background_pixels",
     "trial::render_trial",
 )
@@ -108,7 +108,7 @@ def check(entries, expected):
         feature = "gpu-audit" if audit else "default"
         if name.startswith("audit::"):
             reason += " (Cascadia Mono and UDEV Gothic 35NFLG)"
-        elif name == "trial::rune_body_and_status_pixels":
+        elif name == "trial::rune_body_and_chrome_pixels":
             reason += " and UDEV Gothic 35NFLG"
         reason = reason.replace("|", r"\|")
         print(f"| `{location}` | `{name}` | {feature} | {route} | {reason} |")

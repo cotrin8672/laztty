@@ -281,11 +281,6 @@ impl<S> Multiplexer<S> {
         Some(std::mem::replace(&mut pane.session, session))
     }
 
-    #[track_caller]
-    pub fn active_program(&self) -> &str {
-        self.panes[&self.active_id()].program.as_str()
-    }
-
     pub fn program(&self, id: PaneId) -> Option<&str> {
         self.panes.get(&id).map(|pane| pane.program.as_str())
     }
@@ -298,19 +293,9 @@ impl<S> Multiplexer<S> {
         self.panes.get(&id)?.program.ssh_host()
     }
 
-    #[track_caller]
-    pub fn active_rect(&self) -> PaneRect {
-        self.panes[&self.active_id()].rect
-    }
-
     /// Current grid placement, including panes on inactive tabs.
     pub fn pane_rect(&self, id: PaneId) -> Option<PaneRect> {
         self.panes.get(&id).map(|pane| pane.rect)
-    }
-
-    pub fn visible_rect(&self, id: PaneId) -> Option<PaneRect> {
-        let tab = self.active_tab_id()?;
-        self.visible_rect_in(tab, id)
     }
 
     pub fn visible_rect_in(&self, tab: TabId, id: PaneId) -> Option<PaneRect> {
@@ -358,24 +343,9 @@ impl<S> Multiplexer<S> {
         true
     }
 
-    pub fn try_relative_tab(&self, delta: i32) -> Option<usize> {
-        self.relative_tab_from(self.active_tab, delta)
-    }
-
-    #[track_caller]
-    pub fn relative_tab(&self, delta: i32) -> usize {
-        self.try_relative_tab(delta).expect("multiplexer is empty")
-    }
-
-    pub fn relative_tab_from(&self, index: usize, delta: i32) -> Option<usize> {
-        if index >= self.tabs.len() {
-            return None;
-        }
-        Some((index as i64 + i64::from(delta)).rem_euclid(self.tabs.len() as i64) as usize)
-    }
-
     pub fn relative_tab_of(&self, tab: TabId, delta: i32) -> Option<usize> {
-        self.relative_tab_from(self.tab_index_of(tab)?, delta)
+        let index = self.tab_index_of(tab)?;
+        Some((index as i64 + i64::from(delta)).rem_euclid(self.tabs.len() as i64) as usize)
     }
 
     pub fn tab_index(&self, index: isize) -> Option<usize> {
@@ -385,10 +355,6 @@ impl<S> Multiplexer<S> {
     pub fn add_tab(&mut self, session: S, directory: PathBuf, program: PaneProgram) -> PaneId {
         let pane = self.reserve_pane();
         self.place_pane(pane, session, directory, program, None)
-    }
-
-    pub fn split_size(&self, direction: Direction) -> Option<(u16, u16)> {
-        self.split_size_for(self.try_active_id()?, direction)
     }
 
     pub fn split_size_for(&self, id: PaneId, direction: Direction) -> Option<(u16, u16)> {
@@ -505,13 +471,6 @@ impl<S> Multiplexer<S> {
 
     pub fn adjust_split(&mut self, id: PaneId, direction: Direction, cells: i32) -> bool {
         self.resize_divider(id, direction, cells, true).is_some()
-    }
-
-    pub fn adjust_active_split(&mut self, direction: Direction, cells: i32) -> bool {
-        let Some(id) = self.try_active_id() else {
-            return false;
-        };
-        self.adjust_split(id, direction, cells)
     }
 
     fn resize_divider(

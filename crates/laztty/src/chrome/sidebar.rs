@@ -1,5 +1,5 @@
 //! Sidebar tab titles, cell rows, and rounded-pill vector shapes.
-use super::layout::{STATUS_DOT_DIP, SidebarLayout, SidebarMetrics, dips};
+use super::layout::{STATUS_DOT_DIP, SidebarMetrics, dips};
 use crate::{
     cell_row::Row,
     status_line::{StatusLineOptions, TabLabel, shorten, tab_title},
@@ -180,7 +180,7 @@ fn tab_status_color(tab: &TabLabel) -> Option<Rgb> {
 /// optional right-aligned status dot per visible row.
 pub(super) fn sidebar_shapes(
     tabs: &[TabLabel],
-    sidebar: SidebarLayout,
+    sidebar: SidebarMetrics,
     foreground: Rgb,
     hovered_tab: Option<usize>,
 ) -> Vec<ChromeShape> {

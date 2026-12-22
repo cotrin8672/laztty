@@ -14,16 +14,18 @@ fn sidebar_layout() -> SidebarLayout {
     SidebarLayout {
         x: 14,
         y: 15,
-        width: 180,
-        pill_height: 28,
-        gap: 4,
-        pad_x: 12,
-        icon_width: 14,
-        icon_height: 11,
-        icon_gap: 8,
-        rows: 4,
-        title_cols: 14,
-        dpi: 96,
+        metrics: layout::SidebarMetrics {
+            width: 180,
+            pill_height: 28,
+            gap: 4,
+            pad_x: 12,
+            icon_width: 14,
+            icon_height: 11,
+            icon_gap: 8,
+            rows: 4,
+            title_cols: 14,
+            dpi: 96,
+        },
     }
 }
 
@@ -469,7 +471,7 @@ fn sidebar_shapes_draw_selected_and_hover_pills_with_outline_icons() {
     ];
     tabs[0].program_status = Some("Done".into());
     let sidebar = sidebar_layout();
-    let shapes = sidebar_shapes(&tabs, sidebar, FOREGROUND, Some(1));
+    let shapes = sidebar_shapes(&tabs, sidebar.metrics, FOREGROUND, Some(1));
     let pills: Vec<_> = shapes
         .iter()
         .filter_map(|shape| match *shape {

@@ -96,7 +96,6 @@ fn default_layout_and_signed_origins_survive_json() {
         parent_offset_x: 1,
         parent_offset_y: 2,
         viewport_fixed: true,
-        interactive: Some(false),
         ..legacy
     };
     let bytes = serde_json::to_vec(&extended).unwrap();
@@ -192,7 +191,6 @@ fn placement_layout_updates_keep_named_geometry_held_until_release() {
         (updated[1].parent_offset_x, updated[1].parent_offset_y),
         (4, 2)
     );
-    assert_eq!(updated[0].interactive, Some(true));
 
     reposition(&term, 1, "\x1b[3;4H", "c=1,r=1,orz_vp=1,X=13,Y=14,z=-3");
     reposition(&term, 1, "\x1b[3;2H", "c=1,r=1");

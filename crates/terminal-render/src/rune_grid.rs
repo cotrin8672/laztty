@@ -172,13 +172,10 @@ impl RuneGrid {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn draw(&mut self, pass: &mut rune_gpu::RenderPass<'_>) {
-        self.draw_background(pass);
-        self.draw_text(pass, None);
-    }
-
-    pub(crate) fn draw_background(&mut self, pass: &mut rune_gpu::RenderPass<'_>) {
         self.draw_background_over(pass, None);
+        self.draw_text(pass, None);
     }
 
     pub(crate) fn draw_background_over(
