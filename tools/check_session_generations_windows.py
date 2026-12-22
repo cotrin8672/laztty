@@ -88,7 +88,7 @@ def generations(root, archive, previous=None, *, previous_sha256=None, sha256_pi
     for process in psutil.process_iter(["name"]):
         try:
             fingerprints = images.get((process.info["name"] or "").casefold())
-            if fingerprints and process.cmdline()[1:] == ["__session-server"] and (
+            if fingerprints and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]) and (
                 sha256(Path(process.exe())) in fingerprints
             ):
                 raise RuntimeError(f"The ZIP build already has a session server: PID {process.pid}")

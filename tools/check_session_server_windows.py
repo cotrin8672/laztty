@@ -420,7 +420,7 @@ def start_managed_server(check, desktop, label, *, ssh_share=False):
 
 def fixture_server(process, check):
     return (Path(process.exe()) == check.binary
-            and process.cmdline()[1:] == ["__session-server"])
+            and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]))
 
 
 def stop_server(check, process):

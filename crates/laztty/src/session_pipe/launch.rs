@@ -179,7 +179,7 @@ fn immediate_job_flags() -> Result<Option<u32>> {
 // A null job handle always queries the calling process's *immediate* job.
 // Only the server itself can do this check after Windows applies breakaway.
 #[cfg(any(feature = "server", test))]
-pub(super) fn check_detached_job() -> Result<()> {
+pub(crate) fn check_detached_job() -> Result<()> {
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if let Some(flags) = immediate_job_flags()? {
         ensure!(
