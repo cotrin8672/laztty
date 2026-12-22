@@ -516,7 +516,7 @@ class PrivateWindow:
         self.require_owner()
         screen = wt.POINT(*point)
         check(client_to_screen(self.hwnd, ct.byref(screen)))
-        # winit suppresses repeated positions. Keep the first move outside the
+        # rune-window suppresses repeated positions. Keep the first move outside the
         # client so it cannot arm TrackMouseEvent and queue WM_MOUSELEAVE
         # between the target move and wheel on the inactive desktop.
         outside = pack_point(-1, point[1])

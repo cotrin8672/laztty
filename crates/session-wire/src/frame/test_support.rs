@@ -92,7 +92,7 @@ pub fn frame() -> Frame {
         title: "Title 日".into(),
         user_vars: Default::default(),
         progress: None,
-        directory: Some(Arc::from("C:\\Users\\shell")),
+        directory: Some(Arc::from("C:\\Cases\\shell")),
         scroll_offset: 217,
         scroll_fraction: 0.25,
         default_fg: blank.fg,

@@ -10,7 +10,7 @@ mod tests;
 use self::ime::preedit;
 pub(crate) use self::ime::{LeaderImeGate, Preedit, cancel_ime_composition};
 use self::physical::filter_alt_graph;
-pub(crate) use self::physical::key_modifiers;
+pub(crate) use self::physical::{key_modifiers, message_scancode};
 pub(crate) use self::press::{HeldKey, KeyPress, uses_ime_commit};
 use self::press::{PendingKey, should_wait_for_text};
 #[cfg(test)]
@@ -20,6 +20,13 @@ pub(crate) use self::shortcuts::{
 };
 use laztty_session::PaneId;
 use laztty_terminal_api::{KeyModifiers, Modifiers, PhysicalKeyEvent};
+use rune_window::{
+    event::{ElementState, Ime, KeyEvent},
+    keyboard::{Key as RuneKey, PhysicalKey as RunePhysicalKey},
+    platform::{
+        modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
+    },
+};
 use std::collections::{HashMap, VecDeque};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -28,13 +35,24 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN, WM_UNICHAR},
     },
 };
-use winit::{
-    event::{ElementState, Ime, KeyEvent},
-    keyboard::{Key as WinitKey, PhysicalKey as WinitPhysicalKey},
-    platform::{
-        modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
-    },
-};
+
+/// Whether a Rune keyboard event can be the physical keydown whose
+/// `TranslateMessage` step was skipped. Releases and bare `WM_CHAR` events
+/// (unidentified physical key) must not consume the gate.
+pub(crate) fn takes_skipped_translation(event: &KeyEvent) -> bool {
+    event.state == ElementState::Pressed
+        && !matches!(event.physical_key, RunePhysicalKey::Unidentified(_))
+}
+
+/// Consume the matching skip marker for any real physical key press, even if
+/// WebView focus changed before Rune delivered this event.
+pub(crate) fn take_skipped_translation(gate: &LeaderImeGate, event: &KeyEvent) -> bool {
+    takes_skipped_translation(event)
+        && event
+            .physical_key
+            .to_scancode()
+            .is_some_and(|scan| gate.take_skipped(scan))
+}
 
 pub(crate) struct NativeInput {
     message: u32,
@@ -81,7 +99,7 @@ pub(crate) fn is_window_close_chord(vk: u16, mods: KeyModifiers) -> bool {
 
 enum Pending {
     Key(PendingKey),
-    Release(WinitPhysicalKey, KeyModifiers),
+    Release(RunePhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
     SystemF4(KeyPress),
@@ -89,7 +107,7 @@ enum Pending {
 
 pub(crate) enum KeyboardEvent {
     Key(KeyPress),
-    Release(WinitPhysicalKey, KeyModifiers),
+    Release(RunePhysicalKey, KeyModifiers),
     Text(String, usize, bool),
     ImeCommit(Option<PaneId>, String),
     SystemF4(KeyPress),
@@ -97,7 +115,7 @@ pub(crate) enum KeyboardEvent {
 
 pub(crate) struct Keyboard {
     pending: VecDeque<Pending>,
-    held: HashMap<WinitPhysicalKey, HeldKey>,
+    held: HashMap<RunePhysicalKey, HeldKey>,
     surrogate: Option<u16>,
     suppressed_scans: [bool; 256],
     pub mods: Modifiers,
@@ -152,8 +170,8 @@ impl Keyboard {
                     raw_scan
                 };
                 self.suppressed_scans[usize::from(scan)] = false;
-                // Winit suppresses system F4 presses. Keep the native key
-                // available for mappings and for forwarding to the terminal.
+                // Capture system F4 before Rune so Alt+F4 stays available for
+                // laztty mappings and forwarding to the terminal.
                 if message == WM_SYSKEYDOWN && vk == VK_F4 {
                     let physical_mods = input.system_modifiers();
                     self.pending.push_back(Pending::SystemF4(KeyPress {
@@ -236,7 +254,7 @@ impl Keyboard {
                 && key.units.last().is_none_or(|u| (0xd800..=0xdbff).contains(u)))
             })
             .or_else(|| self.pending.iter().rposition(same_scan));
-        // The winit Windows builder can collect one key's late CHAR while
+        // The rune-window Windows builder can collect one key's late CHAR while
         // publishing a later key. Use the matching scan in that case.
         for (active_index, item) in self.pending.iter_mut().enumerate() {
             if let Pending::Key(key) = item
@@ -257,15 +275,15 @@ impl Keyboard {
     }
 
     pub fn push_key(&mut self, event: KeyEvent, mods: Modifiers, skip_late_text: bool) {
-        // Rune's winit also exposes bare or delayed WM_CHAR as a key event.
+        // Rune window also exposes bare or delayed WM_CHAR as a key event.
         // The native message already supplied its text and repeat count.
         if event.physical_key
-            == WinitPhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified)
+            == RunePhysicalKey::Unidentified(rune_window::keyboard::NativeKeyCode::Unidentified)
             && matches!(
                 event.key_without_modifiers(),
-                WinitKey::Unidentified(winit::keyboard::NativeKey::Unidentified)
+                RuneKey::Unidentified(rune_window::keyboard::NativeKey::Unidentified)
             )
-            && matches!(event.logical_key, WinitKey::Character(_))
+            && matches!(event.logical_key, RuneKey::Character(_))
         {
             return;
         }
@@ -285,7 +303,7 @@ impl Keyboard {
             scan,
             printable,
             mods,
-            matches!(event.logical_key, WinitKey::Dead(_)),
+            matches!(event.logical_key, RuneKey::Dead(_)),
             event.text_with_all_modifiers().is_some() || event.text.is_some(),
             skip_late_text,
         );
@@ -359,7 +377,7 @@ impl Keyboard {
         }
     }
 
-    pub fn take_release(&mut self, key: WinitPhysicalKey) -> Option<HeldKey> {
+    pub fn take_release(&mut self, key: RunePhysicalKey) -> Option<HeldKey> {
         self.held.remove(&key).filter(|held| held.report_release)
     }
 

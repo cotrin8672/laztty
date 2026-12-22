@@ -26,6 +26,10 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
 
+### コンパイル時の型サイズ上限
+
+描画・セル・セッション通信のホットパスにある構造体と GPU 入力の `#[repr(C)]` 構造体には、`const _: () = assert!(size_of::<T>() ...)` でバイト数の上限または固定値を置いている。フィールド追加や依存更新でコンパイルエラー（E0080）になった場合は、まず不要なパディング・間接化で元の予算に収められないか検討する。やむを得ず上限を引き上げるときは、x64 で実測した新しいサイズと理由を PR に記録し、GPU 入力型（`Vertex`・`Instance`・`Card`）はシェーダー側の `array_stride` / `vertex_attr_array` 定義と同時に更新する。
+
 ## テストが誤りを検出できるか
 
 コア側の Rust コード、依存関係、関連する検査設定の変更時は [追加の変異検査](../.github/workflows/extended-mutations.yml) が `activate`、`clear_immediately`、`reset`、`unhook`、`count` を検査する。固定範囲ではビルド可能な変異の生存を許さない。各対象は `python tools/check_quality_mutants.py session` の最後の引数を `cursors`、`control`、`search` に替えて再現できる。
@@ -41,6 +45,14 @@ Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-cor
 `cargo-mutants` はまず変更していない状態でテストを通し、実装に変異を1件ずつ入れて同じテストを繰り返す。例えば `cargo mutants --list -p laztty-core -f crates/terminal-core/src/fractional_scroll.rs --re '\bscroll_position\b'` で対象を列挙できる。ローカルでテストしたい1件を選ぶか、下記の CI でまとめて実行する。
 
 結果は `caught`、`missed`、`timeout`、`unviable` ごとに読む。生き残った変異は、利用者から区別できる入力があれば回帰テストにする。等価なら成立する条件を記録する。ビルドやテストのタイムアウトにはログと無変異時の所要時間を使う。別 crate の変異をホストのテストで調べる場合、同じ SHA の無変異ホストでも対象テストを実行する。[cargo-mutants の判定](https://mutants.rs/using-results.html)
+
+## リポジトリの検査
+
+ルートで `python tools/guards/hygiene.py` を実行する。Git 追跡中の自前のテキストに個人用 Windows パス、エージェントのセッション参照や作業フォルダーを残さない。テストの固定入力には架空のパスを使う。検査自体は `python -m unittest discover -s tools/guards` で確認する。
+
+`python tools/guards/shape.py origin/dev` は追跡中の作業ツリーと指定コミット（省略時は HEAD）を比較する。新規ファイルは `git add` 後に検査する。CI は品質検査と同じ PR・マージキューのベースを使う。`crates/` の Rust 本体は 800 行超で警告、1,500 行以上で失敗。テスト用パスと標準的な `#[cfg(test)]`・`#[test]` 項目を除く物理行の概算で、Rust の完全な構文解析ではない。`crates/` と `tools/` は直下ファイル数が 40 超で警告、60 以上で失敗。既に警告域にあるものは増加を禁止する。縮小後の値が次の上限になり、例外表は不要。
+
+Rune から windows-rs への参照移譲は `com_bridge::IntoWindowsCom` で行う。`cargo clippy --locked --workspace --all-targets -- -D warnings` は `Interface::from_raw` と `transmute_copy` を禁止する。`transmute` は `crossbeam_channel` のマクロ内部にもあるため、自前の Rust ソースでの使用・インポートを `hygiene.py` で検出する。安全性関連の `allow` / `expect` は既存の関数に限定する。`disallowed_methods` も無効になるため、`clippy::all`・`clippy::style` の一括抑制は認めない。属性検査はコメントと文字列を除く通常のソース表記が対象で、マクロ展開や完全な Rust 構文解析は行わない。
 
 ## CI の使い分け
 
@@ -130,7 +142,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 
 Cargo の互換性を保つ minor・patch 更新は1つの PR にまとめる。0.x の minor 更新や major 更新など、Cargo のバージョニング上で破壊的な更新は個別の PR で確認する。ただし `windows` と `windows-core` は WebView2 や Rune と共通の COM 型を使うため、破壊的な更新は Dependency Dashboard 上でまとめて承認待ちにする。
 
-Rune の更新では、Renovate が `rune` と `rune-gpu` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューでは両方が同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` はウィンドウ移行まで従来の Rune フォーク版（`0.30.13`）を `[patch.crates-io]` で固定し、独立した更新の対象にしない。
+Rune の更新では、Renovate が `rune`、`rune-gpu`、`rune-window` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューではすべてが同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` は依存グラフから除去し、再導入を禁止する。
 
 Orzma（`orzma_webview_host`）は独立した更新 PR が作成される。レビューではローカルの `orzma_vt` アダプターとの互換性を確認する。
 

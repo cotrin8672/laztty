@@ -6,9 +6,9 @@ use crate::{
 };
 use laztty_render::Renderer;
 use laztty_terminal_api::{Modifiers, MouseButton};
+use rune_window::window::{CursorIcon, Window};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::POINT;
-use winit::window::{CursorIcon, Window};
 
 pub(crate) fn title_bar_enabled(window: &Window) -> bool {
     !window.is_decorated() && window.fullscreen().is_none()

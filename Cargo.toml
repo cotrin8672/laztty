@@ -62,7 +62,7 @@ unsafe_op_in_unsafe_fn = "deny"
 undocumented_unsafe_blocks = "deny"
 cast_sign_loss = "warn"
 mem_forget = "warn"
-disallowed_methods = "warn"
+disallowed_methods = "deny"
 
 [profile.dev.package."*"]
 debug = false
@@ -96,6 +96,3 @@ opt-level = 2
 # ConPTY resume needs a pinned application independent of argv[0].
 # Refreshed with `python tools/vendor_crates.py`.
 portable-pty = { path = "vendor/portable-pty" }
-# Cargo reads patches only from the root. Keep the Rune fork revision used by winit
-# until the window migration; the renderer uses crates.io and Rune's own DX12 stack.
-winit = { git = "https://github.com/anomalyco/rune", rev = "ae4d6ab25fc0e73576005435a2f52af0942fe314" }

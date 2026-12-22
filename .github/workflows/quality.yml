@@ -72,6 +72,10 @@ jobs:
           for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py test_e2e_retry.py; do
             python -m unittest discover -s tools -p "$pattern"
           done
+      - name: Check repository hygiene
+        run: |
+          python -m unittest discover -s tools/guards
+          python tools/guards/hygiene.py
       - name: Inventory ignored Rust tests
         run: python tools/test_inventory.py >> "$GITHUB_STEP_SUMMARY"
       - id: plan
@@ -120,6 +124,16 @@ jobs:
           else
             "${plan[@]}" --all-paths >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Check repository shape against the quality baseline
+        env:
+          BASE: ${{ steps.plan.outputs.base }}
+        run: |
+          if [[ -z "$BASE" && ( "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ) ]]; then
+            echo '::error::Missing base commit for repository shape comparison'
+            exit 1
+          fi
+          python tools/guards/shape.py "${BASE:-HEAD}"
 
   extended-mutations:
     needs: source

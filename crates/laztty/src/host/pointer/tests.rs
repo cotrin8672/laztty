@@ -3,7 +3,7 @@ use super::*;
 use crate::wheel_curve::{wheel_rows, wheel_ticks};
 use laztty_render::GridPlacement;
 use laztty_session::{PanePlacement, PaneRect};
-use winit::event::MouseScrollDelta;
+use rune_window::event::MouseScrollDelta;
 
 #[test]
 fn auto_scroll_counts_partial_cells_beyond_the_visible_pane_and_caps_speed() {

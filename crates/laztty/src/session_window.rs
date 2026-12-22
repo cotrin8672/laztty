@@ -34,6 +34,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use laztty_render::{GridPlacement, Renderer};
+use rune_window::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 use scene::Scene;
 use std::{
     collections::VecDeque,
@@ -46,7 +47,6 @@ use std::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
 };
-use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Geometry {
@@ -273,7 +273,7 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Wake(Wake::PointerCancelled) => {
-                // winit releases capture inside a button-up before dispatching
+                // rune-window releases capture inside a button-up before dispatching
                 // the release, and can leave that event buffered behind a
                 // RedrawRequested. Check capture only after buffered input has
                 // drained so a normal release clears held buttons first.
@@ -317,11 +317,11 @@ impl AttachedWindow {
                 self.handle_dnd_events();
                 false
             }
-            GuiEvent::Winit(event @ (WindowEvent::CloseRequested | WindowEvent::Destroyed)) => {
+            GuiEvent::Rune(event @ (WindowEvent::CloseRequested | WindowEvent::Destroyed)) => {
                 tracing::debug!(target: "laztty::window_lifetime", reason = "native_close", ?event);
                 true
             }
-            GuiEvent::Winit(event) => {
+            GuiEvent::Rune(event) => {
                 self.event(event)?;
                 false
             }

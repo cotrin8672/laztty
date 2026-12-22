@@ -239,14 +239,14 @@ jobs:
           $metadataRaw = cargo +stable metadata --locked --format-version 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $metadata = $metadataRaw | ConvertFrom-Json
-          $forbidden = @('wgpu', 'wgpu-hal', 'naga', 'parley_engine')
+          $forbidden = @('wgpu', 'wgpu-hal', 'naga', 'parley_engine', 'pollster', 'winit')
           if ($metadata.packages | Where-Object { $forbidden -contains $_.name }) {
             throw 'cargo metadata contains a replaced graphics/window crate.'
           }
           $legacy = cargo +stable tree --locked --workspace --edges all --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($legacy -match '^(wgpu|wgpu-hal|naga|parley_engine) ') {
-            throw 'The workspace must not retain the replaced GPU or Parley crates.'
+          if ($legacy -match '^(wgpu|wgpu-hal|naga|parley_engine|pollster|winit) ') {
+            throw 'The workspace must not retain wgpu, Parley or winit after the Rune migration.'
           }
           $wire = cargo +stable tree --locked -p laztty-wire --edges 'normal,build' --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

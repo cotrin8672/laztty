@@ -5,13 +5,19 @@ use crate::{
     config::{Action, Shortcut},
     keyboard::{
         DeferredKeys, HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, SavedEvent,
-        ShortcutDecision, finish_shortcut_step, is_window_close_chord, uses_ime_commit,
+        ShortcutDecision, finish_shortcut_step, is_window_close_chord, take_skipped_translation,
+        uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
     terminal_input::append_text,
 };
 use anyhow::{Result, ensure};
 use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers};
+use rune_window::{
+    event::{Ime, KeyEvent},
+    keyboard::ModifiersState,
+    window::Fullscreen,
+};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -19,11 +25,6 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW, WM_CLOSE,
     },
-};
-use winit::{
-    event::{Ime, KeyEvent},
-    keyboard::ModifiersState,
-    window::Fullscreen,
 };
 
 /// The legacy form of a mapped interrupt, which writes ETX like Ctrl+C.
@@ -36,6 +37,19 @@ const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
     alt: false,
     ctrl: true,
 };
+
+fn consume_skip_marker(
+    gate: &crate::keyboard::LeaderImeGate,
+    event: &KeyEvent,
+    synthetic: bool,
+    webview_focused: bool,
+) -> Option<bool> {
+    if synthetic {
+        return None;
+    }
+    let skip_late_text = take_skipped_translation(gate, event);
+    (!webview_focused).then_some(skip_late_text)
+}
 
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
@@ -63,8 +77,9 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if !synthetic && !self.webview_focused() {
-            let skip_late_text = self.ime_gate.take_skipped();
+        if let Some(skip_late_text) =
+            consume_skip_marker(&self.ime_gate, &event, synthetic, self.webview_focused())
+        {
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
         }
@@ -318,13 +333,13 @@ impl AttachedWindow {
         }
     }
 
-    fn key_released(&mut self, id: winit::keyboard::PhysicalKey, mods: KeyModifiers) {
+    fn key_released(&mut self, id: rune_window::keyboard::PhysicalKey, mods: KeyModifiers) {
         if !self.shortcut.borrow_mut().record_release(id, mods) {
             self.release_physical(id, mods);
         }
     }
 
-    fn release_physical(&mut self, id: winit::keyboard::PhysicalKey, mods: KeyModifiers) {
+    fn release_physical(&mut self, id: rune_window::keyboard::PhysicalKey, mods: KeyModifiers) {
         if let Some(held) = self.keys.take_release(id) {
             self.release_key(&held, mods);
         }

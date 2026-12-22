@@ -1,10 +1,11 @@
 //! Publish DX12-rendered content as part of a DirectComposition transaction.
 
+use crate::com_bridge::IntoWindowsCom;
 use rune_gpu::d3d11_interop::{
     D3d11Device, SharedFence, SharedRenderTarget, create_d3d11_device_for_luid,
     create_shared_fence, create_shared_render_target, d3d12_device_luid,
 };
-use rune_gpu::win_com::{D3D12_RESOURCE_STATE_COMMON, DxWrapper, ID3D12Device};
+use rune_gpu::win_com::{D3D12_RESOURCE_STATE_COMMON, ID3D12Device};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
@@ -281,17 +282,6 @@ struct Bridge {
     release11: ID3D11Fence,
 }
 
-/// Adopt an owned COM reference produced by a Rune COM wrapper.
-///
-/// # Safety
-/// `raw` must be a non-null owned COM interface pointer matching `T::Vtbl`,
-/// with the ownership transferred from the Rune wrapper to the returned `T`.
-unsafe fn to_windows<T: Interface>(raw: *mut core::ffi::c_void) -> T {
-    debug_assert!(!raw.is_null());
-    // SAFETY: the caller guarantees a matching owned COM reference.
-    unsafe { T::from_raw(raw) }
-}
-
 impl Bridge {
     fn new(device: &rune_gpu::Device, compositor: &IDCompositionDevice) -> Result<Self> {
         let (d3d12, luid) = d3d12_device_luid(device)
@@ -317,17 +307,10 @@ impl Bridge {
                 failure(&message)
             }
         })?;
-        // SAFETY: each clone/into_raw pair yields one owned COM reference from Rune's wrapper.
-        let (context, ready11, release11, device11) = unsafe {
-            (
-                to_windows::<ID3D11DeviceContext4>(d3d11.context.clone().into_raw()),
-                to_windows::<ID3D11Fence>(ready.d3d11.clone().into_raw()),
-                to_windows::<ID3D11Fence>(release.d3d11.clone().into_raw()),
-                to_windows::<windows::Win32::Graphics::Direct3D11::ID3D11Device>(
-                    d3d11.device.clone().into_raw(),
-                ),
-            )
-        };
+        let context = d3d11.context.clone().into_windows();
+        let ready11 = ready.d3d11.clone().into_windows();
+        let release11 = release.d3d11.clone().into_windows();
+        let device11 = d3d11.device.clone().into_windows();
         let dxgi: IDXGIDevice = device11.cast()?;
         let compositor: IDCompositionDevice2 = compositor.cast()?;
         // SAFETY: The DXGI device is backed by the D3D11 device opened on Rune's adapter.
@@ -538,8 +521,7 @@ impl Layer {
             },
             D3D12_RESOURCE_STATE_COMMON,
         );
-        // SAFETY: `into_raw` transfers the owned D3D11 texture reference from Rune's wrapper.
-        let d3d11: ID3D11Texture2D = unsafe { to_windows(d3d11.into_raw()) };
+        let d3d11 = d3d11.into_windows();
         Ok(Self {
             texture,
             d3d11,

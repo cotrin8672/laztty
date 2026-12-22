@@ -10,6 +10,11 @@ use std::{
 use super::POINT;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use rune_window::{
+    application::ApplicationHandler,
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    platform::windows::EventLoopBuilderExtWindows,
+};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HANDLE, POINTL},
@@ -27,11 +32,6 @@ use windows::{
         UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject},
     },
     core::PCWSTR,
-};
-use winit::{
-    application::ApplicationHandler,
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
-    platform::windows::EventLoopBuilderExtWindows,
 };
 
 use crate::{host::Wake, options::Options};
@@ -248,8 +248,8 @@ impl ApplicationHandler<Wake> for NativeDropTest {
     fn window_event(
         &mut self,
         _: &ActiveEventLoop,
-        _: winit::window::WindowId,
-        _: winit::event::WindowEvent,
+        _: rune_window::window::WindowId,
+        _: rune_window::event::WindowEvent,
     ) {
     }
 }
@@ -300,17 +300,15 @@ impl NativeDropTest {
             .target
             .clone();
         let window = windows::Win32::Foundation::HWND(crate::gui::hwnd(&dispatch.window)?);
-        let point = |label, pane| -> Result<POINTL> {
-            let mut output = None;
-            until(label, || {
-                output = dispatch
-                    .model
-                    .borrow_mut()
-                    .drop_fixture_point(pane)
-                    .unwrap();
-                output.is_some()
-            })?;
-            let raw = output.unwrap();
+        until("both panes ready and displayed", || {
+            dispatch
+                .model
+                .borrow_mut()
+                .drop_fixture_ready([left_id, right_id])
+                .unwrap()
+        })?;
+        let point = |pane| -> Result<POINTL> {
+            let raw = dispatch.model.borrow().drop_fixture_point(pane);
             let mut point = windows::Win32::Foundation::POINT { x: raw.x, y: raw.y };
             // SAFETY: Convert the live attached window's pane point to screen coordinates.
             assert!(unsafe { ClientToScreen(window, &mut point) }.as_bool());
@@ -319,13 +317,13 @@ impl NativeDropTest {
                 y: point.y,
             })
         };
-        let left_point = point("left pane DND-READY", left_id)?;
-        let right_point = point("right pane DND-READY", right_id)?;
+        let left_point = point(left_id)?;
+        let right_point = point(right_id)?;
         let data = shell_data_object(&dropped)?;
         let left_log = || fs::read_to_string(left.join("input")).unwrap_or_default();
         let right_log = || fs::read_to_string(right.join("input")).unwrap_or_default();
 
-        negotiate(&target, &data, left_point, true)?;
+        negotiate(&target, &data, left_point, true).context("initial hover")?;
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, right_point, &mut effect)? };
@@ -337,7 +335,7 @@ impl NativeDropTest {
         unsafe { target.DragLeave()? };
 
         // Release into the inactive pane. Wait for its program to request the URI.
-        negotiate(&target, &data, left_point, true)?;
+        negotiate(&target, &data, left_point, true).context("URI drop")?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, left_point, &mut effect)? };
@@ -354,7 +352,7 @@ impl NativeDropTest {
         ensure!(!right_log().contains("file.txt") && !right_log().contains("t=M:"));
 
         // A client opting out after hover must not silently get a legacy paste.
-        negotiate(&target, &data, left_point, true)?;
+        negotiate(&target, &data, left_point, true).context("cancelled drop")?;
         dispatch.model.borrow_mut().write_drop_fixture(left_id);
         until("left pane DND-CANCELLED", || {
             dispatch
@@ -373,7 +371,7 @@ impl NativeDropTest {
         ensure!(!left_log().contains("file.txt") && left_log().matches("t=M:").count() == 1);
 
         // A deliberate release on the plain pane retains the existing paste path.
-        negotiate(&target, &data, right_point, false)?;
+        negotiate(&target, &data, right_point, false).context("plain-pane drop")?;
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, right_point, &mut effect)? };
