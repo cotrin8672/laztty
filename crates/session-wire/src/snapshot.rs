@@ -84,6 +84,22 @@ pub struct PaneFrame {
     pub screen_revision: Option<u64>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(
+        size_of::<PaneFrame>() <= 408,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+    assert!(
+        size_of::<ScrollAck>() <= 16,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+    assert!(
+        size_of::<DormantPane>() <= 24,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

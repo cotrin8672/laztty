@@ -26,6 +26,10 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
 
+### コンパイル時の型サイズ上限
+
+描画・セル・セッション通信のホットパスにある構造体と GPU 入力の `#[repr(C)]` 構造体には、`const _: () = assert!(size_of::<T>() ...)` でバイト数の上限または固定値を置いている。フィールド追加や依存更新でコンパイルエラー（E0080）になった場合は、まず不要なパディング・間接化で元の予算に収められないか検討する。やむを得ず上限を引き上げるときは、x64 で実測した新しいサイズと理由を PR に記録し、GPU 入力型（`Vertex`・`Instance`・`Card`）はシェーダー側の `array_stride` / `vertex_attr_array` 定義と同時に更新する。
+
 ## テストが誤りを検出できるか
 
 コア側の Rust コード、依存関係、関連する検査設定の変更時は [追加の変異検査](../.github/workflows/extended-mutations.yml) が `activate`、`clear_immediately`、`reset`、`unhook`、`count` を検査する。固定範囲ではビルド可能な変異の生存を許さない。各対象は `python tools/check_quality_mutants.py session` の最後の引数を `cursors`、`control`、`search` に替えて再現できる。

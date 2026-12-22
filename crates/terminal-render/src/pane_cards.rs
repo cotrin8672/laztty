@@ -52,6 +52,11 @@ struct Card {
     opacity: f32,
 }
 
+const _: () = assert!(
+    size_of::<Card>() == 104,
+    "GPU uniform/instance buffer stride must match Card layout"
+);
+
 pub(crate) struct PaneCards {
     texture_layout: rune_gpu::BindGroupLayout,
     backdrop: rune_gpu::RenderPipeline,
