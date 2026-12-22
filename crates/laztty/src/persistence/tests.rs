@@ -674,3 +674,54 @@ fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
     assert!(store.discard(&retry).is_err());
     assert!(store.recover_session(&retry).is_err());
 }
+
+#[test]
+fn third_build_cannot_orphan_interrupted_cross_build_handoff() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("v1");
+    let build_a = Store::open(
+        dir.clone(),
+        Owner::current("build-a", "inst-a", "pipe-a").unwrap(),
+    )
+    .unwrap();
+    let build_b = Store::open(
+        dir.clone(),
+        Owner::current("build-b", "inst-b", "pipe-b").unwrap(),
+    )
+    .unwrap();
+    let build_c = Store::open(dir, Owner::current("build-c", "inst-c", "pipe-c").unwrap()).unwrap();
+
+    let target = released_candidate(&build_a);
+    let owner_path = build_a.root.join(&target.id).join("owner.json");
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&owner_path)
+        .unwrap();
+    // Build B commits epoch+1 with build_id=B, then fails to replace owner.json (still A).
+    assert!(build_b.recover_session(&target).is_err());
+    drop(blocker);
+
+    let interrupted = build_c.list_saved().unwrap()[0].target.clone();
+    assert_eq!(interrupted.generation, target.generation + 1);
+    // Build C must reject advancing the epoch while B's handoff is incomplete,
+    // preserving the workspace so B can retry (or C can explicitly discard it).
+    let err = build_c
+        .recover_session(&interrupted)
+        .err()
+        .expect("third build must be rejected");
+    assert!(
+        format!("{err:#}").contains("interrupted cross-build restore"),
+        "{err:#}"
+    );
+    assert_eq!(build_b.list_saved().unwrap()[0].target, interrupted);
+
+    let (_, writer) = build_b.recover_session(&interrupted).unwrap();
+    drop(writer);
+    let after_b = build_b.saved(NAME);
+    assert_eq!(after_b.build_id, "build-b");
+    assert_eq!(
+        read_owner(&build_b.root.join(&target.id)).unwrap().build,
+        "build-b"
+    );
+}

@@ -19,7 +19,7 @@ impl Store {
     pub(crate) fn conflict(&self, state: &super::Workspace) -> anyhow::Error {
         let arg = crate::session_wire::command_name(&state.name);
         anyhow::anyhow!(
-            "A saved workspace already exists. Please recover or discard it first. To recover, run `laztty session recover {arg}`. To permanently discard this workspace, run `laztty session recover {arg} --discard`."
+            "A saved workspace already exists. Please recover or discard it first. To recover, run `laztty session recover {arg}`. To permanently discard this workspace, run `laztty session recover {arg} --discard`. If a previous build's server is still running this workspace, stop it with that build's `laztty.exe` or `laztty session save-and-exit <generation>` first."
         )
     }
 

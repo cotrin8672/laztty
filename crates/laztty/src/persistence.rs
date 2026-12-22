@@ -260,13 +260,17 @@ impl Store {
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
         let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
         let owner_path = lease.dir.join("owner.json");
-        // If a prior cross-build recovery committed this build's epoch but
-        // failed to replace owner.json, finish updating owner.json before
-        // advancing the epoch again so repeated failures never orphan the
-        // previous build reference.
-        if lease.state.build_id == self.owner.build
-            && read_owner(&lease.dir)?.build != self.owner.build
-        {
+        // If a prior cross-build recovery committed an epoch but failed to
+        // replace owner.json, only that build may finish updating owner.json
+        // before advancing the epoch again. Allowing a third build to advance
+        // the epoch and fail would shift `prior` away from `owner.json` and
+        // orphan the workspace.
+        if read_owner(&lease.dir)?.build != lease.state.build_id {
+            ensure!(
+                lease.state.build_id == self.owner.build,
+                "interrupted cross-build restore for build {} must be retried by that build or discarded",
+                lease.state.build_id
+            );
             disk::atomic_write(
                 &owner_path,
                 &serde_json::to_vec(&self.owner.restoring(&lease.state))?,

@@ -115,7 +115,7 @@ laztty session new-tab work -- nvim
 
 ### サーバー停止後に作業場所を戻す
 
-通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーであれば更新後のビルドからも直接復旧できます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。更新前に起動中の旧サーバーがある場合は `laztty session save-and-exit <generation>` で保存終了してから、新しいビルドで復旧します。保存が不要なら明示的に破棄できます。
+通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーであれば更新後のビルドからも直接復旧できます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。各ビルドの `session list`・`attach`・`panes`・`close` は同じビルドのサーバーだけを対象にします。更新前に起動中の旧サーバーがある場合は、旧世代の `laztty.exe` を直接使って閉じるか、`laztty session save-and-exit <generation>` で保存終了してから新しいビルドで復旧します（`<generation>` は旧版の展開先にある `laztty-runtime.json` の `generation_id`、または `%LOCALAPPDATA%\laztty\runtimes\` 配下の登録ファイルで確認できます。0.5.0 単一 EXE 版は `save-and-exit` に対応していないため旧版の `laztty.exe` で終了してください）。新ビルドへ直接復旧したワークスペースは、同一 `build_id` を要求する旧ビルドへの巻き戻しには対応していません。保存が不要なら明示的に破棄できます。
 
 ```powershell
 laztty session recover --list
