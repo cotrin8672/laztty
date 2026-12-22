@@ -172,8 +172,8 @@ mod tests {
     use super::*;
     use crate::window_state::report_mouse_press;
     use laztty_terminal_api::MouseButton;
+    use rune_window::event::ElementState::{Pressed, Released};
     use windows_sys::Win32::Foundation::POINT;
-    use winit::event::ElementState::{Pressed, Released};
 
     fn selecting(now: Instant) -> Pointer {
         Pointer {

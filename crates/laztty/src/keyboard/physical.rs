@@ -1,12 +1,12 @@
 use laztty_terminal_api::{Key, KeyModifiers, Modifiers, PhysicalKey};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use winit::{
+use rune_window::{
     event::KeyEvent,
-    keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey as WinitPhysicalKey},
+    keyboard::{Key as RuneKey, KeyCode, NamedKey, PhysicalKey as RunePhysicalKey},
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 pub(crate) fn key_modifiers() -> KeyModifiers {
-    // Winit's Windows modifier event omits lock states and modifier sides.
+    // Rune window's Windows modifier event omits lock states and modifier sides.
     let mut state = [0; 256];
     // SAFETY: `state` is a 256-byte writable buffer as required by `GetKeyboardState`.
     unsafe { GetKeyboardState(state.as_mut_ptr()) };
@@ -26,10 +26,10 @@ pub(crate) fn key_modifiers() -> KeyModifiers {
     }
 }
 
-pub(crate) fn filter_alt_graph(mut native: KeyModifiers, winit: Modifiers) -> KeyModifiers {
-    // Windows represents AltGr as Ctrl+Alt. Winit filters that pair using
+pub(crate) fn filter_alt_graph(mut native: KeyModifiers, modifiers: Modifiers) -> KeyModifiers {
+    // Windows represents AltGr as Ctrl+Alt. Rune window filters that pair using
     // its layout data before it reports aggregate modifier state.
-    if native.right_alt && !winit.ctrl && !winit.alt {
+    if native.right_alt && !modifiers.ctrl && !modifiers.alt {
         native.ctrl = false;
         native.alt = false;
         native.right_ctrl = false;
@@ -39,14 +39,14 @@ pub(crate) fn filter_alt_graph(mut native: KeyModifiers, winit: Modifiers) -> Ke
 }
 
 pub(crate) fn key_text<'a>(event: &'a KeyEvent, late_text: Option<&'a str>) -> Option<&'a str> {
-    // A late CHAR belongs to this scan even if winit attached another
+    // A late CHAR belongs to this scan even if rune-window attached another
     // scan's text to the key event. Controls are encoded from key and mods.
     let printable = |text: &&str| !text.is_empty() && !text.chars().any(char::is_control);
     if let Some(text) = late_text {
         return Some(text).filter(printable);
     }
     event.text.as_deref().filter(printable).or_else(|| {
-        if let WinitKey::Character(text) = &event.logical_key {
+        if let RuneKey::Character(text) = &event.logical_key {
             Some(text.as_str()).filter(printable)
         } else {
             None
@@ -60,14 +60,14 @@ pub(crate) fn single_printable(text: &str) -> Option<char> {
     (chars.next().is_none() && !character.is_control()).then_some(character)
 }
 
-pub(crate) fn physical_key(physical: WinitPhysicalKey, logical: &WinitKey) -> PhysicalKey {
+pub(crate) fn physical_key(physical: RunePhysicalKey, logical: &RuneKey) -> PhysicalKey {
     use KeyCode::*;
 
-    let WinitPhysicalKey::Code(code) = physical else {
+    let RunePhysicalKey::Code(code) = physical else {
         return PhysicalKey::UNIDENTIFIED;
     };
     // The keypad aliases keep their own protocol codes when NumLock is off.
-    if let WinitKey::Named(named) = logical {
+    if let RuneKey::Named(named) = logical {
         match (code, named) {
             (Numpad0, NamedKey::Insert) => return PhysicalKey::NUMPAD_INSERT,
             (Numpad1, NamedKey::End) => return PhysicalKey::NUMPAD_END,
@@ -253,7 +253,7 @@ pub(crate) fn physical_key(physical: WinitPhysicalKey, logical: &WinitKey) -> Ph
 }
 
 pub(crate) fn terminal_key(
-    logical: &WinitKey,
+    logical: &RuneKey,
     vk: u16,
     original_vk: u16,
     scan: u8,
@@ -261,21 +261,21 @@ pub(crate) fn terminal_key(
     composing: bool,
 ) -> Option<Key> {
     match logical {
-        WinitKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
-        WinitKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
-        WinitKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
-        WinitKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
-        WinitKey::Named(NamedKey::Home) => Some(Key::Home),
-        WinitKey::Named(NamedKey::End) => Some(Key::End),
-        WinitKey::Named(NamedKey::Insert) => Some(Key::Insert),
-        WinitKey::Named(NamedKey::Delete) => Some(Key::Delete),
-        WinitKey::Named(NamedKey::PageUp) => Some(Key::PageUp),
-        WinitKey::Named(NamedKey::PageDown) => Some(Key::PageDown),
-        WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
-        WinitKey::Named(NamedKey::Tab) => Some(Key::Tab),
-        WinitKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
-        WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
-        WinitKey::Named(_) if (VK_F1..=VK_F24).contains(&vk) => {
+        RuneKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+        RuneKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+        RuneKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+        RuneKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
+        RuneKey::Named(NamedKey::Home) => Some(Key::Home),
+        RuneKey::Named(NamedKey::End) => Some(Key::End),
+        RuneKey::Named(NamedKey::Insert) => Some(Key::Insert),
+        RuneKey::Named(NamedKey::Delete) => Some(Key::Delete),
+        RuneKey::Named(NamedKey::PageUp) => Some(Key::PageUp),
+        RuneKey::Named(NamedKey::PageDown) => Some(Key::PageDown),
+        RuneKey::Named(NamedKey::Enter) => Some(Key::Enter),
+        RuneKey::Named(NamedKey::Tab) => Some(Key::Tab),
+        RuneKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+        RuneKey::Named(NamedKey::Escape) => Some(Key::Escape),
+        RuneKey::Named(_) if (VK_F1..=VK_F24).contains(&vk) => {
             Some(Key::Function((vk - VK_F1 + 1) as u8))
         }
         _ if vk == VK_SPACE && mods.ctrl && !mods.alt => Some(Key::Space),
