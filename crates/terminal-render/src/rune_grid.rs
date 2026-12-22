@@ -127,7 +127,13 @@ impl RuneGrid {
     ) -> Self {
         let mut runtime = Runtime::new(Scene::default(), view, (1., 1.), Env::new(true, 1.));
         runtime.set_transparent(true);
-        let pipeline = Renderer::new(device, format);
+        let mut pipeline = Renderer::new(device, format);
+        // The generic shader can occupy WARP for seconds on its first grid.
+        // Prepare Rune's specialized shaders before submitting that frame.
+        if device.adapter_info().device_type == rune_gpu::DeviceType::Cpu {
+            pipeline.start_pinned(device);
+            pipeline.wait_pinned();
+        }
         pipeline.attach_text(&mut runtime.text.atlas);
         Self {
             runtime,
