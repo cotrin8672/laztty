@@ -179,6 +179,13 @@ struct WirePlacement {
     source: [u32; 4],
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<WireImage>() <= 40);
+    assert!(size_of::<WireImageKey>() <= 32);
+    assert!(size_of::<WirePlacement>() <= 52);
+};
+
 impl FrameImages {
     pub(super) fn encode(
         input: &[ImagePlacement],

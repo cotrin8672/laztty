@@ -84,6 +84,12 @@ pub struct PaneFrame {
     pub screen_revision: Option<u64>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<PaneFrame>() <= 408);
+    assert!(size_of::<ScrollAck>() <= 16);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

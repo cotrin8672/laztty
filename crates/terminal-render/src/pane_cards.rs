@@ -52,6 +52,8 @@ struct Card {
     opacity: f32,
 }
 
+const _: () = assert!(size_of::<Card>() == 104);
+
 pub(crate) struct PaneCards {
     texture_layout: rune_gpu::BindGroupLayout,
     backdrop: rune_gpu::RenderPipeline,

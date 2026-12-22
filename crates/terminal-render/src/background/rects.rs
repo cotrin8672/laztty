@@ -9,6 +9,8 @@ struct Vertex {
     color: [f32; 4],
 }
 
+const _: () = assert!(size_of::<Vertex>() == 24);
+
 pub(super) struct BackgroundRects {
     pipeline: rune_gpu::RenderPipeline,
     buffer: UploadBuffer,

@@ -189,6 +189,15 @@ pub struct Cell {
     pub wide_spacer: bool,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<Cell>() <= 48);
+    assert!(size_of::<Frame>() <= 304);
+    assert!(size_of::<PrecedingRow>() <= 56);
+    assert!(size_of::<SizedText>() <= 64);
+    assert!(size_of::<ExtraCursor>() <= 16);
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {
     pub style: UnderlineStyle,

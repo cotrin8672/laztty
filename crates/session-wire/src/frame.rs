@@ -131,6 +131,14 @@ pub struct DecodedCells {
     pub retained_bytes: usize,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<WireFrame>() <= 368);
+    assert!(size_of::<EncodedCells>() <= 64);
+    assert!(size_of::<DecodedCells>() <= 16);
+    assert!(size_of::<CellEpoch>() <= 32);
+};
+
 impl WireFrame {
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_frame(frame: &Frame, remaining_images: &mut usize) -> Result<Self> {

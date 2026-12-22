@@ -121,6 +121,12 @@ struct CellValue(
     Option<Underline>,
 );
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<CellRuns>() <= 56);
+    assert!(size_of::<CellValue>() <= 40);
+};
+
 #[derive(PartialEq, Eq)]
 struct CellKey<'a>(&'a Cell);
 

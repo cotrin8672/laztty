@@ -17,6 +17,9 @@ pub(super) struct WireSizedText {
     clips: BoundedVec<SizedTextClip, MAX_CLIPS>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<WireSizedText>() <= 64);
+
 pub(super) fn encode(
     blocks: &[SizedText],
     cols: u16,

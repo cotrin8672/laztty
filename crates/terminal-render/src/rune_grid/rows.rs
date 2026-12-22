@@ -57,6 +57,12 @@ pub(super) struct Row {
     pub(super) drawn: RefCell<Option<tiles::DrawnTiles>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<Row>() <= 120);
+    assert!(size_of::<CachedRow>() <= 16);
+};
+
 fn punctuation(cell: &Cell) -> bool {
     cell.text.len() == 1 && cell.text.as_bytes()[0].is_ascii_punctuation()
 }
