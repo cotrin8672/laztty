@@ -88,6 +88,7 @@ pub struct PaneFrame {
 const _: () = {
     assert!(size_of::<PaneFrame>() <= 408);
     assert!(size_of::<ScrollAck>() <= 16);
+    assert!(size_of::<DormantPane>() <= 24);
 };
 
 #[cfg(test)]

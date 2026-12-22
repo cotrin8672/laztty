@@ -196,6 +196,7 @@ const _: () = {
     assert!(size_of::<PrecedingRow>() <= 56);
     assert!(size_of::<SizedText>() <= 64);
     assert!(size_of::<ExtraCursor>() <= 16);
+    assert!(size_of::<SizedTextClip>() <= 4);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

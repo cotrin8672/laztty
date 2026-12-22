@@ -184,6 +184,7 @@ const _: () = {
     assert!(size_of::<WireImage>() <= 40);
     assert!(size_of::<WireImageKey>() <= 32);
     assert!(size_of::<WirePlacement>() <= 52);
+    assert!(size_of::<WireImageSent>() <= 40);
 };
 
 impl FrameImages {

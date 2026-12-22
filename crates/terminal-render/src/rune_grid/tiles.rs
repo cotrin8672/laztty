@@ -43,6 +43,12 @@ pub(super) struct DrawnTiles {
     pages: Vec<(u16, u32)>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<Tile>() <= 160);
+    assert!(size_of::<DrawnTiles>() <= 80);
+};
+
 pub(super) fn append(
     output: &mut Vec<Instance>,
     scene: &Scene,
