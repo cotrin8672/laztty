@@ -27,9 +27,7 @@ pub use laztty_wire::{
 };
 #[cfg(feature = "server")]
 pub use laztty_wire::{DormantPane, Lane, PaneFrame, write_view_with, write_window};
-pub use webview::{
-    MountSpec, PageAction, PagePush, PageRequest, PlacementSize, Surface, WindowPush,
-};
+pub use webview::{MountSpec, PageAction, PagePush, PageRequest, Surface, WindowPush};
 #[cfg(feature = "client")]
 pub(crate) use window::WindowReader;
 

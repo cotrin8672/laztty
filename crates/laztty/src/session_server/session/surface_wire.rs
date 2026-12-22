@@ -111,10 +111,6 @@ fn local_and_ssh_windows_get_the_same_offline_pages_and_assets() {
                         .find(|p| p.id == surface.instance)
                         .unwrap();
                     assert_eq!(
-                        (surface.spec.size.cols, surface.spec.size.rows),
-                        (placement.cols, placement.rows)
-                    );
-                    assert_eq!(
                         surface.spec.entry(),
                         format!("orzma://apc-{}/index.html", surface.instance)
                     );

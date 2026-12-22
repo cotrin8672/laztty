@@ -1,21 +1,8 @@
-use laztty_terminal_api::{Cell, Rgb, SmolStr};
+#[cfg(feature = "client")]
+use laztty_terminal_api::Rgb;
+use laztty_terminal_api::{Cell, SmolStr};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-
-pub fn blank(fg: Rgb, bg: Rgb, default_background: bool) -> Cell {
-    Cell {
-        text: SmolStr::default(),
-        fg,
-        bg,
-        default_background,
-        bold: false,
-        italic: false,
-        underline: None,
-        strikeout: false,
-        wide: false,
-        wide_spacer: false,
-    }
-}
 
 // Each glyph occupies one or two cells, and a row never ends with half a glyph.
 pub fn write_text(cells: &mut [Cell], text: &str, mut style: impl FnMut(&mut [Cell])) -> usize {

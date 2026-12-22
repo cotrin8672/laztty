@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use laztty_session::{PanePlacement, PaneRect};
-use laztty_terminal_api::{Frame, Rgb};
+use laztty_terminal_api::{Cell, Frame, Rgb};
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
@@ -529,7 +529,7 @@ fn marker(state: DormantState) -> &'static [&'static str] {
 fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame {
     let cols = usize::from(rect.w);
     let rows = usize::from(rect.h);
-    let mut cells = vec![crate::cell_row::blank(fg, bg, true); cols * rows];
+    let mut cells = vec![Cell::blank(fg, bg, true); cols * rows];
     let lines: &[&str] = match (state, cols, rows) {
         (DormantState::PreparingShell, 0..=3, _) => &["X"],
         (DormantState::PreparingShell, 4..=5, _) => &["Stop"],

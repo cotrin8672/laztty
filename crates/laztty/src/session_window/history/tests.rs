@@ -41,10 +41,10 @@ fn search_intercepts_copy_and_paste_but_reserves_navigation_keys() {
         std::path::Path::new("search-keys.lua"),
         r#"local laztty = require 'laztty'
             local set, act = laztty.keymap.set, laztty.action
-            set('n','<C-x>', act.copy_to('Clipboard'))
+            set('n','<C-x>', act.copy_to())
             set('n','<C-c>', act.copy_or_interrupt())
-            set('n','<C-v>', act.paste_from('Clipboard'))
-            set('n','<C-n>', act.paste_from('Clipboard'))
+            set('n','<C-v>', act.paste_from())
+            set('n','<C-n>', act.paste_from())
             set('n','<C-t>', act.spawn_tab())
             return {}"#,
     )

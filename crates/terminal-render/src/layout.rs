@@ -4,8 +4,6 @@ use crate::{
     ChromeCells, ChromeLayer, ChromePlacement, ChromeShape, GridPlacement, PaneFocus, Renderer,
     pane_cards::CardStyle,
 };
-#[cfg(all(test, feature = "gpu-audit"))]
-use laztty_display::Cell;
 use laztty_display::Rgb;
 
 /// Columns the terminal keeps before the sidebar narrows, and the narrowest sidebar shown.
@@ -43,20 +41,6 @@ impl Renderer {
 
     pub fn set_pane_focus(&mut self, focus: Option<PaneFocus>) {
         self.pane_focus = focus;
-    }
-
-    #[cfg(all(test, feature = "gpu-audit"))]
-    pub fn show_status_line(&mut self, visible: bool) {
-        if visible {
-            self.status_line.get_or_insert_with(Vec::new);
-        } else {
-            self.status_line = None;
-        }
-    }
-
-    #[cfg(all(test, feature = "gpu-audit"))]
-    pub fn status_cells(&mut self) -> Option<&mut Vec<Cell>> {
-        self.status_line.as_mut()
     }
 
     /// Widest tab sidebar, in cells.
@@ -159,46 +143,11 @@ impl Renderer {
         self.chrome[layer as usize].placement = placement;
     }
 
-    pub fn set_fullscreen_layout(&mut self, fullscreen: bool) {
-        self.fullscreen_layout = fullscreen;
-    }
-
-    pub fn content_top(&self) -> u32 {
-        if self.status_line.is_some() && !self.fullscreen_layout {
-            self.glyphs.dpi().div_ceil(96)
-        } else {
-            0
-        }
-    }
-
-    pub fn reserved_height(&self) -> u32 {
-        if self.status_line.is_some() {
-            self.content_top() + self.cell_size().1
-        } else {
-            0
-        }
-    }
-
-    pub fn initial_client_height(&self, rows: u16) -> u32 {
-        // The restored profile window starts with a 12-DIP gap. A partial
-        // cell there becomes usable when a resize or zoom makes it fit.
-        let cell_height = self.cell_size().1;
-        let gap = if self.status_line.is_some() {
-            ((12 * self.glyphs.dpi() + 48) / 96).min(cell_height.saturating_sub(1))
-        } else {
-            0
-        };
-        u32::from(rows) * cell_height + self.reserved_height() + gap
-    }
-
     pub fn grid_placement(&self) -> GridPlacement {
         let inset = self.card_inset();
         GridPlacement {
             viewport: self.size,
-            origin: (
-                (self.sidebar_width() + inset) as i32,
-                (self.content_top() + inset) as i32,
-            ),
+            origin: ((self.sidebar_width() + inset) as i32, inset as i32),
         }
     }
 }

@@ -193,12 +193,12 @@ impl Model {
                 else {
                     return Ok(());
                 };
-                let rect = mux.active_rect();
+                let rect = mux.pane_rect(tab.focused).unwrap();
                 let room = match direction {
                     Direction::Left | Direction::Right => rect.w >= 5,
                     Direction::Above | Direction::Below => rect.h >= 3,
                 };
-                let predicted = mux.split_size(direction);
+                let predicted = mux.split_size_for(tab.focused, direction);
                 prop_assert_eq!(predicted.is_some(), room);
                 if let Some(predicted) = predicted {
                     let index = tab.panes.iter().position(|&id| id == tab.focused).unwrap();
@@ -209,7 +209,7 @@ impl Model {
                     tab.panes.insert(index + usize::from(after), pane);
                     tab.focused = pane;
                     self.record_focus(pane);
-                    let actual = mux.active_rect();
+                    let actual = mux.pane_rect(pane).unwrap();
                     prop_assert_eq!(predicted, (actual.w.max(2), actual.h.max(1)));
                 }
             }
@@ -296,9 +296,9 @@ impl Model {
                 mux.layout(self.size);
             }
             Operation::Adjust(direction, cells) => {
-                if self.focused.is_some() {
+                if let Some(tab) = self.tabs.iter().find(|tab| Some(tab.id) == self.focused) {
                     let before = mux.visible();
-                    if !mux.adjust_active_split(direction, cells) {
+                    if !mux.adjust_split(tab.focused, direction, cells) {
                         prop_assert_eq!(mux.visible(), before);
                     }
                 }
@@ -331,8 +331,8 @@ impl Model {
             if let Some(tab) = owner {
                 prop_assert_eq!(mux.visible_rect_in(tab, id), mux.pane_rect(id));
             }
-            if owner.is_none() || owner != self.focused {
-                prop_assert_eq!(mux.visible_rect(id), None);
+            if let Some(tab) = self.focused.filter(|tab| Some(*tab) != owner) {
+                prop_assert_eq!(mux.visible_rect_in(tab, id), None);
             }
         }
 
@@ -357,7 +357,10 @@ impl Model {
         let (cols, rows) = self.size;
         for (index, pane) in visible.iter().enumerate() {
             let rect = pane.rect;
-            prop_assert_eq!(mux.visible_rect(pane.id), Some(rect));
+            prop_assert_eq!(
+                mux.visible_rect_in(self.focused.unwrap(), pane.id),
+                Some(rect)
+            );
             prop_assert!(rect.right() <= u32::from(cols));
             prop_assert!(rect.bottom() <= u32::from(rows));
             for other in &visible[..index] {

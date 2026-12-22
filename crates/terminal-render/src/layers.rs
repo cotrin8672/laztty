@@ -14,7 +14,7 @@ pub const DEFAULT_PANE_FOCUS_GLOW: Rgb = Rgb {
     b: 180,
 };
 
-/// Body-grid focus metadata; footer rendering remains independent.
+/// Body-grid focus metadata.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PaneFocus {
     /// Active cell rectangle: x, y, width, height.

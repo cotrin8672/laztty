@@ -42,9 +42,7 @@ pub(crate) fn grid_for_client(renderer: &Renderer, w: u32, h: u32) -> (u16, u16)
     let w = w
         .saturating_sub(renderer.sidebar_width_for(w))
         .saturating_sub(margins);
-    let h = h
-        .saturating_sub(renderer.reserved_height())
-        .saturating_sub(margins);
+    let h = h.saturating_sub(margins);
     (
         (w / cw).clamp(2, i16::MAX as u32) as u16,
         (h / ch).clamp(1, i16::MAX as u32) as u16,

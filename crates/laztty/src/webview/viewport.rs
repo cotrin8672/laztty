@@ -7,10 +7,20 @@ use windows::Win32::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
 
-use super::{Placement, WebView};
+use super::WebView;
+use laztty_geometry::{PixelRect, SurfacePlacement};
+
+fn to_rect(rect: PixelRect) -> RECT {
+    RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
 
 impl WebView {
-    pub(crate) fn placement(&self) -> Option<Placement> {
+    pub(crate) fn placement(&self) -> Option<SurfacePlacement> {
         self.placement
             .filter(|placement| self.ready && placement.has_visible_area())
     }
@@ -54,7 +64,7 @@ impl WebView {
         Ok(())
     }
 
-    pub(crate) fn place(&mut self, placement: Option<Placement>) -> Result<()> {
+    pub(crate) fn place(&mut self, placement: Option<SurfacePlacement>) -> Result<()> {
         if self.placement != placement {
             self.apply_placement(placement, self.ready, self.placement.map(|old| old.bounds))?;
             self.placement = placement;
@@ -64,9 +74,9 @@ impl WebView {
 
     pub(super) fn apply_placement(
         &self,
-        placement: Option<Placement>,
+        placement: Option<SurfacePlacement>,
         ready: bool,
-        previous_bounds: Option<RECT>,
+        previous_bounds: Option<PixelRect>,
     ) -> Result<()> {
         let Some(live) = &self.live else {
             return Ok(());
@@ -74,11 +84,11 @@ impl WebView {
         self.overlay.mark_changed();
         let mut visible = false;
         if let Some(placement) = placement {
-            let Placement { bounds, clip } = placement;
+            let SurfacePlacement { bounds, clip } = placement;
             // Clipping a stable viewport during a split only changes its visual.
             if previous_bounds != Some(bounds) {
                 // SAFETY: `live.controller.base` is a live WebView2 controller on this STA.
-                unsafe { live.controller.base.SetBounds(bounds)? };
+                unsafe { live.controller.base.SetBounds(to_rect(bounds))? };
             }
             visible = placement.has_visible_area();
             if visible {

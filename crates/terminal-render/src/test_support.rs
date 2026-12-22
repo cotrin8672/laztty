@@ -10,6 +10,31 @@ use windows::{
     core::{PCWSTR, Result, w},
 };
 
+#[cfg(feature = "gpu-audit")]
+pub(crate) fn place_chrome_row(renderer: &mut Renderer, cell: Cell, width: u32, y: u32) {
+    use crate::{ChromeCells, ChromeLayer, ChromePlacement};
+    let (cw, ch) = renderer.cell_size();
+    let cols = u16::try_from(width.div_ceil(cw)).unwrap();
+    let layer = ChromeLayer::Sidebar;
+    renderer.set_chrome_cells(
+        layer,
+        ChromeCells {
+            cols,
+            rows: 1,
+            offset: (0, 0),
+            row_stride: 0,
+            cells: vec![cell; usize::from(cols)],
+        },
+    );
+    renderer.place_chrome(
+        layer,
+        Some(ChromePlacement {
+            origin: (0, y as i32),
+            clip: [0, y, width, ch],
+        }),
+    );
+}
+
 pub(crate) fn cell_with_colors(text: &str, fg: Rgb, bg: Rgb) -> Cell {
     Cell {
         text: SmolStr::new(text),

@@ -1,16 +1,9 @@
 //! Offline pane WebViews transport one terminal-owned document, not an app bridge.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PlacementSize {
-    pub rows: u16,
-    pub cols: u16,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MountSpec {
     pub handle: String,
-    pub size: PlacementSize,
     pub svg: bool,
 }
 
@@ -28,7 +21,6 @@ pub struct Surface {
     pub id: u64,
     pub instance: String,
     pub spec: MountSpec,
-    pub interactive: bool,
 }
 
 #[derive(Serialize, Deserialize)]

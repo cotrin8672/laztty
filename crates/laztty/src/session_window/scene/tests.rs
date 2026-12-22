@@ -46,7 +46,11 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
 
 #[test]
 fn running_only_snapshot_omits_dormant_and_accepts_an_older_sender() {
-    let value = serde_json::to_value(snapshot(1, "running")).unwrap();
+    let mut snapshot = snapshot(1, "running");
+    for pane in &mut snapshot.panes {
+        pane.frame.omit_images();
+    }
+    let value = serde_json::to_value(snapshot).unwrap();
     assert!(value.get("dormant").is_none());
     let decoded: Snapshot = serde_json::from_value(value).unwrap();
     assert!(decoded.dormant.is_empty());
@@ -411,6 +415,7 @@ fn retains_previous_scene_on_error_and_moves_equal_cell_buffers_on_success() {
     let leading = old.preceding.as_ref().unwrap().cells.as_ptr();
 
     let mut invalid = snapshot(8, "invalid");
+    invalid.panes[1].frame.omit_images();
     let mut wire = serde_json::to_value(&invalid.panes[1].frame).unwrap();
     wire["cells"]["dictionary"][0][3] = json!(128);
     invalid.panes[1].frame = serde_json::from_value(wire).unwrap();

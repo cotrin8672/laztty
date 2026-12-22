@@ -1,4 +1,4 @@
-use super::{Screen, SmolStr, TerminalSession};
+use super::{Screen, TerminalSession};
 pub use laztty_display::{
     Cell, Cursor, CursorShape, Frame, Image, ImageLayer, ImagePlacement, MAX_FRAME_IMAGE_BYTES,
     Modes, PrecedingRow, Rgb, SizedText, SizedTextClip, Underline, UnderlineStyle,
@@ -146,18 +146,7 @@ impl Screen {
                 let default_fg = self.configured_colors.foreground();
                 let default_bg = self.configured_colors.background();
                 let cursor_bg = self.configured_colors.cursor.unwrap_or(default_fg);
-                let blank = Cell {
-                    text: SmolStr::default(),
-                    fg: default_fg,
-                    bg: default_bg,
-                    default_background: true,
-                    bold: false,
-                    italic: false,
-                    underline: None,
-                    strikeout: false,
-                    wide: false,
-                    wide_spacer: false,
-                };
+                let blank = Cell::blank(default_fg, default_bg, true);
                 Frame {
                     selection: Vec::new(),
                     cursor_fg: self.cursor_foreground.unwrap_or(default_bg),
