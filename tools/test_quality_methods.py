@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import re
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -70,6 +72,10 @@ class ParserTest(Fixture):
                                   "runs": 2000, "seconds": 2, "crashed": False})
         crash = quality_methods.fuzz_results(LIBFUZZER + "==12== ERROR: libFuzzer: deadly signal\n")
         self.assertTrue(crash["crashed"])
+        # Real crashes can exit before libFuzzer writes DONE or any run count.
+        self.assertEqual(quality_methods.fuzz_results("==12== ERROR: libFuzzer: deadly signal\n"),
+                         {"crashed": True})
+        self.assertIsNone(quality_methods.fuzz_results("not started"))
 
     def test_runtime_logs_by_file_name(self):
         self.write("a/loom.log", LIBTEST)
@@ -81,6 +87,62 @@ class ParserTest(Fixture):
         self.assertEqual(methods["loom"]["failed"], 1)
         self.assertEqual(set(methods["fuzz"]), {"grid_placement", "orzma_wire"})
         self.assertNotIn("asan", methods)
+
+
+class MethodDisplayTest(unittest.TestCase):
+    def display(self, verdict, fuzz_steps, fuzz, newer=None):
+        # Exercise the published script, including the KPI cards, without a browser dependency.
+        summary = {"checks": {"kani": verdict, "miri": verdict},
+                   "metrics": {"kani": {"verified": 4, "failed": 0}, "miri": {"passed": 4, "failed": 0}},
+                   "history": {"runtime": {"date": "2026-12-21", "jobs": {"loom-and-fuzz": {
+                       "steps": {"fuzz · " + k: v for k, v in fuzz_steps.items()}, "result": verdict}},
+                       "methods": {"fuzz": fuzz}}, "manual": newer}}
+        script = quality_page.render(summary, "o/r", False).split("<script>", 1)[1].split("</script>", 1)[0]
+        driver = """
+const nodes = {};
+const document = { getElementById: id => nodes[id] ??= { querySelectorAll: () => [] } };
+require('node:vm').runInNewContext(require('node:fs').readFileSync(0, 'utf8'),
+  { document, console: {error: (_, e) => {throw e;}} });
+process.stdout.write(JSON.stringify([nodes['method-table'].innerHTML, nodes.figs.innerHTML, nodes['fuzz-box']?.innerHTML || '']));
+"""
+        result = subprocess.run(["node", "-e", driver], input=script, capture_output=True, text=True,
+                                encoding="utf-8", check=True)
+        return json.loads(result.stdout)
+
+    def test_partial_counts_do_not_override_check_conclusions(self):
+        for verdict, word in (("failure", "失敗"), ("cancelled", "取り消し"), ("timed_out", "時間切れ"),
+                              ("skipped", "スキップ"), ("success", "成功")):
+            with self.subTest(verdict=verdict):
+                table, figures, _ = self.display(verdict, {"A": "success", "B": verdict}, {"A": {"runs": 20}})
+                for method in ("Kani（有界モデル検査）", "Miri"):
+                    self.assertRegex(table, re.escape(method) + r"</td><td><span[^>]*>" + word)
+                for label in ("Kani で証明したハーネス", "Miri を通ったテスト"):
+                    block = next(part for part in figures.split('<div class="fig">') if label in part)
+                    self.assertRegex(block, r"</b><span[^>]*>[^<]*" + word)
+                if verdict != "success":
+                    self.assertNotIn("100.0%", table)
+                if verdict != "skipped":
+                    fuzz_word = "異常なし" if verdict == "success" else word
+                    self.assertRegex(table, r"<td>fuzz</td><td><span[^>]*>" + fuzz_word)
+                    self.assertRegex(figures, r"fuzz の実行回数.*?</b><span[^>]*>[^<]*" + fuzz_word)
+                else:
+                    self.assertNotRegex(table, r"<td>fuzz</td><td><span class=" + '"st good"')
+
+    def test_crash_without_counts_and_newer_run_without_logs(self):
+        steps = {"A": "success", "B": "failure"}
+        fuzz = {"A": {"runs": 20, "crashed": False}, "B": {"crashed": True}}
+        table, figures, targets = self.display("failure", steps, fuzz)
+        self.assertIn("1 ターゲットで異常", table)
+        self.assertIn("1 ターゲットで異常", figures)
+        self.assertRegex(targets, r"<code>B</code>.*?異常あり")
+        newer = {"date": "2026-12-22", "jobs": {"loom-and-fuzz": {"result": "failure", "steps": {}}}}
+        table, figures, _ = self.display("success", {"A": "success"}, {"A": {"runs": 20}}, newer)
+        self.assertRegex(table, r"<td>fuzz</td><td><span[^>]*>失敗")
+        self.assertNotIn("fuzz の実行回数", figures)
+
+    def test_no_fuzz_targets_ran(self):
+        table, _, _ = self.display("success", {"A": "skipped", "B": "skipped"}, {})
+        self.assertRegex(table, r"<td>fuzz</td><td><span[^>]*>スキップ")
 
 
 class ProptestInventoryTest(Fixture):

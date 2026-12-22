@@ -66,17 +66,17 @@ def fuzz_results(text):
     """Executions, coverage and corpus size at the end of one libFuzzer run."""
     done = re.findall(r"^#(\d+)\s+DONE\s+cov: (\d+) ft: (\d+) corp: (\d+)", text, re.MULTILINE)
     runs = re.findall(r"^Done (\d+) runs in (\d+) second", text, re.MULTILINE)
-    if not done and not runs:
+    crashed = bool(re.search(r"^==\d+== ?ERROR: (?:libFuzzer|AddressSanitizer)|^SUMMARY: (?:libFuzzer|AddressSanitizer)|Test unit written to",
+                             text, re.MULTILINE))
+    if not done and not runs and not crashed:
         return None
-    result = {}
+    result = {"crashed": crashed}
     if done:
         executions, cov, features, corpus = (int(value) for value in done[-1])
         result.update(executions=executions, cov=cov, ft=features, corpus=corpus)
     if runs:
         result["runs"] = int(runs[-1][0])
         result["seconds"] = int(runs[-1][1])
-    result["crashed"] = bool(re.search(r"^==\d+== ?ERROR: libFuzzer|^SUMMARY: libFuzzer|Test unit written to",
-                                       text, re.MULTILINE))
     return result
 
 

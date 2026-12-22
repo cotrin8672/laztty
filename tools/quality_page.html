@@ -241,11 +241,33 @@ function bar(label, parts, max, value, title, goal) {
 const coverage = M["coverage.workspace"] || M["coverage.core"];
 const files = coverage ? Object.entries(coverage.files || {}) : [];
 
-// The newer of the scheduled and manual Runtime quality runs that left readable logs.
+// Do not hide a newer failed run behind an older successful run with readable logs.
 function runtimeEntry() {
   const entries = [S.history?.runtime, S.history?.manual].filter((e) => e && e.date);
-  const withLogs = entries.filter((e) => e.methods && Object.keys(e.methods).length);
-  return (withLogs.length ? withLogs : entries).sort((a, b) => b.date.localeCompare(a.date))[0];
+  return entries.sort((a, b) => b.date.localeCompare(a.date))[0];
+}
+
+// Counts describe the logs we received, not whether the entire check completed.
+function methodStatus(result, failed, onSuccess) {
+  if (result && result !== "success") return historyStatus(result);
+  if (failed) return chip("bad", "失敗あり");
+  return result === "success" ? onSuccess : historyStatus(result);
+}
+
+const fuzzSteps = (rt) => Object.entries(rt?.jobs?.["loom-and-fuzz"]?.steps || {}).filter(([k]) => k.startsWith("fuzz · "));
+const fuzzRuns = (targets) => targets.every((t) => (t.executions ?? t.runs) != null)
+  ? num(targets.reduce((a, t) => a + (t.executions ?? t.runs), 0)) : "—";
+
+function fuzzStatus(rt, targets, successLabel) {
+  const crashed = targets.filter((t) => t.crashed).length;
+  if (crashed) return chip("bad", `${num(crashed)} ターゲットで異常`);
+  const job = rt?.jobs?.["loom-and-fuzz"];
+  const steps = fuzzSteps(rt).map(([, v]) => v);
+  const result = ["failure", "timed_out", "cancelled"].find((v) => steps.includes(v))
+    ?? (steps.length && steps.every((v) => v === "skipped") ? "skipped" : null)
+    ?? (steps.length && steps.every((v) => v === "success") ? "success" : null);
+  // A failed/cancelled job may not have got far enough to record its steps.
+  return methodStatus(result ?? (job?.result !== "success" ? job?.result : null), false, chip("good", successLabel));
 }
 
 function methods() {
@@ -255,29 +277,18 @@ function methods() {
   const rt = runtimeEntry();
   const rtSource = rt ? `<a href="https://github.com/${esc(DATA.repo)}/actions/runs/${esc(rt.run)}">Runtime quality ${esc(rt.event === "schedule" ? "定期" : "手動")}</a> ${esc(date(rt.date))}` : "";
   const rtStep = (job, step) => rt?.jobs?.[job]?.steps?.[step];
-  const tests = (m, unit = "件") => {
+  const ratioNote = (passed, total, result) => result !== "success" ? "取得ログ分" : total ? `${esc(f1(pct(passed, total)))}%` : "—";
+  const tests = (m, result, unit = "件") => {
     if (!m) return "";
     const total = m.passed + m.failed;
-    const rate = total ? `${esc(f1(pct(m.passed, total)))}%` : "—";
+    const rate = ratioNote(m.passed, total, result);
     const extra = [rate, m.ignored ? `無視 ${num(m.ignored)}` : ""].filter(Boolean).join("・");
     return `${num(m.passed)} / ${num(total)} ${unit}成功（${extra}）`;
   };
   const verdict = (m, good, bad, result) => {
-    if (m) {
-      const total = (m[good] || 0) + (m[bad] || 0);
-      if (!total) return chip("skip", "実行なし");
-      return m[bad] ? chip("bad", "失敗あり") : chip("good", "成功");
-    }
-    return result ? historyStatus(result) : chip("skip", "記録なし");
-  };
-  const fuzzFallback = () => {
-    const steps = Object.entries(rt?.jobs?.["loom-and-fuzz"]?.steps || {}).filter(([k]) => k.startsWith("fuzz · "));
-    if (!steps.length) return rt?.jobs?.["loom-and-fuzz"]?.result;
-    const vals = steps.map(([, v]) => v);
-    if (vals.some((v) => v === "failure" || v === "timed_out" || v === "cancelled")) return "failure";
-    if (vals.every((v) => v === "success")) return "success";
-    if (vals.every((v) => v === "skipped")) return "skipped";
-    return null;
+    if (!m && !result) return chip("skip", "記録なし");
+    const ok = m && !((m[good] || 0) + (m[bad] || 0)) ? chip("skip", "実行なし") : chip("good", "成功");
+    return methodStatus(result, m?.[bad], ok);
   };
   const rows = [];
   const row = (name, status, scale, source) => rows.push(`<tr><td>${name}</td><td>${status}</td><td>${scale || "—"}</td><td>${source || "—"}</td></tr>`);
@@ -299,19 +310,18 @@ function methods() {
   const k = M.kani;
   const kTotal = k ? k.verified + k.failed : 0;
   row("Kani（有界モデル検査）", verdict(k, "verified", "failed", S.checks?.kani),
-    k ? `<span title="${esc(Object.entries(k.steps || {}).map(([n, s]) => `${n}: ${s.verified}/${s.verified + s.failed}`).join("、"))}">${num(k.verified)} / ${num(kTotal)} ハーネスを証明${kTotal ? `（${esc(f1(pct(k.verified, kTotal)))}%）` : ""}</span>` : "",
+    k ? `<span title="${esc(Object.entries(k.steps || {}).map(([n, s]) => `${n}: ${s.verified}/${s.verified + s.failed}`).join("、"))}">${num(k.verified)} / ${num(kTotal)} ハーネスを証明${kTotal ? `（${ratioNote(k.verified, kTotal, S.checks?.kani)}）` : ""}</span>` : "",
     fromSummary(k));
   const mi = M.miri;
   row("Miri", verdict(mi, "passed", "failed", S.checks?.miri),
-    mi ? `<span title="${esc(Object.entries(mi.steps || {}).map(([n, s]) => `${n}: ${s.passed}/${s.passed + s.failed}`).join("、"))}">${tests(mi)}</span>` : "", fromSummary(mi));
+    mi ? `<span title="${esc(Object.entries(mi.steps || {}).map(([n, s]) => `${n}: ${s.passed}/${s.passed + s.failed}`).join("、"))}">${tests(mi, S.checks?.miri)}</span>` : "", fromSummary(mi));
   const m = rt?.methods || {};
-  row("Loom（並行処理）", verdict(m.loom, "passed", "failed", rtStep("loom-and-fuzz", "Loom")), tests(m.loom, "モデル"), rtSource);
-  row("AddressSanitizer", verdict(m.asan, "passed", "failed", rtStep("address-sanitizer", "ASan")), tests(m.asan), rtSource);
-  row("回帰入力の再生", verdict(m.corpus, "passed", "failed", rtStep("loom-and-fuzz", "Corpus")), tests(m.corpus), rtSource);
+  row("Loom（並行処理）", verdict(m.loom, "passed", "failed", rtStep("loom-and-fuzz", "Loom")), tests(m.loom, rtStep("loom-and-fuzz", "Loom"), "モデル"), rtSource);
+  row("AddressSanitizer", verdict(m.asan, "passed", "failed", rtStep("address-sanitizer", "ASan")), tests(m.asan, rtStep("address-sanitizer", "ASan")), rtSource);
+  row("回帰入力の再生", verdict(m.corpus, "passed", "failed", rtStep("loom-and-fuzz", "Corpus")), tests(m.corpus, rtStep("loom-and-fuzz", "Corpus")), rtSource);
   const fuzz = Object.entries(m.fuzz || {});
-  const crashed = fuzz.filter(([, t]) => t.crashed).length;
-  row("fuzz", fuzz.length ? chip(crashed ? "bad" : "good", crashed ? `${num(crashed)} ターゲットで異常` : "異常なし") : verdict(null, "", "", fuzzFallback()),
-    fuzz.length ? `${num(fuzz.length)} ターゲット、計 ${num(fuzz.reduce((a, [, t]) => a + (t.executions ?? t.runs ?? 0), 0))} 回実行` : "", rtSource);
+  row("fuzz", fuzzStatus(rt, fuzz.map(([, t]) => t), "異常なし"),
+    fuzz.length ? `${num(fuzz.length)} ターゲット、計 ${fuzzRuns(fuzz.map(([, t]) => t))} 回実行` : "", rtSource);
   const d = S.history?.desktop;
   row("Windows Desktop E2E", d?.result ? historyStatus(d.result) : chip("skip", "記録なし"), "配布 ZIP の実ウィンドウ",
     d?.run ? `<a href="https://github.com/${esc(DATA.repo)}/actions/runs/${esc(d.run)}">Windows ${esc(d.branch || "")}</a> ${esc(date(d.date))}` : "");
@@ -324,10 +334,10 @@ function methods() {
     $("fuzz-box").innerHTML = `<h3 style="margin-top:28px">fuzz ターゲット</h3><div class="scroll"><table class="stack"><thead><tr>`
       + `<th>ターゲット</th><th class="n">実行回数</th><th class="n">秒</th><th class="n">カバレッジ (cov)</th><th class="n">特徴 (ft)</th><th class="n">コーパス</th><th>結果</th></tr></thead><tbody>`
       + fuzz.map(([name, t]) => `<tr><td data-l="ターゲット"><code>${esc(name)}</code></td>`
-        + `<td class="n" data-l="実行回数">${num(t.executions ?? t.runs ?? 0)}</td><td class="n" data-l="秒">${t.seconds ?? "—"}</td>`
+        + `<td class="n" data-l="実行回数">${fuzzRuns([t])}</td><td class="n" data-l="秒">${t.seconds ?? "—"}</td>`
         + `<td class="n" data-l="cov">${t.cov != null ? num(t.cov) : "—"}</td><td class="n" data-l="ft">${t.ft != null ? num(t.ft) : "—"}</td>`
         + `<td class="n" data-l="コーパス">${t.corpus != null ? num(t.corpus) : "—"}</td>`
-        + `<td data-l="結果">${t.crashed ? chip("bad", "異常あり") : chip("good", "異常なし")}</td></tr>`).join("") + "</tbody></table></div>";
+        + `<td data-l="結果">${t.crashed ? chip("bad", "異常あり") : methodStatus(fuzzSteps(rt).find(([step]) => step.slice("fuzz · ".length).split(" / ").includes(name))?.[1], false, chip("good", "異常なし"))}</td></tr>`).join("") + "</tbody></table></div>";
   }
 }
 
@@ -391,15 +401,15 @@ function figures() {
     const p = pct(caught, caught + missed);
     fig("変異テストの捕捉率", `${esc(f1(p))}<small>%</small>`, chip(missed ? "bad" : "good", missed ? `${num(missed)} 個が生存` : `${num(caught)} 個すべて捕捉`));
   }
-  const ratio = (label, m, good, bad, unit) => {
+  const ratio = (label, m, good, bad, result) => {
     if (!m) return;
     const total = m[good] + m[bad];
     if (!total) return;
     fig(label, `${num(m[good])}<small> / ${num(total)}</small>`,
-      chip(m[bad] ? "bad" : "good", m[bad] ? `${num(m[bad])} ${unit}が失敗` : `${esc(f1(pct(m[good], total)))}% 成功`));
+      methodStatus(result, m[bad], chip("good", `${esc(f1(pct(m[good], total)))}% 成功`)));
   };
-  ratio("Kani で証明したハーネス", M.kani, "verified", "failed", "個");
-  ratio("Miri を通ったテスト", M.miri, "passed", "failed", "件");
+  ratio("Kani で証明したハーネス", M.kani, "verified", "failed", S.checks?.kani);
+  ratio("Miri を通ったテスト", M.miri, "passed", "failed", S.checks?.miri);
   if (M.proptest) {
     const hc = S.checks?.["host-coverage"], crates = `${num(Object.keys(M.proptest.crates).length)} クレート`;
     const st = hc === "failure" ? chip("bad", "テスト失敗")
@@ -407,13 +417,12 @@ function figures() {
       : chip("skip", `${crates} · 単体テスト内`);
     fig("proptest の性質", num(M.proptest.properties), st);
   }
-  const rt = runtimeEntry()?.methods;
-  ratio("Loom のモデル", rt?.loom, "passed", "failed", "件");
-  ratio("ASan を通ったテスト", rt?.asan, "passed", "failed", "件");
-  if (rt?.fuzz) {
-    const targets = Object.values(rt.fuzz), crashed = targets.filter((t) => t.crashed).length;
-    const execs = targets.reduce((a, t) => a + (t.executions ?? t.runs ?? 0), 0);
-    fig("fuzz の実行回数", num(execs), chip(crashed ? "bad" : "good", crashed ? `${num(crashed)} ターゲットで異常` : `${num(targets.length)} ターゲット · 異常なし`));
+  const rt = runtimeEntry();
+  ratio("Loom のモデル", rt?.methods?.loom, "passed", "failed", rt?.jobs?.["loom-and-fuzz"]?.steps?.Loom);
+  ratio("ASan を通ったテスト", rt?.methods?.asan, "passed", "failed", rt?.jobs?.["address-sanitizer"]?.steps?.ASan);
+  if (rt?.methods?.fuzz) {
+    const targets = Object.values(rt.methods.fuzz);
+    fig("fuzz の実行回数", fuzzRuns(targets), fuzzStatus(rt, targets, `${num(targets.length)} ターゲット · 異常なし`));
   }
   const jobs = Object.entries(S.checks || {}).filter(([n]) => n !== "source");
   if (jobs.length) {
