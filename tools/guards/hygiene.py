@@ -21,8 +21,12 @@ EXCEPTIONS = {
     },
     ('crates/terminal-render/src/com_bridge.rs', 'clippy::disallowed_methods'): {'into_windows'},
 }
-LINT = re.compile(r'\b(?:unsafe_code|unsafe_op_in_unsafe_fn|clippy::(?:all|style|disallowed_methods|undocumented_unsafe_blocks|mem_forget))\b')
-NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|r(#+)".*?"\1|"(?:\\.|[^"\\])*"', re.S)
+LINT = re.compile(r'\b(?:unsafe_code|unsafe_op_in_unsafe_fn|clippy::(?:all|style|restriction|disallowed_methods|undocumented_unsafe_blocks|mem_forget))\b')
+NON_CODE = re.compile(
+    r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'"
+    r'|//[^\n]*|/\*.*?\*/|r(#+)".*?"\1|"(?:\\.|[^"\\])*"',
+    re.S,
+)
 
 
 def suppressions(path, data):

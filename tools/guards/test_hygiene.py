@@ -34,6 +34,20 @@ class HygieneTests(unittest.TestCase):
     def test_disallowed_method_groups(self):
         for attr in (b'#![allow(clippy::all)]', b'#[expect(clippy :: all)]',
                      b'#[cfg_attr(windows, allow(clippy::style))]',
-                     b'#[cfg_attr(windows, cfg_attr(debug_assertions, expect(clippy :: style)))]'):
+                     b'#[cfg_attr(windows, cfg_attr(debug_assertions, expect(clippy :: style)))]',
+                     b'#[allow(clippy::restriction)]',
+                     b'#![expect(clippy :: restriction)]'):
             with self.subTest(attr=attr):
                 self.assertTrue(list(violations('src/lib.rs', attr)))
+
+    def test_char_literals_and_lifetimes(self):
+        for literal in (b"'\"'", b"b'\"'"):
+            source = b'let q = ' + literal + b'; #[allow(clippy::disallowed_methods)] fn f() {} let s = "x";'
+            clean = b'let q = ' + literal + b'; let s = "#[allow(clippy::disallowed_methods)]";'
+            with self.subTest(literal=literal):
+                self.assertTrue(list(violations('src/lib.rs', source)))
+                self.assertFalse(list(violations('src/lib.rs', clean)))
+        with_lifetime = b"fn f<'a>(s: &'a str) { let _ = \"ok\"; } #[allow(unsafe_code)] fn g() {}"
+        self.assertTrue(list(violations('src/lib.rs', with_lifetime)))
+        clean_lifetime = b"fn f<'a>(s: &'a str) { let _ = \"#[allow(unsafe_code)]\"; } fn g() {}"
+        self.assertFalse(list(violations('src/lib.rs', clean_lifetime)))
