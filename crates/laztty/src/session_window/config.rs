@@ -7,8 +7,8 @@ use crate::{
     watch::PathWatcher,
 };
 use anyhow::{Result, ensure};
+use rune_window::event_loop::EventLoopProxy;
 use std::time::{Duration, Instant};
-use winit::event_loop::EventLoopProxy;
 
 #[derive(Default)]
 pub(super) struct Config {

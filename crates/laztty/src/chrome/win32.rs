@@ -1,11 +1,11 @@
 //! Win32 helpers for window chrome pointer queries and caption button actions.
 use super::WindowButton;
+use rune_window::window::Window;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::ScreenToClient,
     UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_CLOSE},
 };
-use winit::window::Window;
 
 /// The pointer in client coordinates, read directly from Windows.
 pub(crate) fn cursor_in_client(hwnd: HWND) -> Option<POINT> {

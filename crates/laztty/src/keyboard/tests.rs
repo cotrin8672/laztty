@@ -160,13 +160,18 @@ fn leader_ime_gate_bypasses_only_active_main_window_keydowns() {
     gate.sync(Some(now), false);
     assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
 
-    assert!(!gate.take_skipped());
-    gate.mark_skipped();
-    assert!(gate.take_skipped());
-    assert!(!gate.take_skipped());
-    gate.mark_skipped();
-    gate.clear_skipped();
-    assert!(!gate.take_skipped());
+    assert!(!gate.take_skipped(0x1e));
+    gate.mark_skipped(0x1e);
+    assert!(gate.take_skipped(0x1e));
+    assert!(!gate.take_skipped(0x1e));
+    gate.mark_skipped(0x1e);
+    gate.mark_skipped(0x1e);
+    assert!(gate.take_skipped(0x1e));
+    assert!(gate.take_skipped(0x1e));
+    assert!(!gate.take_skipped(0x1e));
+    gate.mark_skipped(0x1d);
+    assert!(!gate.take_skipped(0x1e));
+    assert!(gate.take_skipped(0x1d));
 }
 
 #[test]
@@ -565,4 +570,71 @@ fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
         matches!(state.resolve(b'K'.into(),none,false,false,now,None).0,
         Shortcut::Action(Action::SendString(s)) if s=="mapped")
     );
+}
+
+#[test]
+fn skipped_translation_only_applies_to_physical_keydowns() {
+    use rune_window::{
+        event::KeyEvent,
+        keyboard::{Key as RuneKey, KeyCode, PhysicalKey as RunePhysicalKey},
+    };
+
+    let event = |physical, state| KeyEvent {
+        physical_key: physical,
+        logical_key: RuneKey::Unidentified(rune_window::keyboard::NativeKey::Unidentified),
+        text: None,
+        location: rune_window::keyboard::KeyLocation::Standard,
+        state,
+        repeat: false,
+        text_with_all_modifiers: None,
+        key_without_modifiers: RuneKey::Unidentified(
+            rune_window::keyboard::NativeKey::Unidentified,
+        ),
+    };
+    assert!(takes_skipped_translation(&event(
+        RunePhysicalKey::Code(KeyCode::KeyA),
+        ElementState::Pressed
+    )));
+    assert!(!takes_skipped_translation(&event(
+        RunePhysicalKey::Code(KeyCode::KeyA),
+        ElementState::Released
+    )));
+    assert!(!takes_skipped_translation(&event(
+        RunePhysicalKey::Unidentified(rune_window::keyboard::NativeKeyCode::Unidentified),
+        ElementState::Pressed
+    )));
+
+    use rune_window::platform::scancode::PhysicalKeyExtScancode;
+    let gate = LeaderImeGate::default();
+    let scan = RunePhysicalKey::Code(KeyCode::KeyA)
+        .to_scancode()
+        .expect("KeyA scancode");
+    gate.mark_skipped(scan);
+    let released = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Released);
+    let bare_char = event(
+        RunePhysicalKey::Unidentified(rune_window::keyboard::NativeKeyCode::Unidentified),
+        ElementState::Pressed,
+    );
+    let pressed = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Pressed);
+    let take = |event| take_skipped_translation(&gate, event);
+    assert!(!take(&released));
+    assert!(!take(&bare_char));
+    assert!(gate.skipped_pending());
+    assert!(take(&pressed));
+    assert!(!gate.skipped_pending());
+    gate.mark_skipped(scan);
+    gate.mark_skipped(scan);
+    let mut repeated = pressed.clone();
+    repeated.repeat = true;
+    assert!(take(&pressed));
+    assert!(take(&repeated));
+    assert!(!gate.skipped_pending());
+    // An AltGr pseudo-Ctrl marker must not apply to the following real key,
+    // and a later real key must consume out of order without dropping the pseudo marker.
+    gate.mark_skipped(0x1d);
+    assert!(!take(&pressed));
+    assert!(gate.skipped_pending());
+    gate.mark_skipped(scan);
+    assert!(take(&pressed));
+    assert!(gate.take_skipped(0x1d));
 }

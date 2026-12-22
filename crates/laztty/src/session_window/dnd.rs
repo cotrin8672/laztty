@@ -198,35 +198,8 @@ impl DropHost for AttachedWindow {
 
 #[cfg(test)]
 impl AttachedWindow {
-    pub(crate) fn drop_fixture_point(&mut self, pane: u64) -> Result<Option<POINT>> {
-        self.animations_enabled = false;
-        self.split_transition = None;
-        self.update_from_server()?;
-        self.paint()?;
-        let Some(pane) = self.scene.as_ref().and_then(|scene| scene.pane(pane)) else {
-            return Ok(None);
-        };
-        let cells = pane
-            .frame
-            .cells
-            .iter()
-            .map(|c| c.text.as_str())
-            .collect::<String>();
-        if !cells.contains("DND-READY") || !self.layout_displayed() {
-            return Ok(None);
-        }
-        let cell = self.visual.renderer.cell_size();
-        let rect = pane.placement.rect;
-        let grid = self.body_grid().at_cell((rect.x, rect.y), cell);
-        Ok(Some(POINT {
-            x: grid.origin.0 + 2 * cell.0 as i32,
-            y: grid.origin.1 + cell.1 as i32,
-        }))
-    }
-    pub(crate) fn cancel_drop_fixture(&mut self, pane: u64) -> Result<bool> {
-        self.update_from_server()?;
-        Ok(self
-            .scene
+    fn fixture_contains(&self, pane: u64, marker: &str) -> bool {
+        self.scene
             .as_ref()
             .and_then(|scene| scene.pane(pane))
             .is_some_and(|p| {
@@ -235,8 +208,45 @@ impl AttachedWindow {
                     .iter()
                     .map(|c| c.text.as_str())
                     .collect::<String>()
-                    .contains("DND-CANCELLED")
-            }))
+                    .contains(marker)
+            })
+    }
+
+    pub(crate) fn drop_fixture_ready(&mut self, panes: [u64; 2]) -> Result<bool> {
+        self.animations_enabled = false;
+        self.split_transition = None;
+        self.update_from_server()?;
+        // A cold DX12 paint can consume the entire PTY wait on a software adapter.
+        if !panes
+            .into_iter()
+            .all(|id| self.fixture_contains(id, "DND-READY"))
+        {
+            return Ok(false);
+        }
+        self.paint()?;
+        Ok(self.layout_displayed())
+    }
+
+    pub(crate) fn drop_fixture_point(&self, pane: u64) -> POINT {
+        let cell = self.visual.renderer.cell_size();
+        let rect = self
+            .scene
+            .as_ref()
+            .unwrap()
+            .pane(pane)
+            .unwrap()
+            .placement
+            .rect;
+        let grid = self.body_grid().at_cell((rect.x, rect.y), cell);
+        POINT {
+            x: grid.origin.0 + 2 * cell.0 as i32,
+            y: grid.origin.1 + cell.1 as i32,
+        }
+    }
+
+    pub(crate) fn cancel_drop_fixture(&mut self, pane: u64) -> Result<bool> {
+        self.update_from_server()?;
+        Ok(self.fixture_contains(pane, "DND-CANCELLED"))
     }
     pub(crate) fn write_drop_fixture(&mut self, pane: u64) {
         self.input_at(pane, Input::Text("!".into()));
