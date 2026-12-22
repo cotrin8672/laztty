@@ -14,10 +14,12 @@ class ResizeGripTests(unittest.TestCase):
     STALE = (OUTER, CLIENT, (85, 78, 1065, 557))
     READY = (OUTER, CLIENT, (0, 0, 1024, 720))
 
-    def exercise(self, frames, hits, zoomed=(), restore=False, ack=True, send_time=0, dpi=144):
+    def exercise(self, frames, hits, zoomed=(), restore=False, ack=True, send_time=0, dpi=144, winerror=None):
         clock = [0]
         def send(*args):
             clock[0] += send_time
+            if winerror is not None:
+                resize.ctypes.set_last_error(winerror)
             return ack
         self.send = Mock(side_effect=send)
         self.user, self.record, self.hit = Mock(), Mock(), Mock(return_value=hits)
@@ -44,11 +46,20 @@ class ResizeGripTests(unittest.TestCase):
         self.exercise([self.STALE, self.STALE, self.READY, self.READY, self.READY], self.GOOD_GRIPS,
                       zoomed=[False, False, True, False, False], restore=True)
         self.hit.assert_called_once_with(7, self.READY)
-        self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 2, 5000, None)
+        self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 0x20, 5000, None)
         info = self.record.call_args.kwargs
         self.assertEqual((info["restore_requested"], info["restore_acknowledged"], info["samples"]), (True, True, 5))
         self.assertEqual(info["first"], (False, 144, *self.STALE))
         self.assertEqual(info["last"], (False, 144, *self.READY))
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 last error")
+    def test_lost_window_preserves_native_error_and_never_retries(self):
+        with self.assertRaisesRegex(resize.ProbeTimeout, "winerror=1400"):
+            self.exercise([self.READY], self.GOOD_GRIPS, restore=True, ack=False, winerror=1400)
+        self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 0x20, 5000, None)
+        self.wait.assert_not_called()
+        self.hit.assert_not_called()
+        self.assertEqual(self.record.call_args.kwargs["restore_winerror"], 1400)
 
     def test_unacknowledged_restore_never_starts_the_geometry_wait(self):
         # Even apparently ready coordinates must not hide failed delivery.
