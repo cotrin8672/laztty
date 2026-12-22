@@ -677,26 +677,35 @@ fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> 
         .expect("composition surfaces")
         .set_test_release_value(2);
     let signal_fence = release_fence.clone();
+    let (start_signal, signal_rx) = std::sync::mpsc::channel::<()>();
     let signaller = std::thread::spawn(move || {
+        signal_rx.recv().expect("test signals start");
         std::thread::sleep(Duration::from_millis(250));
         // SAFETY: the shared fence is live until the test joins this thread.
         let result = unsafe { signal_fence.Signal(2) };
         result.map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
     });
-    let started = std::time::Instant::now();
     let encoder = surface.device.create_command_encoder(&Default::default());
     assert!(surface.present(frame, Some(backdrop), encoder)?);
+    assert_eq!(
+        completed(&ready_fence),
+        1,
+        "present advanced ready before the release fence"
+    );
+    let started = std::time::Instant::now();
+    start_signal.send(()).expect("start signaller");
     surface
         .raster
         .as_ref()
         .expect("composition surfaces")
         .wait_released()?;
     let elapsed = started.elapsed();
-    signaller.join().expect("signaler thread")?;
     assert!(
         elapsed >= Duration::from_millis(200),
         "presentation completed before the release fence was signaled: {elapsed:?}"
     );
     assert!(completed(&ready_fence) >= 2);
+    assert!(completed(&release_fence) >= 3);
+    signaller.join().expect("signaler thread")?;
     Ok(())
 }
