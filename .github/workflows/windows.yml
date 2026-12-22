@@ -236,6 +236,11 @@ jobs:
           if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit|wgpu(-hal)?|naga|parley_engine|rune(-[a-z0-9-]+)?) ') {
             throw 'Terminal values and client-side session metadata must not depend on either runtime.'
           }
+          $legacy = cargo +stable tree --locked --workspace --edges normal,build --prefix none --format '{p}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($legacy -match '^(wgpu|wgpu-hal|naga|parley_engine) ') {
+            throw 'The workspace must not retain the replaced GPU or Parley crates.'
+          }
           $wire = cargo +stable tree --locked -p laztty-wire --edges 'normal,build' --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($wire -match '^(laztty-(core|ghostty|session|surface|render|win-ipc)|libghostty-vt(-sys)?|portable-pty|windows(-sys)?|webview2-com) ') {

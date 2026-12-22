@@ -661,13 +661,15 @@ fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> 
         .set_test_release_value(1);
     let encoder = surface.device.create_command_encoder(&Default::default());
     assert!(surface.present(frame, Some(backdrop), encoder)?);
-    for _ in 0..5 {
+    let observe = std::time::Instant::now();
+    while observe.elapsed() < Duration::from_millis(250) {
         let _ = surface.device.poll(rune_gpu::PollType::Poll);
         assert_eq!(
             completed(&ready_fence),
             0,
             "present signaled ready past an unsignaled release fence"
         );
+        std::thread::sleep(Duration::from_millis(1));
     }
     // SAFETY: CPU-signaling the live shared fence releases the queue before present's ready signal.
     unsafe { release_fence.Signal(1) }
