@@ -20,6 +20,17 @@ pub(crate) fn takes_skipped_translation(event: &KeyEvent) -> bool {
     event.state == ElementState::Pressed
         && !matches!(event.physical_key, RunePhysicalKey::Unidentified(_))
 }
+
+/// Consume the matching skip marker for any real physical key press, even if
+/// WebView focus changed before Rune delivered this event.
+pub(crate) fn take_skipped_translation(gate: &LeaderImeGate, event: &KeyEvent) -> bool {
+    use rune_window::platform::scancode::PhysicalKeyExtScancode;
+    takes_skipped_translation(event)
+        && event
+            .physical_key
+            .to_scancode()
+            .is_some_and(|scan| gate.take_skipped(scan))
+}
 use self::press::{PendingKey, should_wait_for_text};
 #[cfg(test)]
 use self::shortcuts::prepare_shortcut_step;

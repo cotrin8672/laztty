@@ -5,7 +5,7 @@ use crate::{
     config::{Action, Shortcut},
     keyboard::{
         DeferredKeys, HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, SavedEvent,
-        ShortcutDecision, finish_shortcut_step, is_window_close_chord, takes_skipped_translation,
+        ShortcutDecision, finish_shortcut_step, is_window_close_chord, take_skipped_translation,
         uses_ime_commit,
     },
     session_wire::{Command, Input, Physical},
@@ -16,7 +16,6 @@ use laztty_terminal_api::{Key, KeyAction, KeyModifiers, Modifiers};
 use rune_window::{
     event::{Ime, KeyEvent},
     keyboard::ModifiersState,
-    platform::scancode::PhysicalKeyExtScancode,
     window::Fullscreen,
 };
 use std::time::Instant;
@@ -65,14 +64,12 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if !synthetic && !self.webview_focused() {
-            let skip_late_text = takes_skipped_translation(&event)
-                && event
-                    .physical_key
-                    .to_scancode()
-                    .is_some_and(|scan| self.ime_gate.take_skipped(scan));
-            self.keys.push_key(event, self.keys.mods, skip_late_text);
-            self.flush_keyboard(false)?;
+        if !synthetic {
+            let skip_late_text = take_skipped_translation(&self.ime_gate, &event);
+            if !self.webview_focused() {
+                self.keys.push_key(event, self.keys.mods, skip_late_text);
+                self.flush_keyboard(false)?;
+            }
         }
         Ok(())
     }
