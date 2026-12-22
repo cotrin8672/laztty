@@ -42,6 +42,10 @@ Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-cor
 
 結果は `caught`、`missed`、`timeout`、`unviable` ごとに読む。生き残った変異は、利用者から区別できる入力があれば回帰テストにする。等価なら成立する条件を記録する。ビルドやテストのタイムアウトにはログと無変異時の所要時間を使う。別 crate の変異をホストのテストで調べる場合、同じ SHA の無変異ホストでも対象テストを実行する。[cargo-mutants の判定](https://mutants.rs/using-results.html)
 
+## リポジトリの検査
+
+ルートで `python tools/guards/hygiene.py` を実行する。Git 追跡中の自前のテキストに個人用 Windows パス、エージェントのセッション参照や作業フォルダーを残さない。テストの固定入力には架空のパスを使う。検査自体は `python -m unittest discover -s tools/guards` で確認する。
+
 ## CI の使い分け
 
 `window-geometry` または `quality.yml` の変更では Linux の `Prove window geometry` が必須になる。
