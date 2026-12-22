@@ -435,11 +435,12 @@ mod message_hook_tests {
         Foundation::{HINSTANCE, HWND},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{VK_A, VK_F4},
+            Input::KeyboardAndMouse::{VK_A, VK_F4, VK_RIGHT},
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 DispatchMessageW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
-                RegisterClassW, TranslateMessage, UnregisterClassW, WM_CHAR, WM_KEYDOWN, WNDCLASSW,
+                RegisterClassW, TranslateMessage, UnregisterClassW, WM_CHAR, WM_KEYDOWN,
+                WM_SYSKEYDOWN, WNDCLASSW,
             },
         },
     };
@@ -590,7 +591,7 @@ mod message_hook_tests {
         // SAFETY: `hwnd` is a live window created on this thread.
         unsafe {
             assert_ne!(
-                PostMessageW(hwnd, WM_SYSKEYDOWN, VK_F4 as usize, KEY_LPARAM),
+                PostMessageW(hwnd, WM_SYSKEYDOWN, VK_F4 as usize, 0x003e_0001),
                 0
             );
             let msg = wait_message(hwnd, WM_SYSKEYDOWN, WM_SYSKEYDOWN, PM_REMOVE);
@@ -626,5 +627,101 @@ mod message_hook_tests {
         assert!(!gate.skipped_pending());
         drop(guard);
         destroy_window(hwnd, "LazttyMessageHookProbePlain");
+    }
+
+    fn rune_scan(code: rune_window::keyboard::KeyCode) -> u32 {
+        use rune_window::{keyboard::PhysicalKey, platform::scancode::PhysicalKeyExtScancode};
+        PhysicalKey::Code(code)
+            .to_scancode()
+            .expect("Rune scancode")
+    }
+
+    #[test]
+    fn non_f4_system_keydown_marks_the_rune_scancode() {
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyHookSysKey");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` is a live window on this thread.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_SYSKEYDOWN, VK_A as usize, KEY_LPARAM),
+                0
+            );
+            let msg = wait_message(hwnd, WM_SYSKEYDOWN, WM_SYSKEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_NULL);
+        }
+        drop(guard);
+        assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::KeyA)));
+        destroy_window(hwnd, "LazttyHookSysKey");
+    }
+
+    #[test]
+    fn extended_and_unmapped_scan_messages_match_rune_scancodes() {
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyHookScan");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` is live; the hook owns PM_REMOVE and the marker queue.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT as usize, 0x014d_0001),
+                0
+            );
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_NULL);
+        }
+        assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::ArrowRight)));
+        // SAFETY: same thread-local probe window; scan bits deliberately zero.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, 0x0000_0001),
+                0
+            );
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_NULL);
+        }
+        drop(guard);
+        assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::KeyA)));
+        destroy_window(hwnd, "LazttyHookScan");
+    }
+
+    #[test]
+    fn webview_focus_and_guard_drop_prevent_marking() {
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyHookGuard");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            true,
+        );
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` lives on this thread.
+        unsafe {
+            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, KEY_LPARAM), 0);
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_KEYDOWN, "focused WebView must pass through");
+        }
+        drop(guard);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        // SAFETY: no hook remains installed, so the message is delivered untouched.
+        unsafe {
+            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, KEY_LPARAM), 0);
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_KEYDOWN);
+        }
+        assert!(!gate.skipped_pending());
+        destroy_window(hwnd, "LazttyHookGuard");
     }
 }

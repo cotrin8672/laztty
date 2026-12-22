@@ -38,6 +38,18 @@ const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
     ctrl: true,
 };
 
+fn consume_skip_marker(
+    gate: &crate::keyboard::LeaderImeGate,
+    event: &KeyEvent,
+    synthetic: bool,
+) -> bool {
+    if synthetic {
+        false
+    } else {
+        take_skipped_translation(gate, event)
+    }
+}
+
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
         self.super_pressed = state.super_key();
@@ -64,12 +76,10 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if !synthetic {
-            let skip_late_text = take_skipped_translation(&self.ime_gate, &event);
-            if !self.webview_focused() {
-                self.keys.push_key(event, self.keys.mods, skip_late_text);
-                self.flush_keyboard(false)?;
-            }
+        let skip_late_text = consume_skip_marker(&self.ime_gate, &event, synthetic);
+        if !synthetic && !self.webview_focused() {
+            self.keys.push_key(event, self.keys.mods, skip_late_text);
+            self.flush_keyboard(false)?;
         }
         Ok(())
     }

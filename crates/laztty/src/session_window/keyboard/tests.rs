@@ -42,3 +42,37 @@ fn opening_a_tab_keeps_argument_boundaries_and_rejects_lossy_directories() {
     );
     assert!(launch(Some(OsString::from_wide(&[0xd800]).into())).is_err());
 }
+
+#[test]
+fn skip_marker_consumption_keeps_webview_and_synthetic_rules() {
+    use rune_window::{
+        event::{ElementState, KeyEvent},
+        keyboard::{Key, KeyCode, KeyLocation, NativeKey, NativeKeyCode, PhysicalKey},
+        platform::scancode::PhysicalKeyExtScancode,
+    };
+    let gate = crate::keyboard::LeaderImeGate::default();
+    let event = || KeyEvent {
+        physical_key: PhysicalKey::Code(KeyCode::KeyA),
+        logical_key: Key::Unidentified(NativeKey::Unidentified),
+        text: None,
+        location: KeyLocation::Standard,
+        state: ElementState::Pressed,
+        repeat: false,
+        text_with_all_modifiers: None,
+        key_without_modifiers: Key::Unidentified(NativeKey::Unidentified),
+    };
+    let scan = PhysicalKey::Code(KeyCode::KeyA).to_scancode().unwrap();
+    gate.mark_skipped(scan);
+    // Synthetic events must leave the marker for the real Rune event.
+    assert!(!super::consume_skip_marker(&gate, &event(), true));
+    assert!(gate.skipped_pending());
+    // Focus filtering happens after this consumption; either way it clears.
+    assert!(super::consume_skip_marker(&gate, &event(), false));
+    assert!(!gate.skipped_pending());
+    gate.mark_skipped(scan);
+    gate.mark_skipped(scan);
+    assert!(gate.take_skipped(scan));
+    assert!(gate.take_skipped(scan));
+    assert!(!gate.skipped_pending());
+    let _ = NativeKeyCode::Unidentified;
+}

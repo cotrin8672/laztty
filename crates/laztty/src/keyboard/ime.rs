@@ -127,3 +127,51 @@ pub(super) fn preedit(text: String, cursor: Option<(usize, usize)>, hwnd: HWND) 
         target,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP};
+
+    #[test]
+    fn skipped_queue_keeps_only_the_eight_newest_markers() {
+        let gate = LeaderImeGate::default();
+        for scan in 0..9 {
+            gate.mark_skipped(scan);
+        }
+        assert!(!gate.take_skipped(0));
+        for scan in 1..9 {
+            assert!(gate.take_skipped(scan), "marker {scan}");
+        }
+        assert!(!gate.skipped_pending());
+    }
+
+    #[test]
+    fn skipped_markers_expire_after_thirty_seconds() {
+        let gate = LeaderImeGate::default();
+        gate.mark_skipped(0x1e);
+        gate.skipped_keys.borrow_mut()[0].1 -= Duration::from_secs(31);
+        assert!(!gate.take_skipped(0x1e));
+        assert!(!gate.skipped_pending());
+    }
+
+    #[test]
+    fn bypass_requires_matching_hwnd_active_leader_and_no_webview_focus() {
+        let hwnd = std::ptr::without_provenance_mut::<c_void>(1);
+        let other = std::ptr::without_provenance_mut::<c_void>(2);
+        let gate = LeaderImeGate::default();
+        gate.bind(hwnd);
+        let now = Instant::now();
+        let active = Some(now + Duration::from_secs(1));
+        assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+        gate.sync(active, false);
+        assert!(gate.should_bypass(hwnd, WM_KEYDOWN, now));
+        assert!(!gate.should_bypass(other, WM_KEYDOWN, now));
+        assert!(!gate.should_bypass(hwnd, WM_KEYUP, now));
+        gate.sync(active, true);
+        assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+        gate.sync(None, false);
+        assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+    }
+}
