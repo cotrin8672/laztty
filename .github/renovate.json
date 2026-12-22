@@ -18,17 +18,16 @@
   "automerge": false,
   "packageRules": [
     {
-      "description": "Group Rune, renderer, and window dependencies and require dashboard approval for upstream breaking updates",
+      "description": "Group Rune and renderer dependencies and require dashboard approval for upstream breaking updates",
       "matchManagers": [
         "cargo"
       ],
       "matchDepNames": [
         "rune",
-        "rune-gpu",
-        "rune-window"
+        "rune-gpu"
       ],
-      "groupName": "Rune window and renderer dependencies",
-      "minimumGroupSize": 3,
+      "groupName": "Rune and renderer dependencies",
+      "minimumGroupSize": 2,
       "dependencyDashboardApproval": true
     },
     {
@@ -67,6 +66,16 @@
         "digest"
       ],
       "groupName": "github-actions"
+    },
+    {
+      "description": "Keep the Rune winit fork patch pinned while the window host migration is deferred",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "winit"
+      ],
+      "enabled": false
     }
   ]
 }

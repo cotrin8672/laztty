@@ -1,7 +1,6 @@
 use super::dispatch::WindowDispatch;
 use crate::gui::{Wake, WindowEvent, window_dpi};
 use anyhow::{Result, ensure};
-use rune_window::window::Fullscreen;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
@@ -14,6 +13,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
+use winit::window::Fullscreen;
 
 pub(super) const NON_RUDE_WINDOW: *const u16 = windows_sys::w!("NonRudeHWND");
 
@@ -80,7 +80,7 @@ fn auto_hide_taskbar(monitor: HMONITOR) -> Option<HWND> {
     None
 }
 
-// Look at native ingress before rune-window can buffer a button event. Pair this
+// Look at native ingress before winit can buffer a button event. Pair this
 // with the same opt-in target on host cancellation and SendMouseInput.
 #[inline]
 fn trace_webview_pointer(hwnd: HWND, message: u32, lp: LPARAM) {
@@ -105,8 +105,8 @@ fn button_point(lp: LPARAM) -> POINT {
     }
 }
 
-fn native_button(id: u32, wp: WPARAM) -> rune_window::event::MouseButton {
-    use rune_window::event::MouseButton;
+fn native_button(id: u32, wp: WPARAM) -> winit::event::MouseButton {
+    use winit::event::MouseButton;
     match id {
         WM_LBUTTONDOWN | WM_LBUTTONUP => MouseButton::Left,
         WM_RBUTTONUP => MouseButton::Right,
@@ -120,13 +120,13 @@ fn native_button(id: u32, wp: WPARAM) -> rune_window::event::MouseButton {
     }
 }
 
-// ReleaseCapture synchronously notifies this HWND while rune-window handles the last
+// ReleaseCapture synchronously notifies this HWND while winit handles the last
 // button-up. It isn't external loss. A transfer to a different HWND still is.
 fn lost_capture(same_window: bool, released_to_none: bool, forwarding_up: bool) -> bool {
     !(same_window || released_to_none && forwarding_up)
 }
 
-// Save the point before rune-window can buffer the event. A queued WM_MOUSELEAVE
+// Save the point before winit can buffer the event. A queued WM_MOUSELEAVE
 // can invalidate hover immediately before an otherwise valid left press.
 unsafe fn forward_button(
     dispatch: &WindowDispatch,
@@ -135,7 +135,7 @@ unsafe fn forward_button(
     wp: WPARAM,
     lp: LPARAM,
 ) -> LRESULT {
-    use rune_window::event::ElementState::{Pressed, Released};
+    use winit::event::ElementState::{Pressed, Released};
     let state = if id == WM_LBUTTONDOWN {
         Pressed
     } else {
@@ -155,7 +155,73 @@ unsafe fn forward_button(
     result
 }
 
-// rune-window owns the HWND, message pump, lifecycle, capture, and pointer tracking.
+/// Handle `WM_NCHITTEST` for undecorated top resize grips and custom caption buttons.
+///
+/// # Safety
+/// Must be called from the HWND subclass `window_proc` with the current message parameters.
+unsafe fn handle_nchittest(
+    dispatch: &WindowDispatch,
+    hwnd: HWND,
+    id: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    // SAFETY: Forwarded directly from the active HWND subclass with valid message parameters.
+    let hit = unsafe { DefSubclassProc(hwnd, id, wp, lp) };
+    if hit != HTCLIENT as isize {
+        return hit;
+    }
+    let mut point = POINT {
+        x: lp as i16 as i32,
+        y: (lp >> 16) as i16 as i32,
+    };
+    // SAFETY: `hwnd` is the live subclassed window and `point` is a valid stack `POINT`.
+    if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
+        return hit;
+    }
+    // WM_NCCALCSIZE makes the top grip client area. It must also work
+    // during a reentrant restore while the terminal model is borrowed.
+    let window = &dispatch.window;
+    let dpi = window_dpi(window);
+    let mut client = RECT::default();
+    // SAFETY: `hwnd` is live, `client` is a valid stack `RECT`, and metrics queries take scalar DPI.
+    let in_top_grip = unsafe {
+        (0..GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)).contains(&point.y)
+            && GetClientRect(hwnd, &mut client) != 0
+            && (client.left..client.right).contains(&point.x)
+            && point.y < client.bottom
+            && !window.is_decorated()
+            && window.is_resizable()
+            && IsZoomed(hwnd) == 0
+            && window.fullscreen().is_none()
+    };
+    if in_top_grip {
+        // SAFETY: Both system metrics queries take only scalar metric IDs and DPI.
+        let side = unsafe {
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+        };
+        return if point.x <= side {
+            HTTOPLEFT
+        } else if point.x >= client.right - side {
+            HTTOPRIGHT
+        } else {
+            HTTOP
+        } as isize;
+    }
+    if let Ok(model) = dispatch.model.try_borrow() {
+        let (maximize, caption) = (model.maximize_hit(point), model.caption_hit(point));
+        if maximize {
+            return HTMAXBUTTON as isize;
+        }
+        if caption {
+            return HTCAPTION as isize;
+        }
+    }
+    hit
+}
+
+// winit owns the HWND, message pump, lifecycle, capture, and pointer tracking.
 // Keep native handling for terminal input details absent from its public events:
 // physical control-key scans/repeats, IMM target clauses, legacy file drops,
 // and native hit testing for the status row and undecorated resize edges.
@@ -193,7 +259,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     && IsZoomed(hwnd) == 0
                     && dispatch.window.fullscreen().is_none() =>
             {
-                // rune-window removes every undecorated border; keep the terminal's
+                // winit removes every undecorated border; keep the terminal's
                 // native resize frame on the left, right, and bottom.
                 let mut frame = RECT::default();
                 let style = WS_POPUP
@@ -212,52 +278,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     return 0;
                 }
             }
-            WM_NCHITTEST => {
-                let mut point = POINT {
-                    x: lp as i16 as i32,
-                    y: (lp >> 16) as i16 as i32,
-                };
-                if ScreenToClient(hwnd, &mut point) == 0 {
-                    return DefSubclassProc(hwnd, id, wp, lp);
-                }
-                // WM_NCCALCSIZE makes the top grip client area. It must also work
-                // during a reentrant restore while the terminal model is borrowed.
-                let window = &dispatch.window;
-                let dpi = window_dpi(window);
-                let mut client = RECT::default();
-                if (0..GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)).contains(&point.y)
-                    && GetClientRect(hwnd, &mut client) != 0
-                    && (client.left..client.right).contains(&point.x)
-                    && point.y < client.bottom
-                    && !window.is_decorated()
-                    && window.is_resizable()
-                    && IsZoomed(hwnd) == 0
-                    && window.fullscreen().is_none()
-                {
-                    let side = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                    return if point.x <= side {
-                        HTTOPLEFT
-                    } else if point.x >= client.right - side {
-                        HTTOPRIGHT
-                    } else {
-                        HTTOP
-                    } as isize;
-                }
-                let hit = DefSubclassProc(hwnd, id, wp, lp);
-                if hit == HTCLIENT as isize
-                    && let Ok(model) = dispatch.model.try_borrow()
-                {
-                    let (maximize, caption) = (model.maximize_hit(point), model.caption_hit(point));
-                    if maximize {
-                        return HTMAXBUTTON as isize;
-                    }
-                    if caption {
-                        return HTCAPTION as isize;
-                    }
-                }
-                return hit;
-            }
+            WM_NCHITTEST => return handle_nchittest(dispatch, hwnd, id, wp, lp),
             WM_NCMOUSEMOVE => {
                 // The top resize edge and the revealed caption report no client
                 // moves. They still hold the title bar open.
@@ -315,7 +336,7 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             _ => (),
         }
-        // Keep rune-window's key bookkeeping, capture, and leave tracking synchronized.
+        // Keep winit's key bookkeeping, capture, and leave tracking synchronized.
         DefSubclassProc(hwnd, id, wp, lp)
     }
 }
@@ -416,7 +437,7 @@ mod capture_tests {
             assert!(lost_capture(false, false, forwarding)); // Other HWND took capture.
         }
         assert!(lost_capture(false, true, false)); // Cancelled independent of button-up.
-        assert!(!lost_capture(false, true, true)); // rune-window's synchronous ReleaseCapture.
+        assert!(!lost_capture(false, true, true)); // winit's synchronous ReleaseCapture.
     }
 
     #[test]

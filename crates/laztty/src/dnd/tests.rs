@@ -181,13 +181,13 @@ fn virtual_paths_use_only_listed_entries_and_preserve_windows_names() {
 #[test]
 fn yazi_and_standard_windows_file_uris_use_the_same_native_path() {
     use super::outgoing::windows_file_path;
-    let path = std::path::Path::new(r"C:\Cases\Test\drag me.txt");
+    let path = std::path::Path::new(r"C:\Users\Test\drag me.txt");
     assert_eq!(
-        windows_file_path("file://C%3A%5CCases%5CTest%5Cdrag%20me.txt").as_deref(),
+        windows_file_path("file://C%3A%5CUsers%5CTest%5Cdrag%20me.txt").as_deref(),
         Some(path)
     );
     assert_eq!(
-        windows_file_path("file:///C:/Cases/Test/drag%20me.txt").as_deref(),
+        windows_file_path("file:///C:/Users/Test/drag%20me.txt").as_deref(),
         Some(path)
     );
     assert_eq!(windows_file_path("file://%5C%5C.%5CCON"), None);
@@ -206,7 +206,7 @@ fn uri_name_parses_standard_and_yazi_file_uris() {
     );
     assert_eq!(uri_name("file://remote/"), None);
     assert_eq!(
-        uri_name("file://C%3A%5CCases%5CTest%5Cdrag%20me.txt").as_deref(),
+        uri_name("file://C%3A%5CUsers%5CTest%5Cdrag%20me.txt").as_deref(),
         Some("drag me.txt")
     );
 }

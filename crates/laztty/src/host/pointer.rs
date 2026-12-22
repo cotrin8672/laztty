@@ -1,6 +1,6 @@
 use laztty_terminal_api::{MouseButton, MousePixels};
-use rune_window::{dpi::PhysicalPosition, event::MouseButton as RuneButton};
 use windows_sys::Win32::Foundation::POINT;
+use winit::{dpi::PhysicalPosition, event::MouseButton as WinitButton};
 
 pub(crate) fn client_point(position: PhysicalPosition<f64>) -> POINT {
     POINT {
@@ -9,11 +9,11 @@ pub(crate) fn client_point(position: PhysicalPosition<f64>) -> POINT {
     }
 }
 
-pub(crate) fn terminal_button(button: RuneButton) -> Option<MouseButton> {
+pub(crate) fn terminal_button(button: WinitButton) -> Option<MouseButton> {
     Some(match button {
-        RuneButton::Left => MouseButton::Left,
-        RuneButton::Middle => MouseButton::Middle,
-        RuneButton::Right => MouseButton::Right,
+        WinitButton::Left => MouseButton::Left,
+        WinitButton::Middle => MouseButton::Middle,
+        WinitButton::Right => MouseButton::Right,
         _ => return None,
     })
 }

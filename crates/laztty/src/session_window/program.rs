@@ -10,13 +10,13 @@ use windows_sys::Win32::{
 };
 
 fn owns_focus(owner: HWND) -> bool {
-    // rune-window also requires WM_NCACTIVATE, which a private desktop can omit
+    // winit also requires WM_NCACTIVATE, which a private desktop can omit
     // when returning focus to the owner of a modal dialog.
     // SAFETY: Both queries read the input queue of this window's GUI thread.
     unsafe { GetActiveWindow() == owner && GetFocus() == owner }
 }
 
-// DialogBox runs a nested message loop. rune-window delivers the owner's blur
+// DialogBox runs a nested message loop. winit delivers the owner's blur
 // after the redraw handler returns, even when focus has already come back.
 #[derive(Default)]
 pub(super) struct ReviewFocus {

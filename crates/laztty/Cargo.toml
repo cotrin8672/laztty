@@ -20,7 +20,7 @@ client = [
     "dep:laztty-geometry",
     "dep:laztty-render",
     "dep:webview2-com",
-    "dep:rune-window",
+    "dep:winit",
     "dep:windows",
     "dep:windows-core",
     "dep:windows-registry",
@@ -92,7 +92,7 @@ laztty-session.workspace = true
 laztty-win-ipc.workspace = true
 laztty-wire.workspace = true
 webview2-com = { workspace = true, optional = true }
-rune-window = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true, default-features = false, features = ["windows"] }
+winit = { optional = true, version = "0.30.13", default-features = false, features = ["rwh_06"] }
 windows = { optional = true, workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D_Common",

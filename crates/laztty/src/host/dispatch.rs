@@ -11,12 +11,6 @@ use crate::{
     session_client::SessionClient,
 };
 use anyhow::{Result, ensure};
-use rune_window::{
-    dpi::PhysicalSize,
-    event::{ElementState, MouseButton, WindowEvent as RuneWindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    window::Window,
-};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -34,6 +28,12 @@ use windows_sys::Win32::{
             SetWindowPos,
         },
     },
+};
+use winit::{
+    dpi::PhysicalSize,
+    event::WindowEvent as WinitEvent,
+    event_loop::{ActiveEventLoop, EventLoopProxy},
+    window::Window,
 };
 
 #[cfg(test)]
@@ -67,7 +67,8 @@ pub(crate) struct WindowDispatch {
     pub(super) file_drop_target: RefCell<Option<dropped_files::Registration>>,
     /// A native drag from this window is in its modal loop.
     dragging: Cell<bool>,
-    pub(super) button_points: RefCell<VecDeque<(ElementState, MouseButton, POINT)>>,
+    pub(super) button_points:
+        RefCell<VecDeque<(winit::event::ElementState, winit::event::MouseButton, POINT)>>,
     pub(super) forwarding_mouse_up: Cell<bool>,
     ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     pub(super) proxy: EventLoopProxy<Wake>,
@@ -173,7 +174,7 @@ impl WindowDispatch {
                     "apply native resize frame: {}",
                     std::io::Error::last_os_error()
                 );
-                // rune-window assumes undecorated windows have no nonclient margins.
+                // winit assumes undecorated windows have no nonclient margins.
                 let outer = self.window.outer_size();
                 let inner = self.window.inner_size();
                 let _ = self.window.request_inner_size(PhysicalSize::new(
@@ -189,9 +190,9 @@ impl WindowDispatch {
     }
 
     pub(crate) fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
-        // Match native coordinates without changing rune-window's buffered event order.
+        // Match native coordinates without changing winit's buffered event order.
         let positioned = match &event {
-            WindowEvent::Rune(RuneWindowEvent::MouseInput { state, button, .. }) => {
+            WindowEvent::Winit(WinitEvent::MouseInput { state, button, .. }) => {
                 let mut points = self.button_points.borrow_mut();
                 let index = points
                     .iter()
@@ -247,7 +248,7 @@ impl WindowDispatch {
                 || matches!(
                     event,
                     WindowEvent::Wake(Wake::Output)
-                        | WindowEvent::Rune(RuneWindowEvent::RedrawRequested)
+                        | WindowEvent::Winit(WinitEvent::RedrawRequested)
                 );
             match model.dispatch(event) {
                 Ok(next) => {

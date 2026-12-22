@@ -1,5 +1,5 @@
 use laztty_terminal_api::{Key, Modes, Modifiers, MouseEvent};
-use rune_window::event::MouseScrollDelta;
+use winit::event::MouseScrollDelta;
 
 pub(crate) fn is_notched(delta: MouseScrollDelta) -> bool {
     matches!(delta, MouseScrollDelta::LineDelta(_, y)
@@ -104,7 +104,7 @@ pub(crate) fn classify_wheel_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_window::dpi::PhysicalPosition;
+    use winit::dpi::PhysicalPosition;
 
     #[test]
     fn integral_vertical_line_delta_is_the_only_animated_input() {

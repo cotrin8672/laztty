@@ -18,13 +18,13 @@ use anyhow::Result;
 use laztty_terminal_api::{
     KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
 };
-use rune_window::{
+use std::collections::HashMap;
+use windows_sys::Win32::Foundation::POINT;
+use winit::{
     dpi::PhysicalPosition,
     event::{ElementState, MouseButton as WindowMouseButton, MouseScrollDelta},
     window::CursorIcon,
 };
-use std::collections::HashMap;
-use windows_sys::Win32::Foundation::POINT;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PaneClick {
@@ -272,7 +272,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn enter_pointer(&mut self) {
-        // rune-window suppresses CursorMoved when WM_MOUSEMOVE is at the
+        // winit 0.30.13 suppresses CursorMoved when WM_MOUSEMOVE is at the
         // same pixel as before WM_MOUSELEAVE, even across a re-entry.
         self.pointer.position = self.pointer.last_position;
     }

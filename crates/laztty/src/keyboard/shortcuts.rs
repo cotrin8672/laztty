@@ -10,11 +10,11 @@ use crate::config::{
     direct_over_webview, page_prefix,
 };
 use laztty_terminal_api::KeyModifiers;
-use rune_window::keyboard::PhysicalKey;
 use std::time::Instant;
+use winit::keyboard::PhysicalKey;
 
 pub(crate) enum SavedEvent {
-    Press(u64, Box<KeyPress>),
+    Press(u64, KeyPress),
     Release(PhysicalKey, KeyModifiers),
 }
 pub(crate) type DeferredKeys = Replay<PhysicalKey, SavedEvent, Action>;
@@ -144,9 +144,9 @@ impl ShortcutState {
         if self.leader_deadline.is_some() {
             if modifier || repeat {
                 if repeat && let Some((pane, key)) = stroke.source {
-                    self.sequence.fallback.follow(key.identity(), || {
-                        SavedEvent::Press(pane, Box::new(key.clone()))
-                    });
+                    self.sequence
+                        .fallback
+                        .follow(key.identity(), || SavedEvent::Press(pane, key.clone()));
                 }
                 return Shortcut::Consumed;
             }
@@ -269,12 +269,9 @@ impl ShortcutState {
 }
 
 fn saved_event(stroke: Stroke<'_>) -> Option<(PhysicalKey, SavedEvent)> {
-    stroke.source.map(|(pane, key)| {
-        (
-            key.identity(),
-            SavedEvent::Press(pane, Box::new(key.clone())),
-        )
-    })
+    stroke
+        .source
+        .map(|(pane, key)| (key.identity(), SavedEvent::Press(pane, key.clone())))
 }
 
 pub(crate) enum ShortcutDecision {

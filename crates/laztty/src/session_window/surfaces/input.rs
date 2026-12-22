@@ -8,11 +8,11 @@ use crate::{
 };
 use anyhow::Result;
 use laztty_terminal_api::MouseButton;
-use rune_window::{
+use windows_sys::Win32::{Foundation::POINT, UI::Controls::WM_MOUSELEAVE};
+use winit::{
     event::{ElementState, MouseScrollDelta},
     window::CursorIcon,
 };
-use windows_sys::Win32::{Foundation::POINT, UI::Controls::WM_MOUSELEAVE};
 
 #[cfg(test)]
 mod tests;

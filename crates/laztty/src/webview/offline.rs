@@ -290,7 +290,7 @@ pub(crate) fn finish_offline_shutdown() {
             break;
         }
         let mut msg = MSG::default();
-        // SAFETY: rune-window has returned, the application is gone and this STA
+        // SAFETY: winit has returned, the application is gone and this STA
         // still owns all pending WebView2 callbacks. No GUI state is borrowed.
         unsafe {
             if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

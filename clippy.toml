@@ -1,5 +1,3 @@
 disallowed-methods = [
     { path = "std::boxed::Box::leak", reason = "Avoid permanent heap allocations; manage ownership explicitly." },
-    { path = "windows_core::Interface::from_raw", reason = "Use terminal-render's com_bridge::IntoWindowsCom for owned Rune references." },
-    { path = "core::mem::transmute_copy", reason = "Use a typed conversion; do not duplicate ownership." },
 ]

@@ -91,7 +91,7 @@ return {
     rules = {
       {
         executable = [[C:\Tools\editor.exe]],
-        cwd_under = [[C:\Projects\work]],
+        cwd_under = [[C:\Users\me\work]],
         args = { 'resume', { type = 'uuid' } },
       },
     },

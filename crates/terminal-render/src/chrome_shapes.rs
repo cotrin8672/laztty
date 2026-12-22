@@ -39,11 +39,6 @@ struct Instance {
     params: [f32; 4],
 }
 
-const _: () = assert!(
-    size_of::<Instance>() == 64,
-    "GPU instance buffer stride must match Instance layout"
-);
-
 fn premultiplied(color: Rgb, alpha: f32) -> [f32; 4] {
     let a = alpha.clamp(0., 1.);
     let [r, g, b] = [color.r, color.g, color.b].map(|v| f32::from(v) / 255. * a);

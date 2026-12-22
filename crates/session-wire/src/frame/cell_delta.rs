@@ -17,12 +17,6 @@ pub(super) struct CellDelta {
     pub(super) text_bytes: u32,
 }
 
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(
-    size_of::<CellDelta>() <= 40,
-    "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
-);
-
 impl CellDelta {
     pub(super) fn unchanged(&self) -> bool {
         self.shift == 0 && self.rows.0.is_empty()

@@ -18,12 +18,12 @@ use laztty_render::{
 };
 use laztty_session::{PaneId, PanePlacement};
 use laztty_terminal_api::{Cursor, Frame, Rgb, SmolStr};
-use rune_window::{
+use split::SplitPaint;
+use std::time::{Duration, Instant};
+use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     window::Window,
 };
-use split::SplitPaint;
-use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use laztty_session::PaneRect;

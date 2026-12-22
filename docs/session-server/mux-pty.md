@@ -13,7 +13,7 @@
 | `Multiplexer::tab_labels`、`Deref<Target=TerminalSession>`、`Host::paint` | タブの cwd・プログラム・状態をデータとして公開し、GUI がラベルを組み立てる。暗黙の active session 参照を ID 指定の操作と読み取り済み画面に置換する | 描画中に追加の同期問い合わせがなく、押下時の宛先にキー解放が届く |
 | `drain_inactive` と `Wake::Output` | 子終了と出力通知の消費をサーバーに移す。GUI がない間も dirty 通知を再受付できる状態に戻す | 切断中に出力が続いたペインで、再接続後の最初の更新と次の更新が両方届く |
 
-依存方向は GUI → セッションの公開型、サーバー → session crate → laztty-core・kukaku とする。最初は同じ exe にリンクし、内部の serve モードでサーバー側を起動する。session crate は HWND、rune-window のイベント、GPU 型、WebView2 Controller に依存しない。既存のモジュールを切り出す段階で端末設定や分割方向を小さい値型に変換し、GUI の config モジュールを持ち込まない。
+依存方向は GUI → セッションの公開型、サーバー → session crate → laztty-core・kukaku とする。最初は同じ exe にリンクし、内部の serve モードでサーバー側を起動する。session crate は HWND、winit のイベント、GPU 型、WebView2 Controller に依存しない。既存のモジュールを切り出す段階で端末設定や分割方向を小さい値型に変換し、GUI の config モジュールを持ち込まない。
 
 ## サーバー内部で直列化する範囲
 

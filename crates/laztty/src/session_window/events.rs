@@ -1,12 +1,12 @@
 use super::{AttachedWindow, GuiEvent, WM_DISPLAYCHANGE, WindowEvent, hwnd};
-use rune_window::event::ElementState;
 use windows_sys::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::GetCapture};
+use winit::event::ElementState;
 
 pub(super) fn update_taskbar(event: &GuiEvent) -> bool {
     matches!(
         event,
         GuiEvent::Message(WM_DISPLAYCHANGE, _, _)
-            | GuiEvent::Rune(
+            | GuiEvent::Winit(
                 WindowEvent::Focused(_)
                     | WindowEvent::Resized(_)
                     | WindowEvent::ScaleFactorChanged { .. }
