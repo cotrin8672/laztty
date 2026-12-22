@@ -221,29 +221,34 @@ pub(super) unsafe extern "system" fn window_proc(
                     x: lp as i16 as i32,
                     y: (lp >> 16) as i16 as i32,
                 };
-                ScreenToClient(hwnd, &mut point);
+                if ScreenToClient(hwnd, &mut point) == 0 {
+                    return hit;
+                }
+                // WM_NCCALCSIZE makes the top grip client area. It must also work
+                // during a reentrant restore while the terminal model is borrowed.
+                let window = &dispatch.window;
+                let dpi = window_dpi(window);
+                let mut client = RECT::default();
+                if (0..GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)).contains(&point.y)
+                    && GetClientRect(hwnd, &mut client) != 0
+                    && (client.left..client.right).contains(&point.x)
+                    && point.y < client.bottom
+                    && !window.is_decorated()
+                    && window.is_resizable()
+                    && IsZoomed(hwnd) == 0
+                    && window.fullscreen().is_none()
+                {
+                    let side = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                    return if point.x <= side {
+                        HTTOPLEFT
+                    } else if point.x >= client.right - side {
+                        HTTOPRIGHT
+                    } else {
+                        HTTOP
+                    } as isize;
+                }
                 if let Ok(model) = dispatch.model.try_borrow() {
-                    let window = &dispatch.window;
-                    let size = window.inner_size();
-                    if !window.is_decorated()
-                        && window.is_resizable()
-                        && IsZoomed(hwnd) == 0
-                        && window.fullscreen().is_none()
-                    {
-                        let dpi = window_dpi(window);
-                        let top = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
-                        if (0..top).contains(&point.y) {
-                            let side = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-                                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                            return if point.x <= side {
-                                HTTOPLEFT
-                            } else if point.x >= size.width as i32 - side {
-                                HTTOPRIGHT
-                            } else {
-                                HTTOP
-                            } as isize;
-                        }
-                    }
                     let (maximize, caption) = (model.maximize_hit(point), model.caption_hit(point));
                     if maximize {
                         return HTMAXBUTTON as isize;

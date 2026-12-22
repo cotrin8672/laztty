@@ -350,6 +350,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil==7.2.2 "cbor2>=5.6,<6" "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure native resize grips with and without a borrowed model
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_windows_native.py --coverage-grips $env:COVERAGE_STAGE
       - name: Measure session protocol coverage
         shell: pwsh
         run: |
