@@ -228,8 +228,8 @@ impl AttachedWindow {
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
         let taskbar = events::update_taskbar(&event);
         let ended = match event {
-            GuiEvent::MouseReleased(button, point) => {
-                self.release_at(button, point);
+            GuiEvent::MouseButtonAt(state, button, point) => {
+                self.mouse_button_at(state, button, point);
                 false
             }
             GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
@@ -317,7 +317,10 @@ impl AttachedWindow {
                 self.handle_dnd_events();
                 false
             }
-            GuiEvent::Rune(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
+            GuiEvent::Rune(event @ (WindowEvent::CloseRequested | WindowEvent::Destroyed)) => {
+                tracing::debug!(target: "laztty::window_lifetime", reason = "native_close", ?event);
+                true
+            }
             GuiEvent::Rune(event) => {
                 self.event(event)?;
                 false
@@ -378,6 +381,7 @@ impl AttachedWindow {
         let WindowUpdate::Snapshot(mut snapshot) =
             snapshot.context("connection to the session server was lost")?
         else {
+            tracing::debug!(target: "laztty::window_lifetime", reason = "session_ended");
             return Ok(true);
         };
         if self

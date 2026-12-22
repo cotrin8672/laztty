@@ -1,7 +1,8 @@
-"""Observe only an isolated CI fixture's GUI LinkAt exchanges."""
+"""Observe only link and palette evidence from an isolated CI fixture."""
 
 from session_wire_probe import VERSION, check_hello
 
+from contextlib import suppress
 import json
 import os
 from queue import Queue
@@ -34,6 +35,30 @@ def forward(destination, item):
     destination.flush()
 
 
+def reload_evidence(msg):
+    match msg:
+        case {"Command": {"command": {"Reload": {"palette_changed": bool() as changed,
+                                                 "style": {"background": bg}}}}}:
+            return {"changed": changed, "background": rgb(bg)}
+
+
+def rgb(color):
+    match color:
+        case {"r": int() as r, "g": int() as g, "b": int() as b}:
+            return [r, g, b]
+
+
+def pane_backgrounds(view):
+    match view:
+        case {"Snapshot": {"panes": list() as panes}}:
+            colors = {}
+            for pane in panes:
+                match pane:
+                    case {"id": int() as identifier, "frame": {"default_bg": bg}}:
+                        colors[identifier] = rgb(bg)
+            return colors
+
+
 def relay(binary, output, fixture_url):
     import cbor2
 
@@ -64,6 +89,9 @@ def relay(binary, output, fixture_url):
                         if isinstance(msg, dict) and "LinkAt" in msg:
                             record("request", point=msg["LinkAt"])
                         forward(bridge.stdin, item)
+                        if (reload := reload_evidence(msg)) is not None:
+                            with suppress(OSError):  # Optional telemetry must not close the request stream.
+                                record("request", reload=reload)
             except BrokenPipeError:
                 pass
             except Exception as error:
@@ -88,6 +116,7 @@ def relay(binary, output, fixture_url):
                 break
 
         view = bytearray()
+        last_backgrounds = None
         while item := packet(bridge.stdout, window=True):
             forward(sys.stdout.buffer, item)
             _, body, lane_header = item
@@ -99,6 +128,13 @@ def relay(binary, output, fixture_url):
                 continue
             reply = cbor2.loads(bytes(view))
             view.clear()
+            if not isinstance(reply, dict):
+                continue
+            backgrounds = pane_backgrounds(reply.get("view"))
+            if backgrounds is not None and backgrounds != last_backgrounds:
+                with suppress(OSError):  # Preserve delivery even if the optional trace cannot be stored.
+                    record("response", backgrounds=backgrounds)
+                last_backgrounds = backgrounds
             if feedback := reply.get("link"):
                 link = feedback.get("link")
                 expected = bool(link and link[0] == fixture_url)

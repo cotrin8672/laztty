@@ -10,7 +10,7 @@ mod tests;
 use self::ime::preedit;
 pub(crate) use self::ime::{LeaderImeGate, Preedit, cancel_ime_composition};
 use self::physical::filter_alt_graph;
-pub(crate) use self::physical::key_modifiers;
+pub(crate) use self::physical::{key_modifiers, message_scancode};
 pub(crate) use self::press::{HeldKey, KeyPress, uses_ime_commit};
 
 /// Whether a Rune keyboard event can be the physical keydown whose

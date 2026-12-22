@@ -72,6 +72,10 @@ jobs:
           for pattern in test_ci_quality_checks.py 'test_quality*.py' test_inventory_test.py test_check_test_execution.py test_coverage.py test_e2e_retry.py; do
             python -m unittest discover -s tools -p "$pattern"
           done
+      - name: Check repository hygiene
+        run: |
+          python -m unittest discover -s tools/guards
+          python tools/guards/hygiene.py
       - name: Inventory ignored Rust tests
         run: python tools/test_inventory.py >> "$GITHUB_STEP_SUMMARY"
       - id: plan
@@ -120,6 +124,16 @@ jobs:
           else
             "${plan[@]}" --all-paths >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Check repository shape against the quality baseline
+        env:
+          BASE: ${{ steps.plan.outputs.base }}
+        run: |
+          if [[ -z "$BASE" && ( "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ) ]]; then
+            echo '::error::Missing base commit for repository shape comparison'
+            exit 1
+          fi
+          python tools/guards/shape.py "${BASE:-HEAD}"
 
   extended-mutations:
     needs: source
@@ -193,6 +207,7 @@ jobs:
             target/quality/apc-mutation/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   geometry:
     name: Geometry mutations
@@ -220,6 +235,7 @@ jobs:
           path: target/quality/geometry-mutation/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   coverage:
     name: Core and session coverage
@@ -262,6 +278,7 @@ jobs:
           path: target/quality/coverage/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       - name: Replay the shared fixtures with pyte
         run: |
           python -m venv "$RUNNER_TEMP/vt-reference"
@@ -350,6 +367,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil==7.2.2 "cbor2>=5.6,<6" "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure native resize grips with and without a borrowed model
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_windows_native.py --coverage-grips $env:COVERAGE_STAGE
       - name: Measure session protocol coverage
         shell: pwsh
         run: |
@@ -455,6 +477,7 @@ jobs:
           path: target/quality/host-coverage/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -511,6 +534,7 @@ jobs:
           path: target/quality/dependencies.log
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   shear:
     name: Unused Cargo dependencies
@@ -653,6 +677,7 @@ jobs:
             target/cargo-timings/*.html
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   complexity:
     name: Measure and check cognitive complexity
@@ -719,6 +744,7 @@ jobs:
           path: target/quality/*complexity.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Keep Windows instrumentation and Rust analysis parallel. Only their comparison needs both.
   changed-coverage:
@@ -775,6 +801,7 @@ jobs:
           path: target/quality/changed.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Publishing is independent of the mandatory comparisons.
   summary:

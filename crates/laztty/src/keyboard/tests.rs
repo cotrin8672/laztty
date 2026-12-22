@@ -638,3 +638,13 @@ fn skipped_translation_only_applies_to_physical_keydowns() {
     assert!(take(&pressed));
     assert!(gate.take_skipped(0x1d));
 }
+
+#[test]
+fn marker_uses_only_scans_rune_can_deliver_as_physical_presses() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_PACKET, VK_RIGHT};
+    // Extended arrow and the same non-extended scan on the numpad are distinct.
+    assert_eq!(message_scancode(VK_RIGHT, 0x014d_0001), Some(0xe04d));
+    assert_eq!(message_scancode(VK_RIGHT, 0x004d_0001), Some(0x4d));
+    assert_eq!(message_scancode(VK_PACKET, 0x001e_0001), None);
+    assert_eq!(message_scancode(0, 0), None);
+}
