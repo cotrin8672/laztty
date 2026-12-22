@@ -1,10 +1,13 @@
 """Check fixture ZIP bytes, trust metadata, and the public-only Scoop entry."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import ctypes
+import io
 import json
 from pathlib import Path
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -14,7 +17,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from build_split_fixture_windows import (
-    IMAGES, PAIR_FILES, cargo_argv, package_fixture, run_native, verify_installed,
+    IMAGES, PAIR_FILES, cargo_argv, main, package_fixture, run_native, verify_installed,
 )
 from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
 from windows_rollout_preflight import check_native_runner, native_result, verified_archive
@@ -56,6 +59,73 @@ class SplitFixtureTest(unittest.TestCase):
             for _ in range(2):
                 build_development(self.dest)
         self.assertNotEqual(*keys)
+
+    def test_one_generation_rejects_legacy_zip_before_native_preflight(self):
+        argv = [
+            "build_split_fixture_windows.py",
+            "--out", str(self.root / "out"),
+            "--one-generation",
+            "--legacy-zip", str(self.root / "old.zip"),
+            "--legacy-sha256", "0" * 64,
+        ]
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", argv), \
+             patch("build_split_fixture_windows.os.name", "nt"), \
+             patch("windows_rollout_preflight.check_native_runner") as preflight, \
+             patch("windows_rollout_preflight.verified_archive") as verify_legacy, \
+             redirect_stderr(stderr), \
+             self.assertRaises(SystemExit) as caught:
+            main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("--legacy-zip requires two generations", stderr.getvalue())
+        preflight.assert_not_called()
+        verify_legacy.assert_not_called()
+
+    def test_one_generation_managed_connect_writes_smoke_report(self):
+        out = self.root / "one-gen"
+        archive = out / "laztty-windows-x64.zip"
+        generation_id = "a" * 64
+        proof = {"mode": "elevated-job-managed-only", "authenticated_control": True}
+
+        def fake_build(dest):
+            self.assertEqual(dest, out.resolve())
+            dest.mkdir()
+            return archive, {"generation_id": generation_id}
+
+        argv = [
+            "build_split_fixture_windows.py",
+            "--out", str(out),
+            "--one-generation",
+            "--check-managed-connect",
+            "--expect-source", "deadbeef",
+            "--expect-tree", "cafebabe",
+        ]
+        stdout = io.StringIO()
+        shell32 = Mock(IsUserAnAdmin=lambda: True)
+        with patch.object(sys, "argv", argv), \
+             patch("build_split_fixture_windows.os.name", "nt"), \
+             patch.object(ctypes, "windll", Mock(shell32=shell32), create=True), \
+             patch("windows_rollout_preflight.windows_in_job", return_value=True), \
+             patch("split_managed_smoke.check_runner") as check_runner, \
+             patch("split_managed_smoke.verify_source") as verify_source, \
+             patch("split_managed_smoke.verify_managed_pair", return_value=proof) as verify_pair, \
+             patch("build_split_fixture_windows.build_development", side_effect=fake_build) as build_dev, \
+             redirect_stdout(stdout):
+            main()
+        check_runner.assert_called_once()
+        build_dev.assert_called_once_with(out.resolve())
+        verify_pair.assert_called_once_with(archive, generation_id)
+        self.assertEqual(verify_source.call_count, 2)
+        self.assertEqual(json.loads((out / "smoke.json").read_text(encoding="utf-8")), {
+            "mode": "elevated-job-managed-only",
+            "authenticated_control": True,
+            "fixture_only": True,
+            "generation_id": generation_id,
+            "source_sha": "deadbeef",
+            "source_tree": "cafebabe",
+        })
+        self.assertFalse((out / "fixture-report.json").exists())
+        self.assertIn(generation_id, stdout.getvalue())
 
     def test_archive_contains_signed_pair_without_any_private_key_or_release_update(self):
         archive, identity = package_fixture(self.stage, self.dest, self.key)

@@ -172,6 +172,8 @@ def main():
         parser.error("requires native x64 Windows and Rust MSVC")
     if (args.legacy_zip is None) != (args.legacy_sha256 is None):
         parser.error("--legacy-zip and --legacy-sha256 must be provided together")
+    if args.one_generation and args.legacy_zip is not None:
+        parser.error("--legacy-zip requires two generations")
     if args.check_managed_connect:
         if args.legacy_zip is not None or not args.expect_source or not args.expect_tree:
             parser.error("managed connect requires --expect-source and --expect-tree, without --legacy-zip")
@@ -192,8 +194,6 @@ def main():
             parser.error(str(error))
 
     if args.one_generation:
-        if args.legacy_zip is not None:
-            parser.error("--legacy-zip requires two generations")
         dest = args.out.resolve()
         dest.parent.mkdir(parents=True, exist_ok=True)
         archive, identity = build_development(dest)
@@ -202,7 +202,12 @@ def main():
         if args.check_managed_connect:
             proof = verify_managed_pair(archive, identity["generation_id"])
             verify_source(ROOT, args.expect_source, args.expect_tree)
-            report = proof | dict(source_sha=args.expect_source, source_tree=args.expect_tree)
+            report = proof | dict(
+                fixture_only=True,
+                generation_id=identity["generation_id"],
+                source_sha=args.expect_source,
+                source_tree=args.expect_tree,
+            )
             (dest / "smoke.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"{archive} ({identity['generation_id']})")
         return

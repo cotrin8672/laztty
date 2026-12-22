@@ -13,6 +13,7 @@ on:
       - 'tools/build_split_fixture_windows.py'
       - 'tools/check_session_generations_windows.py'
       - 'tools/split_managed_smoke.py'
+      - 'tools/test_split_fixture_windows.py'
       - 'tools/test_split_managed_smoke.py'
       - 'tools/windows_rollout_preflight.py'
   workflow_dispatch:
