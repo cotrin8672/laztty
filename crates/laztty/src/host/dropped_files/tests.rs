@@ -196,10 +196,13 @@ fn shell_data_object(path: &Path) -> Result<IDataObject> {
     }
 }
 
-fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
+fn until(stage: &str, mut ready: impl FnMut() -> bool) -> Result<()> {
     let limit = Instant::now() + Duration::from_secs(8);
     while !ready() {
-        ensure!(Instant::now() < limit, "OSC 72 fixture timed out");
+        ensure!(
+            Instant::now() < limit,
+            "OSC 72 fixture timed out waiting for {stage}"
+        );
         thread::sleep(Duration::from_millis(15));
     }
     Ok(())
@@ -222,7 +225,7 @@ fn negotiate(
         "copy accepted before the client replied"
     );
     // Even the plain pane's disabled status arrives over the session connection.
-    until(|| {
+    until("drag negotiation reply", || {
         effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, point, &mut effect) }.unwrap();
@@ -297,9 +300,9 @@ impl NativeDropTest {
             .target
             .clone();
         let window = windows::Win32::Foundation::HWND(crate::gui::hwnd(&dispatch.window)?);
-        let point = |pane| -> Result<POINTL> {
+        let point = |label, pane| -> Result<POINTL> {
             let mut output = None;
-            until(|| {
+            until(label, || {
                 output = dispatch
                     .model
                     .borrow_mut()
@@ -316,8 +319,8 @@ impl NativeDropTest {
                 y: point.y,
             })
         };
-        let left_point = point(left_id)?;
-        let right_point = point(right_id)?;
+        let left_point = point("left pane DND-READY", left_id)?;
+        let right_point = point("right pane DND-READY", right_id)?;
         let data = shell_data_object(&dropped)?;
         let left_log = || fs::read_to_string(left.join("input")).unwrap_or_default();
         let right_log = || fs::read_to_string(right.join("input")).unwrap_or_default();
@@ -326,7 +329,9 @@ impl NativeDropTest {
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragOver(KEYS, right_point, &mut effect)? };
-        until(|| left_log().contains("t=m:x=-1:y=-1"))?;
+        until("left pane drag leave", || {
+            left_log().contains("t=m:x=-1:y=-1")
+        })?;
         ensure!(!left_log().contains("t=M:") && !right_log().contains("file.txt"));
         // SAFETY: `target` is a live `IDropTarget` COM object on this test STA.
         unsafe { target.DragLeave()? };
@@ -344,14 +349,14 @@ impl NativeDropTest {
                 .context("fixture URI")?
         );
         let encoded = STANDARD.encode(uri);
-        until(|| left_log().contains(&encoded))?;
+        until("dropped URI payload", || left_log().contains(&encoded))?;
         ensure!(left_log().contains("t=M:x=2:y=1") && left_log().matches("t=M:").count() == 1);
         ensure!(!right_log().contains("file.txt") && !right_log().contains("t=M:"));
 
         // A client opting out after hover must not silently get a legacy paste.
         negotiate(&target, &data, left_point, true)?;
         dispatch.model.borrow_mut().write_drop_fixture(left_id);
-        until(|| {
+        until("left pane DND-CANCELLED", || {
             dispatch
                 .model
                 .borrow_mut()
@@ -364,7 +369,7 @@ impl NativeDropTest {
         ensure!(effect == DROPEFFECT_NONE);
         // Wait for a later input on the same PTY before checking for stray pastes.
         dispatch.model.borrow_mut().write_drop_fixture(left_id);
-        until(|| left_log().matches('!').count() == 2)?;
+        until("post-cancel input", || left_log().matches('!').count() == 2)?;
         ensure!(!left_log().contains("file.txt") && left_log().matches("t=M:").count() == 1);
 
         // A deliberate release on the plain pane retains the existing paste path.
@@ -373,7 +378,9 @@ impl NativeDropTest {
         // SAFETY: `target` and `data` are live COM objects on this test STA.
         unsafe { target.Drop(&data, KEYS, right_point, &mut effect)? };
         ensure!(effect == DROPEFFECT_COPY);
-        until(|| right_log().contains("日本語 file.txt"))?;
+        until("plain pane fallback paste", || {
+            right_log().contains("日本語 file.txt")
+        })?;
         ensure!(!right_log().contains("t=M:"));
         crate::host::chrome_tests::check_reentrant_grips(&dispatch)
     }
