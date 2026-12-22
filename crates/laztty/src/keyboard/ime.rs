@@ -164,6 +164,13 @@ mod tests {
         gate.mark_skipped_at(1, base);
         assert!(gate.take_skipped_at(1, base + Duration::from_secs(29)));
         gate.mark_skipped_at(1, base);
+        gate.mark_skipped_at(2, base + Duration::from_secs(20));
+        assert!(!gate.take_skipped_at(1, base + Duration::from_secs(30)));
+        assert!(
+            gate.take_skipped_at(2, base + Duration::from_secs(30)),
+            "expired lookup must keep a younger marker"
+        );
+        gate.mark_skipped_at(1, base);
         assert!(!gate.take_skipped_at(1, base + Duration::from_secs(30)));
         // Fill the queue to capacity with fresh markers followed by one expired
         // marker. Pruning on mark must remove the expired one without evicting
