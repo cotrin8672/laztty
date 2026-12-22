@@ -45,8 +45,14 @@ pub(super) struct DrawnTiles {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<Tile>() <= 160);
-    assert!(size_of::<DrawnTiles>() <= 80);
+    assert!(
+        size_of::<Tile>() <= 160,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+    assert!(
+        size_of::<DrawnTiles>() <= 80,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
 };
 
 pub(super) fn append(

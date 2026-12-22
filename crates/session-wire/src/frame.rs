@@ -133,10 +133,22 @@ pub struct DecodedCells {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<WireFrame>() <= 368);
-    assert!(size_of::<EncodedCells>() <= 64);
-    assert!(size_of::<DecodedCells>() <= 16);
-    assert!(size_of::<CellEpoch>() <= 32);
+    assert!(
+        size_of::<WireFrame>() <= 368,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+    assert!(
+        size_of::<EncodedCells>() <= 64,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+    assert!(
+        size_of::<DecodedCells>() <= 16,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
+    assert!(
+        size_of::<CellEpoch>() <= 32,
+        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+    );
 };
 
 impl WireFrame {

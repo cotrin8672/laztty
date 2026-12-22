@@ -18,7 +18,10 @@ pub(super) struct WireSizedText {
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<WireSizedText>() <= 64);
+const _: () = assert!(
+    size_of::<WireSizedText>() <= 64,
+    "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+);
 
 pub(super) fn encode(
     blocks: &[SizedText],

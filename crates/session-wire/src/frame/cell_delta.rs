@@ -18,7 +18,10 @@ pub(super) struct CellDelta {
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<CellDelta>() <= 40);
+const _: () = assert!(
+    size_of::<CellDelta>() <= 40,
+    "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
+);
 
 impl CellDelta {
     pub(super) fn unchanged(&self) -> bool {
