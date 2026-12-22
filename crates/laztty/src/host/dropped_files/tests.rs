@@ -375,7 +375,7 @@ impl NativeDropTest {
         ensure!(effect == DROPEFFECT_COPY);
         until(|| right_log().contains("日本語 file.txt"))?;
         ensure!(!right_log().contains("t=M:"));
-        Ok(())
+        crate::host::chrome_tests::check_reentrant_grips(&dispatch)
     }
 }
 
