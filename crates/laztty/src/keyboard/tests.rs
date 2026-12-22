@@ -616,12 +616,14 @@ fn skipped_translation_only_applies_to_physical_keydowns() {
         ElementState::Pressed,
     );
     let pressed = event(RunePhysicalKey::Code(KeyCode::KeyA), ElementState::Pressed);
-    assert!(!(takes_skipped_translation(&released) && gate.take_skipped(scan)));
-    assert!(!(takes_skipped_translation(&bare_char) && gate.take_skipped(scan)));
-    assert!(takes_skipped_translation(&pressed) && gate.take_skipped(scan));
-    assert!(!gate.take_skipped(scan));
+    let take = |event| take_skipped_translation(&gate, event);
+    assert!(!take(&released));
+    assert!(!take(&bare_char));
+    assert!(gate.skipped_pending());
+    assert!(take(&pressed));
+    assert!(!gate.skipped_pending());
     // An AltGr pseudo-Ctrl marker must not apply to the following real key.
     gate.mark_skipped(0x1d);
-    assert!(takes_skipped_translation(&pressed));
-    assert!(!gate.take_skipped(scan));
+    assert!(!take(&pressed));
+    assert!(gate.skipped_pending());
 }
