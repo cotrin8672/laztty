@@ -304,8 +304,8 @@ fn closing_while_the_choice_is_being_saved_ends_the_session_before_shell_start()
         });
         assert_eq!(session.shell_starts_for_test(), 0);
         assert!(matches!(
-            session.poll(other.id, None, None).unwrap(),
-            Reply::Ended
+            session.poll_view(other.id, None, None).unwrap(),
+            crate::session_server::session::PollOutcome::Ended
         ));
         let saved = store.saved(NAME);
         assert_eq!(saved.saved_generation, before.saved_generation + 2);

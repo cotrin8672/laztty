@@ -7,7 +7,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::frame as test_frame;
+pub use test_support::{frame as test_frame, read_test_view, write_test_view};
 mod receive;
 mod text_sizing;
 

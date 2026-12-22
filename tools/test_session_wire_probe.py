@@ -29,12 +29,10 @@ class WireProbeTests(unittest.TestCase):
         self.assertEqual(packet[4:5], b"\xa1")
         self.assertEqual(wire.receive(reader(packet), True), {"PollCells": {"after": None, "resync": True}})
 
-    def test_chunked_synchronous_view_uses_zero_length_sentinels(self):
-        body = cbor2.dumps({"Snapshot": {"panes": [1, 2]}})
-        data = chunk(b"") + chunk(body[:4]) + chunk(body[4:]) + chunk(b"")
-        self.assertEqual(wire.receive(reader(data), True), cbor2.loads(body))
-        with self.assertRaises(EOFError):
-            wire.receive(reader(data[:-1]), True)
+    def test_control_does_not_accept_a_retired_view_sentinel(self):
+        for binary in (False, True):
+            with self.assertRaises(AssertionError):
+                wire.receive(reader(chunk(b"")), binary)
 
     def test_window_view_can_straddle_two_other_lanes(self):
         body = cbor2.dumps({"link": {"point": {"col": 3}}})

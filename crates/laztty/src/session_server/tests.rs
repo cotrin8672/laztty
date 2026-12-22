@@ -5,8 +5,9 @@ mod parity;
 mod recovery;
 mod saved_workspace;
 
+use super::session::PollOutcome;
 use super::*;
-use crate::session_wire::{Command, Input, Physical, Snapshot};
+use crate::session_wire::{Command, Input, Physical, Snapshot, WheelScroll};
 use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -599,19 +600,8 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     });
     // A forced refresh still returns every field but shares the cells of the
     // previously captured view. The wheel steps below then change those cells.
-    let mut refresh = || {
-        let Reply::Snapshot(snapshot) = harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: None,
-                },
-                std::process::id(),
-            )
-            .unwrap()
-        else {
+    let refresh = || {
+        let PollOutcome::Snapshot { snapshot, .. } = poll_view(&view, None) else {
             panic!("expected a full view");
         };
         snapshot.panes.into_iter().find(|p| p.id == pane).unwrap()
@@ -620,22 +610,21 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let second = refresh();
     assert!(first.frame.shares_encoded_cells(&second.frame));
 
-    let mut step = |after, layout, serial, rows, moved| {
-        let input = Request::Scroll {
-            after,
-            layout,
-            scroll: WheelScroll {
-                pane,
-                rows,
-                shift: false,
-                serial: Some(serial),
-            },
-        };
-        let Reply::Snapshot(snapshot) = harness
-            .server
-            .request(&mut view, input, std::process::id())
-            .unwrap()
-        else {
+    let step = |after, layout, serial, rows, moved| {
+        let a = view.as_ref().unwrap();
+        a.session
+            .scroll(
+                a.id,
+                layout,
+                WheelScroll {
+                    pane,
+                    rows,
+                    shift: false,
+                    serial: Some(serial),
+                },
+            )
+            .unwrap();
+        let PollOutcome::Snapshot { snapshot, .. } = poll_view(&view, after) else {
             panic!("expected the updated viewport in the wheel poll");
         };
         let ack = snapshot.scroll_ack.unwrap();
@@ -815,18 +804,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
 
     assert_eq!(wake.seq(), wake_seq);
     assert!(matches!(
-        harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: Some(fg_rev)
-                },
-                std::process::id(),
-            )
-            .unwrap(),
-        Reply::Unchanged
+        poll_view(&view, Some(fg_rev)),
+        PollOutcome::Unchanged { .. }
     ));
 
     // Switching to Tab 0 shows that the background pane processed its PTY output.
@@ -871,17 +850,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             harness.snapshot(&mut view).labels,
             diagnostics()
         );
-        if let Reply::Snapshot(snapshot) = harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: Some(fg_after_switch.revision),
-                },
-                std::process::id(),
-            )
-            .unwrap()
+        if let PollOutcome::Snapshot { snapshot, .. } =
+            poll_view(&view, Some(fg_after_switch.revision))
             && snapshot
                 .labels
                 .first()
@@ -951,18 +921,8 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     session.output_ready();
     assert!(session_wake.seq() > seq1);
     assert!(matches!(
-        harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: Some(rev_before),
-                },
-                std::process::id(),
-            )
-            .unwrap(),
-        Reply::Unchanged
+        poll_view(&view, Some(rev_before)),
+        PollOutcome::Unchanged { .. }
     ));
     assert!(!session.take_dnd(attach_id).is_empty());
 
@@ -1029,6 +989,11 @@ pub(super) struct Harness {
     ready: mpsc::Receiver<Arc<OutputWake>>,
 }
 
+fn poll_view(view: &Option<Attachment>, after: Option<u64>) -> PollOutcome {
+    let a = view.as_ref().unwrap();
+    a.session.poll_view(a.id, after, None).unwrap()
+}
+
 impl Harness {
     pub(super) fn new() -> Self {
         let (output, ready) = mpsc::channel();
@@ -1068,19 +1033,8 @@ impl Harness {
     }
 
     pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
-        match self
-            .server
-            .request(
-                view,
-                Request::PollCells {
-                    resync: false,
-                    after: None,
-                },
-                std::process::id(),
-            )
-            .unwrap()
-        {
-            Reply::Snapshot(snapshot) => snapshot,
+        match poll_view(view, None) {
+            PollOutcome::Snapshot { snapshot, .. } => snapshot,
             _ => panic!("expected live session snapshot"),
         }
     }
@@ -1219,27 +1173,39 @@ pub(crate) fn drop_fixture(
         name: NAME.into(),
         launch,
     })?;
-    let Reply::Snapshot(before) = client.request(Request::PollCells {
-        resync: false,
-        after: None,
-    })?
-    else {
-        bail!("initial pane missing")
+    let control = |client: &mut crate::session_client::SessionClient, operation| {
+        client.request(Request::Control {
+            name: NAME.into(),
+            session_id: None,
+            operation,
+        })
     };
-    client.execute(Request::Command {
-        layout: Some(before.layout_revision),
-        command: Command::Open {
-            split: Some(laztty_session::Direction::Right),
+    let Reply::Controlled(wire::ControlReply::Panes { panes }) =
+        control(&mut client, wire::Control::Panes {})?
+    else {
+        bail!("missing initial pane list");
+    };
+    let [left_pane] = panes.as_slice() else {
+        bail!("expected one initial pane");
+    };
+    let left_id = left_pane.pane_id;
+    let Reply::Controlled(wire::ControlReply::Created {
+        pane_id: right_id, ..
+    }) = control(
+        &mut client,
+        wire::Control::Split {
+            pane_id: left_id,
+            direction: laztty_session::Direction::Right,
             argv: command,
             cwd: Some(right.to_string_lossy().into_owned()),
         },
-    })?;
-    let Reply::Snapshot(after) = client.request(Request::PollCells {
-        resync: false,
-        after: None,
-    })?
+    )?
     else {
-        bail!("split pane missing")
+        bail!("split pane missing");
     };
-    Ok((client, before.active, after.active))
+    client.execute(Request::Command {
+        layout: None,
+        command: wire::Command::FocusPane(right_id),
+    })?;
+    Ok((client, left_id, right_id))
 }

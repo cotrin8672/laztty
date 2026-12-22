@@ -19,7 +19,7 @@ mod window;
 use crate::output_wake::{OutputWake, SessionKey, Wake};
 use crate::{
     session_pipe::{self, Access, Pipe, Scope},
-    session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
+    session_wire::{self as wire, Command, Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::TerminalSession;
@@ -260,11 +260,7 @@ impl Server {
             let reply = self
                 .request_as(&mut attachment, request, peer_pid, host_desktop)
                 .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
-            if matches!(reply, Reply::Snapshot(_)) {
-                wire::write_view_with(pipe, &reply, codec)?;
-            } else {
-                wire::write_with(pipe, &reply, codec)?;
-            }
+            wire::write_with(pipe, &reply, codec)?;
         }
     }
 
@@ -384,18 +380,9 @@ impl Server {
                 );
                 Ok(Reply::Controlled(session.control(operation)?))
             }
-            Request::PollCells { after, resync } => attachment
-                .as_ref()
-                .context("attach to a session before polling")?
-                .poll(if resync { None } else { after }),
-            Request::Scroll {
-                after,
-                layout,
-                scroll,
-            } => attachment
-                .as_ref()
-                .context("attach to a session before scrolling")?
-                .scroll(after, layout, scroll),
+            Request::PollCells { .. } | Request::Scroll { .. } => {
+                bail!("start a session window before requesting a view")
+            }
             Request::Command { layout, command } => self.command(
                 attachment
                     .as_ref()
@@ -609,16 +596,6 @@ struct Attachment {
     id: u64,
     session: Arc<Session>,
     host_desktop: bool,
-}
-
-impl Attachment {
-    fn poll(&self, after: Option<u64>) -> Result<Reply> {
-        self.session.poll(self.id, after, None)
-    }
-
-    fn scroll(&self, after: Option<u64>, layout: u64, scroll: WheelScroll) -> Result<Reply> {
-        self.session.poll(self.id, after, Some((layout, scroll)))
-    }
 }
 
 impl Drop for Attachment {

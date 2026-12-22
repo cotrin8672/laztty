@@ -26,9 +26,9 @@ pub enum Lane {
 }
 
 impl Lane {
-    fn limit(self, codec: WireCodec) -> usize {
+    fn limit(self) -> usize {
         match self {
-            Self::View => super::view::view_limit(codec),
+            Self::View => super::LIMIT + laztty_display::MAX_FRAME_IMAGE_BYTES,
             Self::Control | Self::Asset => MAX_PUSH,
         }
     }
@@ -93,7 +93,7 @@ pub fn write_window<W: Write, T: Serialize>(
         lane,
         seq: 0,
         data: vec![0; 4],
-        budget: lane.limit(codec),
+        budget: lane.limit(),
     };
     codec.encode(&mut writer, value)?;
     writer.send(false)?;
@@ -132,7 +132,7 @@ impl WindowReader {
             let more = header & MORE != 0;
             let size = (header & 0xffff) as usize;
             let lane = &mut self.lanes[stream as usize];
-            let limit = stream.limit(codec);
+            let limit = stream.limit();
             ensure!(
                 seq == lane.next && (1..=PACKET).contains(&size) && size <= limit - lane.data.len(),
                 "invalid window packet"
