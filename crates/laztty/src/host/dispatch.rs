@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use rune_window::{
     dpi::PhysicalSize,
-    event::WindowEvent as RuneWindowEvent,
+    event::{ElementState, MouseButton, WindowEvent as RuneWindowEvent},
     event_loop::{ActiveEventLoop, EventLoopProxy},
     window::Window,
 };
@@ -67,7 +67,7 @@ pub(crate) struct WindowDispatch {
     pub(super) file_drop_target: RefCell<Option<dropped_files::Registration>>,
     /// A native drag from this window is in its modal loop.
     dragging: Cell<bool>,
-    pub(super) release_points: RefCell<VecDeque<(rune_window::event::MouseButton, POINT)>>,
+    pub(super) button_points: RefCell<VecDeque<(ElementState, MouseButton, POINT)>>,
     pub(super) forwarding_mouse_up: Cell<bool>,
     ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     pub(super) proxy: EventLoopProxy<Wake>,
@@ -128,7 +128,7 @@ impl WindowDispatch {
             error: RefCell::default(),
             file_drop_target: RefCell::default(),
             dragging: Cell::new(false),
-            release_points: RefCell::default(),
+            button_points: RefCell::default(),
             forwarding_mouse_up: Cell::new(false),
             ime_gate,
             proxy,
@@ -189,22 +189,19 @@ impl WindowDispatch {
     }
 
     pub(crate) fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
-        // Pair positions with rune-window's releases in their delivery order, including
-        // buffered events; never deliver a release before an earlier press.
-        let release = match &event {
-            WindowEvent::Rune(RuneWindowEvent::MouseInput {
-                state: rune_window::event::ElementState::Released,
-                button,
-                ..
-            }) => {
-                let mut points = self.release_points.borrow_mut();
-                let index = points.iter().position(|(queued, _)| queued == button);
-                index.map(|i| (*button, points.remove(i).expect("index from position").1))
+        // Match native coordinates without changing rune-window's buffered event order.
+        let positioned = match &event {
+            WindowEvent::Rune(RuneWindowEvent::MouseInput { state, button, .. }) => {
+                let mut points = self.button_points.borrow_mut();
+                let index = points
+                    .iter()
+                    .position(|(s, b, _)| s == state && b == button);
+                index.and_then(|i| points.remove(i))
             }
             _ => None,
         };
-        let event = release.map_or(event, |(button, point)| {
-            WindowEvent::MouseReleased(button, point)
+        let event = positioned.map_or(event, |(state, button, point)| {
+            WindowEvent::MouseButtonAt(state, button, point)
         });
         self.enqueue(event);
         self.error.take().map_or(Ok(self.outcome.get()), Err)

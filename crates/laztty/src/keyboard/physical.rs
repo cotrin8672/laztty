@@ -5,6 +5,37 @@ use rune_window::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// Rune derives a physical key from the VK when a synthetic alphanumeric keydown
+/// carries a conflicting scan. Match that key, not the raw message's scan.
+pub(crate) fn message_scancode(vk: u16, lparam: isize) -> Option<u32> {
+    use rune_window::platform::scancode::PhysicalKeyExtScancode;
+
+    // Rune represents a Unicode packet as an unidentified key, not a press
+    // that could consume a marker, regardless of its scan bits.
+    if vk == VK_PACKET {
+        return None;
+    }
+    let raw = ((lparam.cast_unsigned() >> 16) & 0xff) as u32;
+    let extended = lparam & (1 << 24) != 0;
+    let scan = raw | if extended { 0xe000 } else { 0 };
+    // SAFETY: Both mappings use scalar values and the calling GUI thread's keyboard layout.
+    let map = |key, mode| unsafe { MapVirtualKeyW(key, mode) };
+    let vk = u32::from(vk);
+    let alphanumeric = matches!(vk, 0x30..=0x39 | 0x41..=0x5a);
+    let scan = if raw == 0 || (alphanumeric && map(scan, MAPVK_VSC_TO_VK_EX) != vk) {
+        match map(vk, MAPVK_VK_TO_VSC_EX) {
+            0 if raw != 0 => scan,
+            mapped => mapped,
+        }
+    } else {
+        scan
+    };
+    match RunePhysicalKey::from_scancode(scan) {
+        RunePhysicalKey::Code(code) => code.to_scancode(),
+        RunePhysicalKey::Unidentified(_) => None,
+    }
+}
+
 pub(crate) fn key_modifiers() -> KeyModifiers {
     // Rune window's Windows modifier event omits lock states and modifier sides.
     let mut state = [0; 256];
