@@ -17,8 +17,6 @@ mod window;
 // Limit page requests across the whole attachment, including all mounts.
 pub(crate) const ASSET_REQUESTS: usize = 32;
 pub use self::input::{Command, Input, Physical};
-#[cfg(feature = "client")]
-pub use laztty_wire::read_view_with;
 #[cfg(test)]
 pub use laztty_wire::{CLIPBOARD_PART_BYTES, LIMIT};
 pub use laztty_wire::{
@@ -26,9 +24,7 @@ pub use laztty_wire::{
     VERSION, WireCodec, clipboard_part, fits_cell_limit, read, read_with, write, write_with,
 };
 #[cfg(feature = "server")]
-pub use laztty_wire::{
-    DormantPane, LEGACY_CLIPBOARD_BYTES, Lane, PaneFrame, write_view_with, write_window,
-};
+pub use laztty_wire::{DormantPane, LEGACY_CLIPBOARD_BYTES, Lane, PaneFrame, write_window};
 pub use webview::{
     MountSpec, PageAction, PagePush, PageRequest, PlacementSize, Surface, WindowPush,
 };
@@ -196,7 +192,6 @@ pub enum Request {
         resync: bool,
     },
     Scroll {
-        after: Option<u64>,
         layout: u64,
         scroll: WheelScroll,
     },

@@ -42,15 +42,8 @@ def length(read):
 
 def receive(read, binary):
     size = length(read)
-    if size:
-        assert size <= MAX_MESSAGE, size
-        data = exact(read, size)
-    else:
-        assert binary, "chunked JSON Hello"
-        data = bytearray()
-        while size := length(read):
-            assert size <= 64 << 10 and len(data) + size <= MAX_VIEW
-            data.extend(exact(read, size))
+    assert 0 < size <= MAX_MESSAGE, size
+    data = exact(read, size)
     if not binary:
         return json.loads(data)
     import cbor2

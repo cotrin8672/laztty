@@ -63,3 +63,74 @@ fn incomplete_asset_survives_control_and_two_completed_views() {
         assert!(input.is_empty());
     }
 }
+
+#[test]
+fn control_arrives_before_the_final_packet_of_a_large_view() {
+    let codec = WireCodec::Binary;
+    let screen = "v".repeat(PACKET + 4);
+    let out = Mutex::new(Vec::new());
+    write_window(&out, codec, Lane::View, &screen).unwrap();
+    let bytes = out.into_inner().unwrap();
+    let (first, last) = bytes.split_at(PACKET + 4);
+    let out = Mutex::new(first.to_vec());
+    write_window(&out, codec, Lane::Control, &1u8).unwrap();
+    let mut input = out.into_inner().unwrap();
+    input.extend_from_slice(last);
+    let mut events = Vec::new();
+    let view: String = WindowReader::default()
+        .read(
+            &mut input.as_slice(),
+            codec,
+            |_: &u8| false,
+            |event| {
+                events.push(event);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(events, [1]);
+    assert_eq!(view, screen);
+}
+
+#[test]
+fn short_writes_and_write_zero_preserve_packet_boundaries() {
+    struct ShortWriter {
+        body: Vec<u8>,
+        capacity: usize,
+    }
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let len = 17.min(bytes.len()).min(self.capacity - self.body.len());
+            self.body.extend_from_slice(&bytes[..len]);
+            Ok(len)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let value = "x".repeat(PACKET);
+    let encode = |capacity| {
+        let out = Mutex::new(ShortWriter {
+            body: Vec::new(),
+            capacity,
+        });
+        let result = write_window(&out, WireCodec::Binary, Lane::View, &value);
+        (result, out.into_inner().unwrap().body)
+    };
+    let (result, bytes) = encode(usize::MAX);
+    result.unwrap();
+    let decoded: String = WindowReader::default()
+        .read(
+            &mut bytes.as_slice(),
+            WireCodec::Binary,
+            |_: &()| false,
+            |_| panic!(),
+        )
+        .unwrap();
+    assert_eq!(decoded, value);
+    for at in [1, PACKET + 4, bytes.len() - 1] {
+        let (result, partial) = encode(at);
+        assert!(result.is_err());
+        assert_eq!(partial, bytes[..at]);
+    }
+}

@@ -495,50 +495,22 @@ impl Session {
         Ok((reply, ended))
     }
 
-    pub fn poll(
-        &self,
-        id: u64,
-        after: Option<u64>,
-        scroll: Option<(u64, WheelScroll)>,
-    ) -> Result<Reply> {
-        match self.poll_with_cache(id, after, scroll, None, false)? {
-            PollOutcome::Snapshot { snapshot, .. } => Ok(Reply::Snapshot(snapshot)),
-            PollOutcome::Unchanged { .. } => Ok(Reply::Unchanged),
-            PollOutcome::Ended => Ok(Reply::Ended),
-        }
-    }
-
     pub fn poll_view(
         &self,
         id: u64,
         after: Option<u64>,
         image_cache: Option<&WireImageMetaCache>,
-        cell_deltas: bool,
-    ) -> Result<PollOutcome> {
-        self.poll_with_cache(id, after, None, image_cache, cell_deltas)
-    }
-
-    fn poll_with_cache(
-        &self,
-        id: u64,
-        after: Option<u64>,
-        scroll: Option<(u64, WheelScroll)>,
-        image_cache: Option<&WireImageMetaCache>,
-        cell_deltas: bool,
     ) -> Result<PollOutcome> {
         let (capture, deadline) = {
             let mut guard = self.lock_live();
             let Some(live) = guard.as_mut() else {
                 return Ok(PollOutcome::Ended);
             };
-            if let Some((layout, scroll)) = scroll {
-                live.apply_scroll(id, layout, scroll)?;
-            }
             live.capture(id, after)?
         };
         match capture {
             Some(capture) => {
-                let (snapshot, sent_assets) = capture.encode(image_cache, after, cell_deltas)?;
+                let (snapshot, sent_assets) = capture.encode(image_cache, after)?;
                 Ok(PollOutcome::Snapshot {
                     snapshot,
                     sent_assets,
@@ -1030,7 +1002,6 @@ impl Capture {
         mut self,
         image_cache: Option<&WireImageMetaCache>,
         after: Option<u64>,
-        cell_deltas: bool,
     ) -> Result<(Snapshot, Vec<WireImageSent>)> {
         // This lock belongs to this attachment's encoding cache. The live
         // session lock is already released and other attachments can encode.
@@ -1042,12 +1013,11 @@ impl Capture {
             grid: self.grid,
         };
         let base = after.filter(|revision| {
-            cell_deltas
-                && cache.epoch
-                    == Some(CellEpoch {
-                        revision: *revision,
-                        ..epoch
-                    })
+            cache.epoch
+                == Some(CellEpoch {
+                    revision: *revision,
+                    ..epoch
+                })
         });
         let dormant = &self.dormant;
         let encode = |frames: &[(PanePlacement, Frame, FrameHistory)]| {
@@ -1077,11 +1047,11 @@ impl Capture {
                     previous.remove(&pane.id),
                     &mut remaining,
                 )?;
-                pane.frame.cache_cells = cell_deltas;
+                pane.frame.cache_cells = true;
                 Some((pane.id, cells))
             })
             .collect();
-        cache.epoch = cell_deltas.then_some(epoch);
+        cache.epoch = Some(epoch);
         Ok((
             Snapshot {
                 revision: self.revision,
@@ -1232,7 +1202,7 @@ mod tests {
             shell_events: Vec::new(),
             surfaces: Vec::new(),
         };
-        let (snapshot, _) = capture.encode(None, None, false).unwrap();
+        let (snapshot, _) = capture.encode(None, None).unwrap();
         assert_eq!(snapshot.panes[0].frame.cell_count(), 6);
         assert!(crate::session_wire::fits_cell_limit(
             &snapshot.panes,
@@ -1260,25 +1230,23 @@ mod tests {
             surfaces: vec![],
         };
 
-        for (revision, after, layout, tab, offer_deltas, expected) in [
-            (5, None, 1, 0, true, None),
-            (6, Some(4), 1, 0, true, None),
-            (7, Some(6), 1, 0, true, Some(6)),
-            (8, Some(7), 2, 0, true, None),
-            (9, Some(8), 2, 1, true, None),
-            (10, Some(9), 2, 1, false, None),
-            (11, Some(10), 2, 1, true, None),
-            (12, Some(11), 2, 1, true, Some(11)),
+        for (revision, after, layout, tab, expected) in [
+            (5, None, 1, 0, None),
+            (6, Some(4), 1, 0, None),
+            (7, Some(6), 1, 0, Some(6)),
+            (8, Some(7), 2, 0, None),
+            (9, Some(8), 2, 1, None),
+            (10, Some(9), 2, 1, Some(9)),
+            (11, Some(10), 2, 1, Some(10)),
+            (12, Some(11), 2, 1, Some(11)),
         ] {
-            let (snapshot, _) = capture(revision, layout, tab)
-                .encode(None, after, offer_deltas)
-                .unwrap();
+            let (snapshot, _) = capture(revision, layout, tab).encode(None, after).unwrap();
             assert_eq!(
                 snapshot.panes[0].frame.cell_delta_base_for_test(),
                 expected,
                 "revision {revision}"
             );
-            assert_eq!(snapshot.panes[0].frame.cache_cells, offer_deltas);
+            assert!(snapshot.panes[0].frame.cache_cells);
         }
     }
 
