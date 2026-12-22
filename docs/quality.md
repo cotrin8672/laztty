@@ -48,7 +48,7 @@ Unicode マーカーの証明は `cargo kani --manifest-path crates/terminal-cor
 
 `python tools/guards/shape.py origin/dev` は追跡中の作業ツリーと指定コミット（省略時は HEAD）を比較する。新規ファイルは `git add` 後に検査する。CI は品質検査と同じ PR・マージキューのベースを使う。`crates/` の Rust 本体は 800 行超で警告、1,500 行以上で失敗。テスト用パスと標準的な `#[cfg(test)]`・`#[test]` 項目を除く物理行の概算で、Rust の完全な構文解析ではない。`crates/` と `tools/` は直下ファイル数が 40 超で警告、60 以上で失敗。既に警告域にあるものは増加を禁止する。縮小後の値が次の上限になり、例外表は不要。
 
-Rune から windows-rs への参照移譲は `com_bridge::IntoWindowsCom` で行う。`cargo clippy --locked --workspace --all-targets -- -D warnings` は `Interface::from_raw` と `transmute_copy` を禁止する。`transmute` は `crossbeam_channel` のマクロ内部にもあるため、自前の Rust ソースでの使用・インポートを `hygiene.py` で検出する。安全性関連の `allow` / `expect` は既存の関数に限定する。属性検査はコメントと文字列を除く通常のソース表記が対象で、マクロ展開や完全な Rust 構文解析は行わない。
+Rune から windows-rs への参照移譲は `com_bridge::IntoWindowsCom` で行う。`cargo clippy --locked --workspace --all-targets -- -D warnings` は `Interface::from_raw` と `transmute_copy` を禁止する。`transmute` は `crossbeam_channel` のマクロ内部にもあるため、自前の Rust ソースでの使用・インポートを `hygiene.py` で検出する。安全性関連の `allow` / `expect` は既存の関数に限定する。`disallowed_methods` も無効になるため、`clippy::all`・`clippy::style` の一括抑制は認めない。属性検査はコメントと文字列を除く通常のソース表記が対象で、マクロ展開や完全な Rust 構文解析は行わない。
 
 ## CI の使い分け
 

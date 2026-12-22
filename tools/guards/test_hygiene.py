@@ -30,3 +30,10 @@ class HygieneTests(unittest.TestCase):
         self.assertFalse(list(violations(path, allowed)))
         self.assertTrue(list(violations(path, allowed.replace(b'stop', b'other'))))
         self.assertTrue(list(violations(path, allowed * 2)))
+
+    def test_disallowed_method_groups(self):
+        for attr in (b'#![allow(clippy::all)]', b'#[expect(clippy :: all)]',
+                     b'#[cfg_attr(windows, allow(clippy::style))]',
+                     b'#[cfg_attr(windows, cfg_attr(debug_assertions, expect(clippy :: style)))]'):
+            with self.subTest(attr=attr):
+                self.assertTrue(list(violations('src/lib.rs', attr)))

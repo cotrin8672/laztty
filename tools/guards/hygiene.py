@@ -21,7 +21,7 @@ EXCEPTIONS = {
     },
     ('crates/terminal-render/src/com_bridge.rs', 'clippy::disallowed_methods'): {'into_windows'},
 }
-LINT = re.compile(r'\b(?:unsafe_code|unsafe_op_in_unsafe_fn|clippy::(?:disallowed_methods|undocumented_unsafe_blocks|mem_forget))\b')
+LINT = re.compile(r'\b(?:unsafe_code|unsafe_op_in_unsafe_fn|clippy::(?:all|style|disallowed_methods|undocumented_unsafe_blocks|mem_forget))\b')
 NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|r(#+)".*?"\1|"(?:\\.|[^"\\])*"', re.S)
 
 
@@ -51,8 +51,7 @@ def violations(path, data):
     if b"\0" in data[:8192]:
         return
     if path.endswith('.rs') and any(token in data for token in (
-            b'transmute', b'unsafe_code', b'unsafe_op_in_unsafe_fn', b'disallowed_methods',
-            b'undocumented_unsafe_blocks', b'mem_forget')):
+            b'transmute', b'unsafe_code', b'unsafe_op_in_unsafe_fn', b'clippy')):
         yield from suppressions(path, data)
     for match in LOCAL.finditer(data):
         line = data.count(b"\n", 0, match.start()) + 1
