@@ -32,8 +32,6 @@ fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
     let surface = frame.pop().unwrap();
     assert_eq!(surface.pane, PANE);
     assert_eq!(surface.instance, INSTANCE);
-    assert!(surface.interactive);
-    assert_eq!((surface.spec.size.rows, surface.spec.size.cols), (4, 13));
     let request = |pane, generation, action| PageRequest {
         pane,
         id: surface.id,
@@ -79,7 +77,6 @@ fn pane_removal_is_local_and_keeps_the_retained_svg_route() {
         cols: 3,
         rows: 2,
         zindex: -17,
-        interactive: Some(false),
         ..Default::default()
     };
     let mut view = apc::View::default();
@@ -93,7 +90,6 @@ fn pane_removal_is_local_and_keeps_the_retained_svg_route() {
     assert_ne!(first.id, second.id);
     assert!((first.id & (1 << 63)) != 0 && (second.id & (1 << 63)) != 0);
     for surface in &projected {
-        assert!(!surface.interactive);
         assert_eq!(
             surface.spec.entry(),
             format!("orzma://apc-{INSTANCE}/index.svg")

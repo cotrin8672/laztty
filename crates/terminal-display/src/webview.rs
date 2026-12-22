@@ -38,8 +38,6 @@ pub struct WebviewPlacement {
     pub parent_offset_y: u16,
     #[serde(default)]
     pub viewport_fixed: bool,
-    #[serde(default)]
-    pub interactive: Option<bool>,
 }
 
 impl Default for WebviewPlacement {
@@ -56,7 +54,6 @@ impl Default for WebviewPlacement {
             parent_offset_x: 0,
             parent_offset_y: 0,
             viewport_fixed: false,
-            interactive: None,
         }
     }
 }

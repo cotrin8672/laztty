@@ -1,7 +1,7 @@
 //! Projection for terminal-owned documents. This path never constructs a
 //! socket registration or grants a document any command or bridge capability.
 use super::pages::{Connection, Slot};
-use crate::session_wire::{MountSpec, PageAction, PageRequest, PlacementSize, Surface};
+use crate::session_wire::{MountSpec, PageAction, PageRequest, Surface};
 use laztty_core::{ApcDocument, WebviewPlacement};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -63,13 +63,8 @@ impl View {
                 // Prefix numeric placement identifiers so browser URL parsers
                 // do not interpret the host as an IPv4 address.
                 handle: format!("apc-{}", placement.id),
-                size: PlacementSize {
-                    rows: placement.rows,
-                    cols: placement.cols,
-                },
                 svg: document.svg(),
             },
-            interactive: placement.interactive.unwrap_or(true),
         });
         true
     }

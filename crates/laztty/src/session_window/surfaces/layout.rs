@@ -14,7 +14,6 @@ use std::collections::HashMap;
 pub(in crate::session_window) struct Target {
     pub(super) id: Id,
     pub(super) placement: Placement,
-    pub(super) interactive: bool,
     pub(super) zindex: i32,
 }
 
@@ -109,9 +108,7 @@ impl Surfaces {
     }
 
     pub(super) fn accepts(&self, id: Id) -> bool {
-        self.targets
-            .iter()
-            .any(|target| target.id == id && target.interactive)
+        self.targets.iter().any(|target| target.id == id)
     }
 }
 
@@ -156,7 +153,6 @@ impl AttachedWindow {
                         id,
                         placement,
                         zindex: anchor.zindex,
-                        interactive: surface.interactive && anchor.interactive.unwrap_or(true),
                     });
                 }
             }
@@ -238,7 +234,6 @@ mod tests {
         let mut targets = [(4, i32::MAX), (3, -1), (2, -1), (1, -9)].map(|(id, zindex)| Target {
             id: (5, id),
             zindex,
-            interactive: true,
             placement: Placement {
                 bounds: Default::default(),
                 clip: Default::default(),
