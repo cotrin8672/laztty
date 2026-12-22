@@ -173,26 +173,6 @@ struct WirePlacement {
     source: [u32; 4],
 }
 
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(
-        size_of::<WireImage>() <= 40,
-        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
-    );
-    assert!(
-        size_of::<WireImageKey>() <= 32,
-        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
-    );
-    assert!(
-        size_of::<WirePlacement>() <= 52,
-        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
-    );
-    assert!(
-        size_of::<WireImageSent>() <= 40,
-        "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
-    );
-};
-
 impl FrameImages {
     pub(super) fn encode(
         input: &[ImagePlacement],

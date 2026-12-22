@@ -2,7 +2,7 @@ pub use laztty_terminal_api::PhysicalKey;
 use libghostty_vt::key::Key;
 
 macro_rules! native_keys {
-    ($($name:ident = $code:literal => $key:ident $(/ $gui:ident)?),+ $(,)?) => {
+    ($($name:ident = $code:literal => $key:ident),+ $(,)?) => {
         pub(crate) fn native(key: PhysicalKey) -> Option<Key> {
             match key.code() {
                 $($code => Some(Key::$key),)+

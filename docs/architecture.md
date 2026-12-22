@@ -11,7 +11,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | 領域 | 方針 | 現在地 |
 | --- | --- | --- |
 | HTML | `webview2-com`、`windows`、DirectComposition | Orzma v2 の WebView を同じ HWND 内で扱う。[Surface プロトコル](protocol.md) |
-| ウィンドウ・入力管理 | `rune-window` | 通常起動は `Window` と `ApplicationHandler` を使用。生成・イベントループ・再描画要求・DPI・フォーカス・マウス捕捉・全画面の切り替えを Rune のウィンドウ層に任せる。`<leader>` 待ちの IME 変換抑止だけ `WH_GETMESSAGE` フックで行う |
+| ウィンドウ・入力管理 | `winit` 0.30.13 | 通常起動は `Window` と `ApplicationHandler` を使用。生成・イベントループ・再描画要求・DPI・フォーカス・マウス捕捉・全画面の切り替えを winit に任せる |
 | 合成 | Rune DX12、DirectComposition | 端末と WebView2 を同じ HWND に合成する。端末だけの経路はプレマルチプライドαの DXGI スワップチェーンを使う。WebView を配置したウィンドウでは端末のサーフェスと WebView の位置を同じ `Commit` に載せる。背景の透過と Desktop Acrylic を維持する |
 | 文字描画 | Rune の端末グリッド | Ghostty のセルを Rune の行に変換し、本文・カーソル・サイドバーとホバータイトルバーを既存の DirectComposition 描画先に合成する。[描画](../crates/terminal-render/src/frame_render.rs) |
 | 幾何・レイアウト | `laztty-geometry` | グリッド座標、Surface 配置・クリップ、ペインカード余白、スクロール補間曲線などの OS・GPU 非依存の幾何計算をまとめる。[幾何](../crates/window-geometry/src/lib.rs) |
@@ -22,7 +22,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 
 フォント処理、設定ファイル監視、クリップボード、URL、キー入力、履歴検索を既存クレートに任せられる範囲は、[クレート選定の調査](library-choices.md) に記録している。
 
-`rune-window` のイベントからキー入力、マウス操作、IME の未確定文字と確定文字を受け取り、候補位置を `Window::set_ime_cursor_area` で指定する。カーソル点滅などの期限はイベントループの `WaitUntil` に渡す。PTY の出力はサーバーが処理し、接続中の GUI に表示の更新を通知する。
+winit のイベントからキー入力、マウス操作、IME の未確定文字と確定文字を受け取り、候補位置を `Window::set_ime_cursor_area` で指定する。カーソル点滅などの期限はイベントループの `WaitUntil` に渡す。PTY の出力はサーバーが処理し、接続中の GUI に表示の更新を通知する。
 
 Windows 固有の処理には、ConPTY のキー情報の補完、IME の変換対象節とは独立したキャレット位置の取得、ホバータイトルバーのドラッグ判定、タイトルバーなしフレームの寸法、複数ファイルをまとめたドロップがある。
 
@@ -58,11 +58,11 @@ flowchart LR
 
 端末履歴のスクロール位置は Ghostty の表示先頭行と 1 行未満の端数で表す。端数を物理ピクセルに換算し、表示先頭の手前の行をクリップ範囲まで描く。文字、セル背景、Kitty 画像、出力行に結び付いた WebView の描画位置と、ポインターの当たり判定には、その時点の表示位置を使う。
 
-通常画面の履歴では、整数目盛りの縦ホイール入力を 1 目盛り 3 行に換算する。同じ方向の追加入力では最後に表示した位置と速度を起点に、残り距離と追加入力の合計を三次曲線で補間する。逆方向の入力では前方向の残り距離を捨てる。どちらも終点で速度はゼロになる。次の描画期限は rune-window に渡す。端数の目盛りと `PixelDelta`、Windows のアニメーション効果がオフの場合は、今回の移動距離を直ちに反映する。フォーカス中の WebView へのホイール転送、マウス報告を使う TUI、代替画面の矢印転送、ズームはそれぞれの経路を使う。[補間曲線](../crates/window-geometry/src/wheel_curve.rs) · [Windows でのスクロール検証](validation.md#ホイールの時間補間)
+通常画面の履歴では、整数目盛りの縦ホイール入力を 1 目盛り 3 行に換算する。同じ方向の追加入力では最後に表示した位置と速度を起点に、残り距離と追加入力の合計を三次曲線で補間する。逆方向の入力では前方向の残り距離を捨てる。どちらも終点で速度はゼロになる。次の描画期限は winit に渡す。端数の目盛りと `PixelDelta`、Windows のアニメーション効果がオフの場合は、今回の移動距離を直ちに反映する。フォーカス中の WebView へのホイール転送、マウス報告を使う TUI、代替画面の矢印転送、ズームはそれぞれの経路を使う。[補間曲線](../crates/window-geometry/src/wheel_curve.rs) · [Windows でのスクロール検証](validation.md#ホイールの時間補間)
 
 単発の補間時間は 78 ms、長い連続入力でも最長 85 ms。開始速度は移動距離を所要時間で割った値とし、最初の描画に移動量が集中するのを防ぐ。次のサンプル時刻は直前のサンプルから 1 リフレッシュ周期先に置く。描画や名前付きセッションの応答を待つ間もこの周期に含める。通常起動で描画サーフェスを取得できなかった場合は、そのフレームまでに適用した位置で補間を打ち切る。
 
-Rust の `keyframe` は始点・終点・経過時間から値を求められる。ここでは描画が成功した時点の速度を次の曲線へ渡し、履歴端までの距離で速度と時間を制限する必要があるため、曲線の位置とその導関数を同じモジュールで計算する。描画とタイマーには rune-window の経路を使う。[keyframe 1.1.1 の API](https://docs.rs/keyframe/1.1.1/keyframe/) · [Chromium の速度を使った目標更新](https://chromium.googlesource.com/chromium/src/+/HEAD/cc/animation/scroll_offset_animation_curve.cc)
+Rust の `keyframe` は始点・終点・経過時間から値を求められる。ここでは描画が成功した時点の速度を次の曲線へ渡し、履歴端までの距離で速度と時間を制限する必要があるため、曲線の位置とその導関数を同じモジュールで計算する。描画とタイマーには既存の winit の経路を使う。[keyframe 1.1.1 の API](https://docs.rs/keyframe/1.1.1/keyframe/) · [Chromium の速度を使った目標更新](https://chromium.googlesource.com/chromium/src/+/HEAD/cc/animation/scroll_offset_animation_curve.cc)
 
 ## 入力、座標、寿命
 

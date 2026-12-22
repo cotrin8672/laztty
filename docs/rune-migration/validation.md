@@ -1,6 +1,6 @@
 # 移行の合否判定と証跡
 
-[PR 一覧](README.md) · [API 差分](compatibility.md)。以下は実施予定。`8a2ba0fc` を起点に、PR 1 は直前の旧描画版、PR 2 は PR 1 統合版と比較する。dev 同期で挙動が変わったら同じベースで測り直す。事前の単体プローブは製品の通常起動試験を代替しない。
+[PR 一覧](README.md) · [API 差分](compatibility.md)。以下は実施予定。`8a2ba0fc` を起点に、PR 1 は直前の旧描画版、PR 2 は PR 1 統合版と比較する（PR 2 は W1 の上流 API ができるまで保留）。dev 同期で挙動が変わったら同じベースで測り直す。事前の単体プローブは製品の通常起動試験を代替しない。
 
 ## PR ごとの最短経路
 
@@ -17,18 +17,14 @@ cargo test --locked -p laztty --test output_wake_loom
 cargo test --locked -p laztty-geometry --lib surface::tests
 cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests
 cargo test --locked -p laztty --lib host::pointer::tests
-cargo test --locked -p laztty --lib gui::message_hook_tests
-cargo test --locked -p laztty --lib keyboard::ime::tests
-cargo test --locked -p laztty --lib session_window::keyboard::tests::skip_marker
-cargo test --locked -p laztty --lib keyboard::tests::skipped_translation
 cargo tree --locked -p laztty --no-default-features --features client -e normal,build
 cargo tree --locked -p laztty --no-default-features --features server-bin -e normal,build
 ```
 
 - 両 PR：比較対象と同じ GPU とフォントで下表の関連行を実行。テストフィルターの一致 0 件、実 adapter 不明、キャプチャ欠落は合格に数えない。
 - 事前確認：外部プロジェクトの manifest、lock の Rune SHA、Windows SDK、実行コマンド、G1–G3 ごとの成功画像または最初の診断を残す。W1 は `TranslateMessage` 前後のイベント列を記録。未解決なら該当切替 PR を止める。
-- 両 PR：`cargo tree --locked -e features -p laztty-render` と `cargo metadata --locked --format-version 1` も保存。PR 1 で旧 GPU・Parley 直接依存とパッチ、PR 2 で `winit` 依存とパッチが消えていること。`wgpu`、`wgpu-hal`、`naga`、`parley_engine`、`winit` が残れば逆依存を調べ、別用途の推移依存と製品経路を区別する。サーバーには `laztty-render`・Rune 系・WebView2・ウィンドウ系を入れない。CI の分離検査も通す。
-- 自動試験の追加分：`gui::message_hook_tests`（非 F4 の SYSKEYDOWN、拡張キー、scan=0 の MapVirtualKey、フック解除・WebView 素通し）、`keyboard::ime::tests`（8 件上限・30 秒失効・bypass 条件）、`skip_marker_consumption_keeps_webview_and_synthetic_rules`（合成・フォーカス境界）を実行する。実 IME と E2E の証跡は Ready 前に下記の実機実行で記録する。
+- 両 PR：`cargo tree --locked -e features -p laztty-render` と `cargo metadata --locked --format-version 1` も保存。PR 1 で旧 GPU・Parley 直接依存とパッチ、PR 2 で旧 winit 依存とパッチが消えていること。`wgpu`、`wgpu-hal`、`naga`、`parley_engine`、`winit` が残れば逆依存を調べ、別用途の推移依存と製品経路を区別する。サーバーには `laztty-render`・Rune 系・WebView2・ウィンドウ系を入れない。CI の分離検査も通す。
+- 自動試験の不足分：`composition_present_waits_for_release_before_signaling_ready` は `present()` 経由で release 待機と ready 通知順序を確認し、CI の workspace tree 検査は旧 GPU/Parley クレートの残存を拒否する。実 GPU/WARP・最小化復帰・WebView 再配置の証跡は下記の実機実行で記録する。
 - 最終検証：新規チェックアウトで `--locked` ビルド、`check`、配布 ZIP、Scoop manifest、同梱 DLL、ライセンスを確認。試験専用 exe の成功を出荷版の証跡にしない。
 
 `cargo metadata --locked --format-version 1` の `packages` で PR 1 は `wgpu`・`wgpu-hal`・`naga`、PR 2 は加えて `winit` が全件ゼロであること。残存理由の説明だけでは合格にしない。カバレッジ・認知的複雑度・cargo-mutants は同条件のベースと品質サマリーを比較し、新しい未検出の退行を調べる。

@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use std::rc::Weak;
 
 use laztty_terminal_api::KeyModifiers;
-use rune_window::keyboard::ModifiersState;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -12,6 +11,7 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
 };
+use winit::keyboard::ModifiersState;
 
 use super::Inbox;
 use crate::{config::Shortcut, keyboard::is_window_close_chord};

@@ -1,5 +1,4 @@
 use laztty_terminal_api::{Modifiers, MouseButton};
-use rune_window::event::{ElementState, MouseScrollDelta};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,
@@ -11,6 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
+use winit::event::{ElementState, MouseScrollDelta};
 pub(crate) fn mouse_keys(buttons: u32, modifiers: Modifiers) -> u32 {
     buttons
         | (u32::from(modifiers.shift) * SHIFT_MASK.0 as u32)
@@ -25,7 +25,7 @@ pub(crate) fn wheel_deltas(delta: MouseScrollDelta) -> (i32, i32) {
         }
         MouseScrollDelta::PixelDelta(pixels) => (pixels.x, pixels.y),
     };
-    // Rune window reverses WM_MOUSEHWHEEL to report positive travel to the left.
+    // Winit reverses WM_MOUSEHWHEEL to report positive travel to the left.
     ((-x).round() as i32, y.round() as i32)
 }
 

@@ -2,7 +2,7 @@
 
 ## Rune の端末描画
 
-Rune の公開 API を既存の Windows ホストから使用する。端末のカーソル・選択・画像・フォーカスは laztty の状態を使い、Rune に書体・組版・DX12 描画を渡す。描画は `rune-gpu` の DX12 バックエンドと `rune-text` のテキスト API を使い、`wgpu` は使わない。ウィンドウ・入力管理も `rune-window` に統一し、`winit` は使わない。[依存定義](../crates/laztty/Cargo.toml) · [描画経路](rendering.md)
+Rune の公開 API を既存の Windows ホストから使用する。端末のカーソル・選択・画像・フォーカスは laztty の状態を使い、Rune に書体・組版・DX12 描画を渡す。描画は `rune-gpu` の DX12 バックエンドと `rune-text` のテキスト API を使い、`wgpu` は使わない。`winit` はウィンドウ・入力管理に残す。[依存定義](../crates/terminal-render/Cargo.toml) · [描画経路](rendering.md)
 
 ## 以前の Sugarloaf 版の選定記録
 

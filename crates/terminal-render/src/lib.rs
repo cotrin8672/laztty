@@ -5,7 +5,6 @@
 mod audit;
 mod background;
 mod chrome_shapes;
-mod com_bridge;
 mod composition_surface;
 mod cursor_animation;
 mod frame_render;

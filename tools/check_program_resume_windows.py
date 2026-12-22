@@ -416,7 +416,7 @@ def cancel_preparation(check, client, server, directory, item, shell):
     frame.save(check.output / "preparing-shell.png")
     started = time.monotonic()
     # Click the painted second line. Replaying the first review's coordinates
-    # after the modal dialog can leave rune-window without a fresh CursorMoved event.
+    # after the modal dialog can leave winit without a fresh CursorMoved event.
     left, top, right, bottom = marker_mask(frame).getbbox()
     dx = frame.width // 4 + (left + right) // 2
     dy = frame.height // 3 + (top + 3 * bottom) // 4
