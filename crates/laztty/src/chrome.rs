@@ -149,7 +149,7 @@ impl WindowChrome {
             renderer.place_chrome(ChromeLayer::Sidebar, None);
             return;
         };
-        let metrics = sidebar.metrics();
+        let metrics = sidebar.metrics;
         let stale = self.sidebar_key.as_ref().is_none_or(|key| {
             key.metrics != metrics
                 || key.cell != layout.cell
@@ -161,13 +161,13 @@ impl WindowChrome {
         if stale {
             let (cells, tab_rows) = sidebar_cells(
                 tabs,
-                sidebar.title_cols,
-                sidebar.rows,
+                metrics.title_cols,
+                metrics.rows,
                 options,
                 foreground,
                 self.hovered_tab,
             );
-            let shapes = sidebar_shapes(tabs, sidebar, foreground, self.hovered_tab);
+            let shapes = sidebar_shapes(tabs, metrics, foreground, self.hovered_tab);
             self.tab_rows = tab_rows;
             self.sidebar_key = Some(SidebarKey {
                 tabs: tabs.to_vec(),
@@ -182,13 +182,13 @@ impl WindowChrome {
                 renderer.set_chrome_cells(
                     ChromeLayer::Sidebar,
                     ChromeCells {
-                        cols: sidebar.title_cols,
+                        cols: metrics.title_cols,
                         rows: self.tab_rows.len() as u16,
                         offset: (
-                            sidebar.text_offset_x() as i32,
-                            sidebar.text_offset_y(layout.cell.1) as i32,
+                            metrics.text_offset_x() as i32,
+                            metrics.text_offset_y(layout.cell.1) as i32,
                         ),
-                        row_stride: sidebar.stride(),
+                        row_stride: metrics.stride(),
                         cells,
                     },
                 );
@@ -201,7 +201,7 @@ impl WindowChrome {
                 clip: [
                     u32::try_from(sidebar.x.max(0)).unwrap_or(0),
                     0,
-                    sidebar.width,
+                    metrics.width,
                     layout.bottom,
                 ],
             }),
