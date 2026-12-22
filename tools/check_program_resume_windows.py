@@ -876,8 +876,17 @@ def main():
                         marker = check.cwd / "reported"
                         pid = marker.read_text(encoding="ascii") if marker.exists() else ""
                         error = check.cwd / "fixture-error"
-                        check.record("resume fixture at failure", reported_pid=pid or None,
-                                     pid_live=psutil.pid_exists(int(pid)) if pid.isdecimal() else None,
+                        receipts = {}
+                        for pattern in ("receipt-*.json", "resumed-*.json"):
+                            for path in check.cwd.glob(pattern):
+                                try:
+                                    child = json.loads(path.read_bytes())["pid"]
+                                    receipts[path.name] = {"pid": child, "live": psutil.pid_exists(child)}
+                                except (KeyError, TypeError, ValueError, OSError):
+                                    receipts[path.name] = "unreadable"
+                        check.record("resume fixture at failure", initial_report_pid=pid or None,
+                                     initial_pid_live=psutil.pid_exists(int(pid)) if pid.isdecimal() else None,
+                                     recovery_receipts=receipts,
                                      fixture_error=error.read_text(encoding="utf-8") if error.exists() else None)
                         raise
 
