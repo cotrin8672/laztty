@@ -514,7 +514,7 @@ jobs:
           python -m venv "$dir\venv"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $python = "$dir\venv\Scripts\python.exe"
-          # Hard links retain the private ACL of the runner administrator’s uv cache.
+          # Hard links retain the private ACL of the runner administrator窶冱 uv cache.
           uv pip install --link-mode copy --python $python -r tools/check_session_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($env:SHARD -eq 'resume-2') {
@@ -523,6 +523,8 @@ jobs:
           }
           $bridge = ''
           if ($env:SHARD -eq 'session') {
+            & $python -m unittest discover -s tools -p test_orzma_fixture_ready.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             rustc +stable --edition=2024 tools/distribution_desktop/orzma_ssh_fixture.rs -o "$dir\orzma-ssh-fixture.exe"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $bridge = ' --orzma-bridge-fixture orzma-ssh-fixture.exe'
