@@ -317,7 +317,7 @@ impl Session {
         live.launch.surfaces.request(id, request, &live.mux)
     }
 
-    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
+    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
@@ -328,7 +328,7 @@ impl Session {
         live.launch.notify_ready();
         live.programs.focus(id, focused);
         live.clipboard
-            .focus(id, view.location.pane, focused.then_some(epoch), transfer);
+            .focus(id, view.location.pane, focused.then_some(epoch));
         view.wake.notify();
         Ok(())
     }

@@ -734,7 +734,6 @@ impl AttachedWindow {
         }
         let scene = self.scene.as_ref()?;
         if !self.layout_displayed()
-            || !self.client.supports_adjust_pane()
             || self
                 .presented_split
                 .as_ref()

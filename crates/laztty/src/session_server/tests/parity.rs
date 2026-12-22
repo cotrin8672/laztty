@@ -711,14 +711,7 @@ impl MatrixWindow<'_> {
     }
 
     fn focus(&mut self, focused: bool, epoch: u64) {
-        write_live(
-            self.pipe,
-            Request::WindowFocus {
-                focused,
-                epoch,
-                clipboard_transfer: false,
-            },
-        );
+        write_live(self.pipe, Request::WindowFocus { focused, epoch });
         self.update(None);
     }
 

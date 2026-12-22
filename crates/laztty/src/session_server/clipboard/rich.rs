@@ -112,7 +112,7 @@ mod tests {
         let clipboard = Clipboard::new(Scope::SshShare);
         let source = clipboard.source();
         source.clone().bind(8);
-        clipboard.focus(1, 8, Some(1), true);
+        clipboard.focus(1, 8, Some(1));
         assert!(source.backend().is_none());
         assert!(source.formats().is_empty());
         assert_eq!(
@@ -124,9 +124,9 @@ mod tests {
     #[test]
     fn paste_follows_the_focused_view_and_its_current_pane() {
         let clipboard = Clipboard::default();
-        clipboard.focus(1, 8, Some(1), true);
+        clipboard.focus(1, 8, Some(1));
         assert!(clipboard.focused(1, 8));
-        clipboard.focus(2, 8, Some(2), true);
+        clipboard.focus(2, 8, Some(2));
         assert!(!clipboard.focused(1, 8));
         clipboard.select(2, 9);
         assert!(!clipboard.focused(2, 8));

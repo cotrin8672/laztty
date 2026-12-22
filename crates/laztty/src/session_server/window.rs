@@ -198,13 +198,9 @@ impl Server {
                     .session
                     .scroll(attachment.id, layout, scroll)
                     .map(|()| Reply::Ok),
-                Request::WindowFocus {
-                    focused,
-                    epoch,
-                    clipboard_transfer,
-                } => attachment
+                Request::WindowFocus { focused, epoch } => attachment
                     .session
-                    .focus_window(attachment.id, focused, epoch, clipboard_transfer)
+                    .focus_window(attachment.id, focused, epoch)
                     .map(|()| Reply::Ok),
                 Request::ClipboardReply { id, text, part } => {
                     let text = match text {
