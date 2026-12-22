@@ -1203,5 +1203,9 @@ pub(crate) fn drop_fixture(
     else {
         bail!("split pane missing");
     };
+    client.execute(Request::Command {
+        layout: None,
+        command: wire::Command::FocusPane(right_id),
+    })?;
     Ok((client, left_id, right_id))
 }

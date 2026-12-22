@@ -909,14 +909,15 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("OSC 52 delivered once to a focused view; detached writes were not replayed")
 
             resize(second, [96, 30])
+            assert second.snapshot()["grid"] == START_GRID
             assert first.snapshot()["grid"] == START_GRID
             resize(first, [84, 26])
             require_grid(second, [84, 26])
             second.command("TakeSize")
             require_grid(first, [96, 30])
             resize(first, [88, 28])
-            assert second.snapshot()["grid"] == [96, 30]
             assert first.snapshot()["grid"] == [96, 30]
+            assert second.snapshot()["grid"] == [96, 30]
             sizes = [measure(second, a, "A", a_pid, "1"), measure(first, b, "B", b_pid, "2")]
             second.close()
             require_grid(first, [88, 28])
