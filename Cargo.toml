@@ -62,7 +62,7 @@ unsafe_op_in_unsafe_fn = "deny"
 undocumented_unsafe_blocks = "deny"
 cast_sign_loss = "warn"
 mem_forget = "warn"
-disallowed_methods = "warn"
+disallowed_methods = "deny"
 
 [profile.dev.package."*"]
 debug = false
