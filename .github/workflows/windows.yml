@@ -266,6 +266,7 @@ jobs:
           path: target/quality/test-execution.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: Verify DX12 readback, native clipboard, OLE drops and applicable ConPTY applications
         timeout-minutes: 15
         env:
@@ -284,6 +285,7 @@ jobs:
           path: target/native-e2e/
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi
         if: steps.ghostty_abi.outputs.changed == 'true'
@@ -333,6 +335,7 @@ jobs:
           path: target/quality/retention-mutation/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: List changed Windows-host mutation candidates without running them
         id: host-mutation-discovery
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -355,6 +358,7 @@ jobs:
           path: target/quality/windows-mutation-exploration/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: Check pending program recovery and durable discard mutations
         id: resume-mutations
         env:
@@ -367,6 +371,7 @@ jobs:
           path: target/quality/program-resume-mutation/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -428,6 +433,7 @@ jobs:
           name: windows-x64
           path: target/package/
           if-no-files-found: error
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -564,6 +570,7 @@ jobs:
           name: windows-desktop-e2e-${{ matrix.shard }}
           path: target/desktop-e2e/
           if-no-files-found: error
+          overwrite: true
 
   check:
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
@@ -599,6 +606,7 @@ jobs:
           name: windows-desktop-e2e
           path: desktop-e2e/
           if-no-files-found: error
+          overwrite: true
       - name: Require Windows tests, distribution, and applicable quality checks
         if: always()
         shell: bash

@@ -128,6 +128,17 @@ class DesktopShardsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "resume-2"):
                 collect_reports(root, "success")
 
+    def test_rerun_workflow_artifact_uploads_overwrite_stale_attempts(self):
+        root = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        for name in ("windows.yml", "quality.yml"):
+            text = (root / name).read_text(encoding="utf-8")
+            blocks = text.split("uses: actions/upload-artifact@")[1:]
+            self.assertTrue(blocks, f"expected upload-artifact steps in {name}")
+            for index, block in enumerate(blocks, 1):
+                section = block.split("\n      - ", 1)[0].split("\n\n  ", 1)[0]
+                with self.subTest(workflow=name, upload=index):
+                    self.assertIn("overwrite: true", section)
+
 
 def http_error(status):
     return HTTPError("https://github.com/asset", status, "error", {}, None)
