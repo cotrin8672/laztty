@@ -165,12 +165,19 @@ mod tests {
         assert!(gate.take_skipped_at(1, base + Duration::from_secs(29)));
         gate.mark_skipped_at(1, base);
         assert!(!gate.take_skipped_at(1, base + Duration::from_secs(30)));
-        // Mixed ages prune the expired marker without evicting the fresh one at the cap.
-        for scan in 10..18 {
-            gate.mark_skipped_at(scan, base + Duration::from_secs(31));
+        // Fill the queue to capacity with fresh markers followed by one expired
+        // marker. Pruning on mark must remove the expired one without evicting
+        // the oldest fresh marker via the 8-item cap.
+        for scan in 10..17 {
+            gate.mark_skipped_at(scan, base + Duration::from_secs(20));
         }
+        gate.mark_skipped_at(1, base);
         gate.mark_skipped_at(99, base + Duration::from_secs(31));
-        assert!(!gate.take_skipped_at(10, base + Duration::from_secs(31)));
+        assert!(!gate.take_skipped_at(1, base + Duration::from_secs(31)));
+        assert!(
+            gate.take_skipped_at(10, base + Duration::from_secs(31)),
+            "expired pruning must not evict a fresh marker via the cap"
+        );
         assert!(gate.take_skipped_at(99, base + Duration::from_secs(31)));
     }
 
