@@ -2,6 +2,7 @@
 
 from session_wire_probe import VERSION, check_hello
 
+from contextlib import suppress
 import json
 import os
 from queue import Queue
@@ -89,7 +90,8 @@ def relay(binary, output, fixture_url):
                             record("request", point=msg["LinkAt"])
                         forward(bridge.stdin, item)
                         if (reload := reload_evidence(msg)) is not None:
-                            record("request", reload=reload)
+                            with suppress(OSError):  # Optional telemetry must not close the request stream.
+                                record("request", reload=reload)
             except BrokenPipeError:
                 pass
             except Exception as error:
@@ -130,7 +132,8 @@ def relay(binary, output, fixture_url):
                 continue
             backgrounds = pane_backgrounds(reply.get("view"))
             if backgrounds is not None and backgrounds != last_backgrounds:
-                record("response", backgrounds=backgrounds)
+                with suppress(OSError):  # Preserve delivery even if the optional trace cannot be stored.
+                    record("response", backgrounds=backgrounds)
                 last_backgrounds = backgrounds
             if feedback := reply.get("link"):
                 link = feedback.get("link")
