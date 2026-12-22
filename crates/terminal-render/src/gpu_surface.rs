@@ -282,6 +282,18 @@ impl GpuSurface {
         output
     }
 
+    fn submit_frame(
+        &mut self,
+        frame: &RenderTarget,
+        background: Option<&RenderTarget>,
+        mut encoder: rune_gpu::CommandEncoder,
+    ) {
+        frame.finish_pair(background, &mut encoder);
+        #[cfg(test)]
+        record_present_order("submit");
+        self.queue.submit([encoder.finish()]);
+    }
+
     /// Keep WARP clears and tile draws off the composition buffers. Copy only
     /// the completed raster and include the copy in the same bounded wait.
     pub fn present(
@@ -297,10 +309,7 @@ impl GpuSurface {
             raster.transition_for_d3d11(&mut encoder, background.is_some());
             raster.wait_before_d3d12(&self.queue)?;
         }
-        frame.finish_pair(background.as_ref(), &mut encoder);
-        #[cfg(test)]
-        record_present_order("submit");
-        self.queue.submit([encoder.finish()]);
+        self.submit_frame(&frame, background.as_ref(), encoder);
         let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..))).then(|| {
             // A cold WARP submission can take seconds. Let the HWND process input
             // while it warms up; the next draw uses the latest size and scene.
