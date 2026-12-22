@@ -46,7 +46,10 @@ impl LeaderImeGate {
     }
 
     pub(crate) fn sync(&self, leader_deadline: Option<Instant>, webview_focused: bool) {
-        self.leader_deadline.set(leader_deadline);
+        let was_active = self.leader_deadline.replace(leader_deadline).is_some();
+        if was_active && leader_deadline.is_none() {
+            self.skipped_keys.borrow_mut().clear();
+        }
         self.webview_focused.set(webview_focused);
     }
 
@@ -205,5 +208,19 @@ mod tests {
         assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
         gate.sync(None, false);
         assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
+    }
+
+    #[test]
+    fn ending_leader_wait_clears_unconsumed_skipped_markers() {
+        let now = Instant::now();
+        let gate = LeaderImeGate::default();
+        gate.sync(Some(now + Duration::from_secs(1)), false);
+        // An AltGr pseudo-LCtrl keydown (0x1d) that Rune never delivers as a
+        // physical press must not outlive the leader wait and affect a later press.
+        gate.mark_skipped(0x1d);
+        assert!(gate.skipped_pending());
+        gate.sync(None, false);
+        assert!(!gate.skipped_pending());
+        assert!(!gate.take_skipped(0x1d));
     }
 }

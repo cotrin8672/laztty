@@ -12,25 +12,6 @@ pub(crate) use self::ime::{LeaderImeGate, Preedit, cancel_ime_composition};
 use self::physical::filter_alt_graph;
 pub(crate) use self::physical::{key_modifiers, message_scancode};
 pub(crate) use self::press::{HeldKey, KeyPress, uses_ime_commit};
-
-/// Whether a Rune keyboard event can be the physical keydown whose
-/// `TranslateMessage` step was skipped. Releases and bare `WM_CHAR` events
-/// (unidentified physical key) must not consume the gate.
-pub(crate) fn takes_skipped_translation(event: &KeyEvent) -> bool {
-    event.state == ElementState::Pressed
-        && !matches!(event.physical_key, RunePhysicalKey::Unidentified(_))
-}
-
-/// Consume the matching skip marker for any real physical key press, even if
-/// WebView focus changed before Rune delivered this event.
-pub(crate) fn take_skipped_translation(gate: &LeaderImeGate, event: &KeyEvent) -> bool {
-    use rune_window::platform::scancode::PhysicalKeyExtScancode;
-    takes_skipped_translation(event)
-        && event
-            .physical_key
-            .to_scancode()
-            .is_some_and(|scan| gate.take_skipped(scan))
-}
 use self::press::{PendingKey, should_wait_for_text};
 #[cfg(test)]
 use self::shortcuts::prepare_shortcut_step;
@@ -54,6 +35,24 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN, WM_UNICHAR},
     },
 };
+
+/// Whether a Rune keyboard event can be the physical keydown whose
+/// `TranslateMessage` step was skipped. Releases and bare `WM_CHAR` events
+/// (unidentified physical key) must not consume the gate.
+pub(crate) fn takes_skipped_translation(event: &KeyEvent) -> bool {
+    event.state == ElementState::Pressed
+        && !matches!(event.physical_key, RunePhysicalKey::Unidentified(_))
+}
+
+/// Consume the matching skip marker for any real physical key press, even if
+/// WebView focus changed before Rune delivered this event.
+pub(crate) fn take_skipped_translation(gate: &LeaderImeGate, event: &KeyEvent) -> bool {
+    takes_skipped_translation(event)
+        && event
+            .physical_key
+            .to_scancode()
+            .is_some_and(|scan| gate.take_skipped(scan))
+}
 
 pub(crate) struct NativeInput {
     message: u32,

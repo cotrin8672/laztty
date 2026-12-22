@@ -47,7 +47,7 @@ fn opening_a_tab_keeps_argument_boundaries_and_rejects_lossy_directories() {
 fn skip_marker_consumption_keeps_webview_and_synthetic_rules() {
     use rune_window::{
         event::{ElementState, KeyEvent},
-        keyboard::{Key, KeyCode, KeyLocation, NativeKey, NativeKeyCode, PhysicalKey},
+        keyboard::{Key, KeyCode, KeyLocation, NativeKey, PhysicalKey},
         platform::scancode::PhysicalKeyExtScancode,
     };
     let gate = crate::keyboard::LeaderImeGate::default();
@@ -100,5 +100,4 @@ fn skip_marker_consumption_keeps_webview_and_synthetic_rules() {
         Some(false)
     );
     assert!(gate.skipped_pending());
-    let _ = NativeKeyCode::Unidentified;
 }
