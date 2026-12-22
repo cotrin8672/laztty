@@ -125,3 +125,9 @@ pub fn frame() -> Frame {
         next_image_frame: Some(Instant::now()),
     }
 }
+
+impl WireFrame {
+    pub fn cell_delta_base_for_test(&self) -> Option<u64> {
+        self.cell_delta.as_ref().map(|delta| delta.base)
+    }
+}

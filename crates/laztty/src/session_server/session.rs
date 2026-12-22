@@ -1273,9 +1273,8 @@ mod tests {
             let (snapshot, _) = capture(revision, layout, tab)
                 .encode(None, after, offer_deltas)
                 .unwrap();
-            let value = serde_json::to_value(&snapshot.panes[0].frame).unwrap();
             assert_eq!(
-                value["cell_delta"]["base"].as_u64(),
+                snapshot.panes[0].frame.cell_delta_base_for_test(),
                 expected,
                 "revision {revision}"
             );

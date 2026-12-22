@@ -80,7 +80,7 @@ fn cell_base(reply: &WindowReply, frame: &Frame) -> EncodedCells {
 }
 
 fn base_revision(reply: &WindowReply) -> Option<u64> {
-    serde_json::to_value(pane(reply)).unwrap()["cell_delta"]["base"].as_u64()
+    pane(reply).cell_delta_base_for_test()
 }
 
 fn assert_update(window: &WindowConnection, revision: u64, expected: &Frame, events: &[&str]) {

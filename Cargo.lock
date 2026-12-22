@@ -1237,7 +1237,6 @@ name = "laztty-wire"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64",
  "ciborium",
  "laztty-display",
  "lru",

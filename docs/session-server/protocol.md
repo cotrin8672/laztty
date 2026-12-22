@@ -30,7 +30,7 @@ GUI は Lua のハンドラに対応するユーザー変数名とコマンド�
 
 ## ウィンドウのセル差分
 
-初手だけは長さ付き JSON の `Hello { version: 3, build }`（ローカルのブリッジからは `BridgeHello`）を使う。サーバーは版・ビルドの両方を照合し、JSON で `Hello { version, build, server_pid, instance, host_desktop }` またはエラーを返す。`host_desktop` はサーバーが認証結果から決めた属性で、クライアントが選ぶ機能ではない。クライアントも版とビルドを照合する。一致しなければ接続を終え、別の形式に切り替えない。以後のセッション通信は CBOR に固定する。制御 CLI の標準入出力に使う JSON Lines とは別物である。
+初手だけは長さ付き JSON の `Hello { version: 3, build }`（ローカルのブリッジからは `BridgeHello`）を使う。サーバーは版・ビルドの両方を照合し、JSON で `Hello { version, build, server_pid, instance, host_desktop }` またはエラーを返す。`host_desktop` はサーバーが認証結果から決めた属性で、クライアントが選ぶ機能ではない。クライアントも版とビルドを照合する。一致しなければ接続を終え、別の形式に切り替えない。以後のセッション通信は CBOR に固定する。制御 CLI の標準入出力に使う JSON Lines とは別物である。 画面内の RGBA ピクセルは CBOR のバイト列で送受信し、JSON/Base64 形式は使わない。
 
 画面取得は `PollCells { after, resync }` に統一する。ウィンドウでは画面・制御・アセットを別レーンで送り、初回と明示的な再同期は全セルを返す。ウィンドウ以外の同期取得でも、受け手が単独で復元できるスナップショットを使う。
 
