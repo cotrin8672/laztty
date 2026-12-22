@@ -117,7 +117,7 @@ class DesktopProcess:
             if status == window.WAIT_TIMEOUT:
                 raise subprocess.TimeoutExpired("private desktop client", timeout)
             if status != 0:
-                raise ctypes.WinError()
+                raise ctypes.WinError(ctypes.get_last_error())
             code = wintypes.DWORD()
             window.check(window.get_exit_code(self.handle, ctypes.byref(code)))
             self.returncode = code.value
@@ -139,10 +139,20 @@ class DesktopProcess:
             return None
 
     def terminate(self):
+        from _winapi import ERROR_ACCESS_DENIED, STILL_ACTIVE
         from distribution_desktop import window
 
-        if self.poll() is None and not window.terminate(self.handle, 1) and self.poll() is None:
-            raise ctypes.WinError()
+        if self.poll() is not None or window.terminate(self.handle, 1):
+            return
+        # use_last_error=True: save TerminateProcess's error before another Win32 call.
+        error = ctypes.get_last_error()
+        code = wintypes.DWORD()
+        # As in subprocess.Popen.terminate, ACCESS_DENIED can mean the process
+        # has exited. Its handle need not be signaled yet. Leave it open for wait().
+        if (error == ERROR_ACCESS_DENIED and window.get_exit_code(self.handle, ctypes.byref(code))
+                and code.value != STILL_ACTIVE):
+            return
+        raise ctypes.WinError(error)
 
     kill = terminate
 
@@ -234,12 +244,18 @@ return {{
     def open(self, label, args, cwd, *, foreground=True, desktop=None):
         log = self.output / f"{label}-stderr.txt"
         desktop = desktop or self.desktop
+        env = self.env
+        if desktop and self.report.get("managed_server"):
+            # A window can disappear before the process finishes. Retain its
+            # exit decision even when the normal GUI exit status will be zero.
+            env = dict(env, RUST_LOG="warn,laztty::window_lifetime=debug",
+                       LAZTTY_LOG_FILE=str(self.output / f"{label}-lifetime.log"))
         if desktop is None:
             with log.open("wb") as err:
-                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
+                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=env,
                                            stdout=subprocess.DEVNULL, stderr=err)
         else:
-            process = DesktopProcess(desktop, self.binary, args, cwd, self.env, log)
+            process = DesktopProcess(desktop, self.binary, args, cwd, env, log)
         self.launches.append(Client(process, 0))
 
         def window():
@@ -264,6 +280,29 @@ return {{
         old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
         try:
             check_restored_grips(hwnd, label, self.record, send)
+        except (AssertionError, OSError, RuntimeError):
+            # Capture process state before finish()/cleanup closes our clients.
+            status = process.poll()
+            live = bool(USER.IsWindow(hwnd))
+            settled_status = status
+            if not live and status is None:
+                # Post-failure only: never retry a hit or change its expectation.
+                try:
+                    settled_status = process.wait(1)
+                except subprocess.TimeoutExpired:
+                    pass
+            servers = []
+            for c in self.launches:
+                if not c.hwnd and c.process.poll() is None:
+                    try:
+                        peers = psutil.Process(c.process.pid).children(recursive=True)
+                        servers.append((c.process.pid, [(p.pid, p.name()) for p in peers]))
+                    except psutil.Error:
+                        servers.append((c.process.pid, None))
+            self.record("resize grip failure", label=label, hwnd=hwnd, pid=process.pid,
+                        client_exit=status, settled_client_exit=settled_status,
+                        hwnd_live=live, live_managed_server_children=servers)
+            raise
         finally:
             check(set_thread_dpi(old_context))
         return client

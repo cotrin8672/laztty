@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 from ci_quality_checks import desktop_required, required_jobs
 from distribution_desktop.pointer_evidence import (
-    enable_native_pointer_log, record_fixture_click, use_hosted_cursor_alignment, verify_click,
+    align_cursor_with_retry, enable_native_pointer_log, record_fixture_click,
+    use_hosted_cursor_alignment, verify_click,
 )
 
 
@@ -48,6 +49,34 @@ class PointerEvidence(unittest.TestCase):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
                 self.assertIs(use_hosted_cursor_alignment(True), expected)
                 self.assertFalse(use_hosted_cursor_alignment(False))
+
+    def test_cursor_alignment_retries_transient_lag_and_fails_with_coordinates(self):
+        set_pos = Mock()
+        get_pos = Mock(side_effect=[(0, 0), (100, 200), (100, 200)])
+        verify = Mock(side_effect=[False, True])
+        with patch("distribution_desktop.pointer_evidence.time.sleep") as sleep:
+            align_cursor_with_retry(
+                set_pos,
+                get_pos,
+                (100, 200),
+                deadline_s=1.0,
+                interval_s=0.02,
+                verify=verify,
+                error_message="Windows cursor did not reach the owned test point",
+            )
+        self.assertEqual(set_pos.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+        with patch("distribution_desktop.pointer_evidence.time.sleep"), \
+                patch("distribution_desktop.pointer_evidence.time.monotonic", side_effect=[0.0, 1.0]), \
+                self.assertRaisesRegex(RuntimeError, r"expected \(100, 200\), observed \(0, 0\)"):
+            align_cursor_with_retry(
+                Mock(),
+                Mock(return_value=(0, 0)),
+                (100, 200),
+                deadline_s=1.0,
+                error_message="Windows cursor did not reach the owned test point",
+            )
 
     def test_click_after_explicit_native_leave_does_not_turn_no_forwarding_into_success(self):
         self.browser.state.return_value = self.state([self.CLIPPED], [self.old_press])
