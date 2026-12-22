@@ -249,9 +249,10 @@ def build(args):
     measured.update(dependency_metric(getattr(args, "dependency_log", None)))
     measured.update(timings_metric(getattr(args, "timings_log", None)))
     for job, key, metric in (("kani", "kani", kani_metric), ("miri", "miri", miri_metric)):
-        measured.update(metric(getattr(args, f"{key}_log", None)))
+        if job not in checks or checks[job] == "success":
+            measured.update(metric(getattr(args, f"{key}_log", None)))
         if checks.get(job) == "success" and key not in measured:
-            print(f"::warning::{job} succeeded but its log has no result")
+            raise ValueError(f"{job} succeeded but its log has no result")
     if getattr(args, "source_root", None):
         measured.update(proptest_metric(args.source_root))
     functions = read_json(args.complexity)

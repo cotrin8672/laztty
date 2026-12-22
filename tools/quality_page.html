@@ -261,7 +261,8 @@ const fuzzRuns = (targets) => targets.every((t) => (t.executions ?? t.runs) != n
 function fuzzStatus(rt, targets, successLabel) {
   const crashed = targets.filter((t) => t.crashed).length;
   if (crashed) return chip("bad", `${num(crashed)} ターゲットで異常`);
-  const job = rt?.jobs?.["loom-and-fuzz"];
+  if (!rt) return chip("skip", "記録なし");
+  const job = rt.jobs?.["loom-and-fuzz"];
   const steps = fuzzSteps(rt).map(([, v]) => v);
   const result = ["failure", "timed_out", "cancelled"].find((v) => steps.includes(v))
     ?? (steps.length && steps.every((v) => v === "skipped") ? "skipped" : null)

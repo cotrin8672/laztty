@@ -90,13 +90,8 @@ class ParserTest(Fixture):
 
 
 class MethodDisplayTest(unittest.TestCase):
-    def display(self, verdict, fuzz_steps, fuzz, newer=None):
+    def render(self, summary):
         # Exercise the published script, including the KPI cards, without a browser dependency.
-        summary = {"checks": {"kani": verdict, "miri": verdict},
-                   "metrics": {"kani": {"verified": 4, "failed": 0}, "miri": {"passed": 4, "failed": 0}},
-                   "history": {"runtime": {"date": "2026-12-21", "jobs": {"loom-and-fuzz": {
-                       "steps": {"fuzz · " + k: v for k, v in fuzz_steps.items()}, "result": verdict}},
-                       "methods": {"fuzz": fuzz}}, "manual": newer}}
         script = quality_page.render(summary, "o/r", False).split("<script>", 1)[1].split("</script>", 1)[0]
         driver = """
 const nodes = {};
@@ -108,6 +103,14 @@ process.stdout.write(JSON.stringify([nodes['method-table'].innerHTML, nodes.figs
         result = subprocess.run(["node", "-e", driver], input=script, capture_output=True, text=True,
                                 encoding="utf-8", check=True)
         return json.loads(result.stdout)
+
+    def display(self, verdict, fuzz_steps, fuzz, newer=None):
+        summary = {"checks": {"kani": verdict, "miri": verdict},
+                   "metrics": {"kani": {"verified": 4, "failed": 0}, "miri": {"passed": 4, "failed": 0}},
+                   "history": {"runtime": {"date": "2026-12-21", "jobs": {"loom-and-fuzz": {
+                       "steps": {"fuzz · " + k: v for k, v in fuzz_steps.items()}, "result": verdict}},
+                       "methods": {"fuzz": fuzz}}, "manual": newer}}
+        return self.render(summary)
 
     def test_partial_counts_do_not_override_check_conclusions(self):
         for verdict, word in (("failure", "失敗"), ("cancelled", "取り消し"), ("timed_out", "時間切れ"),
@@ -143,6 +146,14 @@ process.stdout.write(JSON.stringify([nodes['method-table'].innerHTML, nodes.figs
     def test_no_fuzz_targets_ran(self):
         table, _, _ = self.display("success", {"A": "skipped", "B": "skipped"}, {})
         self.assertRegex(table, r"<td>fuzz</td><td><span[^>]*>スキップ")
+
+    def test_no_runtime_history_shows_unrecorded_for_fuzz(self):
+        for history in ({}, {"runtime": {"result": "no_runs"}, "manual": {"result": "no_completed_runs"}}):
+            with self.subTest(history=history):
+                table, figures, _ = self.render({"checks": {}, "metrics": {}, "history": history})
+                self.assertRegex(table, r'<td>fuzz</td><td><span class="st skip"[^>]*>記録なし</span>')
+                self.assertNotIn("取得不能", table)
+                self.assertNotIn("fuzz の実行回数", figures)
 
 
 class ProptestInventoryTest(Fixture):
@@ -191,7 +202,7 @@ class SummaryTest(Fixture):
         self.write("kani/keyboard-replay.log", KANI_TERSE)
         self.write("miri/laztty-ghostty-checked_apc.log", LIBTEST)
         head = self.build("a" * 40, kani=kani, miri=self.dir / "miri",
-                          checks=json.dumps({"kani": {"result": "success"}}))
+                          checks=json.dumps({"kani": {"result": "success"}, "miri": {"result": "success"}}))
         metrics = head["metrics"]
         self.assertEqual((metrics["kani"]["verified"], metrics["kani"]["failed"]), (8, 1))
         self.assertEqual(metrics["kani"]["steps"]["geometry"], {"verified": 7, "failed": 0})
@@ -207,6 +218,48 @@ class SummaryTest(Fixture):
         self.assertIn("| Kani の証明 | 8 成功 / 1 失敗 | 8 成功 / 1 失敗 ※ | +0 ハーネス |", text)
         self.assertIn("| Miri のテスト |", text)
         self.assertIn("| proptest の性質 | 1 | 1 | +0 |", text)
+
+    def test_successful_kani_or_miri_without_log_result_raises(self):
+        self.write("repo/crates/demo/src/lib.rs", "")
+        self.write("kani-good/geometry.log", KANI_SUMMARY_ONLY)
+        self.write("miri-good/core.log", LIBTEST)
+        prev = self.write("prev.json", json.dumps(self.build(
+            "a" * 40, kani=self.dir / "kani-good", miri=self.dir / "miri-good",
+            checks=json.dumps({"kani": {"result": "success"}, "miri": {"result": "success"}}))))
+        empty_log = self.write("empty/run.log", "")
+        for job in ("kani", "miri"):
+            for log in (None, empty_log.parent):
+                with self.subTest(job=job, log=log), self.assertRaisesRegex(
+                        ValueError, f"{job} succeeded but its log has no result"):
+                    self.build("b" * 40, previous=prev, **{job: log},
+                               checks=json.dumps({job: {"result": "success"}}))
+
+    def test_failed_or_cancelled_kani_and_miri_do_not_overwrite_baseline(self):
+        self.write("repo/crates/demo/src/lib.rs", "")
+        self.write("kani-good/geometry.log", KANI_SUMMARY_ONLY)
+        self.write("miri-good/core.log", LIBTEST)
+        baseline = self.build("a" * 40, kani=self.dir / "kani-good", miri=self.dir / "miri-good",
+                              checks=json.dumps({"kani": {"result": "success"}, "miri": {"result": "success"}}))
+        prev = self.write("prev.json", json.dumps(baseline))
+        self.write("kani-partial/keyboard.log", KANI_TERSE)
+        self.write("miri-partial/core.log",
+                   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")
+        for status in ("failure", "cancelled"):
+            checks = json.dumps({"kani": {"result": status}, "miri": {"result": status}})
+            with self.subTest(status=status, previous=True):
+                summary = self.build("b" * 40, previous=prev, kani=self.dir / "kani-partial",
+                                     miri=self.dir / "miri-partial", checks=checks)
+                self.assertFalse(summary["metrics"]["kani"]["measured"])
+                self.assertEqual(summary["metrics"]["kani"]["sha"], "a" * 40)
+                self.assertEqual((summary["metrics"]["kani"]["verified"], summary["metrics"]["kani"]["failed"]), (7, 0))
+                self.assertFalse(summary["metrics"]["miri"]["measured"])
+                self.assertEqual(summary["metrics"]["miri"]["sha"], "a" * 40)
+                self.assertEqual((summary["metrics"]["miri"]["passed"], summary["metrics"]["miri"]["failed"]), (4, 1))
+            with self.subTest(status=status, previous=False):
+                summary = self.build("c" * 40, kani=self.dir / "kani-partial",
+                                     miri=self.dir / "miri-partial", checks=checks)
+                self.assertNotIn("kani", summary["metrics"])
+                self.assertNotIn("miri", summary["metrics"])
 
     def test_page_embeds_method_results(self):
         self.write("repo/crates/demo/src/lib.rs", "")
