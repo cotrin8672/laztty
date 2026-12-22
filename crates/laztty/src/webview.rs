@@ -2,7 +2,6 @@ mod handlers;
 mod inbox;
 mod messages;
 mod offline;
-mod page;
 mod protocol;
 mod viewport;
 
@@ -13,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use laztty_geometry::SurfacePlacement;
 use laztty_render::CompositionOverlay;
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
 use windows::{
@@ -29,7 +29,12 @@ use protocol::ProtocolPage;
 pub(crate) use inbox::ShortcutResolver;
 use offline::OfflineEnvironment;
 pub(crate) use offline::finish_offline_shutdown;
-pub(crate) use page::{FocusEvent, Placement};
+#[derive(Clone, Copy)]
+pub(crate) enum FocusEvent {
+    GotFocus,
+    LostFocus,
+    MoveFocusRequested,
+}
 
 pub(crate) struct WebView {
     // Weak callback references stop waking the host once the inbox drops.
@@ -39,7 +44,7 @@ pub(crate) struct WebView {
     overlay: CompositionOverlay,
     hwnd: HWND,
     protocol: Rc<ProtocolPage>,
-    placement: Option<Placement>,
+    placement: Option<SurfacePlacement>,
     ready: bool,
     // COM objects and the visual are released before uninitializing the STA.
     offline: Rc<offline::Attachment>,

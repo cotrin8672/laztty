@@ -471,14 +471,6 @@ impl AttachedWindow {
                 self.action_input(source_pane, Input::Text(text));
                 return Ok(());
             }
-            Action::CopyOrInterrupt if self.client.history => {
-                self.history_action(action, source_pane);
-                return Ok(());
-            }
-            Action::CopyOrInterrupt => {
-                self.action_input(source_pane, Input::Text("\x03".into()));
-                return Ok(());
-            }
             Action::ActivateKeyTable(table) => {
                 self.shortcut.borrow_mut().key_tables.push(table);
                 return Ok(());
@@ -511,6 +503,7 @@ impl AttachedWindow {
             Action::Search
             | Action::ActivateCopyMode
             | Action::CopyTo
+            | Action::CopyOrInterrupt
             | Action::ClearScrollback => {
                 self.history_action(action, source_pane);
                 return Ok(());

@@ -556,15 +556,13 @@ fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
         Request::WatchShellEvents(invalid),
         "invalid user variable name",
     );
-    write_live(
+    expect_error(
         pipe,
         Request::PollCells {
             after: None,
             resync: true,
         },
-    );
-    assert!(
-        matches!(laztty_wire::read_view_with::<Reply>(pipe, BINARY).unwrap(), Reply::Snapshot(s) if s.active == pane)
+        "start a session window before requesting a view",
     );
     match control_request(
         pipe,
@@ -713,14 +711,7 @@ impl MatrixWindow<'_> {
     }
 
     fn focus(&mut self, focused: bool, epoch: u64) {
-        write_live(
-            self.pipe,
-            Request::WindowFocus {
-                focused,
-                epoch,
-                clipboard_transfer: false,
-            },
-        );
+        write_live(self.pipe, Request::WindowFocus { focused, epoch });
         self.update(None);
     }
 
@@ -792,7 +783,6 @@ fn check_view_requests(window: &mut MatrixWindow<'_>) {
     write_live(
         window.pipe,
         Request::Scroll {
-            after: None,
             layout: window.view.layout_revision,
             scroll: wire::WheelScroll {
                 pane,

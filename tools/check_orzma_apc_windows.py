@@ -159,6 +159,8 @@ def probe(windows, case, output, report, *, hosted, unicode):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
         frames = {}
+        reply_data = None
+        reply_path = case / f"reply-{phase}"
         for label, window in windows.items():
             def rendered():
                 require_no_modal(window)
@@ -166,12 +168,18 @@ def probe(windows, case, output, report, *, hosted, unicode):
                 if error.is_file():
                     raise RuntimeError(error.read_text(encoding="utf-8"))
                 frame = window.capture()
-                return frame if bounds(frame, MARKERS[phase]) and (case / f"reply-{phase}").is_file() else None
+                if not bounds(frame, MARKERS[phase]):
+                    return None
+                try:
+                    data = reply_path.read_bytes()
+                except (FileNotFoundError, PermissionError):
+                    return None
+                return frame, data
 
-            frame = window.until(rendered, f"{label} {name}: terminal output after APC")
+            frame, reply_data = window.until(rendered, f"{label} {name}: terminal output after APC")
             frame.save(output / f"{label}-{name}.png")
             frames[label] = frame
-        replies = json.loads((case / f"reply-{phase}").read_bytes())
+        replies = json.loads(reply_data)
         report.setdefault("pty_replies", {})[name] = replies
         if replies != expected:
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
@@ -289,6 +297,20 @@ def application_parent_evidence(case):
     return evidence
 
 
+def wait_record(window, path, description, validate):
+    """Validate the first readable copy of a fixture's atomically published record."""
+    def ready():
+        try:
+            data = path.read_bytes()
+        except (FileNotFoundError, PermissionError):
+            # Windows can list the published name while it still denies a reader.
+            return False
+        validate(json.loads(data))
+        return True
+
+    window.until(ready, description)
+
+
 def run(args, output, case, report, *, ssh_share):
     data = args.binary.read_bytes()
     binary = case / "stage" / "laztty.exe"
@@ -351,8 +373,8 @@ return {{
 
             with ExitStack() as fixtures:
                 owner = open_window("owner", owner_args)
-                owner.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
-                pane_input.require_children(server, [json.loads((case / "ready").read_bytes())])
+                wait_record(owner, case / "ready", "owned ConPTY child",
+                            lambda pane: pane_input.require_children(server, [pane]))
                 report["runtime"] = bundle.loaded_runtime(server, binaries, localappdata=case)
                 windows = {"owner": owner}
                 if name:
@@ -360,8 +382,8 @@ return {{
                         "ssh_guest", ("session", "attach", name, "--via-ssh", "fixture.invalid")
                     )
                     reply_file = binary.with_name("orzma-bridge-hello.json")
-                    windows["ssh_guest"].until(reply_file.is_file, "fixture-local SSH bridge Hello")
-                    check_hello(json.loads(reply_file.read_bytes()), build, server, host_desktop=False)
+                    wait_record(windows["ssh_guest"], reply_file, "fixture-local SSH bridge Hello",
+                                lambda reply: check_hello(reply, build, server, host_desktop=False))
                     with (output / "ssh-role-stderr.log").open("wb") as errors:
                         with_fixture_bridge(binary, case, env, errors, build, server,
                                             lambda _send, _exchange, _read: None)

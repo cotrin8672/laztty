@@ -115,7 +115,7 @@ laztty session new-tab work -- nvim
 
 ### サーバー停止後に作業場所を戻す
 
-通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーと同じビルドで復旧できます。配布版の更新後も、保存時のランタイムが残っていて検証に成功すれば、そちらに処理を引き継ぎます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。更新後に `recover --list` の理由欄に `different build` と出た場合は、保存時の実行ファイルで復旧してください。保存が不要なら、更新後の実行ファイルでも明示的に破棄できます。
+通常権限で作ったローカルの名前付きセッションは、同じ Windows ユーザーであれば更新後のビルドからも直接復旧できます。GUI を閉じただけなら `laztty session attach work` で実行中のセッションに戻れます。各ビルドの `session list`・`attach`・`panes`・`close` は同じビルドのサーバーだけを対象にします。更新前に起動中の旧サーバーがある場合は、旧世代の `laztty.exe` を直接使って閉じるか、`laztty session save-and-exit <generation>` で保存終了してから新しいビルドで復旧します（`<generation>` は旧版の展開先にある `laztty-runtime.json` の `generation_id`、または `%LOCALAPPDATA%\laztty\runtimes\` 配下の登録ファイルで確認できます。0.5.0 単一 EXE 版は `save-and-exit` に対応していないため旧版の `laztty.exe` で終了してください）。新ビルドへ直接復旧したワークスペースは、同一 `build_id` を要求する旧ビルドへの巻き戻しには対応していません。保存が不要なら明示的に破棄できます。
 
 ```powershell
 laztty session recover --list
@@ -205,6 +205,15 @@ uv run --script tools/build_windows.py
 ```
 
 配布フォルダーには `laztty.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
+
+分離版の開発・検証ビルド（GUI `laztty.exe` とサーバー `laztty-server.exe` を別々にビルドする 1 世代構成）を作る場合は次を実行します。使い捨て鍵で検証できる Debug ZIP に ConPTY・シグネチャ・LuaLS 型定義を同梱します（本番リリース用ではありません）。ZIP 全体を展開して起動してください。
+
+```powershell
+$out = "target\dev-$([guid]::NewGuid().ToString('N'))"
+uv run --script tools/build_split_fixture_windows.py --one-generation --out $out
+Expand-Archive "$out\laztty-windows-x64.zip" "$out\app"
+& "$out\app\laztty.exe" -- powershell.exe
+```
 
 Night Blue のグリフを再生成するには `uv run --script tools/generate_night_blue_font.py` を実行します。アプリアイコンと背景なしの SVG から内蔵カラーフォントを生成します。
 

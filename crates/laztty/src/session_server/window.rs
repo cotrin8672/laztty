@@ -85,12 +85,8 @@ impl Server {
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
                     let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
-                        let outcome = session.poll_view(
-                            id,
-                            poll.capture_after(),
-                            Some(&confirmed_images),
-                            true,
-                        );
+                        let outcome =
+                            session.poll_view(id, poll.capture_after(), Some(&confirmed_images));
                         let Feedback {
                             copied,
                             notice,
@@ -198,17 +194,13 @@ impl Server {
                         .context("session window poll queue is full")?;
                     continue;
                 }
-                Request::Scroll { layout, scroll, .. } => attachment
+                Request::Scroll { layout, scroll } => attachment
                     .session
                     .scroll(attachment.id, layout, scroll)
                     .map(|()| Reply::Ok),
-                Request::WindowFocus {
-                    focused,
-                    epoch,
-                    clipboard_transfer,
-                } => attachment
+                Request::WindowFocus { focused, epoch } => attachment
                     .session
-                    .focus_window(attachment.id, focused, epoch, clipboard_transfer)
+                    .focus_window(attachment.id, focused, epoch)
                     .map(|()| Reply::Ok),
                 Request::ClipboardReply { id, text, part } => {
                     let text = match text {

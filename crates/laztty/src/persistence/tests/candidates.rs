@@ -27,7 +27,7 @@ fn save(writer: &Writer, candidates: Candidates) -> Result<()> {
 fn reopen(store: &Store) -> Writer {
     let dir = store.lookup(NAME).unwrap().unwrap();
     mark_departed(store, &dir);
-    let target = store.list_recoverable().unwrap().remove(0).target;
+    let target = store.list_saved().unwrap().remove(0).target;
     store.recover_session(&target).unwrap().1
 }
 

@@ -110,7 +110,8 @@ jobs:
           fi
       - name: Model the session server wake
         if: steps.loom-paths.outputs.skip != 'true'
-        run: cargo +stable test --locked -p laztty --no-default-features --test '*_loom'
+        shell: bash
+        run: cargo +stable test --locked -p laztty --no-default-features --test '*_loom' 2>&1 | tee "$RUNNER_TEMP/loom.log"
       - name: Prepare cargo-fuzz
         if: ${{ !inputs.corpus_only }}
         run: |
@@ -182,6 +183,18 @@ jobs:
             ${{ runner.temp }}/orzma_deflate-fuzz.log
             ${{ runner.temp }}/resume-stream-fuzz.log
           retention-days: 7
+      # The quality page reads these logs through tools/quality_history.py.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && !inputs.corpus_only }}
+        with:
+          name: runtime-quality-logs-loom-and-fuzz
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/corpus-replay.log
+            ${{ runner.temp }}/loom.log
+            ${{ runner.temp }}/*-fuzz.log
+          if-no-files-found: warn
+          retention-days: 30
 
   address-sanitizer:
     if: ${{ !inputs.corpus_only }}
@@ -207,4 +220,15 @@ jobs:
         # The pinned native libghostty-vt archive keeps its ReleaseFast build flags.
         env:
           RUSTFLAGS: -Zsanitizer=address
-        run: cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-terminal-api -p laztty-core -p laztty-display -p laztty-ghostty --lib
+        shell: bash
+        run: |
+          cargo "+$RUNTIME_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p laztty-terminal-api -p laztty-core -p laztty-display -p laztty-ghostty --lib 2>&1 |
+            tee "$RUNNER_TEMP/address-sanitizer.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: runtime-quality-logs-asan
+          overwrite: true
+          path: ${{ runner.temp }}/address-sanitizer.log
+          if-no-files-found: warn
+          retention-days: 30

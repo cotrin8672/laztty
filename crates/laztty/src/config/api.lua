@@ -38,10 +38,9 @@ register('SetCursorColor', function(color)
   return {kind = 'SetCursorColor', value = {color = color}}
 end)
 
-for kind, target in pairs({Search = 'CurrentSelectionOrEmptyString', ClearScrollback = 'ScrollbackOnly',
-    CopyTo = 'Clipboard', PasteFrom = 'Clipboard'}) do
-  register(kind, function(value)
-    assert(value == target, kind .. ' expects ' .. target)
+for _, kind in ipairs({'Search', 'ClearScrollback', 'CopyTo', 'PasteFrom'}) do
+  register(kind, function(...)
+    assert(select('#', ...) == 0, kind .. ' expects no arguments')
     return {kind = kind}
   end)
 end

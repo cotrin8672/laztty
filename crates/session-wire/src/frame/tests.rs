@@ -16,7 +16,15 @@ fn encode(frame: &Frame) -> WireFrame {
 }
 
 fn wire_value() -> Value {
-    serde_json::to_value(encode(&frame())).unwrap()
+    let mut wire = encode(&frame());
+    wire.omit_images();
+    serde_json::to_value(wire).unwrap()
+}
+
+fn cbor(value: &WireFrame) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(value, &mut bytes).unwrap();
+    bytes
 }
 
 fn decode(value: Value) -> Result<Frame> {
@@ -69,13 +77,8 @@ fn transfers_the_full_presented_frame_with_shared_pixels() {
         "👩\u{200d}💻e\u{301}e\u{301}".len()
     );
     assert_eq!(frame.next_image_delay_ns, Some(0));
-    let wire = serde_json::to_vec(&frame).unwrap();
-    let value: Value = serde_json::from_slice(&wire).unwrap();
-    assert_eq!(value["images"]["assets"].as_array().unwrap().len(), 1);
-    assert_eq!(value["images"]["assets"][0]["rgba"], "AP8B/gL9A/w");
-    assert_eq!(value["progress"], json!({"state": "Paused", "percent": 37}));
-
-    let mut decoded = serde_json::from_slice::<WireFrame>(&wire)
+    let bytes = cbor(&frame);
+    let mut decoded: Frame = ciborium::from_reader::<WireFrame, _>(&bytes[..])
         .unwrap()
         .into_frame()
         .unwrap();
@@ -130,7 +133,7 @@ fn rejects_invalid_extra_cursors() {
 }
 
 #[test]
-fn rejects_invalid_cells_selections_and_image_references() {
+fn rejects_invalid_cells_and_selections() {
     for (pointer, corrupt) in [
         ("/cols", json!(0)),
         ("/selection", json!([[0, 4], [2, 3]])),
@@ -139,9 +142,6 @@ fn rejects_invalid_cells_selections_and_image_references() {
         ("/cells/runs", json!([])),
         ("/cells/text_bytes", json!(99)),
         ("/cells/dictionary/0/3", json!(255)),
-        ("/images/assets/0/rgba", json!("AQ")),
-        ("/images/placements/0/asset", json!(1)),
-        ("/images/placements/0/source", json!([u32::MAX, 0, 1, 2])),
     ] {
         let mut value = wire_value();
         *value.pointer_mut(pointer).unwrap() = corrupt;
@@ -178,6 +178,7 @@ fn deserialization_enforces_sequence_and_string_limits() {
 fn sized_text_transfers_visible_parts_and_validates_clip_bounds() {
     use laztty_display::{SizedText, SizedTextClip};
     let mut original = frame();
+    original.images.clear();
     original.sized_text.push(SizedText {
         origin: [-1, -1],
         size: [2, 2],
@@ -235,10 +236,7 @@ fn reuses_encoded_cells_without_reusing_presentation_or_budgets() {
     let mut image_budget = laztty_display::MAX_FRAME_IMAGE_BYTES;
     let reused = WireFrame::encode(&source, &mut image_budget, Some(&cached)).unwrap();
     assert!(reused.cells.shares_runs(&original.cells));
-    assert_eq!(
-        serde_json::to_vec(&reused).unwrap(),
-        serde_json::to_vec(&encode(&source)).unwrap()
-    );
+    assert_eq!(cbor(&reused), cbor(&encode(&source)));
     assert_eq!(image_budget, laztty_display::MAX_FRAME_IMAGE_BYTES - 8);
     let mut small_budget = 7;
     let omitted = WireFrame::encode(&source, &mut small_budget, Some(&cached)).unwrap();
@@ -246,8 +244,8 @@ fn reuses_encoded_cells_without_reusing_presentation_or_budgets() {
     assert_eq!(omitted.image_byte_count(), 0);
     assert_eq!(small_budget, 7);
     assert_eq!(
-        serde_json::to_vec(&omitted).unwrap(),
-        serde_json::to_vec(&WireFrame::encode(&source, &mut 7, None).unwrap()).unwrap()
+        cbor(&omitted),
+        cbor(&WireFrame::encode(&source, &mut 7, None).unwrap())
     );
     let mut invalid = source.clone();
     invalid.images[0].image.height += 1;
@@ -265,10 +263,7 @@ fn reuses_encoded_cells_without_reusing_presentation_or_budgets() {
     source.preceding.as_mut().unwrap().cells[0].italic = false;
     let changed = WireFrame::encode(&source, &mut image_budget, Some(&cached)).unwrap();
     assert!(!changed.cells.shares_runs(&original.cells));
-    assert_eq!(
-        serde_json::to_vec(&changed).unwrap(),
-        serde_json::to_vec(&encode(&source)).unwrap()
-    );
+    assert_eq!(cbor(&changed), cbor(&encode(&source)));
     assert!(
         changed
             .cache_encoded_cells(source.clone(), Some(cached), &mut 1)
@@ -324,9 +319,9 @@ fn wire_image_cache_hits_evicts_and_rejects_mismatches() {
 
     // Client receives Frame 1 and populates WireImagePixelCache; server confirms rev 1.
     let mut wire1_cbor = Vec::new();
-    crate::write_view_with(&mut wire1_cbor, &wire1, crate::WireCodec::Binary).unwrap();
+    crate::frame::write_test_view(&mut wire1_cbor, &wire1, crate::WireCodec::Binary).unwrap();
     let mut wire1_decoded: WireFrame =
-        crate::read_view_with(&mut wire1_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
+        crate::frame::read_test_view(&mut wire1_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
     wire1_decoded
         .resolve_image_cache(&mut client_pixels)
         .unwrap();
@@ -343,10 +338,10 @@ fn wire_image_cache_hits_evicts_and_rejects_mismatches() {
     assert_eq!(wire3.image_byte_count(), 0);
     assert_eq!(budget3, laztty_display::MAX_FRAME_IMAGE_BYTES - img_bytes);
     let mut wire3_cbor = Vec::new();
-    crate::write_view_with(&mut wire3_cbor, &wire3, crate::WireCodec::Binary).unwrap();
+    crate::frame::write_test_view(&mut wire3_cbor, &wire3, crate::WireCodec::Binary).unwrap();
     assert!(wire3_cbor.len() < wire1_cbor.len());
     let mut wire3_decoded: WireFrame =
-        crate::read_view_with(&mut wire3_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
+        crate::frame::read_test_view(&mut wire3_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
     wire3_decoded
         .resolve_image_cache(&mut client_pixels)
         .unwrap();
@@ -524,7 +519,7 @@ proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
 
     #[test]
-    fn wire_frame_binary_and_json_roundtrips_preserve_exact_frame(
+    fn wire_frame_cbor_roundtrip_preserves_exact_frame(
         cols in 2u16..=20,
         rows in 2u16..=10,
         has_preceding in proptest::bool::ANY,
@@ -541,7 +536,7 @@ proptest::proptest! {
         img_h in 1u32..=8,
         pixel_seed in 0u8..=255,
     ) {
-        use crate::{WireCodec, read_view_with, write_view_with};
+        use crate::{WireCodec, frame::{read_test_view, write_test_view}};
         use laztty_display::{PrecedingRow, TerminalProgress};
 
         let cell_a = Cell {
@@ -623,24 +618,15 @@ proptest::proptest! {
         let mut remaining = laztty_display::MAX_FRAME_IMAGE_BYTES;
         let wire = WireFrame::encode(&original, &mut remaining, None).unwrap();
 
-        let mut json_wire = Vec::new();
-        write_view_with(&mut json_wire, &wire, WireCodec::Json).unwrap();
         let mut cbor_wire = Vec::new();
-        write_view_with(&mut cbor_wire, &wire, WireCodec::Binary).unwrap();
-        proptest::prop_assert!(cbor_wire.len() < json_wire.len());
-
-        let json_decoded = read_view_with::<WireFrame>(&mut json_wire.as_slice(), WireCodec::Json)
-            .unwrap()
-            .into_frame()
-            .unwrap();
+        write_test_view(&mut cbor_wire, &wire, WireCodec::Binary).unwrap();
         let cbor_decoded =
-            read_view_with::<WireFrame>(&mut cbor_wire.as_slice(), WireCodec::Binary)
+            read_test_view::<WireFrame>(&mut cbor_wire.as_slice(), WireCodec::Binary)
                 .unwrap()
                 .into_frame()
                 .unwrap();
 
         proptest::prop_assert_eq!(&cbor_decoded.cells, &original.cells);
-        proptest::prop_assert_eq!(&json_decoded.cells, &cbor_decoded.cells);
         proptest::prop_assert_eq!(cbor_decoded.cols, original.cols);
         proptest::prop_assert_eq!(cbor_decoded.rows, original.rows);
         proptest::prop_assert_eq!(cbor_decoded.scroll_offset, original.scroll_offset);
@@ -679,7 +665,10 @@ fn heap_cell_text_roundtrips() {
 
 #[test]
 fn packed_binary_cell_table_rejects_corrupt_payloads() {
-    use crate::{WireCodec, read_view_with, write_view_with};
+    use crate::{
+        WireCodec,
+        frame::{read_test_view, write_test_view},
+    };
 
     // Start from a valid CBOR-serialized WireFrame containing packed CellTable bytes,
     // verify roundtrip with all underline styles, and mutate the packed cell blob to confirm rejection.
@@ -700,8 +689,8 @@ fn packed_binary_cell_table_rejects_corrupt_payloads() {
     let wire = WireFrame::encode(&source, &mut budget, None).unwrap();
 
     let mut cbor = Vec::new();
-    write_view_with(&mut cbor, &wire, WireCodec::Binary).unwrap();
-    let decoded = read_view_with::<WireFrame>(&mut cbor.as_slice(), WireCodec::Binary)
+    write_test_view(&mut cbor, &wire, WireCodec::Binary).unwrap();
+    let decoded = read_test_view::<WireFrame>(&mut cbor.as_slice(), WireCodec::Binary)
         .unwrap()
         .into_frame()
         .unwrap();
@@ -737,6 +726,6 @@ fn packed_binary_cell_table_rejects_corrupt_payloads() {
         ciborium::into_writer(&value, &mut bad_body).unwrap();
         let mut framed = (bad_body.len() as u32).to_le_bytes().to_vec();
         framed.extend_from_slice(&bad_body);
-        assert!(read_view_with::<WireFrame>(&mut framed.as_slice(), WireCodec::Binary).is_err());
+        assert!(read_test_view::<WireFrame>(&mut framed.as_slice(), WireCodec::Binary).is_err());
     }
 }

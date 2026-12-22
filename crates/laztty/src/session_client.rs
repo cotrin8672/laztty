@@ -146,9 +146,6 @@ impl SessionClient {
                     !instance.is_empty() && server_pid != 0,
                     "incompatible session server"
                 );
-                if scope == Some(Scope::Logon) {
-                    session_pipe::generations::check_instance(&instance)?;
-                }
                 // External transports (such as SSH) never grant local host desktop rights.
                 client.host_desktop = scope.is_some() && host_desktop;
                 Ok(client)
@@ -181,12 +178,7 @@ impl SessionClient {
             "program decisions require a session window"
         );
         wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
-        match request {
-            Request::PollCells { .. } | Request::Scroll { .. } => {
-                wire::read_view_with(&mut self.reader, WireCodec::Binary)
-            }
-            _ => wire::read_with(&mut self.reader, WireCodec::Binary),
-        }
+        wire::read_with(&mut self.reader, WireCodec::Binary)
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -267,7 +259,6 @@ impl SessionClient {
             window,
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
-            history: true,
             local_paste,
             _lifetime: lifetime,
             dnd_data,
@@ -643,11 +634,7 @@ impl WindowWorker {
         if epoch != *sent_epoch {
             wire::write_with(
                 writer,
-                &Request::WindowFocus {
-                    focused,
-                    epoch,
-                    clipboard_transfer: true,
-                },
+                &Request::WindowFocus { focused, epoch },
                 WireCodec::Binary,
             )?;
             *sent_epoch = epoch;
@@ -780,7 +767,6 @@ pub struct WindowConnection {
     displayed_layout: Cell<Option<u64>>,
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
-    pub history: bool,
     pub local_paste: bool,
     _lifetime: ConnectionLifetime,
     dnd_data: mpsc::SyncSender<Request>,
@@ -942,11 +928,6 @@ impl WindowConnection {
         self.try_send(Request::Command { layout, command })
     }
 
-    /// Whether the server can move one pane's divider directly.
-    pub fn supports_adjust_pane(&self) -> bool {
-        true
-    }
-
     pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {
         self.try_send(Request::PaneCommand { pane_id, command })
     }
@@ -965,11 +946,7 @@ impl WindowConnection {
             .displayed_layout
             .get()
             .context("the session layout is updating")?;
-        self.try_send(Request::Scroll {
-            after: None,
-            layout,
-            scroll,
-        })
+        self.try_send(Request::Scroll { layout, scroll })
     }
 
     fn try_send(&self, request: Request) -> Result<()> {

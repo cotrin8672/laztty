@@ -48,9 +48,7 @@ fn keeps_latest_ten_across_builds_and_reclaims_old_files_only_after_grace() {
     let pointer = old.pointer("a");
     assert_eq!(store.prune_at(OBSERVED).unwrap(), 0);
     assert_eq!(store.prune_at(OBSERVED + 30 * DAY - 1).unwrap(), 0);
-    assert!(store.saved_builds().unwrap().contains("old"));
     assert_eq!(store.prune_at(OBSERVED + 30 * DAY).unwrap(), 1);
-    assert!(!store.saved_builds().unwrap().contains("old"));
     assert!(!pointer.exists() && !pointer.with_extension("lock").exists());
     assert!(!dir.exists());
     assert_eq!(store.list_saved().unwrap().len(), 10);

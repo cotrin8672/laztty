@@ -292,12 +292,12 @@ pub(crate) fn create_gui_window(
         )?
     };
     apply_render_options(&mut renderer, options);
-    let (cw, _) = renderer.cell_size();
+    let (cw, ch) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
     let terminal_width = cw * u32::from(cols) + 2 * renderer.card_inset();
     let _ = window.request_inner_size(PhysicalSize::new(
         terminal_width + renderer.sidebar_width_for(u32::MAX),
-        renderer.initial_client_height(rows) + 2 * renderer.card_inset(),
+        ch * u32::from(rows) + 2 * renderer.card_inset(),
     ));
     let (w, h) = window.inner_size().into();
     renderer.resize(w, h, dpi)?;

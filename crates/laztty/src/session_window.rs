@@ -553,9 +553,6 @@ impl AttachedWindow {
             return Ok(());
         }
         let dpi = dpi(&self.window);
-        self.visual
-            .renderer
-            .set_fullscreen_layout(self.window.fullscreen().is_some());
         if self.size != (w, h, dpi) {
             self.visual.renderer.resize(w, h, dpi)?;
             self.size = (w, h, dpi);

@@ -181,7 +181,7 @@ class ExistingResultsTest(Fixture):
             sha="a" * 40, ref="dev", event="push", run_url="", complexity=self.write("cx.json", {}),
             core_coverage=None, windows_coverage=windows, windows_unit_coverage=unit, mutations=None, previous=None,
             dependency_log=self.dir / "deny", timings_log=self.dir / "t",
-            checks=json.dumps({"miri": {"result": "success"}, "shear": {"result": "skipped", "outputs": {}}}))
+            checks=json.dumps({"dependencies": {"result": "success"}, "shear": {"result": "skipped", "outputs": {}}}))
         summary = quality_summary.build(args)
         metrics = summary["metrics"]
         self.assertEqual(metrics["dependencies"]["checks"], {"advisories": "ok", "licenses": "ok", "sources": "ok"})
@@ -189,7 +189,7 @@ class ExistingResultsTest(Fixture):
         self.assertEqual(metrics["timings"]["steps"], {"Initial build": 41.25, "Warm build check": 1.5, "cargo test": 3.1})
         self.assertEqual(metrics["timings"]["trials"], {"cargo test": 3})
         self.assertEqual(metrics["coverage.workspace"]["unit_only"]["crates"], {"laztty": [5, 10]})
-        self.assertEqual(summary["checks"], {"miri": "success", "shear": "skipped"})
+        self.assertEqual(summary["checks"], {"dependencies": "success", "shear": "skipped"})
 
 
 class PageTest(Fixture):

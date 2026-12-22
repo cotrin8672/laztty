@@ -88,7 +88,7 @@ def generations(root, archive, previous=None, *, previous_sha256=None, sha256_pi
     for process in psutil.process_iter(["name"]):
         try:
             fingerprints = images.get((process.info["name"] or "").casefold())
-            if fingerprints and process.cmdline()[1:] == ["__session-server"] and (
+            if fingerprints and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]) and (
                 sha256(Path(process.exe())) in fingerprints
             ):
                 raise RuntimeError(f"The ZIP build already has a session server: PID {process.pid}")
@@ -132,15 +132,6 @@ class Commands:
                 raise RuntimeError(f"session {args} failed with {proc.returncode}")
         except Exception:
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
-            if proc.poll() is None:
-                for child in psutil.Process(proc.pid).children(recursive=True):
-                    try:
-                        if (Path(child.exe()).is_relative_to(version.root)
-                                and child.cmdline()[1:3] == ["session", "__generation"]):
-                            child.kill()
-                            child.wait(10)
-                    except psutil.NoSuchProcess:
-                        pass
             raise
         finally:
             if proc.poll() is None:
@@ -201,7 +192,9 @@ def scenario(commands, a, b):
     _, volatile, transient = commands.gui(a, a, "new", new, volatile=True)
     blocker.unlink()
     blocker.parent.rmdir()
-    assert commands.cli(b, "list") == [new]
+    # Cross-generation forwarding and listing aggregation are retired: B sees
+    # only its own generation's live sessions.
+    assert commands.cli(b, "list") == []
     current = commands.gui(b, b, "new", new)
     _, second, other = current
     assert commands.gui(b, b, "attach", new) == current
@@ -216,41 +209,35 @@ def scenario(commands, a, b):
 
     directory, first, shell = commands.gui(a, a, "new", old)
     assert first != second and shell != other
-    assert sorted(commands.cli(b, "list")) == sorted([old, new])
-    # Legacy clients cannot understand signed split generations. Rollback must
-    # preserve both, not grant the old CLI new cross-role access.
-    assert sorted(commands.cli(a, "list")) == sorted([old] if b.split and not a.split else [old, new])
-    assert commands.gui(b, a, "attach", old) == (directory, first, shell)
+    assert commands.cli(b, "list") == [new]
+    assert commands.cli(a, "list") == [old]
     assert commands.gui(a, a, "attach", old) == (directory, first, shell)
-    if a.split:
-        assert commands.gui(a, b, "attach", new) == current
     assert commands.gui(b, b, "attach", new) == current
-    panes = commands.cli(b, "panes", old)
+    panes = commands.cli(a, "panes", old)
     assert len(panes) == 1 and Path(panes[0]["cwd"]).samefile(a.cli.parent)
-    assert commands.cli(b, "control", old, "--stdio") == {"result": "panes", "panes": panes}
+    assert commands.cli(a, "control", old, "--stdio") == {"result": "panes", "panes": panes}
     wait_until(lambda: (directory / "index.json").exists(), 10, "committed workspace")
     stop_server(a, first)
     wait_until(lambda: not shell.is_running(), 10, "old shell exit")
     # Deny access to the runtime registry without changing the saved workspace.
-    # Local commands should still work while compatible clients are unavailable.
+    # Local commands and direct recovery should still work without the registry.
     lock = b.binary.parent.parent / "registry.lock"
     handle = CreateFile(str(lock), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0)
     try:
         assert commands.cli(b, "list") == [new]
         assert commands.gui(b, b, "attach", new) == current
         saved, = commands.cli(b, "recover", "--list")
-        assert saved["name"] == old and saved["reason"].startswith("different build")
+        assert saved["name"] == old and saved["reason"] == "unclean shutdown"
     finally:
         CloseHandle(handle)
     candidate, = commands.cli(b, "recover", "--list")
     assert candidate["name"] == old and candidate["reason"] == "unclean shutdown"
-    restored, restarted, replacement = commands.gui(b, a, "recover", old)
-    assert restored == directory and restarted != first and replacement != shell
+    # Direct cross-build recovery runs on B's own GUI and running B server.
+    restored, restarted, replacement = commands.gui(b, b, "recover", old)
+    assert restored == directory and restarted == second and replacement != shell
     assert commands.cli(b, "recover", "--list") == []
     commands.cli(b, "close", old)
     wait_until(lambda: not replacement.is_running(), 10, "restored shell exit")
-    if restarted.is_running():
-        stop_server(a, restarted)
     assert commands.cli(b, "list") == [new]
     wait_until(lambda: not a.binary.parent.exists(), 10, "obsolete runtime removal")
     assert second.is_running() and other.is_running() and b.binary.exists()

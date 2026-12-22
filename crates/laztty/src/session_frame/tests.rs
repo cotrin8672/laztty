@@ -21,7 +21,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
     let encoded = WireFrame::from_frame(&frame, &mut remaining).unwrap();
     assert_eq!(encoded.image_byte_count(), size);
     let mut binary_bytes = Vec::new();
-    crate::session_wire::write_view_with(
+    laztty_wire::frame::write_test_view(
         &mut binary_bytes,
         &encoded,
         crate::session_wire::WireCodec::Binary,
@@ -42,7 +42,7 @@ fn transfers_a_presented_image_over_64_mib_on_the_view_wire() {
         "a >64MiB image must use the bounded, streamed view path"
     );
     let mut binary_wire = binary_bytes.as_slice();
-    let binary_decoded: WireFrame = crate::session_wire::read_view_with(
+    let binary_decoded: WireFrame = laztty_wire::frame::read_test_view(
         &mut binary_wire,
         crate::session_wire::WireCodec::Binary,
     )

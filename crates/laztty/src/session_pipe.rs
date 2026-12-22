@@ -54,6 +54,10 @@ use windows_sys::Win32::{
 };
 
 pub(crate) const SERVER_SUBCOMMAND: &str = "__session-server";
+pub(crate) const SERVER_DETACHED_FLAG: &str = "--detached";
+pub(crate) const UNSUITABLE_JOB_EXIT: u8 = 78;
+#[cfg(feature = "server")]
+pub(crate) use launch::check_detached_job;
 pub(crate) const SERVER_SSH_SHARE_FLAG: &str = "--ssh-share";
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -90,6 +94,7 @@ pub(crate) fn can_persist() -> Result<bool> {
     Ok(Identity::current()?.can_persist())
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn endpoint_name(scope: Scope) -> Result<String> {
     let endpoint = Endpoint::current(scope)?;
     anyhow::ensure!(
@@ -240,7 +245,12 @@ fn connect_endpoint(
                     Scope::SshShare => ServerNotRunning::SshShare,
                 });
             }
-            if launched.is_none() {
+            if let Some((process, _)) = &launched {
+                anyhow::ensure!(
+                    launch::exit_code(process) != Some(u32::from(UNSUITABLE_JOB_EXIT)),
+                    "cannot verify an independent session server in the remaining Windows job; start it outside that job and reconnect"
+                );
+            } else {
                 match launch::start(scope, image.take().as_ref()) {
                     Ok(child) => {
                         // Staging and hashing precede CreateProcessW. The

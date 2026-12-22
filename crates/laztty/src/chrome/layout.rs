@@ -103,19 +103,10 @@ pub(super) struct SidebarMetrics {
 pub(super) struct SidebarLayout {
     pub(super) x: i32,
     pub(super) y: i32,
-    pub(super) width: u32,
-    pub(super) pill_height: u32,
-    pub(super) gap: u32,
-    pub(super) pad_x: u32,
-    pub(super) icon_width: u32,
-    pub(super) icon_height: u32,
-    pub(super) icon_gap: u32,
-    pub(super) rows: u16,
-    pub(super) title_cols: u16,
-    pub(super) dpi: u32,
+    pub(super) metrics: SidebarMetrics,
 }
 
-impl SidebarLayout {
+impl SidebarMetrics {
     pub(super) fn stride(&self) -> u32 {
         self.pill_height + self.gap
     }
@@ -127,35 +118,22 @@ impl SidebarLayout {
     pub(super) fn text_offset_y(&self, cell_height: u32) -> u32 {
         self.pill_height.saturating_sub(cell_height) / 2
     }
+}
 
-    pub(super) fn metrics(&self) -> SidebarMetrics {
-        SidebarMetrics {
-            width: self.width,
-            pill_height: self.pill_height,
-            gap: self.gap,
-            pad_x: self.pad_x,
-            icon_width: self.icon_width,
-            icon_height: self.icon_height,
-            icon_gap: self.icon_gap,
-            rows: self.rows,
-            title_cols: self.title_cols,
-            dpi: self.dpi,
-        }
-    }
-
+impl SidebarLayout {
     pub(super) fn row_at(&self, point: POINT, bottom: u32) -> Option<usize> {
         if point.x < self.x
-            || point.x >= self.x + self.width as i32
+            || point.x >= self.x + self.metrics.width as i32
             || point.y < self.y
             || point.y >= bottom as i32
         {
             return None;
         }
         let rel_y = u32::try_from(point.y - self.y).unwrap_or(0);
-        let stride = self.stride().max(1);
+        let stride = self.metrics.stride().max(1);
         let row = (rel_y / stride) as usize;
         let in_row = rel_y % stride;
-        (row < usize::from(self.rows) && in_row < self.pill_height).then_some(row)
+        (row < usize::from(self.metrics.rows) && in_row < self.metrics.pill_height).then_some(row)
     }
 }
 
@@ -216,16 +194,18 @@ impl Layout {
         let sidebar = (cols > 0 && rows > 0 && title_cols > 0).then_some(SidebarLayout {
             x: sidebar_x as i32,
             y: sidebar_top,
-            width,
-            pill_height,
-            gap,
-            pad_x,
-            icon_width,
-            icon_height,
-            icon_gap,
-            rows: rows.min(u32::from(u16::MAX)) as u16,
-            title_cols: title_cols.min(u32::from(u16::MAX)) as u16,
-            dpi,
+            metrics: SidebarMetrics {
+                width,
+                pill_height,
+                gap,
+                pad_x,
+                icon_width,
+                icon_height,
+                icon_gap,
+                rows: rows.min(u32::from(u16::MAX)) as u16,
+                title_cols: title_cols.min(u32::from(u16::MAX)) as u16,
+                dpi,
+            },
         });
         // Like the native caption, Close meets the window's top-right corner;
         // DWM rounds that corner of its hover fill on a restored window.

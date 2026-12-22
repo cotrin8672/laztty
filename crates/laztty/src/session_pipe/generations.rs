@@ -1,22 +1,25 @@
 //! A packaged server keeps its original ConPTY pair even when Scoop's
 //! current junction moves. Registry entries contain identities, never paths
 //! to execute: all file names are derived locally under a private root.
-#[cfg(feature = "client")]
-mod discover;
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests;
 
+#[cfg(feature = "server")]
+use super::Endpoint;
 use super::{
-    Endpoint, Identity, Role, Scope, VerifiedImage,
+    Identity, Role, Scope, VerifiedImage,
     build::{self, sha256},
     build_id,
 };
-use crate::persistence::{Owner, Store, atomic_write, read_bytes};
+#[cfg(feature = "server")]
+use crate::persistence::Owner;
+use crate::persistence::{atomic_write, read_bytes};
 use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::package::{PinnedRuntime, SIGNATURE, pin_file};
-use laztty_win_ipc::security::{
-    ensure_private_directory, open_private_lock, verify_private_directory, verify_private_file,
-};
+#[cfg(feature = "server")]
+use laztty_win_ipc::security::verify_private_directory;
+use laztty_win_ipc::security::{ensure_private_directory, open_private_lock, verify_private_file};
+#[cfg(feature = "server")]
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -25,13 +28,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "client")]
-pub(crate) use discover::{
-    Catalog, Destination, check_instance, check_target, forward_existing, generation_list, routed,
-};
-
 pub(super) use laztty_win_ipc::package::MANIFEST;
 const SPLIT_PREFIX: &str = "split-v1-";
+#[cfg(feature = "server")]
 const LEGACY_VIEW: &str = "laztty-view.exe";
 const LEASE_FILE: &str = "in-use.lock";
 const FILES: [&str; 3] = ["laztty.exe", "conpty.dll", "OpenConsole.exe"];
@@ -45,16 +44,9 @@ fn valid_hash(value: &str) -> bool {
 }
 
 fn hashes(bytes: &[u8], build: &str) -> Result<Digests> {
-    runtime_hashes(bytes, build, false)
-}
-
-fn runtime_hashes(bytes: &[u8], build: &str, previous: bool) -> Result<Digests> {
     let hashes: Digests = serde_json::from_slice(bytes)?;
-    // A previous generation can still own a live session. Only its original
-    // client can attach to it, and its complete runtime must still be verified.
-    let legacy = previous && hashes.get(LEGACY_VIEW).is_some_and(|hash| valid_hash(hash));
     ensure!(
-        hashes.len() == FILES.len() + usize::from(legacy)
+        hashes.len() == FILES.len()
             && FILES
                 .iter()
                 .all(|name| hashes.get(*name).is_some_and(|v| valid_hash(v)))
@@ -88,6 +80,7 @@ fn package_contents(path: &Path, expected: &str, image: Option<&VerifiedImage>) 
     Ok(bytes)
 }
 
+#[cfg(feature = "server")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
@@ -99,6 +92,7 @@ struct Registry {
     root: PathBuf,
     build: String,
     source: PathBuf,
+    #[cfg(feature = "server")]
     login: String,
     _exclusive: File,
 }
@@ -128,15 +122,19 @@ impl Registry {
         ensure_private_directory(&root)?;
         let exclusive = open_private_lock(&root.join("registry.lock"))?;
         exclusive.lock()?;
+        #[cfg(not(feature = "server"))]
+        let _ = login;
         Ok(Self {
             root,
             source,
             build,
+            #[cfg(feature = "server")]
             login,
             _exclusive: exclusive,
         })
     }
 
+    #[cfg(feature = "server")]
     fn instance_file(&self, dir: &Path) -> PathBuf {
         dir.join(format!("server-{}.json", self.login))
     }
@@ -302,25 +300,17 @@ pub(super) fn register(
     registry.register(&entry, image).map(Some)
 }
 
-struct Runtime {
-    #[cfg(feature = "client")]
-    dir: PathBuf,
-    #[cfg(feature = "client")]
-    build: String,
-    #[cfg(feature = "client")]
-    registration: Option<Registration>,
-    #[cfg(feature = "client")]
-    split: bool,
-    _lease: File,
-}
-
 // Ordinary launches need not enumerate or attach to prior generations.
-// Use the same registry and per-runtime locks as discovery during cleanup.
+// Use the same registry and per-runtime locks during cleanup.
 #[cfg(feature = "server")]
 pub(crate) fn retire_unused() -> Result<()> {
-    Registry::discover().map(drop)
+    let Some(registry) = Registry::open(&std::env::current_exe()?, Scope::Logon)? else {
+        return Ok(());
+    };
+    registry.retire_others()
 }
 
+#[cfg(feature = "server")]
 fn generation_directory(name: &str) -> Option<(&str, bool)> {
     let (build, split) = name
         .strip_prefix(SPLIT_PREFIX)
@@ -329,15 +319,8 @@ fn generation_directory(name: &str) -> Option<(&str, bool)> {
 }
 
 impl Registry {
-    fn discover() -> Result<Vec<Runtime>> {
-        let Some(registry) = Self::open(&std::env::current_exe()?, Scope::Logon)? else {
-            return Ok(Vec::new());
-        };
-        registry.runtimes()
-    }
-
-    fn runtimes(&self) -> Result<Vec<Runtime>> {
-        let mut runtimes = Vec::new();
+    #[cfg(feature = "server")]
+    fn retire_others(&self) -> Result<()> {
         for item in fs::read_dir(&self.root)? {
             let item = item?;
             let name = item.file_name();
@@ -347,54 +330,19 @@ impl Registry {
             if build == self.build || (split && super::build::split()?.is_none()) {
                 continue;
             }
-            match self.runtime(item.path(), build, split) {
-                Ok(Some(runtime)) => runtimes.push(runtime),
-                Ok(None) => {}
-                Err(error) => tracing::warn!("unavailable session generation: {error:#}"),
+            let dir = item.path();
+            if let Err(error) = verify_private_directory(&dir) {
+                tracing::warn!("unavailable session generation: {error:#}");
+                continue;
             }
+            let _ = retire(&dir, build, split);
         }
-        Ok(runtimes)
-    }
-
-    fn runtime(&self, dir: PathBuf, build: &str, split: bool) -> Result<Option<Runtime>> {
-        verify_private_directory(&dir)?;
-        if retire(&dir, build, split, || {
-            Ok(Store::local(&self.build, "inventory")?
-                .saved_builds()?
-                .contains(build))
-        })
-        .is_ok()
-        {
-            return Ok(None);
-        }
-        #[cfg(feature = "client")]
-        let path = self.instance_file(&dir);
-        #[cfg(feature = "client")]
-        let registration = if path.try_exists()? {
-            Some(serde_json::from_slice(&read_bytes(&path, 4096)?)?)
-        } else {
-            None
-        };
-        Ok(Some(Runtime {
-            _lease: pin(&dir)?,
-            #[cfg(feature = "client")]
-            dir,
-            #[cfg(feature = "client")]
-            build: build.to_owned(),
-            #[cfg(feature = "client")]
-            registration,
-            #[cfg(feature = "client")]
-            split,
-        }))
+        Ok(())
     }
 }
 
-pub(super) fn retire(
-    dir: &Path,
-    build: &str,
-    split: bool,
-    retained: impl FnOnce() -> Result<bool>,
-) -> Result<()> {
+#[cfg(feature = "server")]
+pub(super) fn retire(dir: &Path, build: &str, split: bool) -> Result<()> {
     let role_files: &[&str] = if split {
         &[Role::Server.filename(), SIGNATURE]
     } else {
@@ -431,7 +379,6 @@ pub(super) fn retire(
         registrations.push(dir.join(format!("server-{hash}.json")));
     }
     ensure!(!registrations.is_empty(), "no confirmed previous owner");
-    ensure!(!retained()?, "saved workspace still requires this runtime");
     // Never recursively remove this directory or follow unknown entries.
     for name in runtime_files {
         let path = dir.join(name);

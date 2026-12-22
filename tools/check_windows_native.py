@@ -22,7 +22,7 @@ from e2e_retry import retry_timeout
 GPU_TESTS = (
     "pane_cards::tests::single_card_corners_alpha_and_explicit_cells",
     "pane_cards::tests::layered_split_cards_keep_tight_two_dip_gutters_and_dual_outlines",
-    "pane_cards::tests::material::acrylic_layers_transmit_patterned_backplates_up_to_the_footer",
+    "pane_cards::tests::material::acrylic_layers_transmit_patterned_backplates_below_chrome",
     "images::tests::kitty_layers_and_clipped_source_pixels",
     "images::tests::kitty_filter_preserves_native_pixels_and_tile_edges",
     "images::tests::kitty_texture_cache_reuses_generations_within_limits",

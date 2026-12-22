@@ -1,28 +1,27 @@
 use super::*;
 use crate::host::webview::placement::pointer_in_viewport;
-use crate::session_wire::PlacementSize;
+use laztty_geometry::PixelRect;
 use laztty_session::{PanePlacement, PaneRect};
-use windows::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::POINT;
 
-fn anchor((col, row): (i32, i32), size: PlacementSize) -> WebviewPlacement {
+fn anchor((col, row): (i32, i32), size: (u16, u16)) -> WebviewPlacement {
     WebviewPlacement {
         col,
         row,
-        cols: size.cols,
-        rows: size.rows,
+        cols: size.0,
+        rows: size.1,
         ..Default::default()
     }
 }
 
 fn pane_placement(
     (column, row): (i32, i32),
-    size: PlacementSize,
+    size: (u16, u16),
     pane: PaneRect,
     cell_size: (u32, u32),
     body: GridPlacement,
     displacement: u32,
-) -> Option<Placement> {
+) -> Option<SurfacePlacement> {
     let pixels = PanePixels::for_placement(body, pane, cell_size);
     projected(
         &anchor((column, row), size),
@@ -71,7 +70,7 @@ fn hit_test_matches_visible_pixels_for_small_grids() {
         w: 3,
         h: 2,
     };
-    let size = PlacementSize { cols: 2, rows: 2 };
+    let size = (2, 2);
     for (cw, ch) in [(1, 1), (2, 3), (3, 2)] {
         for origin in [(-3, -2), (0, 0), (2, 1)] {
             let body = GridPlacement {
@@ -139,15 +138,7 @@ fn moving_split_reveals_only_visible_dom_pixels_without_resizing_the_view() {
     })
     .unwrap();
     let pixels = PanePixels::displayed(Some(&motion.sample(0.5)), after[1], body, cell);
-    let view = projected(
-        &anchor((0, -1), PlacementSize { cols: 8, rows: 3 }),
-        body,
-        pixels,
-        cell,
-        7,
-        0,
-    )
-    .unwrap();
+    let view = projected(&anchor((0, -1), (8, 3)), body, pixels, cell, 7, 0).unwrap();
     assert_eq!((view.bounds.left, view.bounds.top), (115, 7));
     assert_eq!(
         (
@@ -176,7 +167,7 @@ fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
         w: 12,
         h: 6,
     };
-    let size = PlacementSize { cols: 4, rows: 1 };
+    let size = (4, 1);
     let metrics = (10, 20);
     let body = body((180, 220));
     assert!(pane_placement((1, -1), size, pane, metrics, body, 0).is_none());
@@ -198,7 +189,7 @@ fn pixel_displacement_reveals_a_clipped_view_without_resizing_it() {
 
 #[test]
 fn clip_respects_pane_and_body_without_resizing_the_viewport() {
-    let size = PlacementSize { cols: 8, rows: 5 };
+    let size = (8, 5);
     let pane = PaneRect {
         x: 4,
         y: 2,
@@ -208,7 +199,7 @@ fn clip_respects_pane_and_body_without_resizing_the_viewport() {
     let clipped = pane_placement((6, 2), size, pane, (10, 20), body((185, 125)), 0).unwrap();
     assert_eq!(
         clipped.bounds,
-        RECT {
+        PixelRect {
             left: 100,
             top: 81,
             right: 180,
@@ -217,7 +208,7 @@ fn clip_respects_pane_and_body_without_resizing_the_viewport() {
     );
     assert_eq!(
         clipped.clip,
-        RECT {
+        PixelRect {
             left: 0,
             top: 0,
             right: 20,
@@ -234,7 +225,7 @@ fn clip_respects_pane_and_body_without_resizing_the_viewport() {
     assert_eq!(restored.bounds, clipped.bounds);
     assert_eq!(
         restored.clip,
-        RECT {
+        PixelRect {
             left: 0,
             top: 0,
             right: 80,
@@ -250,7 +241,7 @@ fn clip_respects_pane_and_body_without_resizing_the_viewport() {
 
 #[test]
 fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
-    let size = PlacementSize { cols: 4, rows: 4 };
+    let size = (4, 4);
     let pane = PaneRect {
         x: 2,
         y: 1,
@@ -263,7 +254,7 @@ fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
     assert_eq!(initial.bounds.top, 41);
     assert_eq!(
         clipped.bounds,
-        RECT {
+        PixelRect {
             left: 30,
             top: -19,
             right: 70,
@@ -272,7 +263,7 @@ fn scrolled_anchor_keeps_its_negative_origin_and_only_routes_visible_pixels() {
     );
     assert_eq!(
         clipped.clip,
-        RECT {
+        PixelRect {
             left: 0,
             top: 40,
             right: 40,
@@ -294,7 +285,7 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
         w: 20,
         h: 10,
     };
-    let size = PlacementSize { cols: 8, rows: 3 };
+    let size = (8, 3);
     let cell = (10, 20);
     let body = GridPlacement {
         origin: (14, 15),
@@ -305,7 +296,7 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
     let base = place(0).unwrap();
     assert_eq!(
         base.bounds,
-        RECT {
+        PixelRect {
             left: 14,
             top: 15,
             right: 94,
@@ -314,7 +305,7 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
     );
     assert_eq!(
         base.clip,
-        RECT {
+        PixelRect {
             left: 0,
             top: 0,
             right: 80,
@@ -332,7 +323,7 @@ fn top_overlay_clips_webview_display_and_hits_without_changing_bounds() {
         );
         assert_eq!(
             masked.clip,
-            RECT {
+            PixelRect {
                 left: 0,
                 top: expected_clip_top,
                 right: 80,

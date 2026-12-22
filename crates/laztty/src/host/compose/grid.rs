@@ -75,7 +75,8 @@ pub(super) fn scroll_pane(
         ..frame.clone()
     };
     // Keep the pane's stationary default background in the main grid.
-    frame.cells = std::sync::Arc::new(vec![blank_cell(frame.default_fg, frame.default_bg); count]);
+    let blank = Cell::blank(frame.default_fg, frame.default_bg, true);
+    frame.cells = std::sync::Arc::new(vec![blank; count]);
     Some(ScrolledPane {
         rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
         offset,
@@ -99,21 +100,6 @@ pub(super) fn viewport_cursor_position(
     );
     let (x, y) = body.cell_pixel(point, cell);
     Some([x as f32, y as f32])
-}
-
-fn blank_cell(fg: Rgb, bg: Rgb) -> Cell {
-    Cell {
-        text: SmolStr::default(),
-        fg,
-        bg,
-        default_background: true,
-        bold: false,
-        italic: false,
-        underline: None,
-        strikeout: false,
-        wide: false,
-        wide_spacer: false,
-    }
 }
 
 fn place_sized_text(
@@ -163,7 +149,7 @@ pub(super) fn compose_frames(
         };
     }
     let grid = (grid.0.max(1), grid.1.max(1));
-    let blank = blank_cell(output.default_fg, output.default_bg);
+    let blank = Cell::blank(output.default_fg, output.default_bg, true);
     let original_size = (output.cols, output.rows);
     let mut original_cells = std::mem::replace(
         &mut output.cells,

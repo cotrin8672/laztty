@@ -133,6 +133,14 @@ def scoop_smoke(archive):
     verify_installed(archive, scoop / "apps/laztty/current", scoop / "shims")
 
 
+def build_development(dest):
+    """Build a single non-publishable generation, reusing the signed fixture layout."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    return build_fixture(dest, key, "8.1", build_environment(key.public_key().public_bytes_raw().hex()))
+
+
 def run_native(legacy, a, b, legacy_sha256):
     harness = ROOT / "tools/check_session_generations_windows.py"
     a_sha256 = sha256(a)
@@ -150,6 +158,8 @@ def run_native(legacy, a, b, legacy_sha256):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="new directory for non-release fixtures")
+    parser.add_argument("--one-generation", action="store_true",
+                        help="build one signed development ZIP, not a rollout or two-generation test")
     parser.add_argument("--check-scoop", action="store_true", help="run the isolated, pinned Scoop checkout")
     parser.add_argument("--check-managed-connect", action="store_true",
                         help="verify a signed pair in an elevated, isolated hosted job only")
@@ -162,6 +172,8 @@ def main():
         parser.error("requires native x64 Windows and Rust MSVC")
     if (args.legacy_zip is None) != (args.legacy_sha256 is None):
         parser.error("--legacy-zip and --legacy-sha256 must be provided together")
+    if args.one_generation and args.legacy_zip is not None:
+        parser.error("--legacy-zip requires two generations")
     if args.check_managed_connect:
         if args.legacy_zip is not None or not args.expect_source or not args.expect_tree:
             parser.error("managed connect requires --expect-source and --expect-tree, without --legacy-zip")
@@ -180,6 +192,25 @@ def main():
             args.legacy_zip = verified_archive(args.legacy_zip, args.legacy_sha256)
         except (OSError, ValueError) as error:
             parser.error(str(error))
+
+    if args.one_generation:
+        dest = args.out.resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        archive, identity = build_development(dest)
+        if args.check_scoop:
+            scoop_smoke(archive)
+        if args.check_managed_connect:
+            proof = verify_managed_pair(archive, identity["generation_id"])
+            verify_source(ROOT, args.expect_source, args.expect_tree)
+            report = proof | dict(
+                fixture_only=True,
+                generation_id=identity["generation_id"],
+                source_sha=args.expect_source,
+                source_tree=args.expect_tree,
+            )
+            (dest / "smoke.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"{archive} ({identity['generation_id']})")
+        return
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 

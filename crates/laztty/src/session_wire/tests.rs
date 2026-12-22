@@ -118,22 +118,22 @@ fn physical_input_keeps_v1_wire_key_numbers() {
 }
 
 #[test]
-fn clipboard_extensions_are_optional_for_v1_peers() {
-    let v1_focus = r#"{"WindowFocus":{"focused":true,"epoch":2}}"#;
-    let focus: Request = serde_json::from_str(v1_focus).unwrap();
-    assert!(matches!(
-        focus,
-        Request::WindowFocus {
-            clipboard_transfer: false,
-            ..
-        }
-    ));
-    let without = Request::WindowFocus {
+fn window_focus_sends_only_focus_and_epoch() {
+    let mut bytes = Vec::new();
+    let focus = Request::WindowFocus {
         focused: true,
         epoch: 2,
-        clipboard_transfer: false,
     };
-    assert_eq!(serde_json::to_string(&without).unwrap(), v1_focus);
+    write_with(&mut bytes, &focus, WireCodec::Binary).unwrap();
+    let decoded: serde_json::Value = read_with(&mut bytes.as_slice(), WireCodec::Binary).unwrap();
+    assert_eq!(
+        decoded,
+        serde_json::json!({"WindowFocus": {"focused": true, "epoch": 2}})
+    );
+}
+
+#[test]
+fn small_clipboard_writes_do_not_need_a_part_header() {
     let reply: WindowReply =
         serde_json::from_str(r#"{"view":"Unchanged","clipboard":{"epoch":1,"text":"a"}}"#).unwrap();
     assert!(reply.clipboard.unwrap().part.is_none() && reply.clipboard_read.is_none());

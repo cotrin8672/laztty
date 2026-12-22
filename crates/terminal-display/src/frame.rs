@@ -216,6 +216,22 @@ const _: () = {
         "hot-path layout budget exceeded; re-measure on x64 and see docs/quality.md before raising"
     );
 };
+impl Cell {
+    pub fn blank(fg: Rgb, bg: Rgb, default_background: bool) -> Self {
+        Self {
+            text: SmolStr::default(),
+            fg,
+            bg,
+            default_background,
+            bold: false,
+            italic: false,
+            underline: None,
+            strikeout: false,
+            wide: false,
+            wide_spacer: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {

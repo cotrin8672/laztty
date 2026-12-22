@@ -35,12 +35,13 @@ fn keyboard_moves_nearest_divider_in_both_directions() {
     let mut mux = mux();
     mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
     mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
-    let original = mux.active_rect();
-    assert!(mux.adjust_active_split(Direction::Right, 1));
-    assert_eq!(mux.active_rect().x, original.x + 1);
-    assert_eq!(mux.active_rect().w, original.w - 1);
-    assert!(mux.adjust_active_split(Direction::Left, 1));
-    assert_eq!(mux.active_rect(), original);
+    let pane = mux.active_id();
+    let original = mux.pane_rect(pane).unwrap();
+    assert!(mux.adjust_split(pane, Direction::Right, 1));
+    assert_eq!(mux.pane_rect(pane).unwrap().x, original.x + 1);
+    assert_eq!(mux.pane_rect(pane).unwrap().w, original.w - 1);
+    assert!(mux.adjust_split(pane, Direction::Left, 1));
+    assert_eq!(mux.pane_rect(pane), Some(original));
 }
 
 #[test]
@@ -50,9 +51,10 @@ fn failed_resize_all_restores_layout_and_rolls_back_terminals() {
         ..RecordingSlot::default()
     };
     let mut mux = Multiplexer::new(slot.clone(), (81, 25), PathBuf::new(), "nu".into());
-    let before = mux.active_rect();
+    let pane = mux.active_id();
+    let before = mux.pane_rect(pane).unwrap();
     assert!(mux.resize_all((120, 42), (8, 16)).is_err());
-    assert_eq!(mux.active_rect(), before);
+    assert_eq!(mux.pane_rect(pane), Some(before));
     assert_eq!(*slot.calls.lock().unwrap(), vec![(120, 42), (81, 25)]);
 }
 
@@ -81,11 +83,12 @@ fn resizing_to_one_row_succeeds_but_zero_rows_preserves_the_layout() {
     let top = mux.active_id();
     mux.split((), PathBuf::new(), "nu".into(), Direction::Below);
 
-    assert!(mux.adjust_active_split(Direction::Above, 1));
+    let bottom = mux.active_id();
+    assert!(mux.adjust_split(bottom, Direction::Above, 1));
     assert_eq!(mux.pane_rect(top).unwrap().h, 1);
-    assert_eq!(mux.active_rect().h, 4);
+    assert_eq!(mux.pane_rect(bottom).unwrap().h, 4);
     let minimum = mux.visible();
-    assert!(!mux.adjust_active_split(Direction::Above, 1));
+    assert!(!mux.adjust_split(bottom, Direction::Above, 1));
     assert_eq!(mux.visible(), minimum);
     // Recompute from the split tree to check rollback beyond the cached rectangles.
     mux.layout((81, 6));
@@ -99,10 +102,10 @@ fn repeated_resize_moves_exactly_one_cell_in_odd_width_windows() {
     mux.split((), PathBuf::new(), "nu".into(), Direction::Right);
     let right = mux.active_id();
     for _ in 0..10 {
-        let before = mux.active_rect();
+        let before = mux.pane_rect(right).unwrap();
         assert!(mux.adjust(right, Direction::Left, 1));
-        assert_eq!(mux.active_rect().w, before.w + 1);
-        assert_eq!(mux.active_rect().x, before.x - 1);
+        assert_eq!(mux.pane_rect(right).unwrap().w, before.w + 1);
+        assert_eq!(mux.pane_rect(right).unwrap().x, before.x - 1);
     }
 }
 
@@ -115,7 +118,10 @@ fn tab_switch_preserves_original_identity_and_closing_active_selects_survivor() 
     assert_eq!(mux.tab_count(), 2);
     assert!(mux.activate_tab(0));
     assert_eq!(mux.active_id(), first);
-    assert_eq!(mux.relative_tab(-1), 1);
+    assert_eq!(
+        mux.relative_tab_of(mux.tab_for_pane(first).unwrap(), -1),
+        Some(1)
+    );
     assert_eq!(mux.close_pane(first).panes(), &[first]);
     assert_eq!(mux.active_id(), second);
     let outcome = mux.close_pane(second);
@@ -146,8 +152,9 @@ fn signed_tab_indices_match_wezterm_without_wrapping_positive_overflow() {
     assert_eq!(mux.active_tab(), 2);
     assert_eq!(mux.close_pane(mux.active_id()).last_pane(), None);
     assert_eq!(mux.tab_index(-1), Some(1));
-    assert_eq!(mux.relative_tab(-1), 0);
-    assert_eq!(mux.relative_tab(1), 0);
+    let tab = mux.active_tab_id().unwrap();
+    assert_eq!(mux.relative_tab_of(tab, -1), Some(0));
+    assert_eq!(mux.relative_tab_of(tab, 1), Some(0));
 }
 
 #[test]
@@ -158,7 +165,7 @@ fn nested_split_has_distinct_geometry_separator_focus_and_collapse() {
     let right = mux.active_id();
     assert_eq!(mux.visible()[0].rect.w, 40);
     assert_eq!(
-        mux.active_rect(),
+        mux.pane_rect(right).unwrap(),
         PaneRect {
             x: 41,
             y: 0,
@@ -172,7 +179,7 @@ fn nested_split_has_distinct_geometry_separator_focus_and_collapse() {
     assert_eq!(mux.neighbor(Direction::Above), Some(right));
     assert_eq!(mux.close_pane(right).panes(), &[right]);
     assert_eq!(
-        mux.active_rect(),
+        mux.pane_rect(bottom).unwrap(),
         PaneRect {
             x: 41,
             y: 0,
@@ -195,7 +202,7 @@ fn resizing_one_cell_and_tiny_window_never_erases_the_tree() {
     assert_eq!(mux.visible()[0].rect.w, before + 1);
     mux.layout((2, 1));
     assert_eq!(mux.visible().len(), 2);
-    assert!(mux.split_size(Direction::Below).is_none());
+    assert!(mux.split_size_for(left, Direction::Below).is_none());
 }
 
 #[test]
@@ -310,9 +317,9 @@ fn simultaneous_exits_preserve_surviving_pane_identity_and_metadata() {
     assert_eq!(mux.pane_count(), 1);
     assert_eq!(mux.active_id(), survivor);
     assert_eq!(mux.active_tab_id(), survivor_tab);
-    assert_eq!(mux.active_rect(), PaneRect::sized(80, 24));
+    assert_eq!(mux.pane_rect(survivor), Some(PaneRect::sized(80, 24)));
     assert_eq!(mux.panes[&survivor].directory, directory);
-    assert_eq!(mux.active_program(), "cmd");
+    assert_eq!(mux.program(survivor), Some("cmd"));
 }
 
 #[test]
@@ -488,7 +495,6 @@ fn place_pane_at_and_split_pane_do_not_clobber_active_selection() {
     assert_eq!(mux.tab_for_pane(pane2), Some(tab1));
     let pane2_rect = mux.pane_rect(pane2).unwrap();
     assert_eq!(expected_size, (pane2_rect.w.max(2), pane2_rect.h.max(1)));
-    assert_eq!(mux.visible_rect(pane2), None);
     assert_eq!(mux.visible_rect_in(tab0, pane2), None);
     assert_eq!(mux.visible_rect_in(tab1, pane2), Some(pane2_rect));
     assert_eq!(mux.visible_in_tab(tab1).len(), 2);
@@ -526,14 +532,15 @@ fn empty_multiplexer_safe_queries_do_not_panic() {
     }
     let mut mux = Multiplexer::new(NoTerminal, (81, 25), PathBuf::new(), "nu".into());
     let only = mux.active_id();
+    let tab = mux.active_tab_id().unwrap();
     drop(mux.close_pane(only));
     assert_eq!(mux.try_active_id(), None);
     assert_eq!(mux.active_tab_id(), None);
-    assert_eq!(mux.try_relative_tab(1), None);
+    assert_eq!(mux.relative_tab_of(tab, 1), None);
     assert_eq!(mux.active_ssh_host(), None);
-    assert_eq!(mux.split_size(Direction::Right), None);
+    assert_eq!(mux.split_size_for(only, Direction::Right), None);
     assert_eq!(mux.neighbor(Direction::Right), None);
-    assert!(!mux.adjust_active_split(Direction::Right, 1));
+    assert!(!mux.adjust_split(only, Direction::Right, 1));
     mux.drain_inactive();
 }
 
@@ -599,12 +606,12 @@ fn explicit_target_queries_and_resizes_work_on_non_active_tabs() {
     assert_eq!(mux.ssh_host(top_left), None);
     assert_eq!(mux.active_ssh_host(), None);
 
-    // Relative tab lookup by explicit TabId or index does not depend on active_tab.
+    // Relative tab lookup by explicit TabId does not depend on active_tab.
     assert_eq!(mux.relative_tab_of(tab0, -1), Some(2));
     assert_eq!(mux.relative_tab_of(tab0, 1), Some(1));
     assert_eq!(mux.relative_tab_of(tab1, 1), Some(2));
     assert_eq!(mux.relative_tab_of(tab2, 1), Some(0));
-    assert_eq!(mux.relative_tab_from(3, 1), None);
+    assert_eq!(mux.relative_tab_of(TabId(3), 1), None);
 
     // Explicit neighbor_of and record_focus work on background tab0 without
     // changing active_tab, active_id, or tab0's active pane.

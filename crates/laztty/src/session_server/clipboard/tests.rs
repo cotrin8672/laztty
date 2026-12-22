@@ -11,13 +11,13 @@ fn writes_follow_the_emitting_pane_and_do_not_survive_detach() {
     other.clone().bind(4);
 
     first.write("detached".into());
-    clipboard.focus(11, 3, Some(1), false);
+    clipboard.focus(11, 3, Some(1));
     assert!(clipboard.take(11).is_none());
 
-    clipboard.focus(12, 4, Some(1), false);
+    clipboard.focus(12, 4, Some(1));
     first.write("one".into());
     other.write("different pane".into());
-    clipboard.focus(13, 3, Some(2), false);
+    clipboard.focus(13, 3, Some(2));
     assert!(clipboard.take(11).is_none());
     assert!(clipboard.take(13).is_none());
     assert_eq!(clipboard.take(12).unwrap().text, "different pane");
@@ -32,7 +32,7 @@ fn writes_follow_the_emitting_pane_and_do_not_survive_detach() {
     first.write("stale".into());
     clipboard.detach(13);
     clipboard.detach(11);
-    clipboard.focus(21, 3, Some(1), false);
+    clipboard.focus(21, 3, Some(1));
     assert!(clipboard.take(21).is_none());
     first.write("old pane".into());
     clipboard.select(21, 4);
@@ -56,16 +56,18 @@ fn deliver(clipboard: &Clipboard, view: u64, parts: &mut ClipboardParts) -> Vec<
 }
 
 #[test]
-fn large_writes_arrive_in_ordered_parts_and_v1_windows_keep_the_old_limit() {
+fn large_writes_arrive_in_ordered_parts_and_stop_on_blur() {
     let clipboard = Clipboard::default();
     let source = clipboard.source();
     source.clone().bind(3);
     // Multibyte characters straddle every part boundary.
     let large = "あ".repeat(CLIPBOARD_PART_BYTES);
-    clipboard.focus(1, 3, Some(1), true);
+    clipboard.focus(1, 3, Some(1));
     source.write(large.clone());
+    assert!(clipboard.has_pending(1));
     let mut parts = ClipboardParts::default();
     assert_eq!(deliver(&clipboard, 1, &mut parts), [large.as_str()]);
+    assert!(!clipboard.has_pending(1));
 
     // A later write replaces a write whose first part was already sent.
     source.write(large.clone());
@@ -79,18 +81,9 @@ fn large_writes_arrive_in_ordered_parts_and_v1_windows_keep_the_old_limit() {
     source.write(large.clone());
     let first = clipboard.take(1).unwrap();
     assert_eq!(parts.accept(first.part, first.text), None);
-    clipboard.focus(1, 3, None, true);
-    clipboard.focus(1, 3, Some(2), true);
+    clipboard.focus(1, 3, None);
+    clipboard.focus(1, 3, Some(2));
     assert!(clipboard.take(1).is_none());
-
-    // A v1 window keeps whole writes up to 1 MiB and never receives parts.
-    clipboard.focus(2, 3, Some(1), false);
-    source.write(large);
-    assert!(clipboard.take(2).is_none());
-    let limit = "x".repeat(LEGACY_CLIPBOARD_BYTES);
-    source.write(limit.clone());
-    let write = clipboard.take(2).unwrap();
-    assert_eq!((write.text, write.part), (limit, None));
 }
 
 #[test]
@@ -101,15 +94,11 @@ fn reads_belong_to_the_focused_view_and_are_released_when_it_cannot_answer() {
     let (observer, released) = mpsc::channel();
     let request = |id| ClipboardReadRequest::observed(id, observer.clone());
 
-    // No focused window, or only a v1 window: released at once.
+    // No focused window: release immediately, without asking another view.
     source.read(request(1));
     assert_eq!(released.try_recv(), Ok((1, None)));
-    clipboard.focus(9, 3, Some(1), false);
-    source.read(request(2));
-    assert_eq!(released.try_recv(), Ok((2, None)));
-
-    clipboard.focus(10, 3, Some(1), true);
-    clipboard.focus(11, 4, Some(1), true);
+    clipboard.focus(10, 3, Some(1));
+    clipboard.focus(11, 4, Some(1));
     source.read(request(3));
     assert!(clipboard.offer_read(11).is_none(), "another pane's window");
     let prompt = clipboard.offer_read(10).unwrap();
@@ -119,14 +108,14 @@ fn reads_belong_to_the_focused_view_and_are_released_when_it_cannot_answer() {
     clipboard.answer_read(11, prompt.id, Some("wrong window".into()));
     assert!(released.try_recv().is_err());
     // The prompt may take keyboard focus; the read stays with its view.
-    clipboard.focus(10, 3, None, true);
+    clipboard.focus(10, 3, None);
     clipboard.answer_read(10, prompt.id, Some("allowed".into()));
     assert_eq!(released.try_recv(), Ok((3, Some("allowed".into()))));
     clipboard.answer_read(10, prompt.id, Some("twice".into()));
     assert!(released.try_recv().is_err());
 
     // A newer query supersedes; switching panes or detaching releases.
-    clipboard.focus(10, 3, Some(2), true);
+    clipboard.focus(10, 3, Some(2));
     source.read(request(4));
     source.read(request(5));
     assert_eq!(released.try_recv(), Ok((4, None)));
