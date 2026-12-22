@@ -51,8 +51,12 @@ pub(crate) enum WindowEvent {
     Message(u32, WPARAM, LPARAM),
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
-    /// Win32 button-up carries its own client coordinates, even after CursorLeft.
-    MouseReleased(rune_window::event::MouseButton, POINT),
+    /// A native button event has its own client coordinates, even after CursorLeft.
+    MouseButtonAt(
+        rune_window::event::ElementState,
+        rune_window::event::MouseButton,
+        POINT,
+    ),
     NonClientLeave,
     /// A click released on the Maximize button reported as `HTMAXBUTTON`.
     MaximizeButton,
@@ -358,6 +362,9 @@ impl<D: EventDispatcher, F> Application<D, F> {
                 .set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)),
             other => {
                 self.error = other.err();
+                if let Some(error) = &self.error {
+                    tracing::debug!(target: "laztty::window_lifetime", reason = "dispatch_error", %error);
+                }
                 self.state = None;
                 event_loop.exit();
             }

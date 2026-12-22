@@ -106,7 +106,7 @@ def check_restored_grips(hwnd, label, record, send):
     scale = timeout_scale()
     deadline = started + 5 * scale
     restore = bool(user.IsZoomed(hwnd))
-    delivered = None
+    delivered = restore_error = None
     first = previous = None
     samples = 0
 
@@ -133,14 +133,20 @@ def check_restored_grips(hwnd, label, record, send):
             budget_ms = int((deadline - time.monotonic()) * 1000)
             # SendMessageTimeoutW dispatches SC_RESTORE in the window thread.
             # Delivery alone does not mean the restored geometry is observable.
-            delivered = budget_ms > 0 and bool(send(hwnd, 0x0112, 0xF120, 0, 2, budget_ms, None))
+            # Past queue inactivity (SMTO_ABORTIFHUNG) is not this request's timeout.
+            # Send just once with our remaining deadline; a disappearing HWND is a failure.
+            if sys.platform == "win32":
+                ctypes.set_last_error(0)
+            delivered = budget_ms > 0 and bool(send(hwnd, 0x0112, 0xF120, 0, 0x20, budget_ms, None))  # ERRORONEXIT
             if not delivered:
-                raise ProbeTimeout(f"{label} did not acknowledge SC_RESTORE")
+                if budget_ms > 0 and sys.platform == "win32":
+                    restore_error = ctypes.get_last_error()  # zero means Windows supplied no reason
+                raise ProbeTimeout(f"{label} did not acknowledge SC_RESTORE (winerror={restore_error})")
         rects = wait_until(settled, max(0, deadline - time.monotonic()) / scale,
                            f"{label} restored frame coordinates")
     finally:
         record("resize frame readiness", label=label, restore_requested=restore,
-               restore_acknowledged=delivered, samples=samples,
+               restore_acknowledged=delivered, restore_winerror=restore_error, samples=samples,
                elapsed_ms=round(1000 * (time.monotonic() - started)), first=first, last=previous)
     geometry = frame_geometry(hwnd, rects)
     assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP

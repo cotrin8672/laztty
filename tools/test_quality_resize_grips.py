@@ -1,4 +1,5 @@
 """Readiness must not make an incorrect Windows resize grip pass."""
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,10 +14,12 @@ class ResizeGripTests(unittest.TestCase):
     STALE = (OUTER, CLIENT, (85, 78, 1065, 557))
     READY = (OUTER, CLIENT, (0, 0, 1024, 720))
 
-    def exercise(self, frames, hits, zoomed=(), restore=False, ack=True, send_time=0, dpi=144):
+    def exercise(self, frames, hits, zoomed=(), restore=False, ack=True, send_time=0, dpi=144, winerror=None):
         clock = [0]
         def send(*args):
             clock[0] += send_time
+            if winerror is not None:
+                resize.ctypes.set_last_error(winerror)
             return ack
         self.send = Mock(side_effect=send)
         self.user, self.record, self.hit = Mock(), Mock(), Mock(return_value=hits)
@@ -43,11 +46,20 @@ class ResizeGripTests(unittest.TestCase):
         self.exercise([self.STALE, self.STALE, self.READY, self.READY, self.READY], self.GOOD_GRIPS,
                       zoomed=[False, False, True, False, False], restore=True)
         self.hit.assert_called_once_with(7, self.READY)
-        self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 2, 5000, None)
+        self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 0x20, 5000, None)
         info = self.record.call_args.kwargs
         self.assertEqual((info["restore_requested"], info["restore_acknowledged"], info["samples"]), (True, True, 5))
         self.assertEqual(info["first"], (False, 144, *self.STALE))
         self.assertEqual(info["last"], (False, 144, *self.READY))
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 last error")
+    def test_lost_window_preserves_native_error_and_never_retries(self):
+        with self.assertRaisesRegex(resize.ProbeTimeout, "winerror=1400"):
+            self.exercise([self.READY], self.GOOD_GRIPS, restore=True, ack=False, winerror=1400)
+        self.send.assert_called_once_with(7, 0x112, 0xf120, 0, 0x20, 5000, None)
+        self.wait.assert_not_called()
+        self.hit.assert_not_called()
+        self.assertEqual(self.record.call_args.kwargs["restore_winerror"], 1400)
 
     def test_unacknowledged_restore_never_starts_the_geometry_wait(self):
         # Even apparently ready coordinates must not hide failed delivery.
@@ -85,6 +97,25 @@ class ResizeGripTests(unittest.TestCase):
             self.hit.assert_called_once_with(7, self.READY)
             self.send.assert_not_called()
             self.assertEqual(self.record.call_args.kwargs["samples"], 2)
+
+    @unittest.skipUnless(sys.platform == "win32", "real user32 message delivery")
+    def test_delivered_htnowhere_is_distinct_from_a_destroyed_window(self):
+        from ctypes import c_int, c_void_p, wintypes as w
+        from distribution_desktop.window import api, check, user32
+
+        # A message-only HWND cannot appear on, or receive input from, the desktop.
+        create = api(user32, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
+                     c_int, c_int, c_int, c_int, w.HWND, w.HMENU, w.HINSTANCE, c_void_p)
+        destroy = api(user32, "DestroyWindow", w.BOOL, w.HWND)
+        hwnd = check(create(0, "BUTTON", None, 0, 0, 0, 1, 1, -3, None, None, None))
+        rects = ((20000, 20000, 20100, 20100),) * 3  # Outside the button: HTNOWHERE.
+        try:
+            geometry = resize.frame_geometry(hwnd, rects)
+            self.assertEqual(set(geometry["top hit tests"] + geometry["corners"]), {0})
+        finally:
+            check(destroy(hwnd))
+        with self.assertRaisesRegex(RuntimeError, r"WM_NCHITTEST delivery failed.*winerror=1400"):
+            resize.frame_geometry(hwnd, rects)
 
     def test_geometry_stuck_or_changing_never_enters_hit_test(self):
         moved = tuple(tuple(v + 100 for v in rect) for rect in self.READY)

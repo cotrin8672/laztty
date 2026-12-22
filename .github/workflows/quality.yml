@@ -207,6 +207,7 @@ jobs:
             target/quality/apc-mutation/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   geometry:
     name: Geometry mutations
@@ -234,6 +235,7 @@ jobs:
           path: target/quality/geometry-mutation/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   coverage:
     name: Core and session coverage
@@ -276,6 +278,7 @@ jobs:
           path: target/quality/coverage/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       - name: Replay the shared fixtures with pyte
         run: |
           python -m venv "$RUNNER_TEMP/vt-reference"
@@ -364,6 +367,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil==7.2.2 "cbor2>=5.6,<6" "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure native resize grips with and without a borrowed model
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_windows_native.py --coverage-grips $env:COVERAGE_STAGE
       - name: Measure session protocol coverage
         shell: pwsh
         run: |
@@ -469,6 +477,7 @@ jobs:
           path: target/quality/host-coverage/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -525,6 +534,7 @@ jobs:
           path: target/quality/dependencies.log
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   shear:
     name: Unused Cargo dependencies
@@ -667,6 +677,7 @@ jobs:
             target/cargo-timings/*.html
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   complexity:
     name: Measure and check cognitive complexity
@@ -733,6 +744,7 @@ jobs:
           path: target/quality/*complexity.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Keep Windows instrumentation and Rust analysis parallel. Only their comparison needs both.
   changed-coverage:
@@ -789,6 +801,7 @@ jobs:
           path: target/quality/changed.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Publishing is independent of the mandatory comparisons.
   summary:
