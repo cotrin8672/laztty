@@ -1,70 +1,75 @@
-# 実装方針
+# Development guidelines
 
-## ブランチと CI/CD
+## Branches and CI/CD
 
-- 長期ブランチは `dev` と `main` の2本。`dev` は次のリリースに向けた開発の起点・統合先。`main` は GitHub の既定ブランチで、配布の基準とする。両ブランチへの変更には PR と GitHub Actions の必須チェック `check` の成功が必要。PR は最新のベースを取り込んで検査する。
-- 作業前に `git status -sb` とリモートの先端を確認する。通常開発は `git fetch origin` 後に `git switch --no-track -c codex/<topic> origin/dev` で始め、`--base dev` の PR で `check` を通してマージコミットで取り込む。小さな変更も同じ手順で取り込む。
-- 通常リリースでは、`dev` → `main` の PR で `check` を通し、マージコミットで取り込む。出荷候補を固定したまま `dev` で次の開発を進める必要がある場合は、候補の `dev` コミットから一時的なリリース用ブランチを切り、そのブランチから `main` 宛ての PR を作る。
-- 公開版を次の通常リリースより先に修正する場合は、最新の `origin/main` から `codex/hotfix-<topic>` を切る。`main` 宛ての PR で `check` を通して取り込み、パッチ版を公開する。
-- 公開リリースを依頼されたときは、配布対象の `main` コミットに `vX.Y.Z` タグを付ける。タグの CI が検証した ZIP と Scoop マニフェストを公開し、[Scoop autoupdate ワークフロー](.github/workflows/scoop-autoupdate.yml) が `bucket/laztty.json` の公式 `checkver` / `autoupdate` で `main` 宛ての配布 PR を作成する。[ビルド手順](docs/build.md)
-- リリース・緊急修正・Scoop 更新で `main` が進んだら、最新の `origin/dev` から同期用ブランチを切って `origin/main` をマージする。`dev` 宛て PR で `check` を通し、履歴を保って取り込む。
-- Windows CI は PR、マージキュー、`main` への push、`v*` タグ、手動実行で起動する。通常ビルドの ZIP は Actions の `windows-x64` 成果物から取得する。[Windows CI](.github/workflows/windows.yml)
-- PR・マージキュー・`main` への統合では `check` が `debug`（fmt・Clippy・テスト・履歴検索）、`distribution`（配布 ZIP・Scoop）、Rust の品質検査、保存済み corpus の再生、対象変更時のガイドビルドを集約する。CI 定義・カバレッジ下限・検査の期待値を変更する PR は、人が判定内容の差分を確認してマージする。すべての PR と `main` への push で端数スクロール・APC の入力進捗・描画領域の全対象変異を独立したランナーで検査する。`dev` への push は検査済み PR と同じ両親・ツリーのマージなら成功結果を再利用し、それ以外は通常どおり検査する。依存ビルドは検査ごとにキャッシュする。PR のキャッシュは他の PR から使えないため、保存は `dev` と `main` で行い、PR は復元だけ行う。テストは毎回対象 SHA で実行する。失敗時は最初に失敗したステップと変異の差分を調べる。[実行手順](docs/quality.md)
+- Keep two long-lived branches. Start and integrate work for the next release on `dev`. Use `main`, GitHub's default branch, as the distribution baseline. Both branches require a PR and a successful GitHub Actions `check`. Test PRs against the latest base.
+- Check `git status -sb` and remote tips before starting. For normal development, run `git fetch origin`, then `git switch --no-track -c codex/<topic> origin/dev`. Open a PR with `--base dev`, pass `check`, and merge with a merge commit. Follow this process even for small changes.
+- For a normal release, open a PR from `dev` to `main`, pass `check`, and create a merge commit. If development must continue on `dev` while a candidate stays fixed, branch temporarily from the candidate commit on `dev` and open the PR to `main` from that branch.
+- To fix a published version before the next normal release, branch `codex/hotfix-<topic>` from the latest `origin/main`. Pass `check` on a PR to `main`, merge, and publish a patch release.
+- When asked to publish a release, tag the distribution commit on `main` with `vX.Y.Z`. Publish the ZIP and Scoop manifest verified by tag CI. The [Scoop autoupdate workflow](.github/workflows/scoop-autoupdate.yml) uses Scoop's official `checkver` / `autoupdate` in `bucket/laztty.json` to open a distribution PR to `main`. See [build instructions](docs/build.md).
+- After a release, hotfix, or Scoop update advances `main`, create a sync branch from the latest `origin/dev` and merge `origin/main` into it. Pass `check` on a PR to `dev` and preserve history when merging.
+- [Windows CI](.github/workflows/windows.yml) runs on PRs, the merge queue, pushes to `main`, `v*` tags, and manual dispatch. Get ordinary build ZIPs from the `windows-x64` Actions artifact.
+- For PRs, the merge queue, and integration into `main`, `check` aggregates `debug` (fmt, Clippy, tests, history search), `distribution` (ZIP and Scoop), Rust quality checks, saved corpus replay, and the guide build when relevant. A human must review changes to CI definitions, coverage floors, or expected results before merging. Every PR and push to `main` runs all targeted mutations for fractional scrolling, APC input progress, and rendering bounds on independent runners. A push to `dev` may reuse a successful PR result only when the merge has the same parents and tree; otherwise run the checks normally. Cache dependency builds per check. Save caches on `dev` and `main` only; PRs restore them because other PRs cannot use a PR's cache. Always run tests against the target SHA. On failure, inspect the first failing step and the mutation diff. See [quality checks](docs/quality.md).
 
-## 依頼に応じた開発手順
+## Choose the workflow for the request
 
-新機能は調査結果を実装へ引き継ぐ。調査のみ・レビューのみの依頼は、その工程の成果を返す。小さな変更は該当する手順だけを使う。
+For new features, carry survey findings into implementation. For a survey or review alone, return the findings from that stage. Use only relevant steps for small changes.
 
-| 作業の入口 | 開く手順 | 次に渡すもの |
+| Starting point | Instructions | Deliverable |
 | --- | --- | --- |
-| 新機能・既存機能の置き換え | [既存実装を調査する](.agents/skills/survey-existing-implementations/SKILL.md) | 現行経路、固定版の API と出典、自前で補う範囲、利用者の操作での合格条件 |
-| 方針が決まり実装を始める | [設計を実装に移す](.agents/skills/implement-from-design/SKILL.md) | 通常の入口につながった変更と、維持した既存動作の確認結果 |
-| Rust の変更に合う検証を選ぶ | [Rust の品質検証を選ぶ](.agents/skills/select-rust-quality-checks/SKILL.md) | 故障ごとの合格条件、実行範囲と頻度、[現行の検証手順](docs/quality.md)に沿った結果 |
-| 新しいテストの要否を判断する、既存テストを棚卸しする | [テストの必要性を判断する](.agents/skills/review-test-value/SKILL.md) | 追加・維持・統合・置換・削除の判断と、その後も検出できる回帰の根拠 |
-| 複数担当で実装を進める | [作業を分担して統合する](.agents/skills/coordinate-implementation/SKILL.md) | 所有範囲と依存順、統合する版、同じ候補での検証結果 |
-| 機能の同等性や実装の穴を調べる | [実装を監査する](.agents/skills/audit-implementation-gaps/SKILL.md) | ユーザーに影響する差分、その根拠と修正順 |
-| 以前より遅い、最適化の効果を知りたい | [性能退行を切り分ける](.agents/skills/investigate-performance-regressions/SKILL.md) | 同条件の基準値と変更後の値、改善した経路と残るコスト |
-| 混在した変更をコミットし統合する | [変更を分割して統合する](.agents/skills/split-and-integrate-changes/SKILL.md) | 追跡可能なコミット列、対象ブランチとリモートの状態 |
-| GitHub Actions に失敗・取消・警告が出た | [CI の原因を特定する](.agents/skills/triage-github-actions/SKILL.md) | 対象 SHA と最初の失敗、修正を検証した run |
+| New feature or replacement | [Survey existing implementations](.agents/skills/survey-existing-implementations/SKILL.md) | Current path, pinned APIs and sources, gaps to implement, user-visible acceptance criteria |
+| Agreed design | [Implement from design](.agents/skills/implement-from-design/SKILL.md) | Changes reachable from normal entry points and verification of preserved behavior |
+| Verification for a Rust change | [Select Rust quality checks](.agents/skills/select-rust-quality-checks/SKILL.md) | Pass criteria per failure mode, scope, frequency, and results following [current procedures](docs/quality.md) |
+| Assess new tests or inventory existing ones | [Review test value](.agents/skills/review-test-value/SKILL.md) | Decide what to add, keep, combine, replace, or delete; show which regressions remain detectable |
+| Multiple implementers | [Coordinate implementation](.agents/skills/coordinate-implementation/SKILL.md) | Ownership, dependency order, revisions to integrate, and verification on the same candidate |
+| Feature parity or missing behavior | [Audit implementation gaps](.agents/skills/audit-implementation-gaps/SKILL.md) | User impact, evidence, and fix order |
+| Slowdown or optimization impact | [Investigate performance regressions](.agents/skills/investigate-performance-regressions/SKILL.md) | Comparable baseline and new measurements, improved paths, and remaining costs |
+| Commit and integrate mixed changes | [Split and integrate changes](.agents/skills/split-and-integrate-changes/SKILL.md) | Traceable commits, target branch, and remote state |
+| GitHub Actions failure, cancellation, or warning | [Triage GitHub Actions](.agents/skills/triage-github-actions/SKILL.md) | Target SHA, first failure, and run verifying the fix |
 
-担当は手順の前提が現行実装と食い違ったら、実際の入力・結果を根拠に該当手順を直す。手順の正本は `.agents/skills/` に置き、他プロジェクトで使う個人インストールにも更新を反映する。
+If a procedure no longer matches the implementation, correct it using observed inputs and results. Keep canonical skills in `.agents/skills/` and update personal installations used by other projects as well.
 
-独立レビューには Claude Code から **Opus 5.5** を呼び出せる。例として `rtk proxy claude -p --model claude-opus-5-5 --output-format json "この差分のテストで見逃す状態遷移を確認して"` を使う。レビュー結果は JSON の `result`、使用モデルは `modelUsage` のキーで確認する。Antigravity CLI（`agy`）で Gemini に頼む場合は [agy で独立レビューを頼む](.agents/skills/review-with-antigravity/SKILL.md) の手順を使う。
+For independent review, Claude Code can run **Opus 5.5**. Example: `rtk proxy claude -p --model claude-opus-5-5 --output-format json "Check which state transitions the tests in this diff miss"`. Read `result` in the JSON response and verify the model from the keys of `modelUsage`. For Gemini via Antigravity CLI (`agy`), follow [independent review with agy](.agents/skills/review-with-antigravity/SKILL.md).
 
-## Rust の実装
+## Rust implementation
 
-Rust の機能追加・変更に着手する前に、必ず既存クレートで要件を満たせるか調べる。まず設計で採用したクレートと現在の依存関係の API を確認し、不足があれば他の既存クレートも調べる。要件を満たす既存実装を使い、自前コードは不足部分に限る。自前で実装する場合は、調べた候補と、そのままでは満たせない要件を説明する。
+Before adding or changing Rust functionality, check whether existing crates meet the requirements. Inspect the APIs of the chosen crates and current dependencies first, then other crates if necessary. Reuse suitable implementations and write only what is missing. For custom code, explain which candidates you checked and what they could not do.
 
-Ghostty の端末処理では型付きの安全な操作を使う。FFI 境界を変更するときは、固定版の C ヘッダーで出力型、借用の有効期間、解放順、コールバック中に許される操作を確認する。別バージョンのバインディングから実装を取り込む場合は ABI とライセンスを確認する。
+Use safe, typed operations for Ghostty terminal processing. When changing an FFI boundary, check output types, borrow lifetimes, release order, and operations allowed during callbacks against the pinned C headers. Verify ABI compatibility and licensing before importing code from another binding version.
 
-## 開発ハーネスの改善
+- Keep cross-crate COM and FFI ownership transfers in dedicated APIs that take concrete types by value. Do not convert raw pointers to arbitrary types through generic helpers.
+- Add a lifecycle test in the same module when introducing or changing an FFI ownership transfer. For COM, verify that the reference count returns to its baseline.
+- Fix lint, hygiene, and structural violations through the recommended APIs or by splitting responsibilities. Do not suppress checks or raise exception ceilings to pass CI.
+- When changing `size_of` budgets, structural limits, or exceptions, document the reason and before/after measurements in the PR for human review.
 
-同じ指摘や手戻りが繰り返されたら、その場で直したエージェントの経験を次の担当にも引き継ぐ。判断や手順が必要なら該当する開発スキルに、入力から合否が一意に決まるなら既存の lint・ビルド・CI に反映する。機械検査はローカルでも同じコマンドで実行でき、違反したファイルと理由が分かるようにする。
+## Improve the development harness
 
-個人スキルを利用できる環境では、検証内容に応じて次の手順を参照する。
+When feedback or rework repeats, pass the lesson on to the next contributor. Put judgment calls and procedures in the relevant skill. If the input determines pass or fail, use the existing lint, build, or CI pipeline. Automated checks must run locally with the same command and identify the offending file and reason.
 
-- 再発した問題をテスト・lint・CI に落とし込む `$development-regression-harness`
-- 実画面で複数レイヤーの途中フレームを照合する `$windows-gui-co-motion`
-- PTY の出力完了を待って履歴やリサイズを検証する `$deterministic-pty-regression`
-- 検証した exe・同梱ランタイムと配布 ZIP を照合する `$verify-tested-zip`
+When personal skills are available, use the ones relevant to the verification:
 
-ファイルの肥大化に上限を設けるときは、対象ディレクトリの実測と責務を根拠にする。既に大きいファイルは拡大を防ぎ、関連する変更時に責務ごとに分ける。生成物や同梱ライブラリは自分たちが保守するコードと区別する。
+- `$development-regression-harness`: turn recurring issues into tests, lints, or CI checks.
+- `$windows-gui-co-motion`: compare multiple layers in intermediate frames on screen.
+- `$deterministic-pty-regression`: wait for PTY output completion before checking history or resize behavior.
+- `$verify-tested-zip`: match the tested executable and bundled runtime to the distribution ZIP.
 
-## 履歴検索の変更
+Base file limits on measurements and responsibilities in the affected directory. Prevent oversized files from growing and split them by responsibility when touching related code. Distinguish generated artifacts and vendored libraries from code maintained here.
 
-- セルの取得方法、幅の扱い、検索キャッシュを変更したら `cargo test --locked -p laztty-core search::regression` で一致本文と強調セルを確認する。全角・結合文字、非表示属性、折り返し、リサイズ、履歴破棄には固定の期待値がある。
-- 性能は各版の release の `history_probe` を同じ入力で比較する。新規プロセスの初回と追記後は分けて報告する。[計測条件とコマンド](docs/vt-engines.md#再計測)
+## History search changes
 
-## ペイン内 WebView の検証
+- After changing cell access, width handling, or search caching, run `cargo test --locked -p laztty-core search::regression` to check matched text and highlighted cells. Fixed expectations cover wide and combining characters, hidden attributes, wrapping, resize, and history eviction.
+- Compare release builds of `history_probe` with identical inputs. Report first search in a fresh process separately from search after appending output. See [benchmark conditions and commands](docs/vt-engines.md#再計測).
 
-- APC の受理条件を変更したら、[Orzma v2 のワイヤーテスト](crates/terminal-core/src/orzma_v2/wire/tests.rs)と端末コアを確認する。PTY の読み取り境界は任意なので、終端の ESC とバックスラッシュの間も分割して試す。
-- [Windows の APC スモーク](tools/check_orzma_apc_windows.py)でローカルと SSH 共有接続の描画・クリック・削除を検査する。同じ APC シーケンスで同じ配置が得られるかを確認し、ループバックと別 PC の結果は分けて記録する。重なり順・部分スクロールは実ウィンドウで確認し、実行ファイルと ConPTY の版、表示セルとクリック先の DOM 座標を記録する。[検証実績](docs/validation.md)
+## In-pane WebView verification
 
-## ペイン内画像の検証
+- After changing APC acceptance, check the [Orzma v2 wire tests](crates/terminal-core/src/orzma_v2/wire/tests.rs) and terminal core. PTY reads may split anywhere, including between the final ESC and backslash.
+- Use the [Windows APC smoke test](tools/check_orzma_apc_windows.py) to check rendering, clicks, and deletion locally and over SSH sharing. Verify identical placement for the same APC sequence. Report loopback and separate-machine results separately. Check stacking and partial scrolling in a real window. Record executable and ConPTY versions, displayed cells, and clicked DOM coordinates. See [validation records](docs/validation.md).
 
-- DPI・ズーム変更では、行数と列数が同じままセルの物理寸法だけ変わるケースを含める。PTY のリサイズを省略できても Ghostty に新しいセル寸法を渡す必要がある。
-- 背景合成を変えたら、単一ペインと分割ペインで、画像の外側の既定背景も画像表示前と比較する。半透明セルや WebView との重なりは RGB とアルファを分けて照合する。[KGP の実装と再検証](docs/kitty-graphics.md)
+## In-pane image verification
 
-## 履歴スクロールの検証
+- For DPI and zoom changes, include a case where only physical cell dimensions change, not rows or columns. Pass the new cell dimensions to Ghostty even when a PTY resize is unnecessary.
+- After changing background composition, compare the default background outside the image before and after display in both single and split panes. Check RGB and alpha separately for translucent cells and WebView overlaps. See [KGP implementation and verification](docs/kitty-graphics.md).
 
-- 同じ実行ファイルの実ウィンドウで、通常画面の履歴に 1 目盛りぶんの `WM_MOUSEWHEEL` を `+120` と `-120` の両方向に送る。履歴の端から離れた位置で、異なる位置の中間フレームを複数採取し、停止後の移動距離がセル高の 3 倍であることを物理 px で照合する。文字、セル背景、画像、WebView の座標は同じフレームから読む。[検証手順](docs/validation.md#ホイールの時間補間)
+## History scrolling verification
+
+- In a real window of the same executable, send one `WM_MOUSEWHEEL` notch in each direction (`+120` and `-120`) in normal-screen history. Away from either end, capture multiple intermediate frames at distinct positions. Verify in physical pixels that the final displacement is three cell heights. Read text, cell background, image, and WebView coordinates from the same frame. See [wheel interpolation checks](docs/validation.md#ホイールの時間補間).
