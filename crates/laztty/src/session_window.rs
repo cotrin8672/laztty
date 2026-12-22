@@ -228,8 +228,8 @@ impl AttachedWindow {
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
         let taskbar = events::update_taskbar(&event);
         let ended = match event {
-            GuiEvent::MouseReleased(button, point) => {
-                self.release_at(button, point);
+            GuiEvent::MouseButtonAt(state, button, point) => {
+                self.mouse_button_at(state, button, point);
                 false
             }
             GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
