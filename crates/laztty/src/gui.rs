@@ -745,9 +745,13 @@ mod message_hook_tests {
             assert_eq!(msg.message, WM_NULL);
         }
         drop(guard);
-        let right_scan = rune_scan(rune_window::keyboard::KeyCode::ArrowRight);
-        assert_ne!(right_scan, 0x4d, "extended scan must set the E0 prefix");
-        assert!(gate.take_skipped(right_scan));
+        // With no physical scan Rune takes the active layout's VK mapping as-is.
+        // Some Japanese layouts return the numpad scan (0x4d), not E0 4d.
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
+        // SAFETY: both arguments are scalar layout-query values.
+        let mapped = unsafe { MapVirtualKeyW(u32::from(VK_RIGHT), MAPVK_VK_TO_VSC_EX) };
+        assert_ne!(mapped, 0);
+        assert!(gate.take_skipped(mapped));
         // A non-extended raw-zero message must still map to the unextended scan.
         let guard2 = install_message_hook(Rc::clone(&gate)).expect("reinstall hook");
         // SAFETY: same thread-local probe window.
