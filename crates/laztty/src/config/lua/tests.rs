@@ -151,8 +151,7 @@ fn snake_case_factories_decode_every_action_without_pascal_aliases() {
             local args = {
                 spawn_command_in_new_tab = {{args={'nu'}}}, spawn_command_in_new_window = {{args={'nu'}}},
                 spawn_ssh_in_new_tab = {{host='tab-host'}}, spawn_ssh_in_new_window = {{host='window-host'}},
-                search = {'CurrentSelectionOrEmptyString'}, clear_scrollback = {'ScrollbackOnly'},
-                copy_to = {'Clipboard'}, paste_from = {'Clipboard'}, scroll_by_prompt = {-1},
+                scroll_by_prompt = {-1},
                 scroll_by_page = {1}, scroll_by_line = {3}, send_string = {'hello'},
                 split_pane = {{direction='right'}}, activate_pane_direction = {'Left'},
                 adjust_pane_size = {'down',2}, adjust_sidebar_width = {-2}, activate_tab_relative = {-1}, activate_tab = {-1},
@@ -176,6 +175,27 @@ fn snake_case_factories_decode_every_action_without_pascal_aliases() {
         "#;
     let cfg = evaluate(Path::new("actions.lua"), source).unwrap();
     assert_eq!(cfg.keymap.bindings().count(), 39);
+}
+
+#[test]
+fn no_argument_actions_reject_explicit_targets() {
+    for (name, old_target) in [
+        ("search", "CurrentSelectionOrEmptyString"),
+        ("clear_scrollback", "ScrollbackOnly"),
+        ("copy_to", "Clipboard"),
+        ("paste_from", "Clipboard"),
+    ] {
+        for args in [format!("'{old_target}'"), "nil".to_owned()] {
+            let source = format!(
+                "local l=require 'laztty'; l.keymap.set('n','x',l.action.{name}({args})); return {{}}"
+            );
+            let error = evaluate(Path::new("actions.lua"), &source).err().unwrap();
+            assert!(
+                format!("{error:#}").contains("expects no arguments"),
+                "{name}({args})"
+            );
+        }
+    }
 }
 
 #[test]

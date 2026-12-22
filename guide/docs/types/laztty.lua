@@ -96,12 +96,12 @@
 ---@field spawn_window fun(): laztty.Action # 既定シェルで新しいウィンドウを開く
 ---@field spawn_command_in_new_window fun(command: laztty.LaunchCommand): laztty.Action # 指定コマンドで新しいウィンドウを開く
 ---@field spawn_ssh_in_new_window fun(profile: laztty.SshLaunch): laztty.Action # SSH プロファイルで新しいウィンドウを開く
----@field search fun(source: 'CurrentSelectionOrEmptyString'): laztty.Action # 履歴検索を開く
----@field clear_scrollback fun(target: 'ScrollbackOnly'): laztty.Action # スクロール履歴を消去する
+---@field search fun(): laztty.Action # 履歴検索を開く
+---@field clear_scrollback fun(): laztty.Action # スクロール履歴を消去する
 ---@field activate_command_palette fun(): laztty.Action # コマンドパレットを開く
 ---@field activate_copy_mode fun(): laztty.Action # コピーモードを開始する
----@field copy_to fun(target: 'Clipboard'): laztty.Action # 選択範囲をコピーする
----@field paste_from fun(target: 'Clipboard'): laztty.Action # クリップボードから貼り付ける
+---@field copy_to fun(): laztty.Action # 選択範囲をコピーする
+---@field paste_from fun(): laztty.Action # クリップボードから貼り付ける
 ---@field scroll_by_prompt fun(prompts: integer): laztty.Action # プロンプト単位で移動 (-32768〜32767、負数で上)
 ---@field scroll_by_page fun(pages: integer): laztty.Action # ページ単位で移動 (-32768〜32767、負数で上)
 ---@field scroll_by_line fun(lines: integer): laztty.Action # 行単位で移動 (-32768〜32767、負数で上)
