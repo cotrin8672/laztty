@@ -196,17 +196,8 @@ fn shell_data_object(path: &Path) -> Result<IDataObject> {
     }
 }
 
-fn fixture_timeout() -> Duration {
-    let scale = std::env::var("LAZTTY_E2E_TIMEOUT_SCALE")
-        .ok()
-        .and_then(|raw| raw.parse::<f64>().ok())
-        .filter(|scale| scale.is_finite() && *scale >= 1.0)
-        .unwrap_or(1.0);
-    Duration::from_secs_f64((15.0 * scale).min(60.0))
-}
-
 fn until(stage: &str, mut ready: impl FnMut() -> bool) -> Result<()> {
-    let limit = Instant::now() + fixture_timeout();
+    let limit = Instant::now() + Duration::from_secs(8);
     while !ready() {
         ensure!(
             Instant::now() < limit,
