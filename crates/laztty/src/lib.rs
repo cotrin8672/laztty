@@ -173,12 +173,20 @@ fn launch_window(args: impl Iterator<Item = String>) -> std::process::ExitCode {
 }
 
 #[cfg(all(windows, feature = "server"))]
-fn run_server(mut args: impl Iterator<Item = String>) -> std::process::ExitCode {
+fn run_server(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    let mut args = args.peekable();
+    let detached = args
+        .next_if(|arg| arg == session_pipe::SERVER_DETACHED_FLAG)
+        .is_some();
     let scope = match (args.next().as_deref(), args.next()) {
         (None, None) => session_pipe::Scope::Logon,
         (Some(session_pipe::SERVER_SSH_SHARE_FLAG), None) => session_pipe::Scope::SshShare,
         _ => return std::process::ExitCode::FAILURE,
     };
+    if detached && let Err(error) = session_pipe::check_detached_job() {
+        eprintln!("laztty session server: {error:#}");
+        return std::process::ExitCode::from(session_pipe::UNSUITABLE_JOB_EXIT);
+    }
     report_service_result(
         "server",
         session_pipe::verify_runtime().and_then(|()| session_server::run(scope)),

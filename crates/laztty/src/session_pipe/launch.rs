@@ -1,4 +1,7 @@
-use super::{SERVER_SSH_SHARE_FLAG, SERVER_SUBCOMMAND, Scope, VerifiedImage, checked, win_error};
+use super::{
+    SERVER_DETACHED_FLAG, SERVER_SSH_SHARE_FLAG, SERVER_SUBCOMMAND, Scope, VerifiedImage, checked,
+    win_error,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{OsStr, OsString},
@@ -52,6 +55,8 @@ fn server_command(exe: &OsStr, scope: Scope) -> Vec<u16> {
         .chain("\" ".encode_utf16())
         .chain(SERVER_SUBCOMMAND.encode_utf16())
         .collect();
+    command.push(b' ' as u16);
+    command.extend(SERVER_DETACHED_FLAG.encode_utf16());
     if scope == Scope::SshShare {
         command.push(b' ' as u16);
         command.extend(SERVER_SSH_SHARE_FLAG.encode_utf16());
@@ -151,10 +156,10 @@ fn in_job(process: HANDLE) -> Result<bool> {
     Ok(result != 0)
 }
 
-fn job_launch_options() -> Result<(u32, bool)> {
+fn immediate_job_flags() -> Result<Option<u32>> {
     // SAFETY: `GetCurrentProcess` returns the always-valid current-process pseudo-handle.
     if !in_job(unsafe { GetCurrentProcess() })? {
-        return Ok((0, false));
+        return Ok(None);
     }
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // SAFETY: `limits` is sized to `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` for the current job query.
@@ -168,16 +173,37 @@ fn job_launch_options() -> Result<(u32, bool)> {
         )
     })
     .context("check whether the Windows job permits an independent session server")?;
-    let flags = limits.BasicLimitInformation.LimitFlags;
+    Ok(Some(limits.BasicLimitInformation.LimitFlags))
+}
+
+// A null job handle always queries the calling process's *immediate* job.
+// Only the server itself can do this check after Windows applies breakaway.
+#[cfg(any(feature = "server", test))]
+pub(super) fn check_detached_job() -> Result<()> {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if let Some(flags) = immediate_job_flags()? {
+        ensure!(
+            flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0,
+            "remaining job has KILL_ON_JOB_CLOSE"
+        );
+        tracing::warn!(
+            "session server remains in a Windows job; limits on enclosing jobs are unknown"
+        );
+    }
+    Ok(())
+}
+
+fn job_launch_options() -> Result<(u32, bool)> {
+    let Some(flags) = immediate_job_flags()? else {
+        return Ok((0, false));
+    };
     let silent = flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0;
     ensure!(
         silent || flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0,
         "this Windows job does not allow an independent session server"
     );
-    // Even when the innermost job permits silent breakaway, an enclosing
-    // job can require the explicit flag. Windows can still leave a benign
-    // outer system job attached after breakaway, so rely on breakaway
-    // succeeding rather than requiring `IsProcessInJob(child, NULL) == false`.
+    // Even a silent-breakaway job can have a parent that requires the explicit
+    // flag. The child checks its remaining immediate job before listening.
     Ok((CREATE_BREAKAWAY_FROM_JOB, silent))
 }
 
@@ -199,16 +225,13 @@ mod tests {
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::WAIT_OBJECT_0,
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 SetInformationJobObject,
             },
-            Threading::{
-                GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-                PROCESS_TERMINATE, WaitForSingleObject,
-            },
+            Threading::WaitForSingleObject,
         },
     };
 
@@ -344,6 +367,14 @@ mod tests {
         };
         let release = std::env::var_os(CHILD_RELEASE_ENV).expect("release path");
         let done = std::env::var_os(CHILD_DONE_ENV).expect("done path");
+        if let Err(error) = check_detached_job() {
+            std::fs::write(
+                Path::new(&ready).with_file_name("rejected"),
+                error.to_string(),
+            )
+            .expect("record failed lifetime check");
+            return;
+        }
         std::fs::write(&ready, "ready").expect("write ready marker");
         assert!(
             wait_for_file(Path::new(&release), Duration::from_secs(10)),
@@ -380,8 +411,10 @@ mod tests {
                 let inner = create_job(JOB_OBJECT_LIMIT_BREAKAWAY_OK);
                 assign_current_to_job(&outer);
                 assign_current_to_job(&inner);
+                let mut checked_child = None;
                 let error =
                     spawn_detached(&application, &command, &environment, &directory, |child| {
+                        checked_child = Some(KillOnDrop(child.try_clone()?));
                         assert!(in_specific_job(child, outer.as_raw_handle()));
                         assert!(!in_specific_job(child, inner.as_raw_handle()));
                         anyhow::bail!("rejected by child check")
@@ -391,14 +424,23 @@ mod tests {
                     error.to_string().contains("rejected by child check"),
                     "unexpected error: {error:#}"
                 );
+                let child = checked_child.expect("callback observed exact suspended child");
+                // SAFETY: A duplicate of the handle returned by CreateProcessW; not a PID lookup.
+                let status = unsafe { WaitForSingleObject(child.0.as_raw_handle(), 5_000) };
+                assert_eq!(status, WAIT_OBJECT_0);
+                assert_eq!(exit_code(&child.0), Some(1));
             }
-            "explicit_breakaway" | "silent_breakaway" => {
-                let breakaway_flag = if mode == "explicit_breakaway" {
+            "explicit_breakaway" | "silent_breakaway" | "kill_outer" => {
+                let breakaway_flag = if mode != "silent_breakaway" {
                     JOB_OBJECT_LIMIT_BREAKAWAY_OK
                 } else {
                     JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
                 };
-                let outer = create_job(0);
+                let outer = create_job(if mode == "kill_outer" {
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                } else {
+                    0
+                });
                 let inner = create_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | breakaway_flag);
                 assign_current_to_job(&outer);
                 assign_current_to_job(&inner);
@@ -424,14 +466,25 @@ mod tests {
                         Ok(())
                     })
                     .expect("residual outer job must allow detached launch");
-                assert!(
-                    wait_for_file(&dir.join("ready"), Duration::from_secs(5)),
-                    "detached child never reached ready state"
-                );
-                // SAFETY: `child` is a live owned process handle returned by `spawn_detached`.
-                let pid = unsafe { GetProcessId(child.as_raw_handle()) };
-                assert_ne!(pid, 0);
-                std::fs::write(dir.join("pid"), pid.to_string()).expect("write child pid");
+                if mode == "kill_outer" {
+                    // SAFETY: This handle refers to exactly the test child just created.
+                    let status = unsafe { WaitForSingleObject(child.as_raw_handle(), 5_000) };
+                    assert_eq!(status, WAIT_OBJECT_0);
+                    assert_eq!(exit_code(&child), Some(0));
+                    assert_eq!(
+                        std::fs::read_to_string(dir.join("rejected")).expect("refusal reason"),
+                        "remaining job has KILL_ON_JOB_CLOSE"
+                    );
+                    assert!(
+                        !dir.join("ready").exists(),
+                        "server must refuse before becoming ready"
+                    );
+                } else {
+                    assert!(
+                        wait_for_file(&dir.join("ready"), Duration::from_secs(5)),
+                        "detached child never reached ready state"
+                    );
+                }
             }
             other => panic!("unknown helper mode: {other}"),
         }
@@ -443,43 +496,20 @@ mod tests {
             let temp = tempfile::tempdir().expect("temp dir");
             run_job_helper(mode, temp.path());
 
-            let pid: u32 = std::fs::read_to_string(temp.path().join("pid"))
-                .expect("read child pid")
-                .trim()
-                .parse()
-                .expect("parse child pid");
-            // SAFETY: Opening the spawned child process by PID with standard query/wait/terminate rights.
-            let handle = unsafe {
-                OpenProcess(
-                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
-                    0,
-                    pid,
-                )
-            };
-            assert!(
-                !handle.is_null(),
-                "detached child ({mode}) died when the inner job closed: {}",
-                io::Error::last_os_error()
-            );
-            // SAFETY: `OpenProcess` returned a live owned handle.
-            let child = KillOnDrop(unsafe { OwnedHandle::from_raw_handle(handle) });
-            // SAFETY: `child.0` is a valid process handle with `PROCESS_SYNCHRONIZE`.
-            let status = unsafe { WaitForSingleObject(child.0.as_raw_handle(), 0) };
-            assert_eq!(
-                status, WAIT_TIMEOUT,
-                "detached child ({mode}) must remain alive after inner KILL_ON_JOB_CLOSE job closes"
-            );
-
+            // The helper has exited, closing the inner job. Only this test's child
+            // can read its private release marker and acknowledge it.
             std::fs::write(temp.path().join("release"), "go").expect("write release marker");
-            // SAFETY: `child.0` is a valid process handle with `PROCESS_SYNCHRONIZE`.
-            let finished = unsafe { WaitForSingleObject(child.0.as_raw_handle(), 5_000) };
-            assert_eq!(
-                finished, WAIT_OBJECT_0,
-                "detached child ({mode}) did not exit cleanly"
+            assert!(
+                wait_for_file(&temp.path().join("done"), Duration::from_secs(5)),
+                "detached child ({mode}) did not survive inner job closure"
             );
-            assert_eq!(exit_code(&child.0), Some(0));
-            assert!(temp.path().join("done").exists());
         }
+    }
+
+    #[test]
+    fn detached_server_refuses_kill_on_close_residual_job() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        run_job_helper("kill_outer", temp.path());
     }
 
     #[test]
@@ -501,11 +531,11 @@ mod tests {
         for (scope, expected) in [
             (
                 Scope::Logon,
-                "\"C:\\テスト folder\\laztty-server.exe\" __session-server\0",
+                "\"C:\\テスト folder\\laztty-server.exe\" __session-server --detached\0",
             ),
             (
                 Scope::SshShare,
-                "\"C:\\テスト folder\\laztty-server.exe\" __session-server --ssh-share\0",
+                "\"C:\\テスト folder\\laztty-server.exe\" __session-server --detached --ssh-share\0",
             ),
         ] {
             assert!(
