@@ -642,6 +642,9 @@ mod message_hook_tests {
 
     #[test]
     fn non_f4_system_keydown_marks_the_rune_scancode() {
+        KEY_DOWNS.with(|count| count.set(0));
+        CHARS.with(|count| count.set(0));
+        SKIPPED_DURING_DISPATCH.with(|value| value.set(false));
         let gate = Rc::new(LeaderImeGate::default());
         let hwnd = probe_window("LazttyHookSysKey");
         gate.bind(hwnd);
@@ -659,9 +662,35 @@ mod message_hook_tests {
             let msg = wait_message(hwnd, WM_SYSKEYDOWN, WM_SYSKEYDOWN, PM_REMOVE);
             assert_eq!(msg.message, WM_NULL);
         }
+        assert_eq!(KEY_DOWNS.with(Cell::get), 1);
+        assert!(SKIPPED_DURING_DISPATCH.with(Cell::get));
         drop(guard);
         assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::KeyA)));
         destroy_window(hwnd, "LazttyHookSysKey");
+    }
+
+    #[test]
+    fn plain_keydown_f4_is_marked_unlike_system_f4() {
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyHookPlainF4");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // SAFETY: `hwnd` is live on this thread.
+        unsafe {
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_F4 as usize, 0x003e_0001),
+                0
+            );
+            let msg = wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+            assert_eq!(msg.message, WM_NULL);
+        }
+        drop(guard);
+        assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::F4)));
+        destroy_window(hwnd, "LazttyHookPlainF4");
     }
 
     #[test]

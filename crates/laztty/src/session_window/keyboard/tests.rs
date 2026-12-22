@@ -76,16 +76,29 @@ fn skip_marker_consumption_keeps_webview_and_synthetic_rules() {
         None
     );
     assert!(!gate.skipped_pending());
+    assert_eq!(
+        super::consume_skip_marker(&gate, &event(), false, false),
+        Some(false),
+        "an empty queue must not mark an ordinary key press as skipped"
+    );
     gate.mark_skipped(scan);
     assert_eq!(
         super::consume_skip_marker(&gate, &event(), false, false),
         Some(true)
     );
+    assert_eq!(
+        super::consume_skip_marker(&gate, &event(), false, false),
+        Some(false),
+        "a consumed marker must not affect the next key press"
+    );
     assert!(!gate.skipped_pending());
+    let mut released = event();
+    released.state = ElementState::Released;
     gate.mark_skipped(scan);
-    gate.mark_skipped(scan);
-    assert!(gate.take_skipped(scan));
-    assert!(gate.take_skipped(scan));
-    assert!(!gate.skipped_pending());
+    assert_eq!(
+        super::consume_skip_marker(&gate, &released, false, false),
+        Some(false)
+    );
+    assert!(gate.skipped_pending());
     let _ = NativeKeyCode::Unidentified;
 }

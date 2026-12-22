@@ -629,8 +629,12 @@ fn skipped_translation_only_applies_to_physical_keydowns() {
     assert!(take(&pressed));
     assert!(take(&repeated));
     assert!(!gate.skipped_pending());
-    // An AltGr pseudo-Ctrl marker must not apply to the following real key.
+    // An AltGr pseudo-Ctrl marker must not apply to the following real key,
+    // and a later real key must consume out of order without dropping the pseudo marker.
     gate.mark_skipped(0x1d);
     assert!(!take(&pressed));
     assert!(gate.skipped_pending());
+    gate.mark_skipped(scan);
+    assert!(take(&pressed));
+    assert!(gate.take_skipped(0x1d));
 }

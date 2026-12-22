@@ -236,6 +236,13 @@ jobs:
           if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit|wgpu(-hal)?|naga|parley_engine|rune(-[a-z0-9-]+)?) ') {
             throw 'Terminal values and client-side session metadata must not depend on either runtime.'
           }
+          $metadataRaw = cargo +stable metadata --locked --format-version 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metadata = $metadataRaw | ConvertFrom-Json
+          $forbidden = @('wgpu', 'wgpu-hal', 'naga', 'parley_engine', 'pollster', 'winit')
+          if ($metadata.packages | Where-Object { $forbidden -contains $_.name }) {
+            throw 'cargo metadata contains a replaced graphics/window crate.'
+          }
           $legacy = cargo +stable tree --locked --workspace --edges all --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($legacy -match '^(wgpu|wgpu-hal|naga|parley_engine|pollster|winit) ') {

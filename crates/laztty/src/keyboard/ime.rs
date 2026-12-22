@@ -62,7 +62,14 @@ impl LeaderImeGate {
     }
 
     pub(crate) fn mark_skipped(&self, scan: u32) {
-        let now = Instant::now();
+        self.mark_skipped_at(scan, Instant::now());
+    }
+
+    pub(crate) fn take_skipped(&self, scan: u32) -> bool {
+        self.take_skipped_at(scan, Instant::now())
+    }
+
+    fn mark_skipped_at(&self, scan: u32, now: Instant) {
         let mut queue = self.skipped_keys.borrow_mut();
         Self::prune_skipped(&mut queue, now);
         if queue.len() == 8 {
@@ -71,8 +78,7 @@ impl LeaderImeGate {
         queue.push_back((scan, now));
     }
 
-    pub(crate) fn take_skipped(&self, scan: u32) -> bool {
-        let now = Instant::now();
+    fn take_skipped_at(&self, scan: u32, now: Instant) -> bool {
         let mut queue = self.skipped_keys.borrow_mut();
         Self::prune_skipped(&mut queue, now);
         let Some(index) = queue.iter().position(|(pending, _)| *pending == scan) else {
@@ -152,13 +158,20 @@ mod tests {
     }
 
     #[test]
-    fn skipped_markers_expire_at_exactly_thirty_seconds() {
+    fn skipped_markers_expire_through_public_operations_at_exactly_thirty_seconds() {
         let base = Instant::now();
-        let mut queue = VecDeque::from([(1, base), (2, base)]);
-        LeaderImeGate::prune_skipped(&mut queue, base + Duration::from_secs(29));
-        assert_eq!(queue.len(), 2, "29 seconds must remain valid");
-        LeaderImeGate::prune_skipped(&mut queue, base + Duration::from_secs(30));
-        assert!(queue.is_empty(), "30 seconds must expire");
+        let gate = LeaderImeGate::default();
+        gate.mark_skipped_at(1, base);
+        assert!(gate.take_skipped_at(1, base + Duration::from_secs(29)));
+        gate.mark_skipped_at(1, base);
+        assert!(!gate.take_skipped_at(1, base + Duration::from_secs(30)));
+        // Mixed ages prune the expired marker without evicting the fresh one at the cap.
+        for scan in 10..18 {
+            gate.mark_skipped_at(scan, base + Duration::from_secs(31));
+        }
+        gate.mark_skipped_at(99, base + Duration::from_secs(31));
+        assert!(!gate.take_skipped_at(10, base + Duration::from_secs(31)));
+        assert!(gate.take_skipped_at(99, base + Duration::from_secs(31)));
     }
 
     #[test]
