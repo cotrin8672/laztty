@@ -1,19 +1,18 @@
 use super::*;
-use crate::webview::Placement;
-use windows::Win32::Foundation::RECT;
+use laztty_geometry::{PixelRect, SurfacePlacement};
 
 fn target(id: u64) -> Target {
     Target {
         id: (1, id),
         zindex: 0,
-        placement: Placement {
-            bounds: RECT {
+        placement: SurfacePlacement {
+            bounds: PixelRect {
                 left: 10,
                 top: -20,
                 right: 110,
                 bottom: 40,
             },
-            clip: RECT {
+            clip: PixelRect {
                 left: 0,
                 top: 20,
                 right: 90,

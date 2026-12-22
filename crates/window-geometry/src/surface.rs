@@ -6,7 +6,7 @@ pub struct PixelPoint {
     pub y: i32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PixelRect {
     pub left: i32,
     pub top: i32,
@@ -16,8 +16,16 @@ pub struct PixelRect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfacePlacement {
+    /// Full bounds in physical pixels relative to the terminal window.
     pub bounds: PixelRect,
+    /// Visible bounds in physical pixels relative to the surface itself.
     pub clip: PixelRect,
+}
+
+impl SurfacePlacement {
+    pub fn has_visible_area(self) -> bool {
+        self.clip.left < self.clip.right && self.clip.top < self.clip.bottom
+    }
 }
 
 pub fn pointer_in_viewport(placement: SurfacePlacement, point: PixelPoint) -> (PixelPoint, bool) {
@@ -115,6 +123,34 @@ mod tests {
         GridPlacement {
             origin: (0, 1),
             viewport,
+        }
+    }
+
+    #[test]
+    fn visibility_depends_on_the_local_clip_not_the_window_bounds() {
+        let bounds = PixelRect {
+            left: -30,
+            top: -20,
+            right: 40,
+            bottom: 60,
+        };
+        for (width, height, visible) in [
+            (1, 1, true),
+            (0, 1, false),
+            (1, 0, false),
+            (-1, 1, false),
+            (1, -1, false),
+        ] {
+            let clip = PixelRect {
+                left: 30,
+                top: 20,
+                right: 30 + width,
+                bottom: 20 + height,
+            };
+            assert_eq!(
+                SurfacePlacement { bounds, clip }.has_visible_area(),
+                visible
+            );
         }
     }
 
