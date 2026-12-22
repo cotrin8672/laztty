@@ -23,7 +23,7 @@ pub(super) fn append_cards(
     split: SplitLayers<'_>,
 ) {
     let (width, height) = style.placement.viewport;
-    let limit = [width, height.min(card_style.bottom)];
+    let limit = [width, height];
     let content_limit = limit.map(|v| v.saturating_sub(card_style.inset));
     let clipped_edges = |clip: ExtentRect| {
         let mut edges = clip.to_edges();
@@ -102,7 +102,7 @@ pub(super) fn append_cards(
         .collect();
     // The grid holds whole cells, so up to a cell less one pixel remains past its
     // last row and column. Cards on those edges absorb it, leaving the same
-    // backdrop gap at every outer edge instead of a band above the footer.
+    // backdrop gap at every outer edge.
     let grid_end = style
         .placement
         .clip_grid(style.grid_size, style.cell_size)
@@ -198,7 +198,6 @@ mod tests {
 
     const CELL: (u32, u32) = (9, 19);
     const INSET: u32 = 14;
-    const FOOTER: u32 = 19;
 
     /// Four columns and three rows at 96 DPI, with spare pixels past the grid.
     fn cards_with_overlay(
@@ -208,7 +207,7 @@ mod tests {
         chrome_overlay: u32,
     ) -> Vec<Card> {
         let width = 2 * INSET + 4 * CELL.0 + extra.0;
-        let height = 1 + 2 * INSET + 3 * CELL.1 + FOOTER + extra.1;
+        let height = 1 + 2 * INSET + 3 * CELL.1 + extra.1;
         let style = BackgroundStyle {
             color: Rgb {
                 r: 10,
@@ -233,7 +232,6 @@ mod tests {
                 b: 255,
             }),
             inset: INSET,
-            bottom: height - FOOTER,
             chrome_overlay,
         };
         let mut cards = Vec::new();
@@ -252,11 +250,11 @@ mod tests {
         assert_eq!(exact[0].bounds, [8., 9., 56., 78.]);
         for extra in [(5, 7), (8, 18), (1, 1)] {
             let card = cards(extra, 15, None)[0];
-            let (width, footer_top) = (64 + extra.0, 86 + extra.1);
+            let (width, height) = (64 + extra.0, 86 + extra.1);
             // 8 px of backdrop on every side: left/top past the 1 px content top, right/bottom.
             assert_eq!(
                 card.bounds,
-                [8., 9., (width - 8) as f32, (footer_top - 8) as f32]
+                [8., 9., (width - 8) as f32, (height - 8) as f32]
             );
             assert_eq!(card.content, [14., 15., 50., 72.], "whole cells only");
         }
