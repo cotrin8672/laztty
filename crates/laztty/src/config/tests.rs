@@ -12,7 +12,7 @@ fn keymap(source: &str) -> KeyMap {
 #[test]
 fn direct_clipboard_bindings_remain_terminal_only() {
     let map = keymap(
-        "set('n','<C-c>',l.action.copy_or_interrupt()); set('n','p',l.action.paste_from('Clipboard')); set('n','g','!')",
+        "set('n','<C-c>',l.action.copy_or_interrupt()); set('n','p',l.action.paste_from()); set('n','g','!')",
     );
     let plain = KeyModifiers::default();
     let ctrl = KeyModifiers {
