@@ -1,5 +1,8 @@
 use super::{WireFrame, encode, frame};
-use crate::{WireCodec, read_view_with, write_view_with};
+use crate::{
+    WireCodec,
+    frame::{read_test_view, write_test_view},
+};
 use laztty_display::{Cell, PrecedingRow, Rgb, Underline, UnderlineStyle};
 use proptest::prelude::*;
 
@@ -74,8 +77,8 @@ proptest! {
 
         for codec in [WireCodec::Json, WireCodec::Binary] {
             let mut bytes = Vec::new();
-            write_view_with(&mut bytes, &wire, codec).unwrap();
-            let restored = read_view_with::<WireFrame>(&mut bytes.as_slice(), codec)
+            write_test_view(&mut bytes, &wire, codec).unwrap();
+            let restored = read_test_view::<WireFrame>(&mut bytes.as_slice(), codec)
                 .unwrap()
                 .into_frame()
                 .unwrap();

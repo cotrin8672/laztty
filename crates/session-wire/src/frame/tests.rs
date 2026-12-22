@@ -319,9 +319,9 @@ fn wire_image_cache_hits_evicts_and_rejects_mismatches() {
 
     // Client receives Frame 1 and populates WireImagePixelCache; server confirms rev 1.
     let mut wire1_cbor = Vec::new();
-    crate::write_view_with(&mut wire1_cbor, &wire1, crate::WireCodec::Binary).unwrap();
+    crate::frame::write_test_view(&mut wire1_cbor, &wire1, crate::WireCodec::Binary).unwrap();
     let mut wire1_decoded: WireFrame =
-        crate::read_view_with(&mut wire1_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
+        crate::frame::read_test_view(&mut wire1_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
     wire1_decoded
         .resolve_image_cache(&mut client_pixels)
         .unwrap();
@@ -338,10 +338,10 @@ fn wire_image_cache_hits_evicts_and_rejects_mismatches() {
     assert_eq!(wire3.image_byte_count(), 0);
     assert_eq!(budget3, laztty_display::MAX_FRAME_IMAGE_BYTES - img_bytes);
     let mut wire3_cbor = Vec::new();
-    crate::write_view_with(&mut wire3_cbor, &wire3, crate::WireCodec::Binary).unwrap();
+    crate::frame::write_test_view(&mut wire3_cbor, &wire3, crate::WireCodec::Binary).unwrap();
     assert!(wire3_cbor.len() < wire1_cbor.len());
     let mut wire3_decoded: WireFrame =
-        crate::read_view_with(&mut wire3_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
+        crate::frame::read_test_view(&mut wire3_cbor.as_slice(), crate::WireCodec::Binary).unwrap();
     wire3_decoded
         .resolve_image_cache(&mut client_pixels)
         .unwrap();
@@ -536,7 +536,7 @@ proptest::proptest! {
         img_h in 1u32..=8,
         pixel_seed in 0u8..=255,
     ) {
-        use crate::{WireCodec, read_view_with, write_view_with};
+        use crate::{WireCodec, frame::{read_test_view, write_test_view}};
         use laztty_display::{PrecedingRow, TerminalProgress};
 
         let cell_a = Cell {
@@ -619,9 +619,9 @@ proptest::proptest! {
         let wire = WireFrame::encode(&original, &mut remaining, None).unwrap();
 
         let mut cbor_wire = Vec::new();
-        write_view_with(&mut cbor_wire, &wire, WireCodec::Binary).unwrap();
+        write_test_view(&mut cbor_wire, &wire, WireCodec::Binary).unwrap();
         let cbor_decoded =
-            read_view_with::<WireFrame>(&mut cbor_wire.as_slice(), WireCodec::Binary)
+            read_test_view::<WireFrame>(&mut cbor_wire.as_slice(), WireCodec::Binary)
                 .unwrap()
                 .into_frame()
                 .unwrap();
@@ -665,7 +665,10 @@ fn heap_cell_text_roundtrips() {
 
 #[test]
 fn packed_binary_cell_table_rejects_corrupt_payloads() {
-    use crate::{WireCodec, read_view_with, write_view_with};
+    use crate::{
+        WireCodec,
+        frame::{read_test_view, write_test_view},
+    };
 
     // Start from a valid CBOR-serialized WireFrame containing packed CellTable bytes,
     // verify roundtrip with all underline styles, and mutate the packed cell blob to confirm rejection.
@@ -686,8 +689,8 @@ fn packed_binary_cell_table_rejects_corrupt_payloads() {
     let wire = WireFrame::encode(&source, &mut budget, None).unwrap();
 
     let mut cbor = Vec::new();
-    write_view_with(&mut cbor, &wire, WireCodec::Binary).unwrap();
-    let decoded = read_view_with::<WireFrame>(&mut cbor.as_slice(), WireCodec::Binary)
+    write_test_view(&mut cbor, &wire, WireCodec::Binary).unwrap();
+    let decoded = read_test_view::<WireFrame>(&mut cbor.as_slice(), WireCodec::Binary)
         .unwrap()
         .into_frame()
         .unwrap();
@@ -723,6 +726,6 @@ fn packed_binary_cell_table_rejects_corrupt_payloads() {
         ciborium::into_writer(&value, &mut bad_body).unwrap();
         let mut framed = (bad_body.len() as u32).to_le_bytes().to_vec();
         framed.extend_from_slice(&bad_body);
-        assert!(read_view_with::<WireFrame>(&mut framed.as_slice(), WireCodec::Binary).is_err());
+        assert!(read_test_view::<WireFrame>(&mut framed.as_slice(), WireCodec::Binary).is_err());
     }
 }

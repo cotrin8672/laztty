@@ -181,12 +181,7 @@ impl SessionClient {
             "program decisions require a session window"
         );
         wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
-        match request {
-            Request::PollCells { .. } | Request::Scroll { .. } => {
-                wire::read_view_with(&mut self.reader, WireCodec::Binary)
-            }
-            _ => wire::read_with(&mut self.reader, WireCodec::Binary),
-        }
+        wire::read_with(&mut self.reader, WireCodec::Binary)
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -965,11 +960,7 @@ impl WindowConnection {
             .displayed_layout
             .get()
             .context("the session layout is updating")?;
-        self.try_send(Request::Scroll {
-            after: None,
-            layout,
-            scroll,
-        })
+        self.try_send(Request::Scroll { layout, scroll })
     }
 
     fn try_send(&self, request: Request) -> Result<()> {
