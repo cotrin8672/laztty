@@ -81,6 +81,8 @@ impl CompositionSurfaces {
         if self.release_value == 0 {
             return Ok(());
         }
+        #[cfg(test)]
+        crate::gpu_surface::record_present_order("wait");
         queue
             .wait_d3d12_fence(&self.bridge.release.d3d12, self.release_value)
             .map_err(|_| {
@@ -117,6 +119,8 @@ impl CompositionSurfaces {
     /// Signal D3D12 completion so D3D11 can copy the shared textures.
     pub(super) fn signal_after_d3d12(&mut self, queue: &rune_gpu::Queue) -> Result<u64> {
         let value = self.ready_value + 1;
+        #[cfg(test)]
+        crate::gpu_surface::record_present_order("ready");
         queue
             .signal_d3d12_fence(&self.bridge.ready.d3d12, value)
             .map_err(|_| device_lost())?;
@@ -132,6 +136,11 @@ impl CompositionSurfaces {
     #[cfg(test)]
     pub(super) fn test_release_fence(&self) -> rune_gpu::win_com::ID3D12Fence {
         self.bridge.release.d3d12.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_ready_fence(&self) -> rune_gpu::win_com::ID3D12Fence {
+        self.bridge.ready.d3d12.clone()
     }
 
     #[cfg(test)]

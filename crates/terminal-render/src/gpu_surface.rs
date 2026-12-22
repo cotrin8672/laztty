@@ -282,6 +282,18 @@ impl GpuSurface {
         output
     }
 
+    fn submit_frame(
+        &mut self,
+        frame: &RenderTarget,
+        background: Option<&RenderTarget>,
+        mut encoder: rune_gpu::CommandEncoder,
+    ) {
+        frame.finish_pair(background, &mut encoder);
+        #[cfg(test)]
+        record_present_order("submit");
+        self.queue.submit([encoder.finish()]);
+    }
+
     /// Keep WARP clears and tile draws off the composition buffers. Copy only
     /// the completed raster and include the copy in the same bounded wait.
     pub fn present(
@@ -297,8 +309,7 @@ impl GpuSurface {
             raster.transition_for_d3d11(&mut encoder, background.is_some());
             raster.wait_before_d3d12(&self.queue)?;
         }
-        frame.finish_pair(background.as_ref(), &mut encoder);
-        self.queue.submit([encoder.finish()]);
+        self.submit_frame(&frame, background.as_ref(), encoder);
         let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..))).then(|| {
             // A cold WARP submission can take seconds. Let the HWND process input
             // while it warms up; the next draw uses the latest size and scene.
@@ -399,6 +410,27 @@ fn warp_completed(device: &rune_gpu::Device, timeout: Duration) -> Result<bool> 
         Err(PollFailed::Lost) => Err(device_lost()),
         Err(PollFailed::Wait(error)) => Err(failure(format!("rune-gpu DX12 poll: {error}"))),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PRESENT_ORDER: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_present_order(event: &'static str) {
+    TEST_PRESENT_ORDER.with(|order| order.borrow_mut().push(event));
+}
+
+#[cfg(test)]
+fn clear_present_order() {
+    TEST_PRESENT_ORDER.with(|order| order.borrow_mut().clear());
+}
+
+#[cfg(test)]
+fn present_order() -> Vec<&'static str> {
+    TEST_PRESENT_ORDER.with(|order| order.borrow().clone())
 }
 
 #[test]
@@ -625,15 +657,15 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
 }
 
 #[test]
-fn composition_wait_before_d3d12_gates_the_next_submission_on_release() -> Result<()> {
+fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> {
     use crate::test_support::HiddenWindow;
-    use rune_gpu::win_com::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
+    use rune_gpu::win_com::ID3D12Fence;
 
-    struct ReleaseOnDrop(ID3D12Fence);
+    struct ReleaseOnDrop(ID3D12Fence, u64);
     impl Drop for ReleaseOnDrop {
         fn drop(&mut self) {
             // SAFETY: CPU-signaling the live shared fence releases any queued wait.
-            let _ = unsafe { self.0.Signal(1) };
+            let _ = unsafe { self.0.Signal(self.1) };
         }
     }
 
@@ -645,72 +677,73 @@ fn composition_wait_before_d3d12_gates_the_next_submission_on_release() -> Resul
     let window = HiddenWindow::with_size(windows::core::w!("Composition release gate"), 79, 53)?;
     let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
     let _overlay = surface.add_terminal_webview()?;
-    let _frame = surface.acquire()?.expect("composition foreground");
-    let raster = surface.raster.as_mut().expect("composition surfaces");
-    let release = raster.test_release_fence();
-    let _release_guard = ReleaseOnDrop(release.clone());
-
-    // First prove the queue drains a probe when it has no pending release wait.
-    // SAFETY: the fence is created on this live D3D12 device and is only CPU-queried.
-    let probe: ID3D12Fence = unsafe {
-        surface
-            .device
-            .raw_d3d12_device()
-            .CreateFence(0, D3D12_FENCE_FLAG_NONE)
-    }
-    .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    let frame = surface.acquire()?.expect("composition foreground");
+    let backdrop = surface
+        .acquire_background()?
+        .expect("composition background");
+    let (release_fence, ready_fence) = {
+        let raster = surface.raster.as_mut().expect("composition surfaces");
+        (raster.test_release_fence(), raster.test_ready_fence())
+    };
+    let _guard = ReleaseOnDrop(release_fence.clone(), 2);
+    // Frame 1 completes normally and advances both fences to value 1.
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(surface.present(frame, Some(backdrop), encoder)?);
     surface
-        .queue
-        .signal_d3d12_fence(&probe, 1)
-        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    let start = std::time::Instant::now();
-    loop {
-        let _ = surface.device.poll(rune_gpu::PollType::Poll);
-        let value = completed(&probe);
-        assert!(value != u64::MAX, "probe fence reported device loss");
-        if value == 1 {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "the unblocked D3D12 probe did not complete"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        .raster
+        .as_ref()
+        .expect("composition surfaces")
+        .wait_released()?;
+    assert_eq!(completed(&ready_fence), 1);
 
-    // Now the queue must wait on the unsignaled release fence before signaling value 2.
-    raster.set_test_release_value(1);
-    raster.wait_before_d3d12(&surface.queue)?;
+    // Frame 2 waits for release value 2. Signal it from another thread after a
+    // delay so removing the wait (or signaling ready before waiting) makes
+    // present return immediately and fail the elapsed-time check.
+    let frame = surface.acquire()?.expect("composition foreground");
+    let backdrop = surface
+        .acquire_background()?
+        .expect("composition background");
     surface
-        .queue
-        .signal_d3d12_fence(&probe, 2)
-        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    std::thread::sleep(Duration::from_millis(200));
-    let _ = surface.device.poll(rune_gpu::PollType::Poll);
-    let blocked = completed(&probe);
-    assert!(blocked != u64::MAX, "probe fence reported device loss");
+        .raster
+        .as_mut()
+        .expect("composition surfaces")
+        .set_test_release_value(2);
+    let signal_fence = release_fence.clone();
+    let (start_signal, signal_rx) = std::sync::mpsc::channel::<()>();
+    let signaller = std::thread::spawn(move || {
+        signal_rx.recv().expect("test signals start");
+        std::thread::sleep(Duration::from_millis(250));
+        // SAFETY: the shared fence is live until the test joins this thread.
+        let result = unsafe { signal_fence.Signal(2) };
+        result.map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    });
+    clear_present_order();
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(surface.present(frame, Some(backdrop), encoder)?);
     assert_eq!(
-        blocked, 1,
-        "the D3D12 queue passed an unsignaled release fence"
+        present_order(),
+        ["wait", "submit", "ready"],
+        "the release wait must precede the queue submission"
     );
-
-    // SAFETY: CPU-signaling the live shared fence releases the queued GPU wait.
-    unsafe { release.Signal(1) }
-        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    let start = std::time::Instant::now();
-    loop {
-        let _ = surface.device.poll(rune_gpu::PollType::Poll);
-        let value = completed(&probe);
-        assert!(value != u64::MAX, "probe fence reported device loss");
-        if value == 2 {
-            break;
-        }
-        assert_eq!(value, 1, "probe fence advanced to an unexpected value");
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "the queued D3D12 probe did not complete after releasing the fence"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert_eq!(
+        completed(&ready_fence),
+        1,
+        "present advanced ready before the release fence"
+    );
+    let started = std::time::Instant::now();
+    start_signal.send(()).expect("start signaller");
+    surface
+        .raster
+        .as_ref()
+        .expect("composition surfaces")
+        .wait_released()?;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "presentation completed before the release fence was signaled: {elapsed:?}"
+    );
+    assert!(completed(&ready_fence) >= 2);
+    assert!(completed(&release_fence) >= 3);
+    signaller.join().expect("signaler thread")?;
     Ok(())
 }
