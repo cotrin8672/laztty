@@ -16,6 +16,17 @@ fn test_device() -> (rune_gpu::Device, rune_gpu::Queue) {
     warp_device()
 }
 
+#[test]
+fn warp_grid_has_specialized_glyph_pipeline_before_first_draw() {
+    let (device, queue) = test_device();
+    let grid = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Bgra8Unorm);
+    let slots = grid.pipeline.pinned.as_deref().unwrap_or_default();
+    assert!(rune::render::DXBC_PINNED.iter().any(|spec| {
+        spec.kind == rune::render::Kind::Glyph.as_u32()
+            && slots.get(spec.slot).is_some_and(Option::is_some)
+    }));
+}
+
 fn cell(text: &str) -> Cell {
     cell_with_colors(
         text,
