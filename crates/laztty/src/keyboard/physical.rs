@@ -166,3 +166,73 @@ pub(crate) fn terminal_key(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_window::keyboard::{NativeKey, NativeKeyCode};
+
+    macro_rules! count_direct_keys {
+        ($($name:ident = $code:literal => $native:ident $(/ $gui:ident)?),+ $(,)?) => {
+            const DIRECT_KEY_COUNT: usize = 0 $(+ count_direct_keys!(@one $($gui)?))+;
+        };
+        (@one $gui:ident) => { 1 };
+        (@one) => { 0 };
+    }
+
+    laztty_terminal_api::for_each_physical_key!(count_direct_keys);
+
+    #[test]
+    fn physical_key_maps_direct_keys_overrides_and_unidentified() {
+        assert_eq!(DIRECT_KEY_COUNT, 163);
+        let plain = RuneKey::Unidentified(NativeKey::Unidentified);
+        assert_eq!(
+            physical_key(RunePhysicalKey::Code(KeyCode::KeyA), &plain),
+            PhysicalKey::A
+        );
+        assert_eq!(
+            physical_key(RunePhysicalKey::Code(KeyCode::SuperLeft), &plain),
+            PhysicalKey::META_LEFT
+        );
+        assert_eq!(
+            physical_key(RunePhysicalKey::Code(KeyCode::SuperRight), &plain),
+            PhysicalKey::META_RIGHT
+        );
+        assert_eq!(
+            physical_key(RunePhysicalKey::Code(KeyCode::NumpadComma), &plain),
+            PhysicalKey::NUMPAD_SEPARATOR
+        );
+        assert_eq!(
+            physical_key(RunePhysicalKey::Code(KeyCode::Hyper), &plain),
+            PhysicalKey::UNIDENTIFIED
+        );
+        assert_eq!(
+            physical_key(
+                RunePhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                &plain
+            ),
+            PhysicalKey::UNIDENTIFIED
+        );
+        assert_eq!(
+            physical_key(
+                RunePhysicalKey::Code(KeyCode::Numpad0),
+                &RuneKey::Named(NamedKey::Insert)
+            ),
+            PhysicalKey::NUMPAD_INSERT
+        );
+        assert_eq!(
+            physical_key(
+                RunePhysicalKey::Code(KeyCode::Numpad0),
+                &RuneKey::Character("0".into())
+            ),
+            PhysicalKey::NUMPAD_0
+        );
+        assert_eq!(
+            physical_key(
+                RunePhysicalKey::Code(KeyCode::NumpadDecimal),
+                &RuneKey::Named(NamedKey::Delete)
+            ),
+            PhysicalKey::NUMPAD_DELETE
+        );
+    }
+}

@@ -15,6 +15,7 @@ impl PhysicalKey {
 // The wire values belong to laztty, not to upstream enum discriminants.
 // Each row names the Ghostty key and, after a slash, the direct GUI key if it exists.
 // Some wire keys are generated from the logical keypad key instead (NumLock off).
+// `NUMPAD_COMMA` has no direct GUI key: Rune's `KeyCode::NumpadComma` maps to `NUMPAD_SEPARATOR`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! for_each_physical_key {
