@@ -81,6 +81,8 @@ impl CompositionSurfaces {
         if self.release_value == 0 {
             return Ok(());
         }
+        #[cfg(test)]
+        crate::gpu_surface::record_present_order("wait");
         queue
             .wait_d3d12_fence(&self.bridge.release.d3d12, self.release_value)
             .map_err(|_| {

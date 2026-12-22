@@ -298,6 +298,8 @@ impl GpuSurface {
             raster.wait_before_d3d12(&self.queue)?;
         }
         frame.finish_pair(background.as_ref(), &mut encoder);
+        #[cfg(test)]
+        record_present_order("submit");
         self.queue.submit([encoder.finish()]);
         let wait = (self.software && matches!(frame, RenderTarget::Swapchain(..))).then(|| {
             // A cold WARP submission can take seconds. Let the HWND process input
@@ -399,6 +401,27 @@ fn warp_completed(device: &rune_gpu::Device, timeout: Duration) -> Result<bool> 
         Err(PollFailed::Lost) => Err(device_lost()),
         Err(PollFailed::Wait(error)) => Err(failure(format!("rune-gpu DX12 poll: {error}"))),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PRESENT_ORDER: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_present_order(event: &'static str) {
+    TEST_PRESENT_ORDER.with(|order| order.borrow_mut().push(event));
+}
+
+#[cfg(test)]
+fn clear_present_order() {
+    TEST_PRESENT_ORDER.with(|order| order.borrow_mut().clear());
+}
+
+#[cfg(test)]
+fn present_order() -> Vec<&'static str> {
+    TEST_PRESENT_ORDER.with(|order| order.borrow().clone())
 }
 
 #[test]
@@ -685,8 +708,14 @@ fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> 
         let result = unsafe { signal_fence.Signal(2) };
         result.map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
     });
+    clear_present_order();
     let encoder = surface.device.create_command_encoder(&Default::default());
     assert!(surface.present(frame, Some(backdrop), encoder)?);
+    assert_eq!(
+        present_order(),
+        ["wait", "submit"],
+        "the release wait must precede the queue submission"
+    );
     assert_eq!(
         completed(&ready_fence),
         1,
