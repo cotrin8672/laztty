@@ -864,15 +864,25 @@ def main():
                     prefix="laztty-program-resume-") as root:
                 check = isolated_check(args.binary, Path(root).resolve(), path)
                 check.report["managed_server"] = args.managed_server
-                try:
+
+                def exercise():
                     run = volatile_session if admin or mode == "storage-unavailable" else scenario
-                    check.finish(lambda: run(check, mode, desktop))
-                except Exception:
-                    error = check.cwd / "fixture-error"
-                    if error.exists():
-                        print(error.read_text(encoding="utf-8"), flush=True)
-                    print("child reported", (check.cwd / "reported").exists(), flush=True)
-                    raise
+                    try:
+                        run(check, mode, desktop)
+                    except Exception:
+                        import psutil
+
+                        # Capture the receipt while the owned fixture is still live, not after cleanup.
+                        marker = check.cwd / "reported"
+                        pid = marker.read_text(encoding="ascii") if marker.exists() else ""
+                        error = check.cwd / "fixture-error"
+                        check.record("resume fixture at failure", reported_pid=pid or None,
+                                     pid_live=psutil.pid_exists(int(pid)) if pid.isdecimal() else None,
+                                     fixture_error=error.read_text(encoding="utf-8") if error.exists() else None)
+                        raise
+
+                try:
+                    check.finish(exercise)
                 finally:
                     cleanup_servers(check)
 

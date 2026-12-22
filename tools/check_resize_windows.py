@@ -68,13 +68,23 @@ def frame_rects(hwnd):
 
 
 def frame_geometry(hwnd, rects=None):
+    from distribution_desktop.window import send
+
     outer, client, frame = rects if rects is not None else frame_rects(hwnd)
 
     def insets(rect):
         return client[0] - rect[0], client[1] - rect[1], rect[2] - client[2], rect[3] - client[3]
 
     def hit(x, y):
-        return user.SendMessageW(hwnd, 0x84, 0, ((y & 0xffff) << 16) | (x & 0xffff))  # WM_NCHITTEST
+        # HTNOWHERE (0) is a valid reply, not evidence that delivery succeeded.
+        result = ctypes.c_size_t()
+        point = ((y & 0xffff) << 16) | (x & 0xffff)
+        ctypes.set_last_error(0)
+        if not send(hwnd, 0x84, 0, point, 0x22, 5000, ctypes.byref(result)):  # ABORTIFHUNG | ERRORONEXIT
+            error = ctypes.get_last_error()
+            raise RuntimeError(f"WM_NCHITTEST delivery failed at {(x, y)}: hwnd={hwnd}, "
+                               f"winerror={error}, live={bool(user.IsWindow(hwnd))}")
+        return ctypes.c_ssize_t(result.value).value
 
     left, top, right, bottom = client
     x = (left + right) // 2

@@ -264,6 +264,12 @@ return {{
         old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
         try:
             check_restored_grips(hwnd, label, self.record, send)
+        except (AssertionError, OSError, RuntimeError):
+            # Capture process state before finish()/cleanup closes our clients.
+            self.record("resize grip failure", label=label, hwnd=hwnd, pid=process.pid,
+                        client_exit=process.poll(), hwnd_live=bool(USER.IsWindow(hwnd)),
+                        managed_servers=[(c.process.pid, c.process.poll()) for c in self.launches if not c.hwnd])
+            raise
         finally:
             check(set_thread_dpi(old_context))
         return client
