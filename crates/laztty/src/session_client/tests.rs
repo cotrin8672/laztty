@@ -212,7 +212,6 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             Request::WindowFocus {
                 focused: true,
                 epoch: 1,
-                clipboard_transfer: true,
             }
         ));
         for expected in ["first", "second"] {
@@ -412,9 +411,7 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
         loop {
             match read_request(&mut server).unwrap() {
                 Request::PollCells { .. } => break,
-                Request::WindowFocus {
-                    clipboard_transfer, ..
-                } => assert!(clipboard_transfer),
+                Request::WindowFocus { focused, epoch } => assert_eq!((focused, epoch), (true, 1)),
                 _ => panic!("unexpected request"),
             }
         }
@@ -691,7 +688,6 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
         Request::WindowFocus {
             focused: true,
             epoch: 3,
-            clipboard_transfer: true,
         }
     ));
     let mut index = 0;

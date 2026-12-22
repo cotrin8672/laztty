@@ -941,7 +941,7 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     };
     let session_wake = session.view_wake(attach_id).unwrap();
     let seq0 = session_wake.seq();
-    session.focus_window(attach_id, true, 1, true).unwrap();
+    session.focus_window(attach_id, true, 1).unwrap();
     assert!(session_wake.seq() > seq0);
 
     // Simulated output_ready wakes for pending DnD without bumping view revision.

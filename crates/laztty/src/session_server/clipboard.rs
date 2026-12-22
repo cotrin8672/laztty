@@ -1,7 +1,5 @@
 use crate::lock_or_recover;
-use crate::session_wire::{
-    ClipboardReadPrompt, ClipboardWrite, LEGACY_CLIPBOARD_BYTES, clipboard_part,
-};
+use crate::session_wire::{ClipboardReadPrompt, ClipboardWrite, clipboard_part};
 use laztty_core::ClipboardReadRequest;
 use laztty_session::PaneId;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,7 +23,6 @@ struct FocusedView {
     id: u64,
     pane: PaneId,
     epoch: u64,
-    transfer: bool,
     pending: Option<Pending>,
 }
 
@@ -51,7 +48,7 @@ impl Clipboard {
         }
     }
 
-    pub fn focus(&self, id: u64, pane: PaneId, epoch: Option<u64>, transfer: bool) {
+    pub fn focus(&self, id: u64, pane: PaneId, epoch: Option<u64>) {
         let mut state = lock_or_recover(&self.0);
         state.focused.retain(|view| view.id != id);
         if let Some(epoch) = epoch {
@@ -64,7 +61,6 @@ impl Clipboard {
                 id,
                 pane,
                 epoch,
-                transfer,
                 pending: None,
             });
         }
@@ -96,14 +92,6 @@ impl Clipboard {
         let mut state = lock_or_recover(&self.0);
         let view = state.focused.iter_mut().find(|view| view.id == id)?;
         let pending = view.pending.as_mut()?;
-        if !view.transfer {
-            let pending = view.pending.take()?;
-            return (pending.text.len() <= LEGACY_CLIPBOARD_BYTES).then_some(ClipboardWrite {
-                epoch: view.epoch,
-                text: pending.text,
-                part: None,
-            });
-        }
         let (part, text) = clipboard_part(pending.serial, &pending.text, pending.offset);
         let write = ClipboardWrite {
             epoch: view.epoch,
@@ -119,12 +107,10 @@ impl Clipboard {
 
     pub fn has_pending(&self, id: u64) -> bool {
         let state = lock_or_recover(&self.0);
-        let has_write = state.focused.iter().any(|view| {
-            view.id == id
-                && view.pending.as_ref().is_some_and(|pending| {
-                    view.transfer || pending.text.len() <= LEGACY_CLIPBOARD_BYTES
-                })
-        });
+        let has_write = state
+            .focused
+            .iter()
+            .any(|view| view.id == id && view.pending.is_some());
         let has_read = state
             .reads
             .iter()
@@ -197,8 +183,7 @@ impl Source {
         }
     }
 
-    /// Route a query to the window focused on this pane. Without one, or for
-    /// a v1 window that cannot answer, the request is released here.
+    /// Route a query to the window focused on this pane, or release it if none is focused.
     pub fn read(&self, request: ClipboardReadRequest) {
         let Some(&pane) = self.pane.get() else { return };
         let mut state = lock_or_recover(&self.clipboard.0);
@@ -207,7 +192,6 @@ impl Source {
             .iter()
             .rev()
             .find(|view| view.pane == pane)
-            .filter(|view| view.transfer)
             .map(|view| view.id)
         else {
             return;

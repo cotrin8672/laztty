@@ -41,8 +41,8 @@ fn two_window_offers_are_single_use_and_only_one_can_claim() {
     let session = &a.session;
     let b = h.server.attach(session.clone(), true).unwrap();
     assert!(inspect(a, revision).is_err());
-    session.focus_window(a.id, true, 1, false).unwrap();
-    session.focus_window(b.id, true, 1, false).unwrap();
+    session.focus_window(a.id, true, 1).unwrap();
+    session.focus_window(b.id, true, 1).unwrap();
     let first = inspect(a, revision).unwrap();
     assert_eq!(first.argv, fixture().argv);
     assert!(session.take_program_prompt(a.id).is_none());
@@ -50,8 +50,8 @@ fn two_window_offers_are_single_use_and_only_one_can_claim() {
     let second = inspect(&b, revision).unwrap();
     assert_ne!(first.id, second.id);
     assert!(approve(&b, &first).is_err());
-    session.focus_window(a.id, false, 2, false).unwrap();
-    session.focus_window(a.id, true, 3, false).unwrap();
+    session.focus_window(a.id, false, 2).unwrap();
+    session.focus_window(a.id, true, 3).unwrap();
     assert!(approve(a, &first).is_err());
     let fresh = inspect(a, revision).unwrap();
     std::thread::scope(|scope| {
@@ -86,7 +86,7 @@ fn replacing_executable_or_blocking_publication_requires_a_fresh_decision() {
     let mut view = recover(&h, true).unwrap();
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
-    a.session.focus_window(a.id, true, 1, false).unwrap();
+    a.session.focus_window(a.id, true, 1).unwrap();
     let cancelled = inspect(a, revision).unwrap();
     let writable = || std::fs::OpenOptions::new().write(true).open(&path).is_ok();
     assert!(!writable());
@@ -146,7 +146,7 @@ fn panic_after_claim_launches_one_fallback_without_replaying_the_program() {
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
     let session = a.session.clone();
-    session.focus_window(a.id, true, 1, false).unwrap();
+    session.focus_window(a.id, true, 1).unwrap();
     let offer = inspect(a, revision).unwrap();
     session.panic_next_launch();
     assert!(approve(a, &offer).is_err());
@@ -166,7 +166,7 @@ fn freeze_during_claim_defers_only_the_fallback_shell_until_cancellation() {
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
     let session = a.session.clone();
-    session.focus_window(a.id, true, 1, false).unwrap();
+    session.focus_window(a.id, true, 1).unwrap();
     let offer = inspect(a, revision).unwrap();
     std::thread::scope(|scope| {
         let (writing, resume) = session.pause_choice();
@@ -197,7 +197,7 @@ fn another_view_changing_the_layout_expires_an_already_delivered_offer() {
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
     let mut other = Some(h.server.attach(a.session.clone(), true).unwrap());
-    a.session.focus_window(a.id, true, 1, false).unwrap();
+    a.session.focus_window(a.id, true, 1).unwrap();
     let offer = inspect(a, revision).unwrap();
     h.command(&mut other, Some(revision), Command::NewTab);
     assert!(approve(a, &offer).is_err());
@@ -233,7 +233,7 @@ fn window_job_failure_reports_the_replacement_without_consuming_the_candidate() 
     let mut view = recover(&h, true).unwrap();
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
-    a.session.focus_window(a.id, true, 1, false).unwrap();
+    a.session.focus_window(a.id, true, 1).unwrap();
     let prompt = inspect(a, revision).unwrap();
     std::fs::rename(&image, root.path().join("previous.exe")).unwrap();
     std::fs::copy(&source, &image).unwrap();
@@ -262,7 +262,7 @@ fn unsupported_shell_resumes_a_job_directly_then_opens_one_default_shell() {
     let revision = pending(&h, &mut view);
     let a = view.as_ref().unwrap();
     let session = a.session.clone();
-    session.focus_window(a.id, true, 1, false).unwrap();
+    session.focus_window(a.id, true, 1).unwrap();
     let offer = inspect(a, revision).unwrap();
     assert!(offer.job);
     approve(a, &offer).unwrap();

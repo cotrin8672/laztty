@@ -27,11 +27,9 @@ pub struct ClipboardPart {
 /// Clipboard text in one message stays far below `LIMIT` even when JSON
 /// escapes every byte and the same reply carries a full frame.
 pub const CLIPBOARD_PART_BYTES: usize = 1 << 20;
-/// A v1 window receives a write only when it fits in one message, as before.
-pub const LEGACY_CLIPBOARD_BYTES: usize = 1 << 20;
 
 /// The slice of `text` that starts at `offset`. Text that fits in one part is
-/// sent whole without a part header, as v1 did.
+/// sent whole without a part header.
 pub fn clipboard_part(serial: u64, text: &str, offset: usize) -> (Option<ClipboardPart>, &str) {
     if offset == 0 && text.len() <= CLIPBOARD_PART_BYTES {
         return (None, text);

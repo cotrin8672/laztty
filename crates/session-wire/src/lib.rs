@@ -12,7 +12,7 @@ mod window;
 
 pub use clipboard::{
     CLIPBOARD_PART_BYTES, ClipboardPart, ClipboardParts, ClipboardReadPrompt, ClipboardWrite,
-    LEGACY_CLIPBOARD_BYTES, clipboard_part,
+    clipboard_part,
 };
 pub use codec::{LIMIT, WireCodec, read, read_with, write, write_with};
 use codec::{read_body_with, read_length, write_body};

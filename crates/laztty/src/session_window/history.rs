@@ -59,10 +59,6 @@ impl AttachedWindow {
         let Some(pane) = source.or_else(|| self.active_terminal()) else {
             return;
         };
-        if !self.client.history {
-            self.show_notice("This session server does not support history actions");
-            return;
-        }
         let (mode, action) = history_binding(action, &self.options.palette);
         let Some(mode) = mode else {
             if self.send(Command::History { pane, action }) {

@@ -81,7 +81,7 @@ impl Pointer {
 
 impl AttachedWindow {
     pub(super) fn start_selection(&mut self, hit: Hit, mods: Modifiers) {
-        if !self.client.history || self.history_active() {
+        if self.history_active() {
             return;
         }
         let Some(gesture) = self

@@ -267,7 +267,6 @@ impl SessionClient {
             window,
             displayed_layout: Cell::new(None),
             selections: Cell::new(0),
-            history: true,
             local_paste,
             _lifetime: lifetime,
             dnd_data,
@@ -643,11 +642,7 @@ impl WindowWorker {
         if epoch != *sent_epoch {
             wire::write_with(
                 writer,
-                &Request::WindowFocus {
-                    focused,
-                    epoch,
-                    clipboard_transfer: true,
-                },
+                &Request::WindowFocus { focused, epoch },
                 WireCodec::Binary,
             )?;
             *sent_epoch = epoch;
@@ -780,7 +775,6 @@ pub struct WindowConnection {
     displayed_layout: Cell<Option<u64>>,
     /// Selection commands queued by this window, in request order.
     selections: Cell<u64>,
-    pub history: bool,
     pub local_paste: bool,
     _lifetime: ConnectionLifetime,
     dnd_data: mpsc::SyncSender<Request>,
@@ -940,11 +934,6 @@ impl WindowConnection {
             None
         };
         self.try_send(Request::Command { layout, command })
-    }
-
-    /// Whether the server can move one pane's divider directly.
-    pub fn supports_adjust_pane(&self) -> bool {
-        true
     }
 
     pub fn send_from_pane(&self, pane_id: u64, command: Command) -> Result<()> {

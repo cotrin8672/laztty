@@ -162,7 +162,7 @@ fn paused_job(root: &Path) -> (Session, Plan) {
     let resolved = lookup.resolve();
     let session = paused();
     session.attach(1, true, true).unwrap();
-    session.focus_window(1, true, 1, false).unwrap();
+    session.focus_window(1, true, 1).unwrap();
     let plan = {
         let mut guard = session.lock_live();
         let live = guard.as_mut().unwrap();
@@ -224,7 +224,7 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
     session.attach(2, true, true).unwrap();
-    session.focus_window(2, true, 1, false).unwrap();
+    session.focus_window(2, true, 1).unwrap();
     let (hook, peer) = mpsc::channel::<()>();
     let prepared = session
         .prepare_program(Some(1), &mut plan, |_, plan, active| {
@@ -264,7 +264,7 @@ fn approved_job_survives_resize_and_split_in_its_window() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
     session.attach(2, true, true).unwrap();
-    session.focus_window(2, true, 1, false).unwrap();
+    session.focus_window(2, true, 1).unwrap();
 
     let prepared = session
         .prepare_program(Some(1), &mut plan, |_, _, active| {
@@ -295,7 +295,7 @@ fn approved_job_survives_resize_and_split_in_its_window() {
     assert!(!current());
     command(&session, Command::FocusTab(0));
     assert!(current());
-    session.focus_window(1, false, 2, false).unwrap();
+    session.focus_window(1, false, 2).unwrap();
     assert!(!current());
     session.close().unwrap();
 }
