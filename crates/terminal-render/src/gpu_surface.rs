@@ -629,11 +629,11 @@ fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> 
     use crate::test_support::HiddenWindow;
     use rune_gpu::win_com::ID3D12Fence;
 
-    struct ReleaseOnDrop(ID3D12Fence);
+    struct ReleaseOnDrop(ID3D12Fence, u64);
     impl Drop for ReleaseOnDrop {
         fn drop(&mut self) {
             // SAFETY: CPU-signaling the live shared fence releases any queued wait.
-            let _ = unsafe { self.0.Signal(1) };
+            let _ = unsafe { self.0.Signal(self.1) };
         }
     }
 
@@ -653,43 +653,50 @@ fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> 
         let raster = surface.raster.as_mut().expect("composition surfaces");
         (raster.test_release_fence(), raster.test_ready_fence())
     };
-    let _guard = ReleaseOnDrop(release_fence.clone());
-    surface
-        .raster
-        .as_mut()
-        .expect("composition surfaces")
-        .set_test_release_value(1);
+    let _guard = ReleaseOnDrop(release_fence.clone(), 2);
+    // Frame 1 completes normally and advances both fences to value 1.
     let encoder = surface.device.create_command_encoder(&Default::default());
     assert!(surface.present(frame, Some(backdrop), encoder)?);
-    let observe = std::time::Instant::now();
-    while observe.elapsed() < Duration::from_millis(250) {
-        let _ = surface.device.poll(rune_gpu::PollType::Poll);
-        assert_eq!(
-            completed(&ready_fence),
-            0,
-            "present signaled ready past an unsignaled release fence"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    // SAFETY: CPU-signaling the live shared fence releases the queue before present's ready signal.
-    unsafe { release_fence.Signal(1) }
-        .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    let start = std::time::Instant::now();
-    loop {
-        let _ = surface.device.poll(rune_gpu::PollType::Poll);
-        if completed(&ready_fence) >= 1 {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "present did not continue after releasing the fence"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
     surface
         .raster
         .as_ref()
         .expect("composition surfaces")
         .wait_released()?;
+    assert_eq!(completed(&ready_fence), 1);
+
+    // Frame 2 waits for release value 2. Signal it from another thread after a
+    // delay so removing the wait (or signaling ready before waiting) makes
+    // present return immediately and fail the elapsed-time check.
+    let frame = surface.acquire()?.expect("composition foreground");
+    let backdrop = surface
+        .acquire_background()?
+        .expect("composition background");
+    surface
+        .raster
+        .as_mut()
+        .expect("composition surfaces")
+        .set_test_release_value(2);
+    let signal_fence = release_fence.clone();
+    let signaller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        // SAFETY: the shared fence is live until the test joins this thread.
+        let result = unsafe { signal_fence.Signal(2) };
+        result.map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    });
+    let started = std::time::Instant::now();
+    let encoder = surface.device.create_command_encoder(&Default::default());
+    assert!(surface.present(frame, Some(backdrop), encoder)?);
+    surface
+        .raster
+        .as_ref()
+        .expect("composition surfaces")
+        .wait_released()?;
+    let elapsed = started.elapsed();
+    signaller.join().expect("signaler thread")?;
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "presentation completed before the release fence was signaled: {elapsed:?}"
+    );
+    assert!(completed(&ready_fence) >= 2);
     Ok(())
 }
