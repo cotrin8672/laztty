@@ -13,7 +13,6 @@ pub(crate) struct CardStyle {
     pub dpi: u32,
     pub glow: Option<laztty_display::Rgb>,
     pub inset: u32,
-    pub bottom: u32,
     pub chrome_overlay: u32,
 }
 

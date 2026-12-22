@@ -85,9 +85,6 @@ impl<'a> PaintRequest<'a> {
 impl Renderer {
     fn clear_glyph_caches(&mut self) {
         self.body.clear_cache();
-        if let Some(footer) = &mut self.footer {
-            footer.clear_cache();
-        }
         for pane in &mut self.scrolled {
             pane.clear_cache();
         }
@@ -293,7 +290,6 @@ impl Renderer {
             &self.surface.queue,
             self.surface.format,
         );
-        self.footer = None;
         self.scrolled.clear();
         self.chrome_shapes = None;
         for slot in &mut self.chrome {

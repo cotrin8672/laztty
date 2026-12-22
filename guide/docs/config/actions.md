@@ -6,6 +6,8 @@
 - [コピー・貼り付け・送信（5 種）](#clipboard-send) · [キーテーブル・パレット・設定（4 種）](#keys-config) · [外観・ウィンドウ・フォーカス（9 種）](#appearance-window)
 - [イベント API（2 種）とペイン選択・登録の契約](#events)
 
+**設定の破壊的変更:** 以前の設定で `act.copy_to('Clipboard')` のように固定文字列を渡していた場合は、`act.copy_to()` のように引数を削除してください。`search()`、`clear_scrollback()`、`paste_from()` も同様です。検索・消去・コピー・貼り付けの動作は変わりません。
+
 ## 呼び出し方
 
 - 全 38 種を **snake_case** の関数で呼び出します（例: `act.spawn_tab()`、`act.set_cursor_color('#9ad794')`）。laztty の他の Lua API と同じ命名です。
@@ -44,8 +46,8 @@
 
 | アクション | 引数・範囲 | 動作 |
 | --- | --- | --- |
-| `search(source)` | `'CurrentSelectionOrEmptyString'`（固定） | 選択文字列または空欄で履歴検索を開く |
-| `clear_scrollback(target)` | `'ScrollbackOnly'`（固定） | スクロール履歴を消去する |
+| `search()` | なし | 選択文字列または空欄で履歴検索を開く |
+| `clear_scrollback()` | なし | スクロール履歴を消去する |
 | `scroll_by_prompt(prompts)` | 整数（`-32768`〜`32767`、負数で上） | OSC 133 のプロンプト単位で移動する（[シェル統合](index.md#shell-integration)） |
 | `scroll_by_page(pages)` | 整数（`-32768`〜`32767`、負数で上） | 表示行数 × `pages` 行スクロールする |
 | `scroll_by_line(lines)` | 整数（`-32768`〜`32767`、負数で上） | 指定行数スクロールする |
@@ -55,8 +57,8 @@
 | アクション | 引数・範囲 | 動作 |
 | --- | --- | --- |
 | `activate_copy_mode()` | なし | キーボードで選択するコピーモードを開始する |
-| `copy_to(target)` | `'Clipboard'`（固定） | 選択範囲をクリップボードへコピーする |
-| `paste_from(target)` | `'Clipboard'`（固定） | クリップボードから貼り付ける。ローカルの非共有セッションでは、アプリが対応していれば貼り付けイベントも使用する |
+| `copy_to()` | なし | 選択範囲をクリップボードへコピーする |
+| `paste_from()` | なし | クリップボードから貼り付ける。ローカルの非共有セッションでは、アプリが対応していれば貼り付けイベントも使用する |
 | `copy_or_interrupt()` | なし | 選択範囲があればコピー、なければ割り込み（Ctrl+C / ETX） |
 | `send_string(text)` | 文字列 `text` | 指定文字列をペインへ送信する |
 

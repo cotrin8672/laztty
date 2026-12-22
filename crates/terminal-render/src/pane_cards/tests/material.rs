@@ -22,16 +22,15 @@ fn backplates(x: u32, y: u32) -> [[u8; 4]; 2] {
 
 #[test]
 #[ignore = "requires a Windows composition device and DX12 readback"]
-fn acrylic_layers_transmit_patterned_backplates_up_to_the_footer() -> Result<()> {
+fn acrylic_layers_transmit_patterned_backplates_below_chrome() -> Result<()> {
     let window = HiddenWindow::new(w!("Acrylic material readback"))?;
     // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer = unsafe { Renderer::new(window.0.0 as isize, 96, 0.0, None, 12.0)? };
     renderer.set_pane_cards(true);
-    renderer.show_status_line(true);
     let inset = renderer.card_inset();
     let (cw, ch) = renderer.cell_size();
     let width = 2 * inset + 5 * cw;
-    let height = 2 * inset + 3 * ch + renderer.reserved_height();
+    let height = 2 * inset + 4 * ch;
     renderer.resize(width, height, 96)?;
 
     let mut frame = empty(5, 3);
@@ -52,32 +51,33 @@ fn acrylic_layers_transmit_patterned_backplates_up_to_the_footer() -> Result<()>
             })
             .to_vec(),
     }));
-    let mut footer = frame.cells[0].clone();
-    footer.default_background = false;
-    footer.bg = Rgb {
+    let mut chrome = frame.cells[0].clone();
+    chrome.default_background = false;
+    chrome.bg = Rgb {
         r: 61,
         g: 98,
         b: 74,
     };
-    let status_color = bgra(footer.bg);
-    renderer.status_cells().unwrap().push(footer);
+    let chrome_color = bgra(chrome.bg);
+    crate::test_support::place_chrome_row(&mut renderer, chrome, width, height - ch);
 
     let flat = single_pixels(&mut renderer, &frame)?;
     let _overlay = renderer.add_terminal_webview()?;
     let (foreground, background) = layered_pixels(&mut renderer, &frame, SplitLayers::default())?;
     let x = inset;
-    let y = inset + renderer.content_top();
+    let y = inset;
     let mid = y + ch;
-    let footer_top = height - ch;
+    let chrome_top = height - ch;
     for (name, (sample_x, sample_y)) in [
         ("outer top", (x + cw, 0)),
         ("outer side", (x - 7, mid)),
         ("outer corner", (x - 6, y - 6)),
         ("split gutter", (x + 2 * cw + cw / 2, mid)),
-        ("above footer", (x + cw, footer_top - 1)),
+        ("above chrome", (x + cw, chrome_top - 1)),
         ("antialiased corner", (x - 4, y - 3)),
         ("card center", (x + cw, mid)),
-        ("footer", (x + cw, footer_top)),
+        ("chrome over margin", (0, chrome_top)),
+        ("chrome over card", (x + cw, chrome_top)),
     ] {
         let single = pixel(&flat, width, sample_x, sample_y);
         let ink = pixel(&foreground, width, sample_x, sample_y);
@@ -88,12 +88,16 @@ fn acrylic_layers_transmit_patterned_backplates_up_to_the_footer() -> Result<()>
         assert!(single[..3].iter().all(|&channel| channel <= single[3]));
         let [sample_a, sample_b] = [over(single, a), over(single, b)];
         match name {
-            "footer" => {
-                assert_eq!(workspace, [0; 4]);
-                assert_eq!(ink, status_color);
-                assert_eq!([sample_a, sample_b], [status_color; 2]);
+            "chrome over margin" | "chrome over card" => {
+                if name == "chrome over margin" {
+                    assert_eq!(workspace, [0; 4]);
+                } else {
+                    assert!(workspace[3].abs_diff(36) <= 1);
+                }
+                assert_eq!(ink, chrome_color);
+                assert_eq!([sample_a, sample_b], [chrome_color; 2]);
             }
-            "card center" => {
+            "card center" | "above chrome" => {
                 assert_eq!(ink, [0; 4]);
                 assert!(
                     workspace[3].abs_diff(36) <= 1,

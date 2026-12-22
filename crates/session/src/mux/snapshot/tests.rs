@@ -55,10 +55,10 @@ fn unstarted_slots_keep_tab_metadata_and_layout_through_resize_and_reap() {
     );
     assert!(mux.reap_exited().panes().is_empty());
     assert_eq!(mux.pane_count(), 3);
-    assert_eq!(mux.active_rect().x, 30);
+    assert_eq!(mux.pane_rect(1).unwrap().x, 30);
     assert!(mux.activate_tab(1));
     assert!(mux.terminal(2).is_none());
-    assert_eq!(mux.active_rect(), PaneRect::sized(120, 42));
+    assert_eq!(mux.pane_rect(2), Some(PaneRect::sized(120, 42)));
     assert_eq!(mux.active_directory(), PathBuf::from("C:/third"));
     let tab = mux.tab_info().find(|tab| tab.active).unwrap();
     assert_eq!(tab.summary.directory, "C:/third");
@@ -76,7 +76,7 @@ fn replacing_a_hidden_slot_preserves_geometry_selection_and_retired_ids() {
     assert!(mux.activate_tab(1));
     let last = (mux.active_tab_id().unwrap(), mux.active_id());
     let mut expected = mux.snapshot(last, |_, &value| value);
-    assert_eq!(mux.visible_rect(0), None);
+    assert_eq!(mux.visible_rect_in(last.0, 0), None);
     assert_eq!(mux.pane_rect(0), Some(PaneRect::sized(29, 42)));
     assert_eq!(
         mux.replace_pane_session(0, Some(40), "C:/fallback".into(), "nu".into()),
@@ -124,7 +124,7 @@ fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
     });
     assert_eq!(restored.active_tab(), 0);
     assert_eq!(restored.active_id(), 1);
-    assert_eq!(restored.active_rect().x, 30);
+    assert_eq!(restored.pane_rect(last.1).unwrap().x, 30);
     assert_eq!(restored.pane_rect(0).unwrap().w, 29);
     assert_eq!(restored.pane_rect(2), Some(PaneRect::sized(120, 42)));
     assert!(restored.active_ssh_host().is_none());
@@ -137,7 +137,7 @@ fn layout_round_trip_recomputes_cells_without_children_or_launch_details() {
     assert!(restored.activate(0));
     restored.split(50, PathBuf::new(), "nu".into(), Direction::Below);
     assert_eq!(restored.active_id(), 4);
-    assert_eq!(restored.active_rect().y, 21);
+    assert_eq!(restored.pane_rect(4).unwrap().y, 21);
     assert_eq!(restored.close_pane(4).panes(), &[4]);
     assert_eq!(restored.active_id(), 0);
     assert_eq!(restored.add_tab(60, PathBuf::new(), "nu".into()), 5);
@@ -174,7 +174,7 @@ fn closing_restored_tab_resumes_nested_split_after_tab_indices_shift() {
     assert_eq!(restored.active_id(), right);
     assert_eq!(restored.session(right), Some(&20));
     assert_eq!(
-        restored.active_rect(),
+        restored.pane_rect(right).unwrap(),
         PaneRect {
             x: 50,
             y: 10,
@@ -185,7 +185,7 @@ fn closing_restored_tab_resumes_nested_split_after_tab_indices_shift() {
     assert_eq!(restored.neighbor(Direction::Left), Some(left));
     assert_eq!(restored.close_pane(left).panes(), &[left]);
     assert_eq!(
-        restored.active_rect(),
+        restored.pane_rect(right).unwrap(),
         PaneRect {
             x: 0,
             y: 10,
