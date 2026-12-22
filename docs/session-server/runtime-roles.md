@@ -28,7 +28,7 @@
 | [通常起動とローカル接続](../../crates/laztty/src/session_pipe/identity.rs) | 同じユーザー・整合性レベル・ログオンで Owner。通常のパイプ接続で相手 exe の SHA-256 まで検査するわけではない | `laztty.exe` が GUI・公開 CLI を担当し、[起動処理](../../crates/laztty/src/session_pipe/launch.rs)だけが同じ世代のサーバーを選ぶ。クライアントからはサーバー、サーバーからはクライアントのイメージを照合する |
 | [SSH 共有](../../crates/laztty/src/session_bridge.rs) | 接続先 PC 内の共有パイプでは同じ Windows ユーザー・整合性レベルと相手 exe を照合する。同じユーザーならログオンが違っても既存セッションの操作は同じ | 接続先の `laztty.exe __session-bridge` は維持。接続先内で役割別のハッシュに替える。SSH 越しにも版・ビルドの両方を照合し、既存の共有サーバーにだけ接続する。デスクトップ転送やシェルからの再開の権限は増えない |
 | [シェルからの再開](../../crates/laztty/src/session_server/shell_job.rs) | `ShellJob` は通常の Hello の前に処理され、ローカルの Owner 限定。[相互の exe とシェルとの親子関係](../../crates/laztty/src/session_server/resume.rs)も確認する | [ペインの LAZTTY_EXE](../../crates/laztty/src/session_server/launch.rs) に同世代のクライアントを設定。サーバーはそのクライアントを、`__resume-job` はサーバーを検証する。ジョブ・シェルの照合を残し、通常起動では従来どおりロギング前に再開用の環境変数を除く |
-| [別世代への引き継ぎ](../../crates/laztty/src/session_pipe/generations/discover.rs) | 登録情報は実行パスではなく識別子。稼働中のインスタンスと保存済みの復元対象は別に検査する | `session __generation` と `__session-window` はクライアントに残す。旧世代には検証した旧クライアントを渡し、新旧の exe を混ぜない。復元時も対象と世代を再検査する |
+| [世代の保持と回収](../../crates/laztty/src/session_pipe/generations.rs) | 登録情報は実行パスではなく識別子。停止済み世代の回収は生存確認と排他の下で行う | 旧世代への転送と一覧合成は廃止。旧サーバーは `session save-and-exit <generation>` で保存終了し、保存済みワークスペースは現行世代が直接復元する |
 
 サーバー専用の入口は `__session-server` と任意の `--ssh-share` だけに絞る。既存の呼び出し元の切り替えまでは単一 exe の入口を残す。内部名を知っていることは認可にならない。SSH の標準出力は通信専用とし、エラーを混ぜない。
 

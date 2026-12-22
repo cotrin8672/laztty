@@ -64,7 +64,7 @@ mod tests {
             ),
             (
                 Entry::SessionWindow,
-                &["__session-window", "__generation", "id", "attach", "work"],
+                &["__session-window", "attach", "work"],
             ),
             (Entry::Test, &["test", "--worker", "webview"]),
             (Entry::Server, &["__session-server", "--ssh-share"]),

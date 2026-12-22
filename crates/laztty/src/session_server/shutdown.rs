@@ -509,7 +509,7 @@ mod tests {
             .store
             .as_ref()
             .unwrap()
-            .list_recoverable()
+            .list_saved()
             .unwrap();
         assert_eq!(entries.len(), 2);
         for entry in entries {

@@ -146,9 +146,6 @@ impl SessionClient {
                     !instance.is_empty() && server_pid != 0,
                     "incompatible session server"
                 );
-                if scope == Some(Scope::Logon) {
-                    session_pipe::generations::check_instance(&instance)?;
-                }
                 // External transports (such as SSH) never grant local host desktop rights.
                 client.host_desktop = scope.is_some() && host_desktop;
                 Ok(client)

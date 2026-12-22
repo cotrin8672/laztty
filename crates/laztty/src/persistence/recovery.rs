@@ -18,30 +18,15 @@ impl Store {
     #[cfg(feature = "server")]
     pub(crate) fn conflict(&self, state: &super::Workspace) -> anyhow::Error {
         let arg = crate::session_wire::command_name(&state.name);
-        let action = if state.build_id == self.owner.build {
-            "A saved workspace already exists. Please recover or discard it first. To recover, run"
-        } else {
-            "This workspace belongs to a different build. To recover, use the original laztty executable and run"
-        };
         anyhow::anyhow!(
-            "{action} `laztty session recover {arg}`. To permanently discard this workspace, run `laztty session recover {arg} --discard`."
+            "A saved workspace already exists. Please recover or discard it first. To recover, run `laztty session recover {arg}`. To permanently discard this workspace, run `laztty session recover {arg} --discard`."
         )
-    }
-
-    #[cfg(feature = "client")]
-    pub(crate) fn list_recoverable(&self) -> Result<Vec<RecoveryEntry>> {
-        self.list(false)
     }
 
     #[cfg(feature = "server")]
     pub(crate) fn list_saved(&self) -> Result<Vec<RecoveryEntry>> {
-        self.list(true)
-    }
-
-    fn list(&self, include_other_builds: bool) -> Result<Vec<RecoveryEntry>> {
         let _reader = self.registry_guard(false)?;
-        let mut entries =
-            self.collect_saved(false, |lease| self.entry(lease, include_other_builds))?;
+        let mut entries = self.collect_saved(false, |lease| self.entry(lease))?;
         entries.sort_unstable_by(|a, b| a.target.name.cmp(&b.target.name));
         Ok(entries)
     }
@@ -80,14 +65,9 @@ impl Store {
         Ok(entries)
     }
 
-    fn entry(&self, lease: Lease, include_other_builds: bool) -> Result<RecoveryEntry> {
+    fn entry(&self, lease: Lease) -> Result<RecoveryEntry> {
         let saved_at_unix_ms = disk::saved_at_unix_ms(&lease.dir)?;
         let state = lease.state;
-        let other = state.build_id != self.owner.build;
-        ensure!(
-            include_other_builds || !other,
-            "workspace belongs to a different build"
-        );
         Ok(RecoveryEntry {
             target: RecoveryTarget {
                 name: state.name,
@@ -96,40 +76,12 @@ impl Store {
             },
             saved_at_unix_ms,
             reason: match state.shutdown_state {
-                _ if other => {
-                    "different build (recover with the original laztty executable or use --discard)"
-                }
                 ShutdownState::Clean => "clean shutdown",
                 ShutdownState::Running => "unclean shutdown",
                 ShutdownState::Deleted => unreachable!("deleted workspace was filtered"),
             }
             .into(),
         })
-    }
-
-    // The launcher may retire binaries only after the last committed tree
-    // has gone. Any ambiguous binding prevents collection.
-    pub(crate) fn saved_builds(&self) -> Result<std::collections::BTreeSet<String>> {
-        let mut builds = std::collections::BTreeSet::new();
-        verify_private_directory(&self.root)?;
-        for item in fs::read_dir(&self.root)? {
-            let pointer = item?.path();
-            if pointer.extension().is_none_or(|ext| ext != "id") {
-                continue;
-            }
-            let dir = self
-                .lookup_pointer(&pointer)?
-                .context("lost workspace binding")?;
-            let state = self.read_owned(&dir)?;
-            ensure!(
-                self.pointer(&state.name) == pointer,
-                "workspace binding changed"
-            );
-            if state.shutdown_state != ShutdownState::Deleted {
-                builds.insert(state.build_id);
-            }
-        }
-        Ok(builds)
     }
 
     #[cfg(feature = "server")]
@@ -160,7 +112,7 @@ impl Store {
             .lookup_pointer(pointer)?
             .context("no saved workspace")?;
         let guard = acquire(&dir)?;
-        let state = self.read_owned(&dir)?;
+        let (state, prior) = self.read_owned_with_prior(&dir)?;
         ensure!(
             self.pointer(&state.name) == pointer,
             "workspace identity mismatch"
@@ -177,7 +129,7 @@ impl Store {
             include_deleted || state.shutdown_state != ShutdownState::Deleted,
             "workspace was deleted"
         );
-        read_owner(&dir)?.ensure_recoverable(&self.owner, &state)?;
+        read_owner(&dir)?.ensure_recoverable(&self.owner, &state, prior.as_ref())?;
         Ok((
             registration,
             Lease {

@@ -8,16 +8,10 @@ pub(super) fn run(
     window_args: Vec<String>,
 ) -> Result<()> {
     let mut client = SessionClient::connect(Scope::Logon, true)?;
-    let Reply::Recoverable(mut entries) = client.request(Request::ListRecoverable)? else {
+    let Reply::Recoverable(entries) = client.request(Request::ListRecoverable)? else {
         bail!("unexpected workspace recovery list response");
     };
     let Some(name) = name else {
-        let compatible: Vec<_> = generations::Catalog::load(true).entries().collect();
-        // The same saved tree may be visible both to this server and to
-        // its original runtime. Keep the original runtime's recovery status.
-        entries.retain(|entry| !compatible.iter().any(|other| other.target == entry.target));
-        entries.extend(compatible);
-        entries.sort_by(|a, b| a.target.name.cmp(&b.target.name));
         attach_cli(STD_OUTPUT_HANDLE);
         println!("{}", listing(&entries));
         return Ok(());
@@ -29,7 +23,6 @@ pub(super) fn run(
             attach_hint(error, &name, client.request(Request::List))
         }
     })?;
-    generations::check_target(&target)?;
     if discard {
         return client.execute(Request::Discard { target });
     }

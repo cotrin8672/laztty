@@ -1,9 +1,12 @@
 //! The caller holds the workspace lock. The index replacement is the only
 //! commit point. Neither recovery nor cleanup enumerates unreferenced files.
+#[cfg(feature = "server")]
 use super::model::{ShutdownState, Workspace};
 use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::security::{create_private_file, verify_private_file};
+#[cfg(feature = "server")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "server")]
 use sha2::{Digest, Sha256};
 #[cfg(feature = "server")]
 use std::fs;
@@ -21,14 +24,19 @@ use windows_sys::Win32::{
     Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests;
 
+#[cfg(feature = "server")]
 const INDEX: &str = "index.json";
+#[cfg(feature = "server")]
 const INDEX_LIMIT: usize = 4096;
+#[cfg(feature = "server")]
 const WORKSPACE_LIMIT: usize = 4 << 20;
+#[cfg(feature = "server")]
 const RANDOM_CHARS: usize = 16;
 
+#[cfg(feature = "server")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Index {
@@ -37,6 +45,7 @@ struct Index {
     previous: Option<Generation>,
 }
 
+#[cfg(feature = "server")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Generation {
@@ -102,7 +111,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     write_synced(&mut file, bytes)?;
     let deadline = Instant::now() + Duration::from_millis(250);
     loop {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "server"))]
         tests::interrupt_replacement(path, "before");
         // MoveFileExW can report ACCESS_DENIED for a reader even with
         // FILE_SHARE_DELETE. Only retry this precise operation after checks.
@@ -125,7 +134,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "server"))]
     tests::interrupt_replacement(path, "after");
     Ok(())
 }
@@ -147,10 +156,12 @@ pub(super) fn should_retry(error: &anyhow::Error) -> bool {
             .is_some_and(sharing_violation)
 }
 
+#[cfg(feature = "server")]
 fn checksum(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
+#[cfg(feature = "server")]
 impl Generation {
     fn path(&self, dir: &Path) -> Result<PathBuf> {
         ensure!(
@@ -217,12 +228,15 @@ impl Generation {
     }
 }
 
+#[cfg(feature = "server")]
 fn verify_successor(before: &Workspace, after: &Workspace) -> Result<()> {
+    let epoch_advanced = before.last_run_epoch.checked_add(1) == Some(after.last_run_epoch);
     ensure!(
         before.workspace_id == after.workspace_id
             && before.name == after.name
             && before.owner_sid == after.owner_sid
-            && before.build_id == after.build_id,
+            && (before.build_id == after.build_id
+                || (epoch_advanced && after.shutdown_state == ShutdownState::Running)),
         "workspace identity changed"
     );
     ensure!(
@@ -230,8 +244,7 @@ fn verify_successor(before: &Workspace, after: &Workspace) -> Result<()> {
         "deleted workspace cannot advance"
     );
     ensure!(
-        (before.last_run_epoch..=before.last_run_epoch.saturating_add(1))
-            .contains(&after.last_run_epoch),
+        before.last_run_epoch == after.last_run_epoch || epoch_advanced,
         "invalid run epoch transition"
     );
     ensure!(
@@ -241,22 +254,26 @@ fn verify_successor(before: &Workspace, after: &Workspace) -> Result<()> {
     Ok(())
 }
 
-fn load(dir: &Path, bytes: &[u8]) -> Result<(Index, Workspace)> {
+#[cfg(feature = "server")]
+fn load(dir: &Path, bytes: &[u8]) -> Result<(Index, Workspace, Option<Workspace>)> {
     let index: Index = serde_json::from_slice(bytes)?;
     ensure!(index.schema_version == 1, "unsupported workspace index");
     let current = index
         .current
         .load(dir)
         .context("invalid current workspace")?;
-    if let Some(previous) = &index.previous {
+    let prior = if let Some(previous) = &index.previous {
         let prior = previous.load(dir).context("invalid previous workspace")?;
         verify_successor(&prior, &current)?;
+        Some(prior)
     } else {
         ensure!(current.saved_generation == 1, "missing previous generation");
-    }
-    Ok((index, current))
+        None
+    };
+    Ok((index, current, prior))
 }
 
+#[cfg(feature = "server")]
 pub(super) fn saved_at_unix_ms(dir: &Path) -> Result<u64> {
     let modified = open_private(&dir.join(INDEX))?.metadata()?.modified()?;
     Ok(modified
@@ -265,16 +282,22 @@ pub(super) fn saved_at_unix_ms(dir: &Path) -> Result<u64> {
         .try_into()?)
 }
 
+#[cfg(all(test, feature = "server"))]
 pub(crate) fn read(dir: &Path) -> Result<Workspace> {
+    read_with_prior(dir).map(|(state, _)| state)
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn read_with_prior(dir: &Path) -> Result<(Workspace, Option<Workspace>)> {
     let bytes = read_bytes(&dir.join(INDEX), INDEX_LIMIT)?;
-    load(dir, &bytes).map(|(_, state)| state)
+    load(dir, &bytes).map(|(_, state, prior)| (state, prior))
 }
 
 // Only the generations referenced by the verified index belong to this removal.
 #[cfg(feature = "server")]
 pub(super) fn committed_files(dir: &Path, expected: &Workspace) -> Result<Vec<PathBuf>> {
     let path = dir.join(INDEX);
-    let (index, state) = load(dir, &read_bytes(&path, INDEX_LIMIT)?)?;
+    let (index, state, _) = load(dir, &read_bytes(&path, INDEX_LIMIT)?)?;
     ensure!(&state == expected, "workspace changed before cleanup");
     let mut files = vec![path, index.current.path(dir)?];
     if let Some(previous) = index.previous {
@@ -290,7 +313,7 @@ pub(super) fn commit(dir: &Path, state: &Workspace) -> Result<()> {
     let (previous, obsolete) = match read_bytes(&path, INDEX_LIMIT) {
         Ok(bytes) => {
             // Once an index exists, even a missing generation is corruption.
-            let (index, current) = load(dir, &bytes)?;
+            let (index, current, _) = load(dir, &bytes)?;
             verify_successor(&current, state)?;
             (Some(index.current), index.previous)
         }

@@ -77,7 +77,7 @@ fn live_observer_excludes_rotation_but_propagates_stable_damage() {
                 lease.observation.try_lock(),
                 Err(std::sync::TryLockError::WouldBlock)
             ));
-            load(dir, &bytes).map(|(_, state)| state)
+            load(dir, &bytes).map(|(_, state, _)| state)
         })
         .unwrap();
     assert_eq!(saved, lease.state);

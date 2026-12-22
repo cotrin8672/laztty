@@ -1,22 +1,29 @@
 //! Registry publication and a generation switch are separate atomic operations:
 //! an unpublished first generation is an orphan, never a recovery candidate.
 pub(crate) mod disk;
+#[cfg(feature = "server")]
 pub(crate) mod model;
+#[cfg(feature = "server")]
 mod owner;
+#[cfg(feature = "server")]
 mod recovery;
 #[cfg(feature = "server")]
 mod retention;
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 pub(crate) mod tests;
 #[cfg(feature = "server")]
 mod writer;
 
+#[cfg(feature = "server")]
 use crate::session_pipe::{self, Scope};
+#[cfg(feature = "server")]
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(feature = "server")]
 use data_encoding::HEXLOWER;
 pub(crate) use disk::{atomic_write, read_bytes};
 #[cfg(feature = "server")]
 use laztty_session::PaneId;
+#[cfg(feature = "server")]
 use laztty_win_ipc::security::{
     current_user_sid, ensure_private_directory, open_private_lock, verify_private_directory,
 };
@@ -24,18 +31,22 @@ use laztty_win_ipc::security::{
 pub(crate) use model::{
     CwdSource, ExitState, OwnerKind, Relationship, Resume, VerificationSummary,
 };
+#[cfg(feature = "server")]
 use model::{ShutdownState, Workspace};
+#[cfg(feature = "server")]
 pub(crate) use owner::Owner;
+#[cfg(feature = "server")]
 use sha2::{Digest, Sha256};
 #[cfg(feature = "server")]
-use std::{collections::BTreeMap, sync::Arc};
 use std::{
+    collections::BTreeMap,
     fs::{File, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 #[cfg(feature = "server")]
 pub(crate) use writer::Writer;
@@ -45,9 +56,10 @@ pub(crate) type Candidates = BTreeMap<PaneId, Arc<Resume>>;
 
 // A test may inspect a live writer's files without holding its workspace lease.
 // Keep the entire read separate from publication and generation cleanup.
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 type ObservationLock = std::sync::Arc<std::sync::Mutex<()>>;
 
+#[cfg(feature = "server")]
 pub(crate) struct Store {
     #[cfg(test)]
     observation: ObservationLock,
@@ -56,6 +68,7 @@ pub(crate) struct Store {
     pub(crate) owner: Owner,
 }
 
+#[cfg(feature = "server")]
 fn lock(path: &Path) -> Result<File> {
     let file = open_private_lock(path)?;
     match file.try_lock() {
@@ -65,6 +78,7 @@ fn lock(path: &Path) -> Result<File> {
     }
 }
 
+#[cfg(feature = "server")]
 impl Store {
     // Readers may run together. Maintenance takes this lock for just one
     // workspace so it cannot make an otherwise recoverable entry look busy.
@@ -179,12 +193,16 @@ impl Store {
     }
 
     fn read_owned(&self, dir: &Path) -> Result<Workspace> {
-        let state = disk::read(dir)?;
+        self.read_owned_with_prior(dir).map(|(state, _)| state)
+    }
+
+    fn read_owned_with_prior(&self, dir: &Path) -> Result<(Workspace, Option<Workspace>)> {
+        let (state, prior) = disk::read_with_prior(dir)?;
         ensure!(
             dir == self.root.join(&state.workspace_id) && state.owner_sid == self.sid,
             "workspace identity mismatch"
         );
-        Ok(state)
+        Ok((state, prior))
     }
 
     #[cfg(feature = "server")]
@@ -241,15 +259,12 @@ impl Store {
     #[cfg(feature = "server")]
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
         let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
-        // Being allowed to inspect or explicitly discard a saved workspace
-        // does not authorize changing its epoch or launching in another build.
-        if lease.state.build_id != self.owner.build {
-            return Err(self.conflict(&lease.state));
-        }
-        // Both locks are held. Publish the epoch before replacing owner data.
-        // If the second write fails the prior owner is dead or still marked
-        // as an unpublished restore, so the new generation remains eligible.
+        // Both locks are held. Publish the epoch and new build ownership before
+        // replacing owner data. If the second write fails the prior owner is
+        // dead or still marked as an unpublished restore, so the new generation
+        // remains eligible.
         let mut next = lease.state.clone();
+        next.build_id = self.owner.build.clone();
         next.last_run_epoch += 1;
         next.shutdown_state = ShutdownState::Running;
         lease.commit(next)?;
@@ -262,6 +277,7 @@ impl Store {
     }
 }
 
+#[cfg(feature = "server")]
 fn read_owner(dir: &Path) -> Result<Owner> {
     Ok(serde_json::from_slice(&disk::read_bytes(
         &dir.join("owner.json"),
@@ -269,6 +285,7 @@ fn read_owner(dir: &Path) -> Result<Owner> {
     )?)?)
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn acquire(dir: &Path) -> Result<File> {
     lock(&dir.join("lease.lock")).with_context(|| {
         read_owner(dir)
@@ -277,6 +294,7 @@ pub(crate) fn acquire(dir: &Path) -> Result<File> {
     })
 }
 
+#[cfg(feature = "server")]
 pub(crate) struct Lease {
     #[cfg(test)]
     observation: ObservationLock,

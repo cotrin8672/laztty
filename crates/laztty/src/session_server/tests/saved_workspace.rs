@@ -213,13 +213,13 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
     foreign.owner.build = "other-build".into();
     let other_build = seed(&foreign, "other-build", PaneKind::Local);
     let conflict = store.reserve("other-build").err().unwrap().to_string();
-    assert!(conflict.contains("use the original laztty executable"));
+    assert!(conflict.contains("laztty session recover other-build"));
     assert!(conflict.contains("laztty session recover other-build --discard"));
     let ambiguous = start(store);
     drop(ambiguous);
     let second = seed(store, "another", PaneKind::SshPlaceholder);
     let listed = list(&h);
-    assert!(listed[1].reason.contains("different build"));
+    assert_eq!(listed[1].reason, "unclean shutdown");
     assert_eq!(
         listed.into_iter().map(|e| e.target).collect::<Vec<_>>(),
         [second, other_build.clone(), valid]
@@ -232,25 +232,6 @@ fn mixed_registry_lists_only_valid_recoverable_workspaces() {
         );
     }
     assert_eq!(std::fs::read(damaged).unwrap(), b"broken");
-    // A newer build cannot launch or silently overwrite this workspace.
-    let saved = store.saved(&other_build.name);
-    let error = h
-        .server
-        .recovery_request(
-            &mut None,
-            Request::Recover {
-                target: other_build.clone(),
-                launch: launch(),
-            },
-        )
-        .err()
-        .unwrap();
-    assert!(
-        error
-            .to_string()
-            .contains("laztty session recover other-build --discard")
-    );
-    assert_eq!(store.saved(&other_build.name), saved);
     let reply = h
         .server
         .recovery_request(
