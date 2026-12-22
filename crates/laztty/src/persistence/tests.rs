@@ -89,7 +89,9 @@ fn different_build_recovers_directly_and_retries_after_owner_write_failure() {
     assert_eq!(listed[0].target.name, NAME);
     assert_eq!(listed[0].reason, "unclean shutdown");
 
-    // Simulate owner.json failing to update after the cross-build epoch commit.
+    // Simulate owner.json failing to update twice in a row after the cross-build
+    // epoch commit. The second failure must not advance the generation again and
+    // orphan the prior build reference.
     let owner = dir.join("owner.json");
     let blocker = File::options()
         .read(true)
@@ -101,6 +103,15 @@ fn different_build_recovers_directly_and_retries_after_owner_write_failure() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("epoch committed"), "{err:#}");
+    let err = newer
+        .recover(NAME, &saved.workspace_id, saved.saved_generation + 1)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("owner update failed"), "{err:#}");
+    assert_eq!(
+        disk::read(&dir).unwrap().saved_generation,
+        saved.saved_generation + 1
+    );
     drop(blocker);
 
     let recovered = newer

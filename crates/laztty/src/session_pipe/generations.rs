@@ -1,7 +1,7 @@
 //! A packaged server keeps its original ConPTY pair even when Scoop's
 //! current junction moves. Registry entries contain identities, never paths
 //! to execute: all file names are derived locally under a private root.
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests;
 
 #[cfg(feature = "server")]

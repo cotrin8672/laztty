@@ -14,7 +14,7 @@
 
 ### 配布単位
 
-現在の[マニフェスト検査と世代の保持](../../crates/laztty/src/session_pipe/generations.rs)は `laztty.exe`、`conpty.dll`、`OpenConsole.exe` の 3 ファイルを要求する。旧世代の読み出しに限り、従来の `laztty-view.exe` を伴う形式も検査する。この読み取り経路に新形式を混ぜない。
+現在の[マニフェスト検査と世代の保持](../../crates/laztty/src/session_pipe/generations.rs)は `laztty.exe`、`conpty.dll`、`OpenConsole.exe` の 3 ファイルを要求する（停止済みの旧世代回収時のみ、残存する `laztty-view.exe` の削除も扱う）。この読み取り経路に新形式を混ぜない。
 
 1. 新形式では `laztty-server.exe` を加えた **4 ファイルちょうど** を対象とする。最終処理後のファイルをハッシュし、役割・ファイル名は固定する。重複、不足、未知の名前や版を拒否する。
 2. 世代 ID は形式を区別する固定の接頭辞と、上記 3 ファイル・サーバーの順に並べた各 32 バイトの SHA-256 値を連結して SHA-256 で求める。順序は形式ごとに固定し、JSON の並びやインストール先には依存させない。これは検索キーであって、配布元の証明ではない。

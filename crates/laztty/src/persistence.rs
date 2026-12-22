@@ -259,6 +259,22 @@ impl Store {
     #[cfg(feature = "server")]
     fn recover(&self, name: &str, id: &str, generation: u64) -> Result<Lease> {
         let (_reader, _registration, mut lease) = self.selected(name, id, generation, false)?;
+        let owner_path = lease.dir.join("owner.json");
+        // If a prior cross-build recovery committed this build's epoch but
+        // failed to replace owner.json, finish updating owner.json before
+        // advancing the epoch again so repeated failures never orphan the
+        // previous build reference.
+        if lease.state.build_id == self.owner.build
+            && read_owner(&lease.dir)?.build != self.owner.build
+        {
+            disk::atomic_write(
+                &owner_path,
+                &serde_json::to_vec(&self.owner.restoring(&lease.state))?,
+            )
+            .context(
+                "owner update failed while completing cross-build restore; refresh workspace list",
+            )?;
+        }
         // Both locks are held. Publish the epoch and new build ownership before
         // replacing owner data. If the second write fails the prior owner is
         // dead or still marked as an unpublished restore, so the new generation
@@ -269,7 +285,7 @@ impl Store {
         next.shutdown_state = ShutdownState::Running;
         lease.commit(next)?;
         disk::atomic_write(
-            &lease.dir.join("owner.json"),
+            &owner_path,
             &serde_json::to_vec(&self.owner.restoring(&lease.state))?,
         )
         .context("epoch committed but owner update failed; refresh workspace list")?;
