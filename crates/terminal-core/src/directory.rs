@@ -183,19 +183,19 @@ mod tests {
 
         // Windows drive URIs without a leading third slash stay local, while
         // queries, fragments, and raw control characters are rejected.
-        dir.report(DirectoryReport::FileUri, "file://C:/Users/local");
-        assert_eq!(dir.display.as_deref(), Some("/C:/Users/local"));
+        dir.report(DirectoryReport::FileUri, "file://C:/Cases/local");
+        assert_eq!(dir.display.as_deref(), Some("/C:/Cases/local"));
         assert!(dir.source == Source::Local);
         for rejected in [
-            "file:///C:/Users/local?query=1",
-            "file:///C:/Users/local#frag",
-            "file:///C:/Users/\tlocal",
+            "file:///C:/Cases/local?query=1",
+            "file:///C:/Cases/local#frag",
+            "file:///C:/Cases/\tlocal",
             "https://example.org/path",
         ] {
             dir.report(DirectoryReport::FileUri, rejected);
             assert_eq!(
                 dir.display.as_deref(),
-                Some("/C:/Users/local"),
+                Some("/C:/Cases/local"),
                 "{rejected}"
             );
         }
@@ -326,9 +326,9 @@ mod tests {
         assert!(dir.source == Source::Remote);
 
         // Local Windows drive paths work with both `file:///C:/...` and `file://C:/...`.
-        for uri in ["file:///C:/Users/local", "file://C:/Users/local"] {
+        for uri in ["file:///C:/Cases/local", "file://C:/Cases/local"] {
             dir.report(DirectoryReport::FileUri, uri);
-            assert_eq!(dir.display.as_deref(), Some("/C:/Users/local"), "{uri}");
+            assert_eq!(dir.display.as_deref(), Some("/C:/Cases/local"), "{uri}");
             assert!(dir.source == Source::Local, "{uri}");
         }
     }
