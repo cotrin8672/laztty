@@ -135,6 +135,11 @@ impl CompositionSurfaces {
     }
 
     #[cfg(test)]
+    pub(super) fn test_ready_fence(&self) -> rune_gpu::win_com::ID3D12Fence {
+        self.bridge.ready.d3d12.clone()
+    }
+
+    #[cfg(test)]
     pub(super) fn set_test_release_value(&mut self, value: u64) {
         self.release_value = value;
     }
