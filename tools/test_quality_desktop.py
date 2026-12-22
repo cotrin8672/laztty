@@ -10,7 +10,19 @@ from urllib.error import HTTPError
 
 from check_session_e2e import SHARDS, collect_reports, run_suite
 from check_windows_native import download_asset
-from distribution_desktop import recovery
+from distribution_desktop import link_trace, recovery
+
+
+class SshPaletteTraceTest(unittest.TestCase):
+    def test_only_reload_and_snapshot_colors_are_recorded(self):
+        bg = {"r": 57, "g": 88, "b": 121}
+        settings = {"style": {"background": bg}, "palette_changed": True, "default_command": ["ignored"]}
+        msg = {"Command": {"layout": None, "command": {"Reload": settings}}}
+        self.assertEqual(link_trace.reload_evidence(msg), {"background": bg, "changed": True})
+        pane = {"id": 7, "frame": {"default_bg": bg, "cells": b"not evidence"}}
+        self.assertEqual(link_trace.pane_backgrounds({"Snapshot": {"panes": [pane]}}), {7: bg})
+        self.assertIsNone(link_trace.reload_evidence({"Command": {"command": "UseShell"}}))
+        self.assertIsNone(link_trace.pane_backgrounds("Unchanged"))
 
 
 class RecoveryReadinessTest(unittest.TestCase):

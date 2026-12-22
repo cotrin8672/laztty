@@ -1,4 +1,4 @@
-"""Observe only an isolated CI fixture's GUI LinkAt exchanges."""
+"""Observe only link and palette evidence from an isolated CI fixture."""
 
 from session_wire_probe import VERSION, check_hello
 
@@ -34,6 +34,19 @@ def forward(destination, item):
     destination.flush()
 
 
+def reload_evidence(msg):
+    request = msg.get("Command") if isinstance(msg, dict) else None
+    command = request.get("command") if isinstance(request, dict) else None
+    if isinstance(command, dict) and "Reload" in command:
+        settings = command["Reload"]
+        return {"changed": settings["palette_changed"], "background": settings["style"]["background"]}
+
+
+def pane_backgrounds(view):
+    if isinstance(view, dict) and "Snapshot" in view:
+        return {pane["id"]: pane["frame"]["default_bg"] for pane in view["Snapshot"]["panes"]}
+
+
 def relay(binary, output, fixture_url):
     import cbor2
 
@@ -64,6 +77,8 @@ def relay(binary, output, fixture_url):
                         if isinstance(msg, dict) and "LinkAt" in msg:
                             record("request", point=msg["LinkAt"])
                         forward(bridge.stdin, item)
+                        if (reload := reload_evidence(msg)) is not None:
+                            record("request", reload=reload)
             except BrokenPipeError:
                 pass
             except Exception as error:
@@ -88,6 +103,7 @@ def relay(binary, output, fixture_url):
                 break
 
         view = bytearray()
+        last_backgrounds = None
         while item := packet(bridge.stdout, window=True):
             forward(sys.stdout.buffer, item)
             _, body, lane_header = item
@@ -99,6 +115,10 @@ def relay(binary, output, fixture_url):
                 continue
             reply = cbor2.loads(bytes(view))
             view.clear()
+            backgrounds = pane_backgrounds(reply["view"])
+            if backgrounds is not None and backgrounds != last_backgrounds:
+                record("response", backgrounds=backgrounds)
+                last_backgrounds = backgrounds
             if feedback := reply.get("link"):
                 link = feedback.get("link")
                 expected = bool(link and link[0] == fixture_url)

@@ -29,6 +29,7 @@ from win32_harness import ProbeTimeout, wait_until
 ENTRY = Path(__file__).resolve()
 REMOTE = ("--via-ssh", "fixture.invalid")
 SHARED = ("--ssh-share",)
+INITIAL_PALETTE = (37, 55, 75)  # #25374b in the fixture Lua below
 PALETTE = (57, 88, 121)
 DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
@@ -337,6 +338,9 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         with session_window(test, desktop, "local-observer", [
             "session", "attach", name, *SHARED, "--config-file", test.profile,
         ], foreground=False) as observer:
+            # A valid HWND and resize grips do not prove the observer has painted yet.
+            show_color(observer, INITIAL_PALETTE, "local observer rendered the original shared palette")
+            test.record("local observer rendered the original shared palette")
             lua(profile, ["not-the-host-default.exe"], "#395879")
             remote.focus_terminal()
             remote.key(0x78)  # F9: ReloadConfiguration
@@ -351,11 +355,15 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
                    "host default after an SSH settings reload")
         test.record("SSH reload left the host's default program intact")
     finally:
+        # Do not mask the original assertion or skip cleanup if its HWND disappeared.
+        hwnd, pid = remote.hwnd, remote.pid
+        hwnd_thread = USER.GetWindowThreadProcessId(hwnd, None)
         children = child_processes(remote.pid)
         exit_code = remote.close()
         reap(children)
         observed = link_trace.evidence(trace)
-        test.record("SSH GUI LinkAt wire evidence", **observed)
+        test.record("SSH GUI LinkAt wire evidence", **observed, pid=pid, hwnd=hwnd,
+                    hwnd_thread_before_close=hwnd_thread, exit_code_after_close=exit_code)
     assert any(event.get("connected") for event in observed["response"]), "trace did not see StartWindow"
     assert not any("error" in event for event in observed["request"]), observed["request"]
     assert exit_code == 0, exit_code
