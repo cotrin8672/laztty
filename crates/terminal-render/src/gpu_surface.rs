@@ -722,7 +722,7 @@ fn composition_present_waits_for_release_before_signaling_ready() -> Result<()> 
     assert!(surface.present(frame, Some(backdrop), encoder)?);
     assert_eq!(
         present_order(),
-        ["wait", "submit"],
+        ["wait", "submit", "ready"],
         "the release wait must precede the queue submission"
     );
     assert_eq!(

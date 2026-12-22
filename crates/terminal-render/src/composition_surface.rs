@@ -119,6 +119,8 @@ impl CompositionSurfaces {
     /// Signal D3D12 completion so D3D11 can copy the shared textures.
     pub(super) fn signal_after_d3d12(&mut self, queue: &rune_gpu::Queue) -> Result<u64> {
         let value = self.ready_value + 1;
+        #[cfg(test)]
+        crate::gpu_surface::record_present_order("ready");
         queue
             .signal_d3d12_fence(&self.bridge.ready.d3d12, value)
             .map_err(|_| device_lost())?;
