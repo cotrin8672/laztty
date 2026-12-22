@@ -104,35 +104,28 @@ fn collection_leaves_split_files_until_the_exact_generation_can_be_retired() -> 
     let mut wrong = super::registration(&registry);
     wrong.owner.build = "0".repeat(64);
     atomic_write(&path, &serde_json::to_vec(&wrong)?)?;
-    assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
+    assert!(retire(&dir, &registry.build, true).is_err());
     atomic_write(&path, &serde_json::to_vec(&expected)?)?;
     let legacy_view = dir.join(LEGACY_VIEW);
     atomic_write(&legacy_view, b"legacy view")?;
-    assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
+    assert!(retire(&dir, &registry.build, true).is_err());
     assert!(legacy_view.is_file() && path.is_file() && dir.join(SIGNATURE).is_file());
     fs::remove_file(legacy_view)?;
 
     let generation = registry.build.clone();
     registry.build = "0".repeat(64);
     // A legacy process will not inspect or partially retire this signed directory.
-    assert!(registry.runtimes()?.is_empty());
-    let held = pin(&dir)?;
-    let runtime = registry.runtime(dir.clone(), &generation, true)?.unwrap();
-    #[cfg(feature = "client")]
-    {
-        assert!(runtime.split);
-        assert_eq!(runtime.build, generation);
-    }
-    drop(runtime);
-    drop(held);
-    assert!(retire(&dir, &generation, true, || Ok(true)).is_err());
+    registry.retire_others()?;
     for name in FILES
         .into_iter()
         .chain([MANIFEST, SIGNATURE, Role::Server.filename()])
     {
         assert!(dir.join(name).is_file(), "retirement removed {name}");
     }
-    retire(&dir, &generation, true, || Ok(false))?;
+    let held = pin(&dir)?;
+    assert!(retire(&dir, &generation, true).is_err());
+    drop(held);
+    retire(&dir, &generation, true)?;
     assert!(!dir.exists());
     Ok(())
 }

@@ -3,7 +3,7 @@ use crate::{
     options::{self, ChildArgs, Options, WindowArgs},
     session_bridge,
     session_client::SessionClient,
-    session_pipe::{Scope, generations},
+    session_pipe::Scope,
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -46,10 +46,6 @@ struct RemoteTargetArgs {
 }
 
 impl RemoteTargetArgs {
-    fn is_logon(&self) -> bool {
-        self.via_ssh.is_none() && !self.ssh_share
-    }
-
     fn into_target(self) -> Target {
         if let Some(host) = self.via_ssh {
             Target::Ssh(host)
@@ -225,22 +221,6 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
-    let mut args = args.peekable();
-    if args.next_if(|arg| arg == "__generation-list").is_some() {
-        return match (args.next(), args.next()) {
-            (Some(binding), None) if generations::generation_list(&binding).is_ok() => {
-                ExitCode::SUCCESS
-            }
-            _ => ExitCode::from(2),
-        };
-    }
-    if args.next_if(|arg| arg == "__generation").is_some()
-        && args
-            .next()
-            .is_none_or(|binding| generations::routed(&binding).is_err())
-    {
-        return ExitCode::from(2);
-    }
     let (command, window_args) = match parse(args) {
         Ok(ParsedSession::Help(help)) => {
             attach_cli(STD_OUTPUT_HANDLE);
@@ -280,46 +260,16 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>> {
-    let name = match command {
-        SessionCommand::Attach { name, target, .. }
-        | SessionCommand::Close { name, target }
-        | SessionCommand::Panes { name, target }
-        | SessionCommand::Split { name, target, .. }
-        | SessionCommand::NewTab { name, target, .. }
-        | SessionCommand::Control { name, target, .. }
-            if target.is_logon() =>
-        {
-            name
-        }
-        SessionCommand::Recover {
-            name: Some(name), ..
-        } => {
-            return Some(generations::Destination::Saved(name));
-        }
-        _ => return None,
-    };
-    Some(generations::Destination::Running(name))
-}
-
-fn route_before_dispatch(
+fn detach_before_dispatch(
     command: &SessionCommand,
     pending: bool,
     detach: impl FnOnce() -> Option<Result<()>>,
-    forward: impl FnOnce(Option<generations::Destination<'_>>, bool) -> Result<bool>,
-    notify_forwarded: impl FnOnce(),
 ) -> Result<bool> {
     if opens_window(command)
         && !pending
         && let Some(result) = detach()
     {
         result?;
-        return Ok(true);
-    }
-    if forward(destination(command), pending)? {
-        if pending {
-            notify_forwarded();
-        }
         return Ok(true);
     }
     Ok(false)
@@ -332,17 +282,9 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             "workspace storage requires medium integrity. Run session recover without elevation."
         );
     }
-    if route_before_dispatch(
-        &command,
-        launch::pending(),
-        || crate::interactive_window_command().map(launch::start),
-        |dest, detached| {
-            generations::forward_existing(dest, detached, || Target::Local(Scope::Logon).list())
-        },
-        || {
-            launch::notify(Ok(()));
-        },
-    )? {
+    if detach_before_dispatch(&command, launch::pending(), || {
+        crate::interactive_window_command().map(launch::start)
+    })? {
         return Ok(());
     }
     match command {
@@ -356,11 +298,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             ..
         } => recovery::run(name, discard, window, window_args),
         SessionCommand::List { target } => {
-            let target = target.into_target();
-            let mut names = target.list()?;
-            if matches!(target, Target::Local(Scope::Logon)) {
-                generations::Catalog::load(false).merge_names(&mut names);
-            }
+            let names = target.into_target().list()?;
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
             Ok(())

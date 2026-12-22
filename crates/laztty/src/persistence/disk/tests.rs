@@ -77,7 +77,7 @@ fn live_observer_excludes_rotation_but_propagates_stable_damage() {
                 lease.observation.try_lock(),
                 Err(std::sync::TryLockError::WouldBlock)
             ));
-            load(dir, &bytes).map(|(_, state)| state)
+            load(dir, &bytes).map(|(_, state, _)| state)
         })
         .unwrap();
     assert_eq!(saved, lease.state);
@@ -172,13 +172,37 @@ fn generation_and_identity_must_follow_the_committed_workspace() {
     .repeat(32);
     let mut other_build = next.clone();
     other_build.build_id.push('x');
+    let mut other_build_clean = next.clone();
+    other_build_clean.build_id.push('x');
+    other_build_clean.last_run_epoch += 1;
+    other_build_clean.shutdown_state = ShutdownState::Clean;
+    let mut other_build_deleted = next.clone();
+    other_build_deleted.build_id.push('x');
+    other_build_deleted.last_run_epoch += 1;
+    other_build_deleted.shutdown_state = ShutdownState::Deleted;
     let mut jumped = next.clone();
     jumped.last_run_epoch += 2;
-    for invalid in [skipped, renamed, other_owner, other_id, other_build, jumped] {
+    for invalid in [
+        skipped,
+        renamed,
+        other_owner,
+        other_id,
+        other_build,
+        other_build_clean,
+        other_build_deleted,
+        jumped,
+    ] {
         assert!(commit(&dir, &invalid).is_err());
         assert_eq!(read(&dir).unwrap(), initial);
     }
     commit(&dir, &next).unwrap();
+    let mut handoff = next.clone();
+    handoff.saved_generation += 1;
+    handoff.last_run_epoch += 1;
+    handoff.build_id.push('x');
+    handoff.shutdown_state = ShutdownState::Running;
+    commit(&dir, &handoff).unwrap();
+    assert_eq!(read(&dir).unwrap(), handoff);
 }
 
 #[test]

@@ -73,21 +73,53 @@ fn claim(state: &Workspace) -> Claim {
 }
 
 #[test]
-fn runtime_retention_includes_active_and_inactive_workspaces_until_deletion() {
+fn different_build_recovers_directly_and_retries_after_owner_write_failure() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::isolated(root.path().join("v1")).unwrap();
-    let lease = start(&store);
-    let build = lease.state.build_id.clone();
+    let old = Store::isolated(root.path().join("v1")).unwrap();
+    let lease = start(&old);
     let dir = lease.dir.clone();
-    assert!(store.saved_builds().unwrap().contains(&build));
+    let saved = lease.state.clone();
     drop(lease);
-    mark_departed(&store, &dir);
-    assert!(store.saved_builds().unwrap().contains(&build));
-    let target = store.list_recoverable().unwrap().remove(0).target;
-    store.discard(&target).unwrap();
-    assert!(!store.saved_builds().unwrap().contains(&build));
-    disk::atomic_write(&store.pointer(NAME), b"broken").unwrap();
-    assert!(store.saved_builds().is_err());
+    mark_departed(&old, &dir);
+
+    let mut newer = Store::isolated(root.path().join("v1")).unwrap();
+    newer.owner.build = "newer-build".into();
+    let listed = newer.list_saved().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].target.name, NAME);
+    assert_eq!(listed[0].reason, "unclean shutdown");
+
+    // Simulate owner.json failing to update twice in a row after the cross-build
+    // epoch commit. The second failure must not advance the generation again and
+    // orphan the prior build reference.
+    let owner = dir.join("owner.json");
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&owner)
+        .unwrap();
+    let err = newer
+        .recover(NAME, &saved.workspace_id, saved.saved_generation)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("epoch committed"), "{err:#}");
+    let err = newer
+        .recover(NAME, &saved.workspace_id, saved.saved_generation + 1)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("owner update failed"), "{err:#}");
+    assert_eq!(
+        disk::read(&dir).unwrap().saved_generation,
+        saved.saved_generation + 1
+    );
+    drop(blocker);
+
+    let recovered = newer
+        .recover(NAME, &saved.workspace_id, saved.saved_generation + 1)
+        .unwrap();
+    assert_eq!(recovered.state.build_id, "newer-build");
+    assert_eq!(recovered.state.last_run_epoch, saved.last_run_epoch + 2);
+    assert_eq!(read_owner(&dir).unwrap().build, "newer-build");
 }
 
 #[test]
@@ -216,7 +248,7 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         let id = &saved.workspace_id;
         let generation = saved.saved_generation;
         assert!(store.recover(NAME, id, generation).is_err());
-        assert!(store.list_recoverable().unwrap().is_empty());
+        assert!(store.list_saved().unwrap().is_empty());
         child.kill().unwrap();
         child.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -224,7 +256,7 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
             assert!(Instant::now() < deadline, "OS lock was not released");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let listed = store.list_recoverable().unwrap();
+        let listed = store.list_saved().unwrap();
         assert_eq!(listed.len(), 1);
         let entry = &listed[0];
         assert_eq!(entry.target.name, NAME);
@@ -260,20 +292,13 @@ fn kill_before_and_after_claim_preserves_exactly_the_committed_state() {
         );
         let mut other = Store::isolated(root.path().join("v1")).unwrap();
         other.owner.build = "other".into();
-        assert!(other.list_recoverable().unwrap().is_empty());
         assert_eq!(other.list_saved().unwrap()[0].target, entry.target);
-        let error = other
-            .recover(NAME, id, generation)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("workspace belongs to a different build"));
-        assert!(error.contains("laztty session recover"));
+        assert_eq!(other.list_saved().unwrap()[0].reason, entry.reason);
         assert_eq!(store.saved(NAME), saved);
         let owner = dir.join("owner.json");
         let original = std::fs::read(&owner).unwrap();
         disk::atomic_write(&owner, &serde_json::to_vec(&other.owner).unwrap()).unwrap();
-        assert!(store.list_recoverable().unwrap().is_empty());
+        assert!(store.list_saved().unwrap().is_empty());
         assert_eq!(
             store
                 .recover(NAME, id, generation)
@@ -545,7 +570,7 @@ fn released_candidate(store: &Store) -> crate::session_wire::RecoveryTarget {
     let lease = start(store);
     mark_departed(store, &lease.dir);
     drop(lease);
-    let mut entries = store.list_recoverable().unwrap();
+    let mut entries = store.list_saved().unwrap();
     assert_eq!(entries.len(), 1);
     entries.remove(0).target
 }
@@ -574,15 +599,15 @@ fn discard_requires_the_exact_selected_generation_and_identity() {
     stale.generation += 1;
     assert!(store.discard(&stale).is_err());
     let reservation = lock(&store.pointer(NAME).with_extension("lock")).unwrap();
-    assert!(store.list_recoverable().unwrap().is_empty());
+    assert!(store.list_saved().unwrap().is_empty());
     assert!(store.discard(&first).is_err());
     drop(reservation);
     let blocker = block_index(&store);
     assert!(store.discard(&first).is_err());
     drop(blocker);
-    assert_eq!(store.list_recoverable().unwrap()[0].target, first);
+    assert_eq!(store.list_saved().unwrap()[0].target, first);
     store.discard(&first).unwrap();
-    assert!(store.list_recoverable().unwrap().is_empty());
+    assert!(store.list_saved().unwrap().is_empty());
     let deleted = store.saved(NAME);
     assert_eq!(deleted.shutdown_state, ShutdownState::Deleted);
     assert!(deleted.layout.is_none());
@@ -591,7 +616,7 @@ fn discard_requires_the_exact_selected_generation_and_identity() {
     assert_ne!(first.id, second.id);
     assert!(store.discard(&first).is_err());
     assert!(store.recover_session(&first).is_err());
-    assert_eq!(store.list_recoverable().unwrap()[0].target, second);
+    assert_eq!(store.list_saved().unwrap()[0].target, second);
 }
 
 #[test]
@@ -605,7 +630,7 @@ fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
         layout_only.last_location(),
         original.layout.as_ref().unwrap().last_location
     );
-    assert!(store.list_recoverable().unwrap().is_empty());
+    assert!(store.list_saved().unwrap().is_empty());
     let mut retry = target.clone();
     retry.generation += 1;
     assert!(store.discard(&retry).is_err());
@@ -613,9 +638,9 @@ fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
     drop(writer); // Setup failed before Session::save_initial.
     let mut foreign = Store::isolated(store.root.clone()).unwrap();
     foreign.owner.instance.push_str("-other");
-    assert!(foreign.list_recoverable().unwrap().is_empty());
+    assert!(foreign.list_saved().unwrap().is_empty());
     assert!(foreign.recover_session(&retry).is_err());
-    assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
+    assert_eq!(store.list_saved().unwrap()[0].target, retry);
     assert!(store.recover_session(&target).is_err());
     let blocker = File::options()
         .read(true)
@@ -625,14 +650,14 @@ fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
     assert!(store.recover_session(&retry).is_err());
     drop(blocker);
     retry.generation += 1;
-    assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
+    assert_eq!(store.list_saved().unwrap()[0].target, retry);
     let (_, writer) = store.recover_session(&retry).unwrap();
     let blocker = block_index(&store);
     assert!(writer.save(Some(layout(())), true).unwrap().wait().is_err());
     drop(writer);
     drop(blocker);
     retry.generation += 1;
-    assert_eq!(store.list_recoverable().unwrap()[0].target, retry);
+    assert_eq!(store.list_saved().unwrap()[0].target, retry);
     let (_, mut writer) = store.recover_session(&retry).unwrap();
     let candidates = writer.take_candidates();
     writer
@@ -644,8 +669,59 @@ fn only_an_unpublished_restore_can_retry_with_a_live_owner() {
     let saved = store.saved(NAME);
     assert_eq!(saved.layout, original.layout);
     assert_eq!(saved.last_run_epoch, original.last_run_epoch + 4);
-    assert!(store.list_recoverable().unwrap().is_empty());
+    assert!(store.list_saved().unwrap().is_empty());
     retry.generation = saved.saved_generation;
     assert!(store.discard(&retry).is_err());
     assert!(store.recover_session(&retry).is_err());
+}
+
+#[test]
+fn third_build_cannot_orphan_interrupted_cross_build_handoff() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("v1");
+    let build_a = Store::open(
+        dir.clone(),
+        Owner::current("build-a", "inst-a", "pipe-a").unwrap(),
+    )
+    .unwrap();
+    let build_b = Store::open(
+        dir.clone(),
+        Owner::current("build-b", "inst-b", "pipe-b").unwrap(),
+    )
+    .unwrap();
+    let build_c = Store::open(dir, Owner::current("build-c", "inst-c", "pipe-c").unwrap()).unwrap();
+
+    let target = released_candidate(&build_a);
+    let owner_path = build_a.root.join(&target.id).join("owner.json");
+    let blocker = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&owner_path)
+        .unwrap();
+    // Build B commits epoch+1 with build_id=B, then fails to replace owner.json (still A).
+    assert!(build_b.recover_session(&target).is_err());
+    drop(blocker);
+
+    let interrupted = build_c.list_saved().unwrap()[0].target.clone();
+    assert_eq!(interrupted.generation, target.generation + 1);
+    // Build C must reject advancing the epoch while B's handoff is incomplete,
+    // preserving the workspace so B can retry (or C can explicitly discard it).
+    let err = build_c
+        .recover_session(&interrupted)
+        .err()
+        .expect("third build must be rejected");
+    assert!(
+        format!("{err:#}").contains("interrupted cross-build restore"),
+        "{err:#}"
+    );
+    assert_eq!(build_b.list_saved().unwrap()[0].target, interrupted);
+
+    let (_, writer) = build_b.recover_session(&interrupted).unwrap();
+    drop(writer);
+    let after_b = build_b.saved(NAME);
+    assert_eq!(after_b.build_id, "build-b");
+    assert_eq!(
+        read_owner(&build_b.root.join(&target.id)).unwrap().build,
+        "build-b"
+    );
 }

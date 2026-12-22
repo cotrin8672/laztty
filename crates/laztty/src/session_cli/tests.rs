@@ -86,96 +86,31 @@ fn only_an_absent_local_pipe_counts_as_an_empty_current_list() {
 }
 
 #[test]
-fn generation_routing_excludes_creation_remote_and_ssh_shared_requests() {
-    use generations::Destination::{Running, Saved};
-    for (args, expected) in [
-        (&["new", "work"][..], None),
-        (&["new", "work", "--ssh-share"], None),
-        (&["list"], None),
-        (&["recover", "--list"], None),
-        (&["attach", "work", "--via-ssh", "user@desktop"], None),
-        (&["attach", "work", "--ssh-share"], None),
-        (&["close", "work", "--ssh-share"], None),
-        (&["attach", "work", "--take-size"], Some(Running("work"))),
-        (&["close", "work"], Some(Running("work"))),
-        (&["panes", "work"], Some(Running("work"))),
-        (
-            &["split", "work", "--pane-id", "1", "--left"],
-            Some(Running("work")),
-        ),
-        (&["new-tab", "work"], Some(Running("work"))),
-        (&["control", "work", "--stdio"], Some(Running("work"))),
-        (&["recover", "work"], Some(Saved("work"))),
-        (&["recover", "work", "--discard"], Some(Saved("work"))),
-    ] {
-        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
-            panic!("expected command for {args:?}");
-        };
-        assert_eq!(destination(&command), expected, "{args:?}");
-    }
-}
-
-#[test]
-fn interactive_window_detach_runs_before_generation_forwarding() {
-    use generations::Destination::{Running, Saved};
+fn interactive_window_detach_only_runs_for_outer_window_commands() {
     use std::cell::RefCell;
 
-    // Interactive attach/recover must detach before checking other generations,
-    // so forwarding neither runs twice nor blocks the calling console.
     for args in [&["attach", "work"][..], &["recover", "work"][..]] {
         let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
             panic!("expected command for {args:?}");
         };
         let events = RefCell::new(Vec::new());
-        let handled = route_before_dispatch(
-            &command,
-            false,
-            || {
-                events.borrow_mut().push("detach");
-                Some(Ok(()))
-            },
-            |_, _| {
-                events.borrow_mut().push("forward");
-                Ok(true)
-            },
-            || events.borrow_mut().push("notify"),
-        )
+        let handled = detach_before_dispatch(&command, false, || {
+            events.borrow_mut().push("detach");
+            Some(Ok(()))
+        })
         .unwrap();
         assert!(handled);
         assert_eq!(*events.borrow(), ["detach"], "{args:?}");
-    }
 
-    // Inside the detached child (`pending = true`), forwarding runs once in
-    // detached mode and notifies the waiting launcher on handoff.
-    for (args, expected) in [
-        (&["attach", "work"][..], Some(Running("work"))),
-        (&["recover", "work"][..], Some(Saved("work"))),
-    ] {
-        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
-            panic!("expected command for {args:?}");
-        };
-        let events = RefCell::new(Vec::new());
-        let handled = route_before_dispatch(
-            &command,
-            true,
-            || {
-                events.borrow_mut().push("detach");
-                Some(Ok(()))
-            },
-            |dest, detached| {
-                assert_eq!(dest, expected);
-                assert!(detached);
-                events.borrow_mut().push("forward");
-                Ok(true)
-            },
-            || events.borrow_mut().push("notify"),
-        )
+        let handled = detach_before_dispatch(&command, true, || {
+            events.borrow_mut().push("unexpected");
+            Some(Ok(()))
+        })
         .unwrap();
-        assert!(handled);
-        assert_eq!(*events.borrow(), ["forward", "notify"], "{args:?}");
+        assert!(!handled);
+        assert_eq!(*events.borrow(), ["detach"], "{args:?}");
     }
 
-    // Non-window commands bypass detach and forward synchronously.
     for args in [
         &["close", "work"][..],
         &["recover", "work", "--discard"][..],
@@ -184,23 +119,13 @@ fn interactive_window_detach_runs_before_generation_forwarding() {
             panic!("expected command for {args:?}");
         };
         let events = RefCell::new(Vec::new());
-        let handled = route_before_dispatch(
-            &command,
-            false,
-            || {
-                events.borrow_mut().push("detach");
-                Some(Ok(()))
-            },
-            |_, detached| {
-                assert!(!detached);
-                events.borrow_mut().push("forward");
-                Ok(true)
-            },
-            || events.borrow_mut().push("notify"),
-        )
+        let handled = detach_before_dispatch(&command, false, || {
+            events.borrow_mut().push("detach");
+            Some(Ok(()))
+        })
         .unwrap();
-        assert!(handled);
-        assert_eq!(*events.borrow(), ["forward"], "{args:?}");
+        assert!(!handled);
+        assert!(events.borrow().is_empty(), "{args:?}");
     }
 }
 
@@ -448,7 +373,6 @@ fn shared_control_commands_route_to_the_explicit_host_without_generation_forward
             else {
                 panic!("expected command for {args:?}");
             };
-            assert!(destination(&command).is_none(), "{args:?}");
             assert!(window_args.is_empty());
             let target = match command {
                 SessionCommand::Close { target, .. }
@@ -664,15 +588,15 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
 }
 
 #[test]
-fn legacy_cli_rejects_internal_split_probes_before_attempting_a_session() {
+fn retired_internal_generation_subcommands_are_rejected() {
     for args in [
         vec!["__generation-list".to_owned()],
         vec!["__generation-list".to_owned(), "{}".to_owned()],
-        vec!["__generation-list".to_owned(), " ".repeat(4097)],
         vec![
-            "__generation-list".to_owned(),
+            "__generation".to_owned(),
             "{}".to_owned(),
-            "extra".to_owned(),
+            "attach".to_owned(),
+            "work".to_owned(),
         ],
     ] {
         assert_eq!(run(args.into_iter()), ExitCode::from(2));
