@@ -145,25 +145,9 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
             // System F4 is consumed by laztty's subclass and never reaches Rune.
             let swallowed_f4 = msg.message == WM_SYSKEYDOWN
                 && msg.wParam as u16 == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
-            if !swallowed_f4 {
-                let raw = ((msg.lParam.cast_unsigned() >> 16) & 0xff) as u32;
-                let extended = (msg.lParam.cast_unsigned() >> 24) & 1 != 0;
-                let raw_scan = if raw == 0 {
-                    // SAFETY: MapVirtualKeyW takes only scalar values.
-                    unsafe {
-                        windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW(
-                            msg.wParam as u32,
-                            windows_sys::Win32::UI::Input::KeyboardAndMouse::MAPVK_VK_TO_VSC_EX,
-                        )
-                    }
-                } else {
-                    raw
-                };
-                let scan = if extended {
-                    raw_scan | 0xe000
-                } else {
-                    raw_scan
-                };
+            if !swallowed_f4
+                && let Some(scan) = crate::keyboard::message_scancode(msg.wParam as u16, msg.lParam)
+            {
                 gate.mark_skipped(scan);
             }
             let dispatched = *msg;
@@ -667,6 +651,44 @@ mod message_hook_tests {
         drop(guard);
         assert!(gate.take_skipped(rune_scan(rune_window::keyboard::KeyCode::KeyA)));
         destroy_window(hwnd, "LazttyHookSysKey");
+    }
+
+    #[test]
+    fn conflicting_synthetic_scan_does_not_steal_a_later_keys_marker() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_B,
+        };
+        let gate = Rc::new(LeaderImeGate::default());
+        let hwnd = probe_window("LazttyHookConflictingScan");
+        gate.bind(hwnd);
+        gate.sync(
+            Some(Instant::now() + std::time::Duration::from_secs(10)),
+            false,
+        );
+        let guard = install_message_hook(Rc::clone(&gate)).expect("install hook");
+        // Use this GUI thread's layout rather than assuming US/JIS scan positions.
+        // SAFETY: Win32 maps scalar VKs; the probe is live on this thread.
+        let (a, b) = unsafe {
+            let a = MapVirtualKeyW(u32::from(VK_A), MAPVK_VK_TO_VSC_EX);
+            let b = MapVirtualKeyW(u32::from(VK_B), MAPVK_VK_TO_VSC_EX);
+            assert!(a != 0 && b != 0 && a != b);
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_A as usize, ((b << 16) | 1) as LPARAM),
+                0
+            );
+            assert_eq!(
+                wait_message(hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE).message,
+                WM_NULL
+            );
+            (a, b)
+        };
+        assert!(gate.take_skipped(a), "Rune emits the physical key for VK_A");
+        assert!(
+            !gate.take_skipped(b),
+            "the following real B must be translated"
+        );
+        drop(guard);
+        destroy_window(hwnd, "LazttyHookConflictingScan");
     }
 
     #[test]
