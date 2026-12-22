@@ -11,6 +11,12 @@ use crate::{
     session_client::SessionClient,
 };
 use anyhow::{Result, ensure};
+use rune_window::{
+    dpi::PhysicalSize,
+    event::WindowEvent as RuneWindowEvent,
+    event_loop::{ActiveEventLoop, EventLoopProxy},
+    window::Window,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -28,12 +34,6 @@ use windows_sys::Win32::{
             SetWindowPos,
         },
     },
-};
-use winit::{
-    dpi::PhysicalSize,
-    event::WindowEvent as WinitEvent,
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    window::Window,
 };
 
 #[cfg(test)]
@@ -67,7 +67,7 @@ pub(crate) struct WindowDispatch {
     pub(super) file_drop_target: RefCell<Option<dropped_files::Registration>>,
     /// A native drag from this window is in its modal loop.
     dragging: Cell<bool>,
-    pub(super) release_points: RefCell<VecDeque<(winit::event::MouseButton, POINT)>>,
+    pub(super) release_points: RefCell<VecDeque<(rune_window::event::MouseButton, POINT)>>,
     pub(super) forwarding_mouse_up: Cell<bool>,
     ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     pub(super) proxy: EventLoopProxy<Wake>,
@@ -173,7 +173,7 @@ impl WindowDispatch {
                     "apply native resize frame: {}",
                     std::io::Error::last_os_error()
                 );
-                // winit assumes undecorated windows have no nonclient margins.
+                // rune-window assumes undecorated windows have no nonclient margins.
                 let outer = self.window.outer_size();
                 let inner = self.window.inner_size();
                 let _ = self.window.request_inner_size(PhysicalSize::new(
@@ -189,11 +189,11 @@ impl WindowDispatch {
     }
 
     pub(crate) fn dispatch(&self, event: WindowEvent) -> Result<(bool, Option<Instant>)> {
-        // Pair positions with winit's releases in their delivery order, including
+        // Pair positions with rune-window's releases in their delivery order, including
         // buffered events; never deliver a release before an earlier press.
         let release = match &event {
-            WindowEvent::Winit(WinitEvent::MouseInput {
-                state: winit::event::ElementState::Released,
+            WindowEvent::Rune(RuneWindowEvent::MouseInput {
+                state: rune_window::event::ElementState::Released,
                 button,
                 ..
             }) => {
@@ -250,7 +250,7 @@ impl WindowDispatch {
                 || matches!(
                     event,
                     WindowEvent::Wake(Wake::Output)
-                        | WindowEvent::Winit(WinitEvent::RedrawRequested)
+                        | WindowEvent::Rune(RuneWindowEvent::RedrawRequested)
                 );
             match model.dispatch(event) {
                 Ok(next) => {

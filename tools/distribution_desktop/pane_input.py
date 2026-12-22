@@ -258,7 +258,7 @@ class Routing:
         width, height = window.size()
         points = {"left": (width * 2 // 5, height // 2), "right": (width * 4 // 5, height // 2)}
         self.report["click_points"] = points
-        # winit coalesces moves to the last reported position. Move within
+        # rune-window coalesces moves to the last reported position. Move within
         # the pane between wheel and click, even on the private desktop.
         window.wheel((points["right"][0] - 10, points["right"][1]), 120)
         self.press(window, "left", "F5")
