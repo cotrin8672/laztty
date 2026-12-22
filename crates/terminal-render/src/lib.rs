@@ -1,4 +1,4 @@
-//! Rune terminal grids presented through a premultiplied wgpu composition surface.
+//! Rune terminal grids presented through a premultiplied DX12 composition surface.
 #![cfg(windows)]
 
 #[cfg(all(test, feature = "gpu-audit"))]
@@ -83,7 +83,7 @@ pub struct Renderer {
     pane_focus: Option<PaneFocus>,
     cursor_motion: Motion,
     #[cfg(all(test, feature = "gpu-audit"))]
-    last_texture: Option<wgpu::Texture>,
+    last_texture: Option<rune_gpu::Texture>,
 }
 
 impl Renderer {
@@ -164,4 +164,8 @@ impl Renderer {
             last_texture: None,
         })
     }
+}
+
+fn ready<T>(future: std::future::Ready<T>) -> T {
+    future.into_inner()
 }

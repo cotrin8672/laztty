@@ -10,7 +10,7 @@ struct Vertex {
 }
 
 pub(super) struct BackgroundRects {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: rune_gpu::RenderPipeline,
     buffer: UploadBuffer,
     vertices: Vec<Vertex>,
 }
@@ -19,29 +19,36 @@ impl BackgroundRects {
     pub(super) fn new(surface: &GpuSurface) -> Self {
         let shader = surface
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(rune_gpu::ShaderModuleDescriptor {
                 label: Some("pane backgrounds"),
-                source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+                source: rune_gpu::ShaderSource::Wgsl(SHADER.into()),
+            });
+        let layout = surface
+            .device
+            .create_pipeline_layout(&rune_gpu::PipelineLayoutDescriptor {
+                label: Some("pane backgrounds"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
             });
         let pipeline = surface
             .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .create_render_pipeline(&rune_gpu::RenderPipelineDescriptor {
                 label: Some("pane backgrounds"),
-                layout: None,
-                vertex: wgpu::VertexState {
+                layout: Some(&layout),
+                vertex: rune_gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vertex"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
+                    buffers: &[Some(rune_gpu::VertexBufferLayout {
                         array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
+                        step_mode: rune_gpu::VertexStepMode::Vertex,
+                        attributes: &rune_gpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
                     })],
                 },
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(rune_gpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fragment"),
                     compilation_options: Default::default(),
@@ -163,7 +170,7 @@ impl BackgroundRects {
 
     pub(super) fn draw(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         (width, height): (u32, u32),
         top: u32,
     ) {

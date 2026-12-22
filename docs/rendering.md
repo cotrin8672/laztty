@@ -4,7 +4,7 @@ Rune の端末グリッドで本文と下部バーを描く。ウィンドウ、
 
 通常の文字入力とコピーモードの上下移動は、論理カーソルを先に更新し、描画位置を 40 ms で移す。コピーモードで表示端を越えたときはカーソルを端に保ち、履歴の文字と選択を同じ量だけスクロールする。ホイールを逆に回すと、その時点の表示位置から反転する。[カーソル補間](../crates/terminal-render/src/cursor_animation.rs) · [コピーモード](../crates/laztty/src/host/copy_mode.rs)
 
-Windows の DX12 デバイスで利用できる場合は、Rune が同梱するコンパイル済みシェーダーを使う。Rune の端末グリッドはペイン内座標で描画し、スクロールや分割中は描画位置とクリップ領域を一緒に移動する。[デバイス初期化](../crates/terminal-render/src/gpu_surface.rs) · [Rune の DXBC 実装](https://github.com/anomalyco/rune/blob/942268e75f81feaefca70b8890eaab377307d29b/crates/rune/src/render/dxbc.rs)
+Windows の DX12 デバイスと DirectComposition の提示先は `rune-gpu` の DX12 バックエンドが担当する。Rune の端末グリッドはペイン内座標で描画し、スクロールや分割中は描画位置とクリップ領域を一緒に移動する。罫線やペインカードの独自 WGSL は `rune-wgsl` のランタイムコンパイラで DXBC に変換し、端末背景・画像と同じ描画パスに載せる。[デバイス初期化](../crates/terminal-render/src/gpu_surface.rs) · [合成サーフェス](../crates/terminal-render/src/composition_surface.rs)
 
 ## セルに沿う記号
 

@@ -11,7 +11,7 @@ use windows::core::Result;
 
 struct CellsPassContext<'a> {
     style: BackgroundStyle,
-    clear: wgpu::Color,
+    clear: rune_gpu::Color,
     layered: bool,
     has_images: bool,
     overlay_clips: &'a [[u32; 4]],
@@ -71,7 +71,7 @@ impl Renderer {
         &mut self,
         frame: &Frame,
         focused: bool,
-        view: &wgpu::TextureView,
+        view: &rune_gpu::TextureView,
     ) -> Result<()> {
         self.render_with_cursors(frame, focused, view, None, FrameOverlays::default())
     }
@@ -102,8 +102,8 @@ impl Renderer {
         &mut self,
         frame: &Frame,
         focused: bool,
-        view: &wgpu::TextureView,
-        default_bg: Option<&wgpu::TextureView>,
+        view: &rune_gpu::TextureView,
+        default_bg: Option<&rune_gpu::TextureView>,
         overlays: FrameOverlays<'_>,
     ) -> Result<()> {
         let style = self.background_style(frame, focused);
@@ -117,13 +117,13 @@ impl Renderer {
         frame: &Frame,
         style: BackgroundStyle,
         focused: bool,
-        view: &wgpu::TextureView,
-        default_bg: Option<&wgpu::TextureView>,
+        view: &rune_gpu::TextureView,
+        default_bg: Option<&rune_gpu::TextureView>,
         overlays: FrameOverlays<'_>,
-    ) -> Result<wgpu::CommandEncoder> {
+    ) -> Result<rune_gpu::CommandEncoder> {
         let layered = self.surface.has_background();
         let clear = if layered {
-            wgpu::Color::TRANSPARENT
+            rune_gpu::Color::TRANSPARENT
         } else {
             style.clear_color()
         };
@@ -348,7 +348,7 @@ impl Renderer {
         result
     }
 
-    fn prepare_chrome(&mut self, clear: wgpu::Color) -> Result<()> {
+    fn prepare_chrome(&mut self, clear: rune_gpu::Color) -> Result<()> {
         let backdrop = [
             clear.r as f32,
             clear.g as f32,
@@ -409,8 +409,8 @@ impl Renderer {
 
     fn encode_background_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        encoder: &mut rune_gpu::CommandEncoder,
+        view: &rune_gpu::TextureView,
         style: BackgroundStyle,
         split: SplitLayers<'_>,
     ) {
@@ -435,8 +435,8 @@ impl Renderer {
 
     fn encode_cells_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        encoder: &mut rune_gpu::CommandEncoder,
+        view: &rune_gpu::TextureView,
         ctx: &CellsPassContext<'_>,
     ) {
         let ch = ctx.style.cell_size.1;
@@ -455,7 +455,7 @@ impl Renderer {
         // A transparent intermediate preserves explicit fills while clipping every
         // terminal layer together, including images and positioned pane snapshots.
         let (target, ink_clear) = cards.map_or((view, ctx.clear), |cards| {
-            (cards.ink_view(), wgpu::Color::TRANSPARENT)
+            (cards.ink_view(), rune_gpu::Color::TRANSPARENT)
         });
         let mut pass = color_pass(encoder, "terminal cells", target, ink_clear);
         if !ctx.layered && cards.is_none() {
@@ -503,9 +503,9 @@ impl Renderer {
 
     fn encode_cards_composite_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        clear: wgpu::Color,
+        encoder: &mut rune_gpu::CommandEncoder,
+        view: &rune_gpu::TextureView,
+        clear: rune_gpu::Color,
         layered: bool,
     ) {
         let Some(cards) = self.cards.as_deref() else {
@@ -529,7 +529,7 @@ fn draw_chrome(
     slots: &mut [ChromeSlot],
     shapes: Option<&ShapePipeline>,
     viewport: (u32, u32),
-    pass: &mut wgpu::RenderPass<'_>,
+    pass: &mut rune_gpu::RenderPass<'_>,
 ) {
     for slot in slots {
         let Some(placement) = slot.placement else {
@@ -568,20 +568,20 @@ fn intersect(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
 }
 
 fn color_pass<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
+    encoder: &'a mut rune_gpu::CommandEncoder,
     label: &str,
-    view: &wgpu::TextureView,
-    clear: wgpu::Color,
-) -> wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    view: &rune_gpu::TextureView,
+    clear: rune_gpu::Color,
+) -> rune_gpu::RenderPass<'a> {
+    encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
             view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
+            ops: rune_gpu::Operations {
+                load: rune_gpu::LoadOp::Clear(clear),
+                store: rune_gpu::StoreOp::Store,
             },
         })],
         ..Default::default()

@@ -10,7 +10,7 @@ use laztty_display::Frame;
 use rune::{
     Color, Cx, El, Env, GridRow, Runtime, Shape, TextStyle, grid,
     render::{Instance, Kind, Renderer as RuneRenderer},
-    text::{GlyphEffect, GlyphQuad, RichLayoutOptions, parley::PositionedLayoutItem},
+    text::{GlyphEffect, GlyphQuad, PositionedItem, RichLayoutOptions},
 };
 use std::rc::Rc;
 use windows::core::Result;
@@ -122,9 +122,7 @@ impl Reference {
                 );
                 let missing = layout.lines().any(|line| {
                     line.items().any(|item| match item {
-                        PositionedLayoutItem::GlyphRun(run) => {
-                            run.glyphs().any(|glyph| glyph.id == 0)
-                        }
+                        PositionedItem::GlyphRun(run) => run.glyphs().any(|glyph| glyph.id == 0),
                         _ => false,
                     })
                 });
@@ -208,14 +206,14 @@ impl Reference {
             renderer.size,
         );
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+                color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: rune_gpu::Operations {
+                        load: rune_gpu::LoadOp::Clear(rune_gpu::Color::TRANSPARENT),
+                        store: rune_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()

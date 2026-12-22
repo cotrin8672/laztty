@@ -188,6 +188,7 @@ jobs:
         if: ${{ !cancelled() && !inputs.corpus_only }}
         with:
           name: runtime-quality-logs-loom-and-fuzz
+          overwrite: true
           path: |
             ${{ runner.temp }}/corpus-replay.log
             ${{ runner.temp }}/loom.log
@@ -227,6 +228,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: runtime-quality-logs-asan
+          overwrite: true
           path: ${{ runner.temp }}/address-sanitizer.log
           if-no-files-found: warn
           retention-days: 30

@@ -47,7 +47,7 @@ fn capture(
     renderer: &mut Renderer,
     frame: &Frame,
     overlays: FrameOverlays<'_>,
-    background: Option<&wgpu::TextureView>,
+    background: Option<&rune_gpu::TextureView>,
 ) -> Result<Vec<[u8; 4]>> {
     renderer.capture_readback(frame, true, overlays, background)
 }
@@ -488,7 +488,7 @@ fn kitty_filter_preserves_native_pixels_and_tile_edges() -> Result<()> {
 #[test]
 fn kitty_forwards_the_selected_filter_to_rune() {
     let (device, queue) = crate::test_support::warp_device();
-    let mut renderer = ImageRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+    let mut renderer = ImageRenderer::new(&device, rune_gpu::TextureFormat::Bgra8Unorm);
     let mut img = picture(1, [0; 4]);
     img.placement.image.width = 4;
     img.placement.image.height = 4;

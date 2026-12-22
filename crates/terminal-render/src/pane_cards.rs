@@ -53,10 +53,10 @@ struct Card {
 }
 
 pub(crate) struct PaneCards {
-    texture_layout: wgpu::BindGroupLayout,
-    backdrop: wgpu::RenderPipeline,
-    foreground: wgpu::RenderPipeline,
-    composite: wgpu::RenderPipeline,
+    texture_layout: rune_gpu::BindGroupLayout,
+    backdrop: rune_gpu::RenderPipeline,
+    foreground: rune_gpu::RenderPipeline,
+    composite: rune_gpu::RenderPipeline,
     ink: Option<InkTarget>,
     buffer: crate::gpu_buffer::UploadBuffer,
     cards: Vec<Card>,
@@ -65,59 +65,60 @@ pub(crate) struct PaneCards {
 
 struct InkTarget {
     size: (u32, u32),
-    view: wgpu::TextureView,
-    bind: wgpu::BindGroup,
+    view: rune_gpu::TextureView,
+    bind: rune_gpu::BindGroup,
 }
 
 impl PaneCards {
     pub fn new(surface: &GpuSurface) -> Self {
         let device = &surface.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(rune_gpu::ShaderModuleDescriptor {
             label: Some("pane card surfaces"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("pane_cards/surface.wgsl").into()),
+            source: rune_gpu::ShaderSource::Wgsl(include_str!("pane_cards/surface.wgsl").into()),
         });
-        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("pane card terminal ink"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let texture_layout =
+            device.create_bind_group_layout(&rune_gpu::BindGroupLayoutDescriptor {
+                label: Some("pane card terminal ink"),
+                entries: &[rune_gpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: rune_gpu::ShaderStages::FRAGMENT,
+                    ty: rune_gpu::BindingType::Texture {
+                        sample_type: rune_gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: rune_gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+        let layout = device.create_pipeline_layout(&rune_gpu::PipelineLayoutDescriptor {
             label: Some("pane card surfaces"),
             bind_group_layouts: &[Some(&texture_layout)],
             immediate_size: 0,
         });
         let pipeline = |fragment| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline(&rune_gpu::RenderPipelineDescriptor {
                 label: Some("pane card surfaces"),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
+                vertex: rune_gpu::VertexState {
                     module: &shader,
                     entry_point: Some("quad"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
+                    buffers: &[Some(rune_gpu::VertexBufferLayout {
                         array_stride: size_of::<Card>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![
+                        step_mode: rune_gpu::VertexStepMode::Instance,
+                        attributes: &rune_gpu::vertex_attr_array![
                             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
                             4 => Float32x4, 5 => Float32, 6 => Float32x4, 7 => Float32
                         ],
                     })],
                 },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                primitive: rune_gpu::PrimitiveState {
+                    topology: rune_gpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
                 depth_stencil: None,
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(rune_gpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fragment),
                     compilation_options: Default::default(),
@@ -173,15 +174,15 @@ impl PaneCards {
         );
     }
 
-    pub fn ink_view(&self) -> &wgpu::TextureView {
+    pub fn ink_view(&self) -> &rune_gpu::TextureView {
         &self.ink.as_ref().unwrap().view
     }
 
-    pub fn draw_backdrop(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn draw_backdrop(&self, pass: &mut rune_gpu::RenderPass<'_>) {
         self.draw(pass, &self.backdrop);
     }
 
-    pub fn draw_content(&self, pass: &mut wgpu::RenderPass<'_>, layered: bool) {
+    pub fn draw_content(&self, pass: &mut rune_gpu::RenderPass<'_>, layered: bool) {
         let pipeline = if layered {
             &self.foreground
         } else {
@@ -190,7 +191,7 @@ impl PaneCards {
         self.draw(pass, pipeline);
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
+    fn draw(&self, pass: &mut rune_gpu::RenderPass<'_>, pipeline: &rune_gpu::RenderPipeline) {
         if let Some(buffer) = self.buffer.buffer().filter(|_| !self.cards.is_empty()) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.ink.as_ref().unwrap().bind, &[]);
@@ -201,30 +202,31 @@ impl PaneCards {
 }
 
 impl InkTarget {
-    fn new(surface: &GpuSurface, layout: &wgpu::BindGroupLayout, size: (u32, u32)) -> Self {
-        let texture = surface.device.create_texture(&wgpu::TextureDescriptor {
+    fn new(surface: &GpuSurface, layout: &rune_gpu::BindGroupLayout, size: (u32, u32)) -> Self {
+        let texture = surface.device.create_texture(&rune_gpu::TextureDescriptor {
             label: Some("pane card terminal ink"),
-            size: wgpu::Extent3d {
+            size: rune_gpu::Extent3d {
                 width: size.0,
                 height: size.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: rune_gpu::TextureDimension::D2,
             format: surface.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT
+                | rune_gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
         let bind = surface
             .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+            .create_bind_group(&rune_gpu::BindGroupDescriptor {
                 label: Some("pane card terminal ink"),
                 layout,
-                entries: &[wgpu::BindGroupEntry {
+                entries: &[rune_gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: rune_gpu::BindingResource::TextureView(&view),
                 }],
             });
         Self { size, view, bind }

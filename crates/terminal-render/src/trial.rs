@@ -505,7 +505,7 @@ fn render_trial() -> Result<()> {
     }
     samples.sort_unstable();
     println!(
-        "Rune/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
+        "Rune/GPU {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
         samples[49], samples[94]
     );
     // Read real GPU-produced BGRA, including the translucent clear and an explicit
