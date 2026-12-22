@@ -41,6 +41,22 @@ class SplitFixtureTest(unittest.TestCase):
         for name in IMAGES:
             (self.stage / name).write_bytes(pe_placeholder(name.encode()))
 
+    def test_development_build_signs_only_with_a_fresh_ephemeral_key(self):
+        from unittest.mock import patch
+        from build_split_fixture_windows import build_development
+
+        keys = []
+        def check(dest, key, version, env):
+            self.assertEqual(dest, self.dest)
+            self.assertEqual(env, key.public_key().public_bytes_raw().hex())
+            keys.append(env)
+            return key.public_key()
+        with patch("build_split_fixture_windows.build_environment", side_effect=lambda public: public), \
+             patch("build_split_fixture_windows.build_fixture", side_effect=check):
+            for _ in range(2):
+                build_development(self.dest)
+        self.assertNotEqual(*keys)
+
     def test_archive_contains_signed_pair_without_any_private_key_or_release_update(self):
         archive, identity = package_fixture(self.stage, self.dest, self.key)
         manifest = json.loads((self.dest / "laztty.json").read_bytes())

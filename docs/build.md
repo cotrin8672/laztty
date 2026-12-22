@@ -8,7 +8,7 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 ## 日常利用向けの実行ファイル
 
-`uv run --script tools/build_windows.py` は PowerShell 7（`pwsh`）で固定版 Ghostty ソースを取得・検証し、Windows の Kitty Graphics 共有メモリ差分を適用する。Release ビルド後、実行ファイルのアーキテクチャに合わせて Microsoft 製の `conpty.dll` と `OpenConsole.exe` をコピーする。初回は公式 NuGet の固定バージョンを取得し、以後は SHA-256 が一致するローカルキャッシュを使う。出力先の exe はスクリプトの最終行で確認できる。別の場所に置く場合はライセンスを含む出力フォルダーごとコピーする。[Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001)
+開発時も GUI とサーバーを別々にビルドする。[README のコマンド](../README.md) で 1 世代の ZIP を作り、展開先の `laztty.exe` を起動する。Debug ビルドの両方に同じ使い捨て公開鍵を組み込み、梱包時だけ対応する秘密鍵でマニフェストにシグネチャを付ける。秘密鍵は保存しない。
 
 WebView のデモには `laztty test webview` を使う。対話シェルから通常のウィンドウを開く場合は別プロセスで起動してプロンプトを返す。名前付きの `session new`、`session attach`、`session recover` でウィンドウを開く場合は、表示開始を待って終了コード 0 を返す。起動に失敗した場合は標準エラーに理由を出力し、非ゼロで終了する。Windows 11 24H2 以降では [consoleAllocationPolicy](https://learn.microsoft.com/en-us/windows/console/console-allocation-policy) により、エクスプローラーからの起動時にコンソールを作らない。それ以前の Windows では起動時にコンソールが一瞬表示されることがある。
 
@@ -24,7 +24,7 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 ### 分離版の配布検証（準備段階）
 
-通常のビルドと配布はまだ単一 exe。現行の梱包処理は、サーバー exe または分離シグネチャが残るフォルダーを単一 exe 版として再梱包しない。
+日常の開発・分離版の配布検証には 2 exe の ZIP を使う。開発用 ZIP は公開リリースではない。
 
 分離版では、最終処理後の 4 ファイルで [runtime_manifest(source, split=True)](../tools/package_windows.py) を作成する。UTF-8・末尾 LF 込みの原文を `laztty-runtime.json`、その原文に対する 64 バイトの Ed25519 シグネチャを `laztty-runtime.sig` とする。[両 exe 共通の検証処理](../crates/win-ipc/src/package.rs) は、ビルドに固定した公開鍵だけを受け付ける。鍵の移行中は新旧の公開鍵を同時に指定できる。配布用の検証鍵は未設定。テスト鍵を配布に使わない。
 
@@ -63,7 +63,7 @@ gh workflow run scoop-autoupdate.yml --ref main
 
 ## 開発時のコマンド
 
-型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
+型検査は `cargo check --locked -p laztty`、ウィンドウは上記の開発用 ZIP の展開先から起動する。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
 
 Cargo から Windows の共有メモリ対応版をビルドするには、次の PowerShell 7 コマンドで配布版と同じソースを指定する。固定版の上流ソースから通常どおり Cargo でビルドした場合も、直接転送と明示的に有効にしたファイル・一時ファイル転送は利用できる。
 

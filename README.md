@@ -200,11 +200,13 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools、Windows
 リポジトリのルートで、ConPTY を同梱した開発用の配布フォルダーを作れます。
 
 ```powershell
-uv run --script tools/build_windows.py
-.\target\windows-x64\daily\laztty.exe -- powershell.exe
+$out = "target\dev-$([guid]::NewGuid().ToString('N'))"
+uv run --script tools/build_split_fixture_windows.py --one-generation --out $out
+Expand-Archive "$out\laztty-windows-x64.zip" "$out\app"
+& "$out\app\laztty.exe" -- powershell.exe
 ```
 
-配布フォルダーには `laztty.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
+GUI とサーバーはそれぞれ `laztty.exe` と `laztty-server.exe` です。開発用の使い捨て鍵で検証できる 1 世代を、ConPTY・シグネチャ・LuaLS 型定義と一緒に梱包します。ZIP 全体を展開してください。この鍵を本番リリースには使用しません。
 
 Night Blue のグリフを再生成するには `uv run --script tools/generate_night_blue_font.py` を実行します。アプリアイコンと背景なしの SVG から内蔵カラーフォントを生成します。
 
