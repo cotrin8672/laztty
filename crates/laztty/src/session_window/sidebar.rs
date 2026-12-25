@@ -3,7 +3,12 @@ use crate::config::ShellHandlers;
 use laztty_render::{
     Color, TextStyle, UiPlacement, UiPointer, UiPointerResult, UiState, col, text,
 };
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::Foundation::POINT;
 
 pub(super) struct SidebarShared {
@@ -13,7 +18,7 @@ pub(super) struct SidebarShared {
     pub error: Option<String>,
     pub renders: u64,
     pub config_path: Option<PathBuf>,
-    pub retry: bool,
+    pub retry: Option<Instant>,
 }
 
 struct SidebarHost {
@@ -55,16 +60,24 @@ fn render_sidebar(state: &UiState) -> laztty_render::El {
     if disabled {
         return error_el(error.as_deref().unwrap_or("Sidebar rendering stopped"));
     }
+    if handlers.script_fatal() {
+        return laztty_render::col();
+    }
     host.shared.borrow_mut().renders += 1;
     let outcome = handlers.render_sidebar();
+    if let Some(key) = outcome.scroll {
+        state.request_scroll_into_view(key);
+    }
     if let Some(message) = outcome.error {
         let mut shared = host.shared.borrow_mut();
         if outcome.fatal {
             shared.failures = shared.failures.saturating_add(1);
-            if shared.failures >= 3 {
-                shared.disabled = true;
-            } else {
-                shared.retry = true;
+            match retry_delay(shared.failures) {
+                Some(delay) => shared.retry = Some(Instant::now() + delay),
+                None => {
+                    shared.disabled = true;
+                    shared.retry = None;
+                }
             }
         }
         let message = if shared.disabled {
@@ -81,8 +94,19 @@ fn render_sidebar(state: &UiState) -> laztty_render::El {
         let mut shared = host.shared.borrow_mut();
         shared.failures = 0;
         shared.error = None;
+        shared.retry = None;
     }
     outcome.el.unwrap_or_else(laztty_render::col)
+}
+
+fn retry_delay(failures: u8) -> Option<Duration> {
+    if failures >= 3 {
+        None
+    } else if failures >= 2 {
+        Some(Duration::from_secs(1))
+    } else {
+        Some(Duration::ZERO)
+    }
 }
 
 impl AttachedWindow {
@@ -95,7 +119,7 @@ impl AttachedWindow {
                 shared.failures = 0;
                 shared.disabled = false;
                 shared.error = None;
-                shared.retry = false;
+                shared.retry = None;
             }
         }
         self.sidebar_active = self.options.sidebar_width.is_some()
@@ -103,7 +127,9 @@ impl AttachedWindow {
         if self.sidebar_active {
             let state = SidebarHost::ui_state(Rc::clone(&self.sidebar_shared));
             self.visual.renderer.set_ui(Some(state));
+            self.place_sidebar_ui();
         } else {
+            self.cancel_ui_pointer_state();
             self.visual.renderer.set_ui(None);
             self.visual.renderer.place_ui(None);
         }
@@ -112,18 +138,23 @@ impl AttachedWindow {
     pub(super) fn mark_sidebar_dirty(&mut self) {
         if self.sidebar_active {
             self.visual.renderer.update_ui(|_, _| true);
+            self.window.request_redraw();
         }
-        self.window.request_redraw();
+    }
+
+    pub(super) fn hide_sidebar_ui(&mut self) {
+        self.cancel_ui_pointer_state();
+        self.visual.renderer.place_ui(None);
     }
 
     pub(super) fn place_sidebar_ui(&mut self) {
         if !self.sidebar_active {
-            self.visual.renderer.place_ui(None);
+            self.hide_sidebar_ui();
             return;
         }
         let width = self.visual.renderer.sidebar_width_for(self.size.0);
         if width == 0 || self.size.1 == 0 {
-            self.visual.renderer.place_ui(None);
+            self.hide_sidebar_ui();
             return;
         }
         let scale = self.size.2 as f32 / 96.0;
@@ -131,6 +162,22 @@ impl AttachedWindow {
             rect: [0, 0, width, self.size.1],
             scale,
         }));
+    }
+
+    pub(super) fn sidebar_retry_at(&self) -> Option<Instant> {
+        self.sidebar_shared.borrow().retry
+    }
+
+    pub(super) fn poll_sidebar_retry(&mut self, now: Instant) {
+        let due = self
+            .sidebar_shared
+            .borrow()
+            .retry
+            .is_some_and(|at| now >= at);
+        if due {
+            self.sidebar_shared.borrow_mut().retry = None;
+            self.mark_sidebar_dirty();
+        }
     }
 
     pub(super) fn sidebar_contains(&self, point: POINT) -> bool {
@@ -147,7 +194,17 @@ impl AttachedWindow {
     pub(super) fn dispatch_ui_pointer(&mut self, event: UiPointer) -> UiPointerResult {
         let before_calls = self.options.shell_handlers.vm_calls();
         let before_renders = self.sidebar_shared.borrow().renders;
+        let guard = self.options.shell_handlers.callback_guard();
         let result = self.visual.renderer.ui_pointer(event);
+        drop(guard);
+        let errors = self.options.shell_handlers.take_callback_errors();
+        for error in errors {
+            self.show_notice(format!("TypeScript UI callback: {error}"));
+        }
+        if self.options.shell_handlers.take_ui_fatal() {
+            self.show_notice("TypeScript UI callback stopped by the time or memory limit");
+            self.mark_sidebar_dirty();
+        }
         if result.consumed {
             self.run_script_pending(None);
             let after_calls = self.options.shell_handlers.vm_calls();
@@ -175,7 +232,7 @@ mod tests {
             error: None,
             renders: 0,
             config_path: None,
-            retry: false,
+            retry: None,
         }))
     }
 
@@ -185,10 +242,20 @@ mod tests {
             "import { config } from \"laztty\";\nconfig({ sidebar: { render: () => { while (true) {} } } });",
         );
         let state = SidebarHost::ui_state(Rc::clone(&shared));
-        for _ in 0..3 {
-            let _ = render_sidebar(&state);
-            assert!(shared.borrow().retry || shared.borrow().disabled);
-        }
+        let _ = render_sidebar(&state);
+        assert!(
+            shared.borrow().retry.is_some_and(|at| at <= Instant::now()),
+            "first retry is immediate"
+        );
+        let _ = render_sidebar(&state);
+        assert!(
+            shared
+                .borrow()
+                .retry
+                .is_some_and(|at| at > Instant::now() + Duration::from_millis(900)),
+            "later retries wait a second"
+        );
+        let _ = render_sidebar(&state);
         assert!(shared.borrow().disabled);
         assert_eq!(shared.borrow().renders, 3);
         let _ = render_sidebar(&state);
@@ -320,7 +387,7 @@ mod tests {
         }
     }
 
-    fn render_sidebar_png(source: &str, file: &str) {
+    fn render_sidebar_png(source: &str, file: &str, view: crate::config::ScriptView) {
         let cfg = crate::config::evaluate(Path::new("/tmp/sidebar-preview.tsx"), source).unwrap();
         let shared = Rc::new(RefCell::new(SidebarShared {
             handlers: cfg.shell_handlers.clone(),
@@ -329,9 +396,9 @@ mod tests {
             error: None,
             renders: 0,
             config_path: None,
-            retry: false,
+            retry: None,
         }));
-        cfg.shell_handlers.set_view(demo_view());
+        cfg.shell_handlers.set_view(view);
         let (width, height) = (960_u32, 600_u32);
         let mut renderer =
             laztty_render::Renderer::new_offscreen(width, height, 144, 1.0, 11.0).unwrap();
@@ -366,9 +433,10 @@ mod tests {
             r#"
 import { config } from "laztty";
 import { DefaultSidebar } from "laztty/defaults";
-config({ sidebar: { width: 24, render: DefaultSidebar } });
+config({ script: { timeLimit: 1000 }, sidebar: { width: 24, render: DefaultSidebar } });
 "#,
             "default-sidebar.png",
+            demo_view(),
         );
         render_sidebar_png(
             r##"
@@ -408,9 +476,57 @@ const Sidebar = () => (
   </col>
 );
 
-config({ sidebar: { width: 24, render: Sidebar } });
+config({ script: { timeLimit: 1000 }, sidebar: { width: 24, render: Sidebar } });
 "##,
             "usage-meter.png",
+            demo_view(),
+        );
+    }
+
+    fn many_tabs_view(count: usize, active: usize) -> crate::config::ScriptView {
+        let mut tabs = Vec::new();
+        for index in 0..count {
+            let program = if index % 3 == 0 { "nu" } else { "cargo" };
+            let ssh = (index == active || index % 7 == 0).then(|| format!("host{}", index % 4));
+            let status = (index % 2 == 0)
+                .then(|| if index % 4 == 0 { "Failed" } else { "Running" }.to_owned());
+            let progress = (index % 5 == 0).then_some(crate::config::ScriptProgress {
+                state: if index % 10 == 0 { "paused" } else { "normal" },
+                percent: Some(30),
+            });
+            tabs.push(crate::config::ScriptTab {
+                id: index as u64 + 100,
+                index,
+                active: index == active,
+                title: program.into(),
+                cwd: "C:/work/laztty".into(),
+                program: program.into(),
+                ssh_host: ssh,
+                status,
+                progress,
+            });
+        }
+        crate::config::ScriptView {
+            session_name: "many".into(),
+            tabs,
+            active_tab: Some(active),
+            active_pane: None,
+            focused: true,
+            cols: 80,
+            rows: 25,
+        }
+    }
+
+    #[test]
+    fn default_sidebar_scrolls_many_tabs_to_the_active_one() {
+        render_sidebar_png(
+            r#"
+import { config } from "laztty";
+import { DefaultSidebar } from "laztty/defaults";
+config({ script: { timeLimit: 1000 }, sidebar: { width: 24, render: DefaultSidebar } });
+"#,
+            "default-sidebar-many.png",
+            many_tabs_view(40, 30),
         );
     }
 
@@ -440,7 +556,7 @@ config({
             error: None,
             renders: 0,
             config_path: None,
-            retry: false,
+            retry: None,
         }));
         let view = crate::config::ScriptView {
             session_name: "test".into(),
@@ -490,12 +606,188 @@ config({
         assert_eq!(shared.borrow().renders, 2);
         let x = 20.0 * 1.5;
         let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
         assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
         assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
         let actions = cfg.shell_handlers.take_pending_actions();
         assert!(matches!(
             actions.as_slice(),
             [crate::config::Action::SpawnTab]
         ));
+    }
+
+    fn render_sidebar_renderer(
+        source: &str,
+        view: crate::config::ScriptView,
+    ) -> (
+        crate::config::Config,
+        Rc<RefCell<SidebarShared>>,
+        laztty_render::Renderer,
+        laztty_terminal_api::Frame,
+    ) {
+        let cfg = crate::config::evaluate(Path::new("/tmp/callback-sidebar.tsx"), source).unwrap();
+        let shared = Rc::new(RefCell::new(SidebarShared {
+            handlers: cfg.shell_handlers.clone(),
+            failures: 0,
+            disabled: false,
+            error: None,
+            renders: 0,
+            config_path: None,
+            retry: None,
+        }));
+        cfg.shell_handlers.set_view(view);
+        let mut renderer =
+            laztty_render::Renderer::new_offscreen(640, 480, 144, 1.0, 11.0).unwrap();
+        renderer.set_sidebar_columns(24);
+        let width = renderer.sidebar_width_for(640);
+        renderer.set_ui(Some(SidebarHost::ui_state(Rc::clone(&shared))));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [0, 0, width, 480],
+            scale: 1.5,
+        }));
+        let frame = blank_frame(60, 20);
+        let _ = renderer.render_rgba(&frame).unwrap();
+        (cfg, shared, renderer, frame)
+    }
+
+    #[test]
+    fn sidebar_on_hover_runs_and_marks_the_sidebar_dirty() {
+        let source = r#"
+import { action, config, run } from "laztty";
+let hovered = 0;
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="hover" w="full" h={30} onHover={() => { hovered += 1; run(action.newTab()); }}>
+          <text>{String(hovered)}</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let (cfg, shared, mut renderer, frame) = render_sidebar_renderer(source, demo_view());
+        assert_eq!(shared.borrow().renders, 1);
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Move { x, y }).consumed);
+        drop(guard);
+        let actions = cfg.shell_handlers.take_pending_actions();
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::config::Action::SpawnTab]
+        ));
+        assert!(renderer.update_ui(|_, _| true));
+        let _ = renderer.render_rgba(&frame).unwrap();
+        assert!(shared.borrow().renders > 1);
+    }
+
+    #[test]
+    fn sidebar_async_on_press_action_runs_when_polled() {
+        let source = r#"
+import { action, config, run } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="async" w="full" h={30} onPress={async () => {
+          await Promise.resolve();
+          run(action.newTab());
+        }}>
+          <text>async</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let (cfg, _shared, mut renderer, _frame) = render_sidebar_renderer(source, demo_view());
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut actions = Vec::new();
+        while actions.is_empty() && Instant::now() < deadline {
+            actions.extend(cfg.shell_handlers.poll(Instant::now()).actions);
+            if actions.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::config::Action::SpawnTab]
+        ));
+    }
+
+    #[test]
+    fn sidebar_fatal_callback_requests_a_rebuild_without_counting_render_failures() {
+        let source = r#"
+import { config } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="slow" w="full" h={30} onPress={() => { while (true) {} }}>
+          <text>slow</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let (cfg, shared, mut renderer, _frame) = render_sidebar_renderer(source, demo_view());
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        assert!(cfg.shell_handlers.take_ui_fatal());
+        assert_eq!(shared.borrow().failures, 0);
+    }
+
+    #[test]
+    fn sidebar_callback_errors_are_reported_without_counting_render_failures() {
+        let source = r#"
+import { config } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="throws" w="full" h={30} onPress={() => { throw new Error("boom"); }}>
+          <text>throws</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let (cfg, shared, mut renderer, _frame) = render_sidebar_renderer(source, demo_view());
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        let errors = cfg.shell_handlers.take_callback_errors();
+        assert!(
+            errors.iter().any(|error| error.contains("boom")),
+            "{errors:?}"
+        );
+        assert_eq!(shared.borrow().failures, 0);
     }
 }

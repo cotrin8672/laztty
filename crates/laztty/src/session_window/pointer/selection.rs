@@ -300,7 +300,9 @@ mod tests {
                 &pointer,
                 || panic!("chrome"),
                 || panic!("divider"),
-                || panic!("sidebar")
+                || panic!("sidebar"),
+                false,
+                false
             ),
             Target::Divider
         );
@@ -320,7 +322,9 @@ mod tests {
                 &pointer,
                 || panic!("chrome"),
                 || panic!("divider"),
-                || panic!("sidebar")
+                || panic!("sidebar"),
+                false,
+                false
             ),
             Target::Terminal
         );
@@ -330,17 +334,43 @@ mod tests {
                 &pointer,
                 || true,
                 || panic!("divider"),
-                || panic!("sidebar")
+                || panic!("sidebar"),
+                false,
+                false
             ),
             Target::Chrome
         );
         assert_eq!(
-            pointer_target(&pointer, || false, || false, || true),
+            pointer_target(&pointer, || false, || false, || true, false, false),
             Target::Sidebar
         );
         assert_eq!(
-            pointer_target(&pointer, || false, || false, || false),
+            pointer_target(&pointer, || false, || false, || false, false, false),
             Target::Body
+        );
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || false,
+                || true,
+                true,
+                false
+            ),
+            Target::Body,
+            "WebView capture outranks chrome, sidebar, and divider"
+        );
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || false,
+                || true,
+                false,
+                true
+            ),
+            Target::Body,
+            "modal input outranks chrome and sidebar"
         );
     }
 
@@ -350,7 +380,7 @@ mod tests {
             position: Some(POINT { x: 8, y: 9 }),
             ..Default::default()
         };
-        let target = pointer_target(&pointer, || false, || false, || true);
+        let target = pointer_target(&pointer, || false, || false, || true, false, false);
         assert_eq!(target, Target::Sidebar);
         assert!(!wheel_reaches_terminal(target));
         assert!(!target.web(|| panic!("sidebar must not reach web content")));
@@ -363,13 +393,13 @@ mod tests {
         let mut pointer = selecting(now);
         pointer.position = Some(POINT { x: 8, y: 9 });
         assert_eq!(
-            pointer_target(&pointer, || false, || false, || true),
+            pointer_target(&pointer, || false, || false, || true, false, false),
             Target::Terminal
         );
         pointer.stop_selection(7);
         assert!(pointer.selection_pane().is_none());
         assert_eq!(
-            pointer_target(&pointer, || false, || false, || true),
+            pointer_target(&pointer, || false, || false, || true, false, false),
             Target::Sidebar
         );
     }

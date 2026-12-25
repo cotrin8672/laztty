@@ -26,6 +26,7 @@ pub(crate) fn reset_minimized_motion(
     *split_transition = None;
     *presented_split = None;
     renderer.reset_cursor_animation();
+    renderer.place_ui(None);
 }
 
 pub(crate) fn apply_setting_change(
@@ -104,15 +105,19 @@ pub(crate) fn tick_common_timers(
     renderer: &mut Renderer,
     cursor_in_client: impl FnOnce() -> Option<POINT>,
 ) -> bool {
-    tick_state_timers(
-        now,
-        chrome,
-        blink,
-        leader_deadline,
-        split_transition.as_mut().map(|motion| &mut motion.deadline),
-        |at| renderer.cursor_animation_due(at),
-        cursor_in_client,
-    )
+    let ui_due = renderer
+        .ui_deadline()
+        .is_some_and(|deadline| now >= deadline);
+    ui_due
+        || tick_state_timers(
+            now,
+            chrome,
+            blink,
+            leader_deadline,
+            split_transition.as_mut().map(|motion| &mut motion.deadline),
+            |at| renderer.cursor_animation_due(at),
+            cursor_in_client,
+        )
 }
 
 fn tick_state_timers(
@@ -147,8 +152,11 @@ pub(crate) fn min_common_deadline(
         chrome,
         blink,
         leader_deadline,
-        split_transition.and_then(|motion| motion.deadline),
-        renderer.cursor_animation_deadline(),
+        [
+            split_transition.and_then(|motion| motion.deadline),
+            renderer.cursor_animation_deadline(),
+            renderer.ui_deadline(),
+        ],
     )
 }
 
@@ -158,17 +166,15 @@ fn min_state_deadline(
     chrome: &WindowChrome,
     blink: &Blink,
     leader_deadline: Option<Instant>,
-    split_deadline: Option<Instant>,
-    cursor_deadline: Option<Instant>,
+    extra_deadlines: [Option<Instant>; 3],
 ) -> Option<Instant> {
     [
         chrome.deadline(now, interval),
         blink.next_deadline(),
         leader_deadline,
-        cursor_deadline,
-        split_deadline,
     ]
     .into_iter()
+    .chain(extra_deadlines)
     .flatten()
     .min()
 }
@@ -220,6 +226,7 @@ mod tests {
         let mut leader_deadline = Some(start + Duration::from_millis(25));
         let mut split_deadline = Some(start + Duration::from_millis(40));
         let cursor_deadline = Some(start + Duration::from_millis(10));
+        let ui_deadline = Some(start + Duration::from_millis(5));
         assert_eq!(
             min_state_deadline(
                 start,
@@ -227,10 +234,9 @@ mod tests {
                 &chrome,
                 &blink,
                 leader_deadline,
-                split_deadline,
-                cursor_deadline,
+                [split_deadline, cursor_deadline, ui_deadline],
             ),
-            cursor_deadline
+            ui_deadline
         );
         let due_at = start + Duration::from_millis(100);
         assert!(tick_state_timers(

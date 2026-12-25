@@ -116,11 +116,15 @@ fn pointer_target(
     chrome: impl FnOnce() -> bool,
     divider: impl FnOnce() -> bool,
     sidebar: impl FnOnce() -> bool,
+    web_captured: bool,
+    modal: bool,
 ) -> Target {
     if pointer.drag.is_some() {
         Target::Divider
     } else if pointer.terminal_gesture() {
         Target::Terminal
+    } else if web_captured || modal {
+        Target::Body
     } else if chrome() {
         Target::Chrome
     } else if pointer.ui_captured {
@@ -136,6 +140,13 @@ fn pointer_target(
 
 fn wheel_reaches_terminal(target: Target) -> bool {
     matches!(target, Target::Terminal | Target::Body)
+}
+
+fn ui_wheel_delta(delta: MouseScrollDelta, scale: f32) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => y * 40.0 * scale,
+        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+    }
 }
 
 impl Pointer {
@@ -159,7 +170,7 @@ impl Pointer {
 
     #[cfg(test)]
     fn target(&self, chrome: impl FnOnce() -> bool) -> Target {
-        pointer_target(self, chrome, || false, || false)
+        pointer_target(self, chrome, || false, || false, false, false)
     }
 
     fn divider_button(&mut self, state: ElementState, button: MouseButton) -> bool {
@@ -275,7 +286,19 @@ impl AttachedWindow {
                     .position
                     .is_some_and(|point| self.sidebar_contains(point))
             },
+            self.visual.surfaces.captured(),
+            self.modal.is_active(),
         )
+    }
+
+    pub(super) fn cancel_ui_pointer_state(&mut self) {
+        if self.pointer.ui_captured || self.pointer.ui_hovering {
+            let _ = self.dispatch_ui_pointer(UiPointer::Cancel);
+        }
+        self.pointer.ui_captured = false;
+        self.pointer.ui_hovering = false;
+        self.pointer.ui_cursor = None;
+        self.chrome_cursor();
     }
 
     fn web_pointer(
@@ -297,7 +320,7 @@ impl AttachedWindow {
             return;
         }
         let target = self.pointer_target();
-        if target == Target::Sidebar || self.pointer.ui_captured {
+        if target == Target::Sidebar {
             self.surface_leave();
             let result = self.dispatch_ui_pointer(UiPointer::Move {
                 x: point.x as f32,
@@ -305,12 +328,11 @@ impl AttachedWindow {
             });
             self.pointer.ui_hovering = result.consumed;
             self.pointer.ui_cursor = result.consumed.then(|| ui_cursor_icon(result.cursor));
-            if result.consumed {
-                self.chrome_cursor();
-                self.clear_link();
-                return;
-            }
-        } else if self.pointer.ui_hovering {
+            self.chrome_cursor();
+            self.clear_link();
+            return;
+        }
+        if self.pointer.ui_hovering {
             self.surface_leave();
             let _ = self.dispatch_ui_pointer(UiPointer::Leave);
             self.pointer.ui_hovering = false;
@@ -348,9 +370,15 @@ impl AttachedWindow {
 
     pub(super) fn leave_pointer(&mut self) {
         self.surface_leave();
-        if self.pointer.ui_hovering || self.pointer.ui_captured {
-            let _ = self.dispatch_ui_pointer(UiPointer::Leave);
+        if self.pointer.ui_captured || self.pointer.ui_hovering {
+            let event = if self.pointer.ui_captured {
+                UiPointer::Cancel
+            } else {
+                UiPointer::Leave
+            };
+            let _ = self.dispatch_ui_pointer(event);
         }
+        self.pointer.ui_captured = false;
         self.pointer.ui_hovering = false;
         self.pointer.ui_cursor = None;
         if let Some(previous) = self.pointer.position.take() {
@@ -375,28 +403,25 @@ impl AttachedWindow {
     /// Like the direct window: a hand over tabs and the arrow over the title
     /// bar overlay and buttons, back to the window's text cursor elsewhere.
     fn chrome_cursor(&mut self) {
-        let icon = (!self.pointer.terminal_gesture())
-            .then(|| {
-                if let Some(drag) = self.pointer.drag.or_else(|| self.divider_at_pointer()) {
-                    Some(drag.cursor())
-                } else {
-                    let covered = self
+        let icon = match self.pointer_target() {
+            Target::Divider => Some(
+                self.pointer
+                    .drag
+                    .or_else(|| self.divider_at_pointer())
+                    .map_or(CursorIcon::ColResize, Drag::cursor),
+            ),
+            Target::Terminal => None,
+            Target::Chrome => {
+                let covered = self.chrome.pressing()
+                    || self
                         .pointer
                         .position
                         .is_some_and(|point| self.chrome.covers(point));
-                    let chrome =
-                        crate::window_state::chrome_cursor_icon(self.chrome_at_pointer(), covered);
-                    chrome
-                        .or_else(|| {
-                            self.pointer
-                                .position
-                                .filter(|point| self.sidebar_contains(*point))
-                                .map(|_| self.pointer.ui_cursor.unwrap_or(CursorIcon::Default))
-                        })
-                        .or_else(|| self.pointer.links.active().then_some(CursorIcon::Pointer))
-                }
-            })
-            .flatten();
+                crate::window_state::chrome_cursor_icon(self.chrome_at_pointer(), covered)
+            }
+            Target::Sidebar => Some(self.pointer.ui_cursor.unwrap_or(CursorIcon::Default)),
+            Target::Body => self.pointer.links.active().then_some(CursorIcon::Pointer),
+        };
         if std::mem::replace(&mut self.pointer.chrome_cursor, icon) != icon {
             self.window.set_cursor(icon.unwrap_or(CursorIcon::Text));
         }
@@ -409,7 +434,12 @@ impl AttachedWindow {
         self.pointer.selection = None;
         self.pointer.drag = None;
         if self.pointer.ui_captured || self.pointer.ui_hovering {
-            let _ = self.dispatch_ui_pointer(UiPointer::Leave);
+            let event = if self.pointer.ui_captured {
+                UiPointer::Cancel
+            } else {
+                UiPointer::Leave
+            };
+            let _ = self.dispatch_ui_pointer(event);
         }
         self.pointer.ui_captured = false;
         self.pointer.ui_hovering = false;
@@ -489,19 +519,28 @@ impl AttachedWindow {
             }
             return;
         }
+        if self.modal.is_active() {
+            return;
+        }
         let target = self.pointer_target();
-        if target == Target::Sidebar
-            && let Some(point) = self.pointer.position
-        {
-            let event = match state {
-                ElementState::Pressed => UiPointer::Down {
+        if target == Target::Sidebar {
+            if button != MouseButton::Left {
+                return;
+            }
+            if state == ElementState::Pressed {
+                self.blur_surface();
+            }
+            let event = match (state, self.pointer.position) {
+                (ElementState::Pressed, Some(point)) => UiPointer::Down {
                     x: point.x as f32,
                     y: point.y as f32,
                 },
-                ElementState::Released => UiPointer::Up {
+                (ElementState::Released, Some(point)) => UiPointer::Up {
                     x: point.x as f32,
                     y: point.y as f32,
                 },
+                (ElementState::Released, None) if self.pointer.ui_captured => UiPointer::Cancel,
+                _ => return,
             };
             let result = self.dispatch_ui_pointer(event);
             self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
@@ -513,11 +552,14 @@ impl AttachedWindow {
                 self.pointer.ui_hovering = result.consumed;
             }
             self.chrome_cursor();
-            if result.consumed {
-                return;
-            }
+            return;
         }
-        if target == Target::Sidebar {
+        if self.pointer.ui_captured && state == ElementState::Released {
+            let _ = self.dispatch_ui_pointer(UiPointer::Cancel);
+            self.pointer.ui_captured = false;
+            self.pointer.ui_hovering = false;
+            self.pointer.ui_cursor = None;
+            self.chrome_cursor();
             return;
         }
         if target == Target::Chrome {
@@ -660,10 +702,8 @@ impl AttachedWindow {
         let target = self.pointer_target();
         if target == Target::Sidebar {
             if let Some(point) = self.pointer.position {
-                let delta_y = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * 120.0,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
-                };
+                let scale = self.size.2 as f32 / 96.0;
+                let delta_y = ui_wheel_delta(delta, scale);
                 let result = self.dispatch_ui_pointer(UiPointer::Wheel {
                     x: point.x as f32,
                     y: point.y as f32,
@@ -888,10 +928,11 @@ impl AttachedWindow {
     fn drag_divider(&mut self, point: POINT, drag: Drag) {
         match drag {
             Drag::Sidebar(grab) => {
-                if dividers::drag_sidebar(&mut self.visual.renderer, self.size.0, point.x, grab)
-                    && let Err(error) = self.resize()
-                {
-                    self.show_notice(format!("{error:#}"));
+                if dividers::drag_sidebar(&mut self.visual.renderer, self.size.0, point.x, grab) {
+                    self.place_sidebar_ui();
+                    if let Err(error) = self.resize() {
+                        self.show_notice(format!("{error:#}"));
+                    }
                 }
             }
             Drag::Split(split) => {
@@ -994,6 +1035,21 @@ mod tests {
         assert_eq!(half(&mut pointer, Some(0), WheelMode::History), 0);
         assert_eq!(half(&mut pointer, Some(1), WheelMode::History), 0);
         assert_eq!(half(&mut pointer, Some(1), WheelMode::History), 1);
+    }
+
+    #[test]
+    fn ui_wheel_delta_scales_line_steps_with_dpi() {
+        assert_eq!(
+            ui_wheel_delta(MouseScrollDelta::LineDelta(0., 1.), 1.5),
+            60.0
+        );
+        assert_eq!(
+            ui_wheel_delta(
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 7.)),
+                1.5
+            ),
+            7.0
+        );
     }
 
     #[test]

@@ -440,6 +440,7 @@ impl AttachedWindow {
             self.hide_surfaces();
             self.cancel_program_prompt();
             self.cancel_wheel();
+            self.hide_sidebar_ui();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
                 &mut self.blink,
@@ -564,10 +565,6 @@ impl AttachedWindow {
             self.present_program_prompt();
         } else {
             self.schedule_present_retry();
-        }
-        if self.sidebar_shared.borrow().retry {
-            self.sidebar_shared.borrow_mut().retry = false;
-            self.mark_sidebar_dirty();
         }
         self.run_script_pending(None);
         Ok(())

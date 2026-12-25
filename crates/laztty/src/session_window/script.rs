@@ -54,6 +54,9 @@ impl AttachedWindow {
                 self.show_notice(format!("TypeScript handler for tab changes: {error:#}"));
             }
             self.run_script_actions(outcome.actions, None, "TypeScript handler for tab changes");
+            if outcome.async_pending {
+                self.poll_script(Instant::now());
+            }
         }
         if focus_changed {
             let focused = self.script_view.focused;
@@ -66,6 +69,9 @@ impl AttachedWindow {
                 None,
                 "TypeScript handler for focus changes",
             );
+            if outcome.async_pending {
+                self.poll_script(Instant::now());
+            }
         }
         if state_changed {
             self.script_state_changed();
@@ -100,6 +106,13 @@ impl AttachedWindow {
         let outcome = self.options.shell_handlers.poll(now);
         if let Some(error) = outcome.error {
             self.show_notice(format!("TypeScript: {error:#}"));
+        }
+        let errors = self.options.shell_handlers.take_callback_errors();
+        for error in errors {
+            self.show_notice(format!("TypeScript callback: {error}"));
+        }
+        if self.options.shell_handlers.take_ui_fatal() {
+            self.show_notice("TypeScript callback stopped by the time or memory limit");
         }
         if !outcome.actions.is_empty() {
             self.run_script_actions(outcome.actions, None, "TypeScript action");

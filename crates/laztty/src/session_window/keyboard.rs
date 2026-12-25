@@ -223,12 +223,6 @@ impl AttachedWindow {
         }
     }
 
-    fn tabs_listed(&self) -> bool {
-        self.scene
-            .as_ref()
-            .is_some_and(|scene| scene.labels().iter().any(|label| label.id.is_some()))
-    }
-
     fn key_callback(&mut self, index: usize) -> Result<KeyResult> {
         let Some((pane, vars)) = self.scene.as_ref().map(|scene| {
             let empty = Default::default();
@@ -451,8 +445,11 @@ impl AttachedWindow {
                 command
             }
             Action::CloseTabById { id, confirm } => {
-                let label = self.tabs_listed();
-                if label
+                let exists = self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.labels().iter().any(|label| label.id == Some(id)));
+                if exists
                     && (!confirm || self.confirm_dialog("Close this tab and end its programs?")?)
                 {
                     Command::CloseTabById(id)

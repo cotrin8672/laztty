@@ -14,6 +14,7 @@ type UiView = Rc<dyn Fn(&UiState, &mut Cx<UiState>) -> El>;
 pub struct UiState {
     host: Box<dyn Any>,
     view: UiView,
+    scroll_request: Rc<std::cell::RefCell<Option<String>>>,
 }
 
 impl UiState {
@@ -21,6 +22,7 @@ impl UiState {
         Self {
             host: Box::new(host),
             view: Rc::new(view),
+            scroll_request: Rc::new(std::cell::RefCell::new(None)),
         }
     }
 
@@ -29,6 +31,15 @@ impl UiState {
         self.host
             .downcast_ref::<T>()
             .expect("UiState host type mismatch")
+    }
+
+    /// Ask for the keyed element to be revealed after the next frame renders.
+    pub fn request_scroll_into_view(&self, key: String) {
+        *self.scroll_request.borrow_mut() = Some(key);
+    }
+
+    fn take_scroll_request(&self) -> Option<String> {
+        self.scroll_request.borrow_mut().take()
     }
 }
 
@@ -58,6 +69,7 @@ pub enum UiPointer {
     Down { x: f32, y: f32 },
     Up { x: f32, y: f32 },
     Leave,
+    Cancel,
     Wheel { x: f32, y: f32, delta_y: f32 },
 }
 
@@ -68,7 +80,7 @@ impl UiPointer {
             | Self::Down { x, y }
             | Self::Up { x, y }
             | Self::Wheel { x, y, .. } => Some((x, y)),
-            Self::Leave => None,
+            Self::Leave | Self::Cancel => None,
         }
     }
 }
@@ -192,7 +204,16 @@ impl UiLayer {
             0.0
         };
         self.last_frame = now;
-        let frame_animating = self.runtime.frame(dt);
+        let mut frame_animating = self.runtime.frame(dt);
+        if let Some(key) = self.runtime.state.take_scroll_request() {
+            self.runtime.update(|_, tx| {
+                tx.scroll_into_view(key);
+            });
+            frame_animating |= self.runtime.frame(1.0 / 60.0);
+            self.dirty = true;
+        }
+        self.pipeline
+            .set_spatial_nodes(self.runtime.spatial_nodes());
         let animating = frame_animating || self.runtime.animating();
         let commits = self.runtime.stats.commits;
         let should_upload = !self.uploaded
@@ -300,6 +321,7 @@ impl UiLayer {
         }
         match event {
             UiPointer::Leave => self.pointer_leave(),
+            UiPointer::Cancel => self.pointer_cancel(),
             UiPointer::Move { x, y } => self.pointer_move(placement, x, y),
             UiPointer::Down { x, y } => self.pointer_down(placement, x, y),
             UiPointer::Up { x, y } => self.pointer_up(placement, x, y),
@@ -308,10 +330,24 @@ impl UiLayer {
     }
 
     fn pointer_leave(&mut self) -> UiPointerResult {
+        self.clear_pointer_capture()
+    }
+
+    fn pointer_cancel(&mut self) -> UiPointerResult {
+        self.clear_pointer_capture()
+    }
+
+    fn clear_pointer_capture(&mut self) -> UiPointerResult {
+        let captured = self.captured;
         let consumed = self.captured || self.hovering;
+        self.captured = false;
         self.hovering = false;
         if consumed {
-            self.runtime.pointer_leave();
+            if captured {
+                self.runtime.cancel_pointer();
+            } else {
+                self.runtime.pointer_leave();
+            }
             self.step_input();
         }
         let cursor = if consumed {
@@ -427,8 +463,7 @@ impl Renderer {
         if self.ui_placement.is_none()
             && let Some(layer) = &mut self.ui_layer
         {
-            layer.captured = false;
-            layer.hovering = false;
+            let _ = layer.pointer_cancel();
         }
     }
 
@@ -872,6 +907,63 @@ mod tests {
                 })
                 .consumed
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pointer_cancel_and_leave_release_capture() -> Result<()> {
+        let mut renderer = new_renderer(400, 300)?;
+        let presses = Rc::new(Cell::new(0));
+        renderer.set_ui(Some(UiState::new(
+            InputState {
+                presses: Rc::clone(&presses),
+            },
+            input_view,
+        )));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [40, 30, 200, 120],
+            scale: 2.0,
+        }));
+        renderer.prepare_ui_layer(Instant::now());
+        let inside = (140.0, 80.0);
+        let outside = (330.0, 250.0);
+        for event in [UiPointer::Cancel, UiPointer::Leave] {
+            assert!(
+                renderer
+                    .ui_pointer(UiPointer::Down {
+                        x: inside.0,
+                        y: inside.1
+                    })
+                    .consumed
+            );
+            assert!(
+                renderer
+                    .ui_pointer(UiPointer::Move {
+                        x: outside.0,
+                        y: outside.1
+                    })
+                    .consumed
+            );
+            assert!(renderer.ui_pointer(event).consumed);
+            assert!(!renderer.ui_layer().expect("UI layer").runtime().pressing());
+            assert!(
+                !renderer
+                    .ui_pointer(UiPointer::Move {
+                        x: outside.0,
+                        y: outside.1
+                    })
+                    .consumed
+            );
+            assert!(
+                !renderer
+                    .ui_pointer(UiPointer::Up {
+                        x: outside.0,
+                        y: outside.1
+                    })
+                    .consumed
+            );
+        }
+        assert_eq!(presses.get(), 0);
         Ok(())
     }
 

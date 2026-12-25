@@ -172,7 +172,7 @@ fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
 
 #[cfg(test)]
 mod sidebar_tests {
-    use super::clamp_sidebar_columns;
+    use super::{Renderer, clamp_sidebar_columns};
 
     #[test]
     fn resized_sidebar_keeps_its_minimum_and_a_usable_terminal() {
@@ -180,5 +180,16 @@ mod sidebar_tests {
         assert_eq!(clamp_sidebar_columns(30, 120), 30);
         assert_eq!(clamp_sidebar_columns(100, 120), 80);
         assert_eq!(clamp_sidebar_columns(20, 30), 8);
+    }
+
+    #[test]
+    fn sidebar_disabled_reports_zero_and_ignores_resizing() {
+        let mut renderer = Renderer::new_offscreen(800, 600, 96, 1.0, 11.0).unwrap();
+        renderer.set_sidebar_columns(0);
+        assert_eq!(renderer.sidebar_columns_for(1600), 0);
+        assert_eq!(renderer.sidebar_width_for(1600), 0);
+        assert!(!renderer.adjust_sidebar(4, 1600));
+        assert!(!renderer.resize_sidebar(30, 1600));
+        assert_eq!(renderer.sidebar_columns_for(1600), 0);
     }
 }

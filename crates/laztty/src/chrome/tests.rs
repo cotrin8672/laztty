@@ -1,5 +1,4 @@
 use super::*;
-use unicode_width::UnicodeWidthStr;
 
 const CELL: (u32, u32) = (9, 19);
 const SIDEBAR_WIDTH: u32 = 14 + 180;
@@ -323,9 +322,4 @@ fn buttons_follow_the_windows_11_caption() {
     });
     assert_eq!(restore.len(), 7);
     assert_eq!(paint(&restore)[1], (FOREGROUND, BUTTON_HOVER_ALPHA));
-}
-
-#[allow(dead_code)]
-fn width_of(text: &str) -> usize {
-    UnicodeWidthStr::width(text)
 }

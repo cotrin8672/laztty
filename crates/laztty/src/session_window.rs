@@ -183,7 +183,7 @@ impl AttachedWindow {
             error: None,
             renders: 0,
             config_path: options.config_path.clone(),
-            retry: false,
+            retry: None,
         }));
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
@@ -246,6 +246,7 @@ impl AttachedWindow {
         state.sync_sidebar_config(false);
         state.resize()?;
         state.sync_script_state();
+        state.poll_script(Instant::now());
         Ok(state)
     }
 
@@ -315,7 +316,6 @@ impl AttachedWindow {
                     self.receive_surfaces();
                     self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
-                    self.poll_script(Instant::now());
                     self.poll_shell_events();
                 }
                 ended
@@ -495,6 +495,7 @@ impl AttachedWindow {
                     self.options.shell_handlers.dispatch(&event, vars)
                 };
                 let error = outcome.error;
+                let async_pending = outcome.async_pending;
                 self.run_script_actions(
                     outcome.actions,
                     Some(event.pane_id),
@@ -504,6 +505,9 @@ impl AttachedWindow {
                     self.show_notice(format!("Shell event handler: {error:#}"));
                 }
                 self.script_state_changed();
+                if async_pending {
+                    self.poll_script(Instant::now());
+                }
             }
             if Instant::now() >= deadline {
                 break;
@@ -583,6 +587,7 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.hide_sidebar_ui();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
                 &mut self.blink,
@@ -610,6 +615,7 @@ impl AttachedWindow {
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
         }
+        self.place_sidebar_ui();
         self.sync_script_state();
         self.window.request_redraw();
         Ok(())
@@ -725,6 +731,7 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         self.run_deferred_keys();
+        self.poll_sidebar_retry(now);
         if self
             .options
             .shell_handlers
@@ -760,6 +767,7 @@ impl AttachedWindow {
             self.software_retry,
             self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
+            self.sidebar_retry_at(),
             self.options.shell_handlers.deadline(),
         ]
         .into_iter()
