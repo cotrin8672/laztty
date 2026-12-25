@@ -32,7 +32,7 @@ declare module "laztty" {
    * イベントハンドラを登録する。
    * 設定ファイルの評価中にだけ呼べる。複数登録でき、戻り値を呼ぶとその登録だけを解除する。
    * ハンドラはアクションを返すとそれを実行し、`undefined` を返すと何もしない。`null` はエラーになる。
-   * `async` 関数も渡せる。`async` 関数の中でアクションを実行するときは {@link run} を使う。実行時間の上限は 1 回 100 ms。
+   * `async` 関数も渡せる。`async` 関数の中でアクションを実行するときは {@link run} を使う。実行時間の上限は `script.timeLimit`（既定 100 ms）。
    * @param name イベント名。
    * @param handler イベント受信時に呼ばれるハンドラ。
    * @returns 登録を解除する関数。
@@ -281,7 +281,7 @@ declare module "laztty" {
        * アプリの再開候補の保存と復旧時の扱い。
        * `"off"` で復旧すると保存済みの再開候補は失効する。
        * 関数を実行するのは `session recover` を起動したウィンドウだけ。
-       * 関数は 1 回 100 ms 以内に戻り値を返し、Promise を返せない。
+       * 関数は 1 回 `script.timeLimit`（既定 100 ms）以内に戻り値を返し、Promise を返せない。
        * @defaultValue `"off"`
        * 範囲: `"off"` | `"ask"` | ResumeRules | ((candidate: ResumeCandidate) => "ask" | "skip")
        * 反映: 通常権限のローカルセッションの作成時・復旧時
@@ -513,6 +513,22 @@ declare module "laztty" {
      * 反映: 各ウィンドウの起動・再読み込み時
      */
     sidebar?: Sidebar;
+
+    /**
+     * スクリプトの実行制限。
+     * @defaultValue 各項目の既定値
+     * 反映: 各ウィンドウの起動・再読み込み時
+     */
+    script?: {
+      /**
+       * 設定の読み込みと各コールバック（キー関数・イベント・タイマー・サイドバーの描画・再開関数）に使う CPU 時間の上限（ミリ秒）。
+       * 長くすると、その間は画面と入力が止まる。
+       * @defaultValue 100
+       * 範囲: 整数 20〜1000
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      timeLimit?: number;
+    };
   }
 
   /**
@@ -678,7 +694,7 @@ declare module "laztty" {
   /**
    * キー入力時に呼ばれるハンドラ。
    * アクションを返すと実行し、`"pass"` を返すとキーをペインへ送る。
-   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は 1 回 100 ms。
+   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は `script.timeLimit`（既定 100 ms）。
    */
   export type KeyHandler = (event: { pane: Pane }) => Action | "pass" | void;
 

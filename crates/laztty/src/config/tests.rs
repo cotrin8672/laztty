@@ -677,6 +677,8 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "allowLocalMedia",
             "storageMiB",
             "sidebar",
+            "script",
+            "timeLimit",
         ])
     );
     assert_eq!(

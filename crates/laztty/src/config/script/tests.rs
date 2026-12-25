@@ -1774,3 +1774,276 @@ keymap.set("n", "a", (event) => {
     let result = cfg.shell_handlers.key(index, 9, &vars).unwrap();
     assert!(matches!(result, KeyResult::Action(Action::ShowLauncher)));
 }
+
+fn measure_loop(iterations: u64) -> Option<Duration> {
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+keymap.set("n", "a", () => {{ let total = 0; for (let i = 0; i < {iterations}; i++) total += i; return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("calibrate.ts"), &source).unwrap();
+    let start = Instant::now();
+    let result = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default());
+    let elapsed = start.elapsed();
+    result.ok().map(|_| elapsed)
+}
+
+#[expect(clippy::cast_sign_loss, reason = "calibration ratio is positive")]
+fn busy_loop_count(target: Duration) -> u64 {
+    let _ = measure_loop(0);
+    let base = measure_loop(0).unwrap().min(measure_loop(0).unwrap());
+    let mut count = 10_000u64;
+    for _ in 0..8 {
+        match measure_loop(count) {
+            Some(elapsed) => {
+                let elapsed = elapsed.saturating_sub(base);
+                if elapsed >= target.mul_f64(0.8) && elapsed <= target.mul_f64(1.5) {
+                    return count;
+                }
+                let ratio = target.as_secs_f64() / elapsed.as_secs_f64().max(1e-9);
+                let next = ((count as f64) * ratio).ceil() as u64;
+                if next == count {
+                    return count;
+                }
+                count = next.clamp(1_000, 100_000_000);
+            }
+            None => {
+                count /= 2;
+                if count < 1_000 {
+                    return count;
+                }
+            }
+        }
+    }
+    count
+}
+
+fn busy_loop_body(count: u64) -> String {
+    format!("let total = 0; for (let i = 0; i < {count}; i++) total += i;")
+}
+
+#[test]
+fn script_time_limit_defaults_to_100ms() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"keymap.set("n", "a", () => {{ {body} return action.newTab(); }});"#
+    ));
+    let cfg = evaluate(Path::new("limit-default.ts"), &source).unwrap();
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default())
+        .err()
+        .expect("default limit must stop a 150 ms callback");
+    assert!(format!("{error:#}").contains("timed out"), "{error:#}");
+}
+
+#[test]
+fn script_time_limit_allows_longer_callbacks() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 300 }} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-300.ts"), &source).unwrap();
+    let result = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default())
+        .unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+#[test]
+fn script_time_limit_lower_stops_callbacks() {
+    let count = busy_loop_count(Duration::from_millis(80));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 20 }} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-20.ts"), &source).unwrap();
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default())
+        .err()
+        .expect("20 ms limit must stop an 80 ms callback");
+    assert!(format!("{error:#}").contains("timed out"), "{error:#}");
+}
+
+#[test]
+fn script_time_limit_rejects_out_of_range_with_line_number() {
+    for value in ["19", "1001", "1.5", "\"100\""] {
+        let source = format!(
+            "import {{ config }} from \"laztty\";\nconfig({{\n  script: {{ timeLimit: {value} }},\n}});\n"
+        );
+        let error = evaluate(Path::new("limit-range.ts"), &source)
+            .err()
+            .unwrap_or_else(|| panic!("{value} must be rejected"));
+        let message = format!("{error:#}");
+        assert!(message.contains("script.timeLimit"), "{value}: {message}");
+        assert!(message.contains("limit-range.ts:2"), "{value}: {message}");
+    }
+}
+
+#[test]
+fn script_time_limit_applies_to_configuration_loading() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 300 }} }});
+{body}
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-load.ts"), &source);
+    assert!(cfg.is_ok(), "{:?}", cfg.err().map(|e| format!("{e:#}")));
+}
+
+#[test]
+fn script_time_limit_timeout_suggests_raising_it() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&body);
+    let error = evaluate(Path::new("limit-hint.ts"), &source)
+        .err()
+        .expect("default limit must stop heavy loading");
+    let message = format!("{error:#}");
+    assert!(message.contains("timed out"), "{message}");
+    assert!(message.contains("raise script.timeLimit"), "{message}");
+}
+
+#[test]
+fn script_time_limit_discarded_evaluations_have_no_side_effects() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || SharedWriter(Arc::clone(&writer_logs)))
+        .finish();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("exec-count.txt");
+    let command = format!("echo x>>{}", marker.display());
+    let command_js = serde_json::to_string(&command).unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 300 }} }});
+console.log("top-level-console-once");
+setTimeout(() => console.log("top-level-timer-once"), 0);
+exec(["cmd.exe", "/d", "/c", {command_js}]).catch(() => {{}});
+"#
+    ));
+    tracing::subscriber::with_default(subscriber, || {
+        let cfg = evaluate(Path::new("limit-side-effects.ts"), &source).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "exec did not run");
+            cfg.shell_handlers.poll(Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        cfg.shell_handlers.poll(Instant::now());
+    });
+    let text = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logs.matches("top-level-console-once").count(),
+        1,
+        "{logs:?}"
+    );
+    assert_eq!(logs.matches("top-level-timer-once").count(), 1, "{logs:?}");
+}
+
+#[test]
+fn script_time_limit_survives_vm_rebuild() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 300 }} }});
+keymap.set("n", "x", () => {{ while (true) {{}} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-rebuild.ts"), &source).unwrap();
+    let vars = UserVars::default();
+    assert!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'x'), 5, &vars)
+            .is_err()
+    );
+    let result = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &vars)
+        .unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+#[test]
+fn script_time_limit_reloads_from_saved_configuration() {
+    use crate::options::Options;
+
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    let source = |limit: u32| {
+        ts(&format!(
+            r#"
+config({{ script: {{ timeLimit: {limit} }} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+        ))
+    };
+    let load = || {
+        Options::parse(["--config-file".to_owned(), path.display().to_string()].into_iter())
+            .unwrap()
+            .unwrap()
+    };
+    let key_index = |options: &Options| {
+        let vk = u16::from(b'A');
+        let Some(Action::KeyCallback(index)) = options.keys.lookup(vk, Default::default()) else {
+            panic!("function");
+        };
+        *index
+    };
+    std::fs::write(&path, source(20)).unwrap();
+    let options = load();
+    assert!(
+        options
+            .shell_handlers
+            .key(key_index(&options), 5, &UserVars::default())
+            .is_err()
+    );
+    std::fs::write(&path, source(300)).unwrap();
+    let options = load();
+    let result = options
+        .shell_handlers
+        .key(key_index(&options), 5, &UserVars::default())
+        .unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}

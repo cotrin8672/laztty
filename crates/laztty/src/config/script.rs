@@ -23,7 +23,8 @@ mod state;
 
 pub(crate) use state::{ScriptPane, ScriptProgress, ScriptTab, ScriptView};
 
-const TIME_LIMIT: Duration = Duration::from_millis(100);
+const DEFAULT_TIME_LIMIT_MS: u32 = 100;
+const PROBE_TIME_LIMIT: Duration = Duration::from_millis(1000);
 const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 256;
@@ -904,55 +905,165 @@ return (orig, runResult) => {
     Ok(())
 }
 
-fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
+struct LogSink {
+    active: bool,
+    buffer: Vec<(rune_psychoscript::LogLevel, String)>,
+}
+
+impl LogSink {
+    fn new() -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            active: false,
+            buffer: Vec::new(),
+        }))
+    }
+
+    fn emit(&mut self, level: rune_psychoscript::LogLevel, message: &str) {
+        if self.active {
+            log_script_message(level, message);
+        } else {
+            self.buffer.push((level, message.to_owned()));
+        }
+    }
+
+    fn activate(&mut self) {
+        self.active = true;
+        for (level, message) in self.buffer.drain(..) {
+            log_script_message(level, &message);
+        }
+    }
+}
+
+fn log_script_message(level: rune_psychoscript::LogLevel, message: &str) {
+    match level {
+        rune_psychoscript::LogLevel::Info => {
+            tracing::info!(target: "laztty::config", "{message}")
+        }
+        rune_psychoscript::LogLevel::Warn => {
+            tracing::warn!(target: "laztty::config", "{message}")
+        }
+        rune_psychoscript::LogLevel::Error => {
+            tracing::error!(target: "laztty::config", "{message}")
+        }
+    }
+}
+
+struct Attempt {
+    state: Rc<RefCell<State>>,
+    script: Script,
+    log_sink: Rc<RefCell<LogSink>>,
+    error: Option<ScriptError>,
+    time_limit: Option<u32>,
+}
+
+fn evaluate_attempt(sources: Sources, time_limit: Duration) -> Attempt {
     let state = Rc::new(RefCell::new(State::new()));
     let setup_state = Rc::clone(&state);
+    let log_sink = LogSink::new();
+    let option_log = Rc::clone(&log_sink);
     let options = ScriptOptions::new()
         .with_ui(true)
         .strict_props(true)
-        .time_limit(TIME_LIMIT)
+        .time_limit(time_limit)
         .memory_limit(MEMORY_LIMIT)
-        .on_log(|level, message| match level {
-            rune_psychoscript::LogLevel::Info => {
-                tracing::info!(target: "laztty::config", "{message}")
-            }
-            rune_psychoscript::LogLevel::Warn => {
-                tracing::warn!(target: "laztty::config", "{message}")
-            }
-            rune_psychoscript::LogLevel::Error => {
-                tracing::error!(target: "laztty::config", "{message}")
-            }
-        })
+        .on_log(move |level, message| option_log.borrow_mut().emit(level, message))
         .setup(move |host| api::install_module(host, Rc::clone(&setup_state)))
         .start(|ctx, _, _| start_wrap_actions(ctx));
     let script = Script::with_options("laztty-config", sources, options);
-    if let Some(error) = script.error() {
+    let error = script.error();
+    let time_limit = state.borrow().config.time_limit();
+    Attempt {
+        state,
+        script,
+        log_sink,
+        error,
+        time_limit,
+    }
+}
+
+fn finish_loaded(attempt: Attempt) -> Result<(Loaded, Config)> {
+    let Attempt {
+        state,
+        script,
+        log_sink,
+        error,
+        ..
+    } = attempt;
+    if let Some(error) = error {
+        log_sink.borrow_mut().activate();
         return Err(script_error(error));
     }
-    state.borrow_mut().loading = false;
-    let handle = state
-        .borrow()
-        .keymap_handle
-        .context("keymap module is missing")?;
-    let timeout = api::read_keymap_options(&script, handle).map_err(|message| anyhow!(message))?;
-    let (mut config, callbacks) = {
-        let mut state = state.borrow_mut();
-        std::mem::take(&mut state.config).finish()
-    };
-    let tables = {
-        let state = state.borrow();
-        build_tables(&state)
-    };
-    config.keymap = KeyMap::compile(tables, timeout)?;
-    Ok((
-        Loaded {
-            state,
-            script,
-            resume_callback: callbacks.resume,
-            sidebar_render: callbacks.sidebar_render,
-        },
-        config,
-    ))
+    let result = (|| -> Result<(Loaded, Config)> {
+        let handle = state
+            .borrow()
+            .keymap_handle
+            .context("keymap module is missing")?;
+        let timeout =
+            api::read_keymap_options(&script, handle).map_err(|message| anyhow!(message))?;
+        let (mut config, callbacks) = {
+            let mut state = state.borrow_mut();
+            std::mem::take(&mut state.config).finish()
+        };
+        let tables = {
+            let state = state.borrow();
+            build_tables(&state)
+        };
+        config.keymap = KeyMap::compile(tables, timeout)?;
+        state.borrow_mut().finish_loading();
+        Ok((
+            Loaded {
+                state,
+                script,
+                resume_callback: callbacks.resume,
+                sidebar_render: callbacks.sidebar_render,
+            },
+            config,
+        ))
+    })();
+    log_sink.borrow_mut().activate();
+    result
+}
+
+fn timeout_hint(error: anyhow::Error) -> anyhow::Error {
+    anyhow!("{error:#}; raise script.timeLimit to allow longer configuration loading")
+}
+
+fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
+    let first = evaluate_attempt(
+        sources.clone(),
+        Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)),
+    );
+    match first.error.clone() {
+        None => {
+            let limit = first.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
+            if limit == DEFAULT_TIME_LIMIT_MS {
+                return finish_loaded(first);
+            }
+            let second = evaluate_attempt(sources, Duration::from_millis(u64::from(limit)));
+            finish_loaded(second)
+        }
+        Some(error) if error.kind == ErrorKind::Timeout => {
+            let original = script_error(error);
+            let probe = evaluate_attempt(sources.clone(), PROBE_TIME_LIMIT);
+            if let Some(probe_error) = probe.error.clone() {
+                if probe_error.kind != ErrorKind::Timeout {
+                    probe.log_sink.borrow_mut().activate();
+                    return Err(script_error(probe_error));
+                }
+                return Err(timeout_hint(original));
+            }
+            let limit = probe.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
+            if limit > DEFAULT_TIME_LIMIT_MS {
+                let third = evaluate_attempt(sources, Duration::from_millis(u64::from(limit)));
+                return finish_loaded(third);
+            }
+            Err(timeout_hint(original))
+        }
+        Some(error) => {
+            first.log_sink.borrow_mut().activate();
+            Err(script_error(error))
+        }
+    }
 }
 
 type LoadedConfig = (Config, Vec<(PathBuf, String)>);

@@ -180,7 +180,7 @@ keymap.set("n", "<C-h>", (event) => {
 });
 ```
 
-キー関数の引数も `event.pane_id` と `event.user_vars` から `event.pane.id` と `event.pane.userVars` に変わりました。キー関数は `Promise`（`async` 関数）を返せず、実行時間の上限は 1 回 100 ms です。イベントハンドラは `async` にでき、その中では `run` でアクションを実行します。イベントハンドラも `undefined` を返すと何もせず、`null` はエラーです。アクションを返したときだけ実行します。
+キー関数の引数も `event.pane_id` と `event.user_vars` から `event.pane.id` と `event.pane.userVars` に変わりました。キー関数は `Promise`（`async` 関数）を返せず、実行時間の上限は `script.timeLimit`（既定 100 ms）です。イベントハンドラは `async` にでき、その中では `run` でアクションを実行します。イベントハンドラも `undefined` を返すと何もせず、`null` はエラーです。アクションを返したときだけ実行します。
 
 ## 移行後の制限
 

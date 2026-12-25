@@ -385,6 +385,13 @@ struct ScriptConfig {
     mouse: Option<MouseConfig>,
     images: Option<ImagesConfig>,
     sidebar: Option<SidebarConfig>,
+    script: Option<ScriptSettings>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct ScriptSettings {
+    time_limit: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -628,6 +635,7 @@ pub(super) struct ConfigBuilder {
     images: Option<KittyGraphicsOptions>,
     sidebar: Option<SidebarPatch>,
     sidebar_render: Option<JsFn>,
+    time_limit: Option<u32>,
 }
 
 struct SidebarPatch {
@@ -936,6 +944,10 @@ fn convert_images(config: ImagesConfig) -> Result<KittyGraphicsOptions> {
 }
 
 impl ConfigBuilder {
+    pub(super) fn time_limit(&self) -> Option<u32> {
+        self.time_limit
+    }
+
     pub(super) fn apply(
         &mut self,
         data: &Data,
@@ -1017,6 +1029,22 @@ impl ConfigBuilder {
         }
         if let Some(images) = config.images {
             self.images = Some(convert_images(images)?);
+        }
+        if let Some(script) = config.script {
+            self.time_limit = match script.time_limit {
+                None => None,
+                Some(value) => {
+                    let value = u32::try_from(value)
+                        .ok()
+                        .filter(|value| (20..=1000).contains(value))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "script.timeLimit must be an integer between 20 and 1000"
+                            )
+                        })?;
+                    Some(value)
+                }
+            };
         }
         if let Some(sidebar) = config.sidebar {
             let width = match sidebar.width {

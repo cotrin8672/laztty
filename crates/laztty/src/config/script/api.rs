@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, time::Duration};
 
 use laztty_session::{Direction, SshHost};
-use rune_psychoscript::{DirectArgs, Host, HostCtx, JsError, JsFn, Val, ValHandle};
+use rune_psychoscript::{Completer, DirectArgs, Host, HostCtx, JsError, JsFn, Val, ValHandle};
 use serde::Deserialize;
 
 use super::{
@@ -67,6 +67,7 @@ pub(super) struct State {
     pub view: ScriptView,
     pub pending_actions: Vec<Action>,
     pub exec: ExecManager,
+    pending_exec: Vec<(ExecRequest, Completer)>,
     call: Option<CallBudget>,
 }
 
@@ -86,7 +87,16 @@ impl State {
             view: ScriptView::default(),
             pending_actions: Vec::new(),
             exec: ExecManager::new(),
+            pending_exec: Vec::new(),
             call: None,
+        }
+    }
+
+    pub(super) fn finish_loading(&mut self) {
+        self.loading = false;
+        let pending = std::mem::take(&mut self.pending_exec);
+        for (request, completer) in pending {
+            self.exec.submit(request, completer);
         }
     }
 
@@ -1352,8 +1362,12 @@ fn install(host: &mut Host<'_>, state: Rc<RefCell<State>>) -> Result<(), JsError
         let exec_state = Rc::clone(&state);
         let exec = ctx.async_fn("exec", move |ctx, args, done| {
             let request = parse_exec(ctx, args).map_err(|message| ctx.error(&message))?;
-            let manager = exec_state.borrow().exec.clone();
-            manager.submit(request, done);
+            let mut state = exec_state.borrow_mut();
+            if state.loading {
+                state.pending_exec.push((request, done));
+            } else {
+                state.exec.submit(request, done);
+            }
             Ok(())
         });
         ctx.obj_set_str(module, "exec", exec);
