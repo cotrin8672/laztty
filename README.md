@@ -206,7 +206,7 @@ uv run --script tools/build_windows.py
 
 配布フォルダーには `laztty.exe`、`conpty.dll`、`OpenConsole.exe`、LuaLS の型定義 `types/laztty.lua` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
 
-分離版の開発・検証ビルド（GUI `laztty.exe` とサーバー `laztty-server.exe` を別々にビルドする 1 世代構成）を作る場合は次を実行します。使い捨て鍵で検証できる Debug ZIP に ConPTY・シグネチャ・LuaLS 型定義を同梱します（本番リリース用ではありません）。ZIP 全体を展開して起動してください。
+分離版の開発・検証ビルド（GUI `laztty.exe` とサーバー `laztty-server.exe` を別々にビルドする 1 世代構成）を作る場合は次を実行します。使い捨て鍵で検証できる検査用の署名付き ZIP に ConPTY・シグネチャ・LuaLS 型定義を同梱します（本番リリース用ではありません）。ZIP 全体を展開して起動してください。
 
 ```powershell
 $out = "target\dev-$([guid]::NewGuid().ToString('N'))"

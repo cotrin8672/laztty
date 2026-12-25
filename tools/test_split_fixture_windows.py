@@ -265,6 +265,7 @@ class SplitFixtureTest(unittest.TestCase):
             self.assertEqual(command[:4], ["cargo", "rustc", "--profile", "fixture"])
             self.assertIn("--no-default-features", command)
             self.assertNotIn("--release", command)
+            self.assertNotIn("--target", command)
             self.assertEqual(command[command.index("--features") + 1], feature)
         self.assertNotEqual(client[-1], server[-1])
 

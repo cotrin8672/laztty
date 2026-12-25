@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   fixture:
-    name: Build signed debug pairs and verify the isolated Scoop shim
+    name: Build signed pairs and verify the isolated Scoop shim
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -55,7 +55,7 @@ jobs:
           Get-Content -Raw target/split-fixtures/fixture-report.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: split-debug-fixtures-not-releases
+          name: split-fixtures-not-releases
           path: target/split-fixtures/
           if-no-files-found: error
           retention-days: 3
