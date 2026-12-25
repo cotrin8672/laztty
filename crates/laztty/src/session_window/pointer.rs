@@ -366,6 +366,7 @@ impl AttachedWindow {
         // winit 0.30.13 suppresses CursorMoved when WM_MOUSEMOVE is at the
         // same pixel as before WM_MOUSELEAVE, even across a re-entry.
         self.pointer.position = self.pointer.last_position;
+        self.update_link();
     }
 
     pub(super) fn leave_pointer(&mut self) {
