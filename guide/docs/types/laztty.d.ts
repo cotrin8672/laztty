@@ -2,7 +2,7 @@ declare module "laztty" {
   /** `#RRGGBB` 形式の色文字列。 */
   export type Color = `#${string}`;
 
-  /** ペインを移動・分割する方向。 */
+  /** ペインを移動・分割する方向。小文字だけで指定する。 */
   export type Direction = "left" | "right" | "up" | "down";
 
   /**
@@ -15,6 +15,7 @@ declare module "laztty" {
   /**
    * 設定を適用する。
    * 設定ファイルの評価中にだけ呼べる。複数回呼べる。同じ最上位項目は後の呼び出しで置き換わる。
+   * 項目の省略と `undefined` は未指定で、`null` はエラーになる。
    * @param options 設定する項目。
    */
   export function config(options: Config): void;
@@ -22,7 +23,7 @@ declare module "laztty" {
   /**
    * イベントハンドラを登録する。
    * 設定ファイルの評価中にだけ呼べる。複数登録でき、戻り値を呼ぶとその登録だけを解除する。
-   * ハンドラはアクションを返すとそれを実行し、何も返さないと何もしない。
+   * ハンドラはアクションを返すとそれを実行し、`undefined` を返すと何もしない。`null` はエラーになる。
    * ハンドラは Promise を返せない。実行時間の上限は 1 回 100 ms。
    * @param name イベント名。
    * @param handler イベント受信時に呼ばれるハンドラ。
@@ -139,7 +140,7 @@ declare module "laztty" {
   /** ランチャーや新規タブ・ウィンドウで起動するコマンド。 */
   export interface LaunchCommand {
     /**
-     * 実行ファイルと引数。先頭は空白以外の文字を含む実行ファイル名またはパス。
+     * 実行ファイルと引数。先頭の要素は空白だけにできず、空配列も不可。
      * 範囲: 空でない readonly string[]
      * @defaultValue なし（必須）
      */
@@ -223,7 +224,7 @@ declare module "laztty" {
       /**
        * 既定の実行ファイルと引数。
        * @defaultValue `["nu"]`（見つからない場合は `%COMSPEC%`、未設定時は `cmd.exe`）
-       * 範囲: readonly string[]（先頭は空白以外の文字を含む実行ファイル名またはパス）
+       * 範囲: readonly string[]（先頭の要素は空白だけにできない実行ファイル名またはパス）
        * 反映: セッションで共有し、新しいペインから
        */
       program?: readonly string[];
@@ -615,7 +616,7 @@ declare module "laztty" {
   /**
    * キー入力時に呼ばれるハンドラ。
    * アクションを返すと実行し、`"pass"` を返すとキーをペインへ送る。
-   * 何も返さなければキーを消費する。Promise は返せない。実行時間の上限は 1 回 100 ms。
+   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は 1 回 100 ms。
    */
   export type KeyHandler = (event: { pane: Pane }) => Action | "pass" | void;
 
@@ -687,11 +688,11 @@ declare module "laztty" {
   /** キーマップ API の実体。 */
   export const keymap: Keymap;
 
-  /** イベントのペイン情報。 */
+  /** イベント時点のペイン情報。 */
   export interface Pane {
     /** ペインの ID。 */
     readonly id: number;
-    /** ペインのユーザー変数（OSC 1337;SetUserVar で設定された値）。 */
+    /** その時点でペインのプログラムが設定しているユーザー変数（OSC 1337;SetUserVar の値）。 */
     readonly userVars: Readonly<Record<string, string>>;
   }
 

@@ -168,7 +168,7 @@ impl Options {
 
     fn try_build(
         parsed: ParsedArgs,
-        mut config_path: Option<PathBuf>,
+        config_path: Option<PathBuf>,
         preloaded_text: Option<Option<String>>,
         watch_paths: &mut Vec<PathBuf>,
     ) -> Result<Self> {
@@ -186,82 +186,18 @@ impl Options {
         let window_args = parsed.window_args.clone();
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
         let explicit = config_file.is_some();
-        let mut default_config_path = None;
-        if no_config {
-            config_path = None;
-        } else if let Some(path) = config_file {
-            config_path = Some(path);
-            if let Some(path) = &config_path {
-                push_unique_watch(
-                    watch_paths,
-                    std::path::absolute(path).unwrap_or_else(|_| path.clone()),
-                );
-            }
-        } else if let Some(path) = config_path {
-            let is_tsx = path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
-            let ts = if is_tsx {
-                path.with_extension("ts")
-            } else {
-                path.clone()
-            };
-            let tsx = if is_tsx {
-                path.clone()
-            } else {
-                path.with_extension("tsx")
-            };
-            push_unique_watch(watch_paths, ts.clone());
-            push_unique_watch(watch_paths, tsx.clone());
-            let selected = if ts.is_file() {
-                ts.clone()
-            } else if tsx.is_file() {
-                tsx
-            } else {
-                ts.clone()
-            };
-            default_config_path = Some(ts);
-            config_path = Some(selected);
-        }
-        let mut legacy_lua = false;
-        if !explicit
-            && !no_config
-            && let Some(selected) = &config_path
-        {
-            let is_ts = selected
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"));
-            let is_tsx = selected
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
-            if (is_ts || is_tsx) && !selected.exists() && selected.with_extension("lua").is_file() {
-                legacy_lua = true;
-            }
-        }
-        let config_text = match preloaded_text {
-            Some(text) => text,
-            None => match &config_path {
-                Some(path) => read_config_file(path, explicit)?,
-                None => None,
-            },
-        };
-        let (cfg, config_files) = match (&config_path, &config_text) {
-            (Some(path), Some(text)) => {
-                let evaluation = config::evaluate_with_files(path, text);
-                let eval_watch = evaluation.watch_paths;
-                if explicit {
-                    watch_paths.clear();
-                }
-                for path in eval_watch {
-                    push_unique_watch(watch_paths, path);
-                }
-                evaluation
-                    .result
-                    .with_context(|| format!("load {}", path.display()))?
-            }
-            _ => (config::Config::default(), Vec::new()),
-        };
-        let config_error = legacy_lua.then(|| {
+        let selection = select_config(config_file, no_config, config_path, watch_paths);
+        let config_path = selection.path;
+        let loaded = load_config(
+            config_path.as_deref(),
+            explicit,
+            preloaded_text,
+            watch_paths,
+        )?;
+        let cfg = loaded.config;
+        let config_text = loaded.text;
+        let config_files = loaded.files;
+        let config_error = selection.legacy_lua.then(|| {
             "laztty.lua is no longer supported; move your settings to laztty.ts".to_owned()
         });
         let tint = opacity.or(cfg.window_background_opacity);
@@ -326,7 +262,7 @@ impl Options {
             config_text,
             config_files,
             config_watch: watch_paths.clone(),
-            default_config_path,
+            default_config_path: selection.default_path,
             config_error,
             start_maximized: cfg.start_maximized,
             status_line: cfg.status_line,
@@ -416,6 +352,115 @@ impl Options {
         }
         Ok(())
     }
+}
+
+struct ConfigSelection {
+    path: Option<PathBuf>,
+    default_path: Option<PathBuf>,
+    legacy_lua: bool,
+}
+
+fn select_config(
+    config_file: Option<PathBuf>,
+    no_config: bool,
+    config_path: Option<PathBuf>,
+    watch_paths: &mut Vec<PathBuf>,
+) -> ConfigSelection {
+    if no_config {
+        return ConfigSelection {
+            path: None,
+            default_path: None,
+            legacy_lua: false,
+        };
+    }
+    if let Some(path) = config_file {
+        push_unique_watch(
+            watch_paths,
+            std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
+        );
+        return ConfigSelection {
+            path: Some(path),
+            default_path: None,
+            legacy_lua: false,
+        };
+    }
+    let Some(path) = config_path else {
+        return ConfigSelection {
+            path: None,
+            default_path: None,
+            legacy_lua: false,
+        };
+    };
+    let is_tsx = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
+    let ts = if is_tsx {
+        path.with_extension("ts")
+    } else {
+        path.clone()
+    };
+    let tsx = if is_tsx {
+        path
+    } else {
+        path.with_extension("tsx")
+    };
+    push_unique_watch(watch_paths, ts.clone());
+    push_unique_watch(watch_paths, tsx.clone());
+    let selected = if ts.is_file() {
+        ts.clone()
+    } else if tsx.is_file() {
+        tsx
+    } else {
+        ts.clone()
+    };
+    let legacy_lua = !selected.exists() && selected.with_extension("lua").is_file();
+    ConfigSelection {
+        path: Some(selected),
+        default_path: Some(ts),
+        legacy_lua,
+    }
+}
+
+struct LoadedConfig {
+    config: config::Config,
+    text: Option<String>,
+    files: Vec<(PathBuf, String)>,
+}
+
+fn load_config(
+    config_path: Option<&Path>,
+    explicit: bool,
+    preloaded_text: Option<Option<String>>,
+    watch_paths: &mut Vec<PathBuf>,
+) -> Result<LoadedConfig> {
+    let config_text = match preloaded_text {
+        Some(text) => text,
+        None => match config_path {
+            Some(path) => read_config_file(path, explicit)?,
+            None => None,
+        },
+    };
+    let (config, files) = match (config_path, &config_text) {
+        (Some(path), Some(text)) => {
+            let evaluation = config::evaluate_with_files(path, text);
+            let eval_watch = evaluation.watch_paths;
+            if explicit {
+                watch_paths.clear();
+            }
+            for path in eval_watch {
+                push_unique_watch(watch_paths, path);
+            }
+            evaluation
+                .result
+                .with_context(|| format!("load {}", path.display()))?
+        }
+        _ => (config::Config::default(), Vec::new()),
+    };
+    Ok(LoadedConfig {
+        config,
+        text: config_text,
+        files,
+    })
 }
 
 fn read_config_file(path: &Path, explicit: bool) -> Result<Option<String>> {

@@ -149,7 +149,7 @@ keymap.set("n", "<C-h>", (event) => {
 | `toggle_backdrop()` | `action.toggleBackdrop()` |
 | `set_cursor_color(color?)` | `action.setCursorColor(color?)` |
 
-方向 `d` は `"left"`・`"right"`・`"up"`・`"down"` です。`closePane()` と `closeTab()` の `confirm` は省略でき、既定は `true` です。`activateKeyTable()` の `oneShot` も省略でき、既定は `true` です。
+方向 `d` は `"left"`・`"right"`・`"up"`・`"down"` の小文字だけで、大文字はエラーです。`closePane()` と `closeTab()` の `confirm` は省略でき、既定は `true` です。`activateKeyTable()` の `oneShot` も省略でき、既定は `true` です。
 
 ## イベントの対応
 
@@ -178,7 +178,7 @@ keymap.set("n", "<C-h>", (event) => {
 });
 ```
 
-キー関数の引数も `event.pane_id` と `event.user_vars` から `event.pane.id` と `event.pane.userVars` に変わりました。関数は `Promise`（`async` 関数）を返せず、実行時間の上限は 1 回 100 ms です。イベントハンドラも `null` や `undefined` を返すと何もせず、アクションを返したときだけ実行します。
+キー関数の引数も `event.pane_id` と `event.user_vars` から `event.pane.id` と `event.pane.userVars` に変わりました。関数は `Promise`（`async` 関数）を返せず、実行時間の上限は 1 回 100 ms です。イベントハンドラも `undefined` を返すと何もせず、`null` はエラーです。アクションを返したときだけ実行します。
 
 ## 移行後の制限
 

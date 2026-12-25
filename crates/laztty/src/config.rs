@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use laztty_session::{Direction, SshHost};
 use std::{
     path::{Path, PathBuf},
@@ -264,7 +264,7 @@ pub(crate) fn evaluate_with_files(path: &Path, source: &str) -> ConfigEvaluation
             watch_paths: vec![file],
         };
     }
-    let (mut result, mut watch_paths) = match script::evaluate(path, source) {
+    let (result, mut watch_paths) = match script::evaluate(path, source) {
         Ok((cfg, mut files)) => {
             if let Some(entry) = files.first_mut() {
                 entry.1 = raw_source;
