@@ -11,7 +11,6 @@ mod script;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use self::colors::parse_rgb;
 pub use self::colors::{Colors, Palette};
 pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
@@ -20,6 +19,7 @@ pub(crate) use self::script::{
     KeyResult, PollOutcome, ResumeReview, ScriptPane, ScriptProgress, ScriptTab, ScriptView,
     ShellHandlers,
 };
+pub(crate) use crate::color::parse_rgb;
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);

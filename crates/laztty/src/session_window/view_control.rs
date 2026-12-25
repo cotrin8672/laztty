@@ -1,7 +1,7 @@
 use super::AttachedWindow;
 use crate::{
     config::{Action, KeyTableActivation},
-    session_wire::ViewAction,
+    session_wire::{ViewAction, ViewInvocation, unix_ms},
 };
 use anyhow::{Result, ensure};
 
@@ -40,40 +40,57 @@ impl From<ViewAction> for Action {
     }
 }
 
+const MAX_CONTROL_KEY_TABLES: usize = 32;
+
+fn validate_window_action(
+    invocation: &ViewInvocation,
+    now_ms: u64,
+    selected_pane: Option<u64>,
+    selecting: bool,
+    foreground: bool,
+    key_table_depth: impl FnOnce(&str) -> Option<usize>,
+) -> Result<()> {
+    ensure!(!invocation.expired_at(now_ms), "window action expired");
+    invocation.action.validate()?;
+    ensure!(
+        !invocation.action.needs_pane() || !selecting,
+        "view selection is still updating"
+    );
+    invocation
+        .action
+        .validate_pane(invocation.pane_id, selected_pane)?;
+    ensure!(
+        !invocation.action.needs_foreground() || foreground,
+        "clipboard and interrupt actions require the active foreground window"
+    );
+    if let ViewAction::ActivateKeyTable { name, .. } = &invocation.action {
+        let depth =
+            key_table_depth(name).ok_or_else(|| anyhow::anyhow!("key table is not configured"))?;
+        ensure!(depth < MAX_CONTROL_KEY_TABLES, "key table stack is full");
+    }
+    Ok(())
+}
+
 impl AttachedWindow {
     pub(super) fn apply_view_action(&mut self) -> Result<()> {
         let Some(invocation) = self.client.take_view_action() else {
             return Ok(());
         };
         let ticket = invocation.ticket;
-        let result = (|| {
-            ensure!(!invocation.expired(), "window action expired");
-            invocation.action.validate()?;
-            ensure!(
-                !invocation.action.needs_pane() || !self.client.selection_pending(),
-                "view selection is still updating"
-            );
-            invocation
-                .action
-                .validate_pane(invocation.pane_id, self.active_terminal())?;
-            if invocation.action.needs_foreground() {
-                ensure!(
-                    self.window.has_focus() && self.focused,
-                    "clipboard and interrupt actions require the active foreground window"
-                );
-            }
-            if let ViewAction::ActivateKeyTable { name, .. } = &invocation.action {
-                ensure!(
-                    self.options.keys.has_table(name),
-                    "key table is not configured"
-                );
-                ensure!(
-                    self.shortcut.borrow().key_tables.len() < 32,
-                    "key table stack is full"
-                );
-            }
-            self.perform(invocation.action.into(), invocation.pane_id)
-        })();
+        let result = validate_window_action(
+            &invocation,
+            unix_ms(),
+            self.active_terminal(),
+            self.client.selection_pending(),
+            self.window.has_focus() && self.focused,
+            |name| {
+                self.options
+                    .keys
+                    .has_table(name)
+                    .then(|| self.shortcut.borrow().key_tables.len())
+            },
+        )
+        .and_then(|()| self.perform(invocation.action.into(), invocation.pane_id));
         self.client
             .finish_view_action(ticket, result.err().map(|error| format!("{error:#}")))
     }
@@ -164,6 +181,75 @@ mod tests {
             );
             assert_eq!(view.needs_foreground(), protected);
             assert!(Action::from(view) == shortcut);
+        }
+    }
+
+    fn invocation(action: ViewAction, pane_id: Option<u64>) -> ViewInvocation {
+        ViewInvocation {
+            action,
+            pane_id,
+            ticket: 1,
+            expires_at_ms: 100,
+        }
+    }
+
+    #[test]
+    fn window_action_rechecks_expiry_pinned_selection_and_foreground() {
+        for action in [
+            ViewAction::CopyTo,
+            ViewAction::PasteFrom,
+            ViewAction::CopyOrInterrupt,
+        ] {
+            let call = invocation(action, Some(7));
+            let check = |time, active, selecting, foreground| {
+                validate_window_action(&call, time, active, selecting, foreground, |_| None)
+            };
+            assert!(check(99, Some(7), false, true).is_ok());
+            assert!(check(100, Some(7), false, true).is_err());
+            assert!(check(101, Some(7), false, true).is_err());
+            assert!(check(99, Some(7), true, true).is_err());
+            assert!(check(99, Some(8), false, true).is_err());
+            assert!(check(99, None, false, true).is_err());
+            assert!(check(99, Some(7), false, false).is_err());
+        }
+        let scroll = invocation(ViewAction::ScrollByLine { count: 1 }, Some(7));
+        assert!(validate_window_action(&scroll, 99, Some(7), false, false, |_| None).is_ok());
+        assert!(validate_window_action(&scroll, 99, Some(7), true, false, |_| None).is_err());
+        let font = invocation(ViewAction::ResetFontSize, None);
+        assert!(validate_window_action(&font, 99, Some(7), true, false, |_| None).is_ok());
+        assert!(validate_window_action(&font, 100, Some(7), false, true, |_| None).is_err());
+    }
+
+    #[test]
+    fn configured_key_tables_and_cursor_color_are_validated_at_dispatch() {
+        let call = invocation(
+            ViewAction::ActivateKeyTable {
+                name: "editor".into(),
+                sticky: false,
+            },
+            None,
+        );
+        let validate = |depth| {
+            validate_window_action(&call, 99, Some(7), false, true, |name| {
+                assert_eq!(name, "editor");
+                depth
+            })
+        };
+        assert!(validate(None).is_err());
+        assert!(validate(Some(31)).is_ok());
+        assert!(validate(Some(32)).is_err());
+        assert!(validate(Some(33)).is_err());
+        for (color, valid) in [
+            (None, true),
+            (Some("#aBcDeF".into()), true),
+            (Some("#123".into()), false),
+            (Some("red".into()), false),
+        ] {
+            let call = invocation(ViewAction::SetCursorColor { color }, None);
+            assert_eq!(
+                validate_window_action(&call, 99, None, false, true, |_| None).is_ok(),
+                valid
+            );
         }
     }
 }

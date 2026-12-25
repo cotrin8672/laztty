@@ -2,7 +2,7 @@ use super::{Attachment, Server, session::PollOutcome, view::ViewWake};
 use crate::lock_or_recover;
 use crate::{
     session_frame::{WireImageMetaCache, WireImageSent},
-    session_pipe::Pipe,
+    session_pipe::{Pipe, Scope},
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail};
@@ -72,7 +72,9 @@ impl Server {
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
         subscribe_webviews(pipe, &writer, codec, attachment)?;
-        session.start_view_actions(id);
+        if self.scope == Scope::Logon {
+            session.start_view_actions(id);
+        }
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {

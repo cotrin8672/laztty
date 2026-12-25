@@ -17,7 +17,6 @@ mod webview;
 mod window;
 #[cfg(feature = "server")]
 pub(crate) use view_control::ViewInfo;
-#[cfg(feature = "server")]
 pub(crate) use view_control::unix_ms;
 pub use view_control::{ViewAction, ViewInvocation, ViewList};
 // Limit page requests across the whole attachment, including all mounts.

@@ -1,4 +1,5 @@
-use anyhow::{Result, ensure};
+use crate::color::parse_rgb;
+use anyhow::Result;
 use laztty_terminal_api::Rgb;
 
 pub struct Colors {
@@ -60,19 +61,6 @@ impl Palette {
         self.pane_focus_glow
             .unwrap_or(laztty_render::DEFAULT_PANE_FOCUS_GLOW)
     }
-}
-
-pub(crate) fn parse_rgb(s: &str) -> Result<Rgb> {
-    ensure!(
-        s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|c| c.is_ascii_hexdigit()),
-        "invalid color {s:?}, expected #RRGGBB"
-    );
-    let n = u32::from_str_radix(&s[1..], 16)?;
-    Ok(Rgb {
-        r: (n >> 16) as u8,
-        g: (n >> 8) as u8,
-        b: n as u8,
-    })
 }
 
 impl Colors {

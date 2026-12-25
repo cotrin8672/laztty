@@ -115,4 +115,29 @@ mod tests {
             assert!(parse(&[base.as_slice(), &[forbidden]].concat()).is_err());
         }
     }
+
+    #[test]
+    fn cli_rejects_invalid_cursor_colors_before_connecting() {
+        let base = [
+            "run",
+            "work",
+            "--session-id",
+            "fresh",
+            "--view-id",
+            "3",
+            "set-cursor-color",
+        ];
+        assert!(parse(&base).is_ok()); // reset
+        for color in ["#000000", "#aBcDeF", "#FFFFFF"] {
+            assert!(parse(&[base.as_slice(), &[color]].concat()).is_ok());
+        }
+        for color in ["red", "#123", "123456", "#12345678", "#nothex"] {
+            assert!(parse(&[base.as_slice(), &[color]].concat()).is_err());
+        }
+        let oversized = "x".repeat(129);
+        let error = parse(&[base.as_slice(), &[oversized.as_str()]].concat())
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "invalid color, expected #RRGGBB");
+    }
 }

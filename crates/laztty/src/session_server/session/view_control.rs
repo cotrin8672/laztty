@@ -213,6 +213,7 @@ impl Session {
             .as_mut()
             .and_then(|live| live.views.get_mut(&id))
             .context("unknown window view")?;
+        ensure!(controlled(view), "view is not a local native window");
         view.actions.finish(ticket, error)
     }
 }

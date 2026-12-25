@@ -1428,6 +1428,23 @@ fn view_control_routes_to_one_registered_native_window_without_cross_view_ack() 
             .collect::<Vec<_>>(),
         [a.id, b.id]
     );
+    let mut controller = None;
+    let bad = Request::InvokeView {
+        name: NAME.into(),
+        session_id: session.id().into(),
+        view_id: b.id,
+        pane_id: None,
+        action: wire::ViewAction::SetCursorColor {
+            color: Some("#123".into()),
+        },
+    };
+    let error = h
+        .server
+        .request(&mut controller, bad, std::process::id())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("expected #RRGGBB"));
+    assert!(session.take_view_action(b.id).is_none());
     std::thread::scope(|tasks| {
         let response =
             tasks.spawn(|| session.invoke_view(b.id, None, wire::ViewAction::IncreaseFontSize));

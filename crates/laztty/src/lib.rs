@@ -6,6 +6,8 @@ mod cell_row;
 mod chrome;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
+mod color;
 #[cfg(all(windows, feature = "client"))]
 mod config;
 #[cfg(all(windows, feature = "client"))]

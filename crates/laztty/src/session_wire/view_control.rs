@@ -83,16 +83,19 @@ impl ViewAction {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
-        let text = match self {
-            Self::ActivateKeyTable { name, .. } => Some(name.as_str()),
-            Self::SetCursorColor { color: Some(color) } => Some(color.as_str()),
-            _ => None,
-        };
-        if let Some(text) = text {
-            anyhow::ensure!(
-                !text.is_empty() && text.len() <= 128 && !text.contains('\0'),
-                "invalid action argument"
-            );
+        match self {
+            Self::ActivateKeyTable { name, .. } => {
+                anyhow::ensure!(
+                    !name.is_empty() && name.len() <= 128 && !name.contains('\0'),
+                    "invalid action argument"
+                );
+            }
+            Self::SetCursorColor { color: Some(color) } => {
+                // Bound malformed-input error text before parsing the same config format.
+                anyhow::ensure!(color.len() <= 128, "invalid color, expected #RRGGBB");
+                crate::color::parse_rgb(color)?;
+            }
+            _ => (),
         }
         Ok(())
     }
@@ -121,8 +124,8 @@ pub struct ViewInvocation {
 
 impl ViewInvocation {
     #[cfg(feature = "client")]
-    pub fn expired(&self) -> bool {
-        unix_ms() >= self.expires_at_ms
+    pub fn expired_at(&self, now_ms: u64) -> bool {
+        now_ms >= self.expires_at_ms
     }
 }
 
