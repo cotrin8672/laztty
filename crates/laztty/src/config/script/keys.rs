@@ -38,7 +38,14 @@ fn named_key(word: &str) -> Option<String> {
         "bslash" => "\\",
         "bar" => "|",
         _ => {
-            let number = word.strip_prefix('f')?.parse::<u8>().ok()?;
+            let suffix = word.strip_prefix('f')?;
+            if suffix.is_empty()
+                || !suffix.bytes().all(|byte| byte.is_ascii_digit())
+                || suffix.starts_with('0')
+            {
+                return None;
+            }
+            let number = suffix.parse::<u8>().ok()?;
             return (1..=24).contains(&number).then(|| format!("f{number}"));
         }
     };

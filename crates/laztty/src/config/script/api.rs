@@ -41,6 +41,15 @@ pub(super) struct Events {
     pub next_id: u64,
 }
 
+const MAX_CALL_ACTIONS: usize = 1024;
+const MAX_CALL_STRING_BYTES: usize = 1024 * 1024;
+
+struct CallBudget {
+    floor: usize,
+    actions: usize,
+    string_bytes: usize,
+}
+
 pub(super) struct State {
     pub loading: bool,
     pub config: ConfigBuilder,
@@ -49,6 +58,7 @@ pub(super) struct State {
     pub key_callbacks: Vec<JsFn>,
     pub events: Events,
     pub keymap_handle: Option<ValHandle>,
+    call: Option<CallBudget>,
 }
 
 impl State {
@@ -61,6 +71,21 @@ impl State {
             key_callbacks: Vec::new(),
             events: Events::default(),
             keymap_handle: None,
+            call: None,
+        }
+    }
+
+    pub(super) fn begin_callback(&mut self) {
+        self.call = Some(CallBudget {
+            floor: self.actions.len(),
+            actions: 0,
+            string_bytes: 0,
+        });
+    }
+
+    pub(super) fn end_callback(&mut self) {
+        if let Some(call) = self.call.take() {
+            self.actions.truncate(call.floor);
         }
     }
 
@@ -116,15 +141,62 @@ fn add_action<F>(
             Ok(action) => action,
             Err(message) => return Err(ctx.error(&message)),
         };
-        let id = {
-            let mut state = state.borrow_mut();
-            let id = state.actions.len();
-            state.actions.push(action);
-            id
+        let id = match push_action(&state, action) {
+            Ok(id) => id,
+            Err(message) => return Err(ctx.error(&message)),
         };
         Ok(action_val(ctx, id))
     });
     ctx.obj_set_str(object, name, func);
+}
+
+fn action_string_bytes(action: &Action) -> usize {
+    fn launch_bytes(command: &LaunchCommand) -> usize {
+        command
+            .args
+            .iter()
+            .map(String::len)
+            .sum::<usize>()
+            .saturating_add(command.label.as_ref().map_or(0, String::len))
+            .saturating_add(
+                command
+                    .cwd
+                    .as_ref()
+                    .map_or(0, |path| path.to_string_lossy().len()),
+            )
+    }
+    match action {
+        Action::SendString(text) => text.len(),
+        Action::SpawnCommandInNewTab(command) | Action::SpawnCommandInNewWindow(command) => {
+            launch_bytes(command)
+        }
+        Action::SpawnSshInNewTab(launch) | Action::SpawnSshInNewWindow(launch) => {
+            launch.host.as_str().len()
+        }
+        Action::ActivateKeyTable(setting) => setting.name.len(),
+        Action::SetCursorColor { color: Some(color) } => color.len(),
+        _ => 0,
+    }
+}
+
+fn push_action(state: &Rc<RefCell<State>>, action: Action) -> Result<usize, String> {
+    let mut state = state.borrow_mut();
+    if let Some(call) = &mut state.call {
+        if call.actions >= MAX_CALL_ACTIONS {
+            return Err(format!(
+                "too many actions in one callback (limit {MAX_CALL_ACTIONS})"
+            ));
+        }
+        let bytes = action_string_bytes(&action);
+        if call.string_bytes.saturating_add(bytes) > MAX_CALL_STRING_BYTES {
+            return Err("callback actions contain too much text".to_owned());
+        }
+        call.actions += 1;
+        call.string_bytes += bytes;
+    }
+    let id = state.actions.len();
+    state.actions.push(action);
+    Ok(id)
 }
 
 fn action_val(ctx: &mut HostCtx<'_>, id: usize) -> Val {
@@ -199,11 +271,11 @@ fn direction(ctx: &HostCtx<'_>, value: Val) -> Result<Direction, String> {
     let Some(text) = ctx.as_str(value) else {
         return Err("invalid pane direction".into());
     };
-    match text.to_ascii_lowercase().as_str() {
+    match text.as_str() {
         "left" => Ok(Direction::Left),
         "right" => Ok(Direction::Right),
-        "up" | "above" => Ok(Direction::Above),
-        "down" | "below" => Ok(Direction::Below),
+        "up" => Ok(Direction::Above),
+        "down" => Ok(Direction::Below),
         _ => Err("invalid pane direction".into()),
     }
 }
@@ -252,7 +324,7 @@ fn new_tab_or_window(
     tab: bool,
 ) -> Result<Action, String> {
     let value = optional_arg(args, name)?;
-    if value.is_nullish() {
+    if value.is_undefined() {
         return Ok(if tab {
             Action::SpawnTab
         } else {
@@ -360,7 +432,7 @@ fn close_action(
     tab: bool,
 ) -> Result<Action, String> {
     let value = optional_arg(args, name)?;
-    let confirm = if value.is_nullish() {
+    let confirm = if value.is_undefined() {
         true
     } else {
         if !ctx.is_plain_object(value) {
@@ -421,7 +493,7 @@ fn activate_key_table(
     }
     let table = require_string(ctx, args.get(0), name)?;
     let options = args.get(1);
-    let one_shot = if options.is_nullish() {
+    let one_shot = if options.is_undefined() {
         true
     } else {
         let options: KeyTableOptions = options::decode_action_arg(ctx, options, name)?;
@@ -435,7 +507,7 @@ fn activate_key_table(
 
 fn set_cursor_color(ctx: &HostCtx<'_>, args: DirectArgs<'_>) -> Result<Action, String> {
     let value = optional_arg(args, "setCursorColor")?;
-    let color = if value.is_nullish() {
+    let color = if value.is_undefined() {
         None
     } else {
         Some(require_string(ctx, value, "setCursorColor")?)
@@ -540,8 +612,8 @@ struct KeymapOptions {
     nowait: Option<bool>,
 }
 
-fn keymap_options(ctx: &HostCtx<'_>, value: Val) -> Result<KeymapOptions, String> {
-    if value.is_nullish() {
+fn keymap_options(ctx: &mut HostCtx<'_>, value: Val) -> Result<KeymapOptions, String> {
+    if value.is_undefined() {
         return Ok(KeymapOptions::default());
     }
     if !ctx.is_plain_object(value) {
@@ -617,6 +689,9 @@ fn native_keymap_set(
     if !state.borrow().loading {
         return Err("keymap.set must be called while loading the configuration".into());
     }
+    if args.len() > 4 {
+        return Err("keymap.set expects at most four arguments".into());
+    }
     let modes = parse_modes(ctx, args.get(0))?;
     let lhs_value = args.get(1);
     let Some(lhs) = ctx.as_str(lhs_value) else {
@@ -628,6 +703,18 @@ fn native_keymap_set(
     let key_sequence =
         keys::parse_sequence(&lhs, Some(&leader)).map_err(|error| error.to_string())?;
     let id = keys_id(&key_sequence);
+    if opts.unique.unwrap_or(false) {
+        let state_ref = state.borrow();
+        for mode in &modes {
+            if state_ref
+                .mappings
+                .get(mode)
+                .is_some_and(|table| table.contains_key(&id))
+            {
+                return Err(format!("duplicate key mapping: {lhs}"));
+            }
+        }
+    }
     let (action, stored_rhs) = if ctx.is_fn(rhs_value) {
         let Some(func) = JsFn::pin(ctx, rhs_value) else {
             return Err("expected an action, key function or key string".into());
@@ -651,18 +738,6 @@ fn native_keymap_set(
     } else {
         return Err("expected an action, key function or key string".into());
     };
-    if opts.unique.unwrap_or(false) {
-        let state_ref = state.borrow();
-        for mode in &modes {
-            if state_ref
-                .mappings
-                .get(mode)
-                .is_some_and(|table| table.contains_key(&id))
-            {
-                return Err(format!("duplicate key mapping: {lhs}"));
-            }
-        }
-    }
     let binding = StoredBinding {
         keys: key_sequence,
         lhs,
@@ -689,6 +764,9 @@ fn native_keymap_del(
 ) -> Result<Val, String> {
     if !state.borrow().loading {
         return Err("keymap.del must be called while loading the configuration".into());
+    }
+    if args.len() > 2 {
+        return Err("keymap.del expects at most two arguments".into());
     }
     let modes = parse_modes(ctx, args.get(0))?;
     let lhs_value = args.get(1);
@@ -734,7 +812,10 @@ fn native_keymap_list(
     state: &Rc<RefCell<State>>,
     args: DirectArgs<'_>,
 ) -> Result<Val, String> {
-    let selected = if args.get(0).is_nullish() {
+    if args.len() > 1 {
+        return Err("keymap.list expects at most one argument".into());
+    }
+    let selected = if args.get(0).is_undefined() {
         None
     } else {
         Some(parse_modes(ctx, args.get(0))?)
@@ -800,6 +881,9 @@ fn native_on(
 ) -> Result<Val, String> {
     if !state.borrow().loading {
         return Err("on must be called while loading the configuration".into());
+    }
+    if args.len() > 2 {
+        return Err("on expects at most two arguments".into());
     }
     let name = ctx
         .as_str(args.get(0))
@@ -876,7 +960,7 @@ pub(super) fn install_module(
 pub(super) fn read_keymap_options(
     script: &rune_psychoscript::Script,
     handle: ValHandle,
-) -> Result<(Chord, u32), String> {
+) -> Result<u32, String> {
     script
         .with_ctx(|ctx| {
             let object = ctx.get_val(handle);
@@ -894,11 +978,10 @@ pub(super) fn read_keymap_options(
             let timeout_value = ctx
                 .obj_get_str(object, "timeout")
                 .ok_or_else(|| "invalid timeoutlen".to_owned())?;
-            let timeout = timeout_value
+            timeout_value
                 .as_i64()
                 .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "invalid timeoutlen".to_owned())?;
-            Ok((leader.into_iter().next().expect("one key"), timeout))
+                .ok_or_else(|| "invalid timeoutlen".to_owned())
         })
         .ok_or_else(|| "configuration VM is not running".to_owned())?
 }

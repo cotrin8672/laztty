@@ -50,6 +50,32 @@ pub(crate) struct ResumeReview {
     panes: BTreeMap<u64, bool>,
 }
 
+pub(crate) struct DispatchOutcome {
+    pub actions: Vec<Action>,
+    pub error: Option<anyhow::Error>,
+}
+
+struct CallGuard {
+    state: Rc<RefCell<State>>,
+}
+
+impl CallGuard {
+    fn new(state: &Rc<RefCell<State>>) -> Self {
+        state.borrow_mut().begin_callback();
+        Self {
+            state: Rc::clone(state),
+        }
+    }
+}
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            state.end_callback();
+        }
+    }
+}
+
 fn script_error(error: ScriptError) -> anyhow::Error {
     if error.kind == ErrorKind::Timeout && !error.message.contains("timed out") {
         anyhow!("timed out: {}", error.message)
@@ -63,24 +89,18 @@ fn is_fatal(error: &ScriptError) -> bool {
 }
 
 impl Runtime {
-    fn rebuild(&mut self) {
+    fn rebuild(&mut self) -> Result<()> {
         if !self.needs_rebuild {
-            return;
+            return Ok(());
         }
-        match build_loaded(self.sources.clone()) {
-            Ok((loaded, _)) => {
-                self.loaded = loaded;
-                self.needs_rebuild = false;
-            }
-            Err(error) => {
-                tracing::warn!("rebuild configuration VM: {error:#}");
-            }
-        }
+        let (loaded, _) = build_loaded(self.sources.clone())?;
+        self.loaded = loaded;
+        self.needs_rebuild = false;
+        Ok(())
     }
 
     fn recover_after_failure(&mut self) {
         self.needs_rebuild = true;
-        self.rebuild();
     }
 
     fn key(
@@ -98,63 +118,56 @@ impl Runtime {
         let pane = i64::try_from(pane_id).map_err(|_| {
             ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range")
         })?;
-        let mut pane_map = BTreeMap::new();
-        pane_map.insert("id".into(), Data::Integer(pane));
-        pane_map.insert("userVars".into(), user_vars_data(user_vars));
         let mut event = BTreeMap::new();
-        event.insert("pane".into(), Data::Map(pane_map));
+        event.insert("pane".into(), pane_data(pane, Some(user_vars)));
         let data = Data::Map(event);
+        let guard = CallGuard::new(&self.loaded.state);
         let value = call_js(&self.loaded.script, &func, &data)?;
-        decode_key_result(&self.loaded.state, value)
+        let result = decode_key_result(&self.loaded.state, value);
+        drop(guard);
+        result
     }
 
-    fn dispatch(&self, event: &PaneEvent) -> std::result::Result<Vec<Action>, ScriptError> {
-        let (registrations, payload) = {
-            let state = self.loaded.state.borrow();
-            match &event.event {
-                ShellEvent::UserVarSet { name, value } => {
-                    if state.events.user_var_changed.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    let regs: Vec<_> = state
-                        .events
-                        .user_var_changed
-                        .iter()
-                        .map(|registration| (registration.id, registration.func.clone()))
-                        .collect();
-                    (regs, Some((name.clone(), value.clone())))
-                }
-                ShellEvent::CommandFinished { exit_code: _ } => {
-                    if state.events.command_finished.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    let regs: Vec<_> = state
-                        .events
-                        .command_finished
-                        .iter()
-                        .map(|registration| (registration.id, registration.func.clone()))
-                        .collect();
-                    (regs, None)
-                }
-            }
-        };
+    fn dispatch(
+        &self,
+        event: &PaneEvent,
+        user_vars: &UserVars,
+    ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
         let pane = i64::try_from(event.pane_id).map_err(|_| {
-            ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range")
+            (
+                Vec::new(),
+                ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range"),
+            )
         })?;
-        let data = if let Some((name, value)) = payload {
-            let mut event_map = BTreeMap::new();
-            event_map.insert("pane".into(), pane_data(pane, None));
-            event_map.insert("name".into(), Data::String(name));
-            event_map.insert("value".into(), Data::String(value));
-            Data::Map(event_map)
-        } else {
-            let ShellEvent::CommandFinished { exit_code } = event.event else {
-                unreachable!("payload must match the event kind");
-            };
-            let mut event_map = BTreeMap::new();
-            event_map.insert("pane".into(), pane_data(pane, None));
-            event_map.insert("exitCode".into(), Data::Integer(i64::from(exit_code)));
-            Data::Map(event_map)
+        let pane = pane_data(pane, Some(user_vars));
+        let (registrations, data) = match &event.event {
+            ShellEvent::UserVarSet { name, value } => {
+                let state = self.loaded.state.borrow();
+                let registrations: Vec<(u64, JsFn)> = state
+                    .events
+                    .user_var_changed
+                    .iter()
+                    .map(|registration| (registration.id, registration.func.clone()))
+                    .collect();
+                let mut event_map = BTreeMap::new();
+                event_map.insert("pane".into(), pane);
+                event_map.insert("name".into(), Data::String(name.clone()));
+                event_map.insert("value".into(), Data::String(value.clone()));
+                (registrations, Data::Map(event_map))
+            }
+            ShellEvent::CommandFinished { exit_code } => {
+                let state = self.loaded.state.borrow();
+                let registrations: Vec<(u64, JsFn)> = state
+                    .events
+                    .command_finished
+                    .iter()
+                    .map(|registration| (registration.id, registration.func.clone()))
+                    .collect();
+                let mut event_map = BTreeMap::new();
+                event_map.insert("pane".into(), pane);
+                event_map.insert("exitCode".into(), Data::Integer(i64::from(*exit_code)));
+                (registrations, Data::Map(event_map))
+            }
         };
         let mut actions = Vec::new();
         for (id, func) in registrations {
@@ -170,9 +183,20 @@ impl Runtime {
             if !active {
                 continue;
             }
-            let value = call_js(&self.loaded.script, &func, &data)?;
-            if let Some(action) = decode_event_result(&self.loaded.state, value)? {
-                actions.push(action);
+            let guard = CallGuard::new(&self.loaded.state);
+            let value = match call_js(&self.loaded.script, &func, &data) {
+                Ok(value) => value,
+                Err(error) => {
+                    drop(guard);
+                    return Err((actions, error));
+                }
+            };
+            let decoded = decode_event_result(&self.loaded.state, value);
+            drop(guard);
+            match decoded {
+                Ok(Some(action)) => actions.push(action),
+                Ok(None) => {}
+                Err(error) => return Err((actions, error)),
             }
         }
         Ok(actions)
@@ -182,7 +206,9 @@ impl Runtime {
         let Some(func) = self.loaded.resume_callback.clone() else {
             return Ok(false);
         };
+        let guard = CallGuard::new(&self.loaded.state);
         let value = call_js(&self.loaded.script, &func, data)?;
+        drop(guard);
         Ok(matches!(value, Data::String(text) if text == "skip"))
     }
 }
@@ -224,18 +250,29 @@ impl ShellHandlers {
         }
     }
 
-    pub(crate) fn dispatch(&self, event: &PaneEvent) -> Result<Vec<Action>> {
+    pub(crate) fn dispatch(&self, event: &PaneEvent, user_vars: &UserVars) -> DispatchOutcome {
         let Some(runtime) = &self.0 else {
-            return Ok(Vec::new());
+            return DispatchOutcome {
+                actions: Vec::new(),
+                error: None,
+            };
         };
-        runtime.borrow_mut().rebuild();
+        if let Err(error) = runtime.borrow_mut().rebuild() {
+            return DispatchOutcome {
+                actions: Vec::new(),
+                error: Some(error.context("rebuild TypeScript configuration")),
+            };
+        }
         let result = {
             let runtime = runtime.borrow();
-            runtime.dispatch(event)
+            runtime.dispatch(event, user_vars)
         };
         match result {
-            Ok(actions) => Ok(actions),
-            Err(error) => {
+            Ok(actions) => DispatchOutcome {
+                actions,
+                error: None,
+            },
+            Err((actions, error)) => {
                 if is_fatal(&error) {
                     runtime.borrow_mut().recover_after_failure();
                 }
@@ -247,7 +284,10 @@ impl ShellHandlers {
                         "TypeScript handler for command completion".to_owned()
                     }
                 };
-                Err(script_error(error).context(context))
+                DispatchOutcome {
+                    actions,
+                    error: Some(script_error(error).context(context)),
+                }
             }
         }
     }
@@ -263,7 +303,9 @@ impl ShellHandlers {
             .0
             .as_ref()
             .context("no TypeScript key function is loaded")?;
-        runtime.borrow_mut().rebuild();
+        if let Err(error) = runtime.borrow_mut().rebuild() {
+            return Err(error.context("TypeScript key function"));
+        }
         let result = {
             let runtime = runtime.borrow();
             runtime.key(index, pane_id, user_vars)
@@ -318,7 +360,10 @@ impl ResumeReview {
         );
         let data = Data::Map(candidate);
         let runtime = &self.runtime;
-        runtime.borrow_mut().rebuild();
+        if let Err(error) = runtime.borrow_mut().rebuild() {
+            tracing::warn!("rebuild configuration VM: {error:#}");
+            return false;
+        }
         let result = {
             let runtime = runtime.borrow();
             runtime.resume(&data)
@@ -366,6 +411,9 @@ fn call_js(script: &Script, func: &JsFn, data: &Data) -> std::result::Result<Dat
         func,
         |ctx| [data.to_val(ctx)],
         |ctx, value| {
+            if value.is_null() {
+                return Err("null is not a valid callback result".to_owned());
+            }
             if is_promise(ctx, value) {
                 return Err("async handlers are unsupported".to_owned());
             }
@@ -460,8 +508,7 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
         .borrow()
         .keymap_handle
         .context("keymap module is missing")?;
-    let (_leader, timeout) =
-        api::read_keymap_options(&script, handle).map_err(|message| anyhow!(message))?;
+    let timeout = api::read_keymap_options(&script, handle).map_err(|message| anyhow!(message))?;
     let (mut config, resume_callback) = {
         let mut state = state.borrow_mut();
         std::mem::take(&mut state.config).finish()

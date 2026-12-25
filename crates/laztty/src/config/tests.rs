@@ -147,6 +147,8 @@ fn invalid_key_notation_and_removed_config_spellings_are_rejected() {
         "<Return>",
         "<Hyper-x>",
         "<F25>",
+        "<F01>",
+        "<F+1>",
         "<C-C-x>",
     ] {
         assert!(
@@ -164,6 +166,10 @@ fn invalid_key_notation_and_removed_config_spellings_are_rejected() {
         r#"keymap.set("n","<CR>","x",{table:"n"});"#,
         r#"keymap.set("n","a","x",false);"#,
         r#"keymap.set("n","a","x"); keymap.set("n","a","y",{unique:true});"#,
+        r#"keymap.set("n","a","x",{},1);"#,
+        r#"keymap.del("n","a",1);"#,
+        r#"keymap.list("n",1);"#,
+        r#"on("commandFinished", ()=>{}, 1);"#,
         "keymap.timeout = -1;",
         r#"keymap.del("n","b");"#,
         r#"keymap.set("n","a",action.SpawnTab);"#,
@@ -299,10 +305,12 @@ fn background_settings_accept_inclusive_opacities_and_keep_validation_order() {
         for invalid in ["-0.1", "1.1", "NaN", "Infinity", "-Infinity"] {
             let source = ts(&format!("config({{ window: {{ {key}: {invalid} }} }});"));
             let error = evaluate(path, &source).err().expect("invalid opacity");
-            assert_eq!(
-                error.to_string(),
-                format!("{field} must be between 0 and 1")
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("{field} must be between 0 and 1")),
+                "{message}"
             );
+            assert!(message.contains("opacity.ts:2:"), "{message}");
         }
     }
     let error = evaluate(
@@ -311,7 +319,15 @@ fn background_settings_accept_inclusive_opacities_and_keep_validation_order() {
     )
     .err()
     .expect("both opacities invalid");
-    assert_eq!(error.to_string(), "window.opacity must be between 0 and 1");
+    let message = error.to_string();
+    assert!(
+        message.contains("window.opacity must be between 0 and 1"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("window.toggleOpacity"),
+        "first invalid field must be reported: {message}"
+    );
 }
 
 #[test]
@@ -342,6 +358,10 @@ fn rejects_malformed_settings_and_unsupported_actions() {
 fn invalid_keymap_actions_fail_at_the_action_not_the_config_shape() {
     for (rhs, reason) in [
         (r#"action.splitPane("Sideways")"#, "invalid pane direction"),
+        (r#"action.splitPane("Left")"#, "invalid pane direction"),
+        (r#"action.focusPane("Up")"#, "invalid pane direction"),
+        (r#"action.splitPane("above")"#, "invalid pane direction"),
+        (r#"action.focusPane("below")"#, "invalid pane direction"),
         (r#"action.newTab({ ssh: "-o" })"#, "SSH"),
         (r#"action.newWindow({ ssh: "lab", args: [] })"#, "args"),
         ("{ kind: 'BadAction' }", "laztty action"),
@@ -417,4 +437,74 @@ if (keymap.list("resize").length !== 1) throw new Error("deleted");
         Some(Action::SpawnTab)
     ));
     assert!(!map.matching("n", &[(u16::from(b'A'), 0)]).1);
+}
+
+#[test]
+fn config_ranges_and_empty_programs_fail_at_the_config_call_with_location() {
+    let path = Path::new("checked.ts");
+    for (source, expected) in [
+        (r#"config({ shell: { program: [] } });"#, "shell.program"),
+        (
+            r#"config({ shell: { program: ["   "] } });"#,
+            "shell.program",
+        ),
+        (
+            r#"config({ shell: { program: ["", "x"] } });"#,
+            "shell.program",
+        ),
+        (
+            r#"config({ shell: { launchMenu: [{ args: ["  "] }] } });"#,
+            "launch command",
+        ),
+        (r#"config({ font: { family: "  " } });"#, "font.family"),
+        (r#"config({ font: { size: 0 } });"#, "font.size"),
+        (r#"config({ font: { size: 257 } });"#, "font.size"),
+        (r#"config({ font: { zoomFactor: 1 } });"#, "font.zoomFactor"),
+        (
+            r#"config({ font: { zoomFactor: 2.1 } });"#,
+            "font.zoomFactor",
+        ),
+        (r#"config({ window: { cols: 1 } });"#, "window.cols"),
+        (r#"config({ window: { rows: 0 } });"#, "window.rows"),
+        (
+            r#"config({ window: { opacity: -0.1 } });"#,
+            "window.opacity",
+        ),
+        (r#"config({ window: { opacity: NaN } });"#, "window.opacity"),
+        (
+            r#"config({ window: { toggleOpacity: 1.1 } });"#,
+            "window.toggleOpacity",
+        ),
+        (
+            r#"config({ cursor: { blinkInterval: 0 } });"#,
+            "cursor.blinkInterval",
+        ),
+        (
+            r#"config({ images: { storageMiB: 0 } });"#,
+            "images.storageMiB",
+        ),
+    ] {
+        let error = evaluate(path, &ts(source)).err().expect(source);
+        let message = format!("{error:#}");
+        assert!(message.contains(expected), "{source}: {message}");
+        assert!(message.contains("checked.ts"), "{source}: {message}");
+        assert!(message.contains(":2:"), "{source}: {message}");
+    }
+}
+
+#[test]
+fn non_typescript_configuration_files_are_rejected() {
+    use crate::options::Options;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ts_path = dir.path().join("laztty.ts");
+    for extension in ["js", "jsx", "json", "mjs", "cjs"] {
+        let path = ts_path.with_extension(extension);
+        std::fs::write(&path, ts("config({ font: { size: 99 } });")).unwrap();
+        assert!(
+            Options::parse(["--config-file".to_owned(), path.display().to_string()].into_iter())
+                .is_err(),
+            "{extension} must be rejected as an explicit configuration file"
+        );
+    }
 }

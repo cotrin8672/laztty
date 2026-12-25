@@ -73,7 +73,7 @@ getrandom = "0.4"
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true, features = ["serde"] }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true }
 tempfile.workspace = true
 hmac = { version = "0.13", optional = true }
 sha2 = "0.11"

@@ -1,6 +1,5 @@
 use anyhow::{Result, ensure};
 use laztty_session::{Direction, SshHost};
-use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -22,14 +21,10 @@ pub(crate) use self::script::{KeyResult, ResumeReview, ShellHandlers};
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub default_prog: Vec<String>,
-    #[serde(deserialize_with = "deserialize_program_resume")]
     pub program_resume: ProgramResume,
     pub launch_menu: Vec<LaunchCommand>,
-    #[serde(deserialize_with = "deserialize_color_output")]
     pub color_output: laztty_terminal_api::ColorOutput,
     pub font: Option<String>,
     pub font_size: f32,
@@ -41,7 +36,6 @@ pub struct Config {
     pub win32_system_backdrop: Backdrop,
     pub colors: Colors,
     pub clipboard_read: ClipboardReadPolicy,
-    #[serde(skip)]
     pub keymap: KeyMap,
     pub report_unmodified_auxiliary_buttons: bool,
     pub start_maximized: bool,
@@ -52,7 +46,6 @@ pub struct Config {
     pub cursor_blink_rate: u32,
     pub cursor_jump_trail: bool,
     pub kitty_graphics: laztty_terminal_api::KittyGraphicsOptions,
-    #[serde(skip)]
     pub(crate) shell_handlers: ShellHandlers,
 }
 
@@ -89,8 +82,7 @@ impl Default for Config {
 }
 
 /// Whether a program in the focused pane may read the clipboard with OSC 52.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardReadPolicy {
     /// Ask in a dialog for each query.
     #[default]
@@ -101,7 +93,7 @@ pub enum ClipboardReadPolicy {
     Deny,
 }
 
-#[derive(Default, Clone, Copy, Deserialize)]
+#[derive(Default, Clone, Copy)]
 pub enum CursorStyle {
     #[default]
     BlinkingBlock,
@@ -132,110 +124,25 @@ pub struct ProgramResume {
     pub rules: Vec<crate::session_wire::ProgramRule>,
 }
 
-fn deserialize_program_resume<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<ProgramResume, D::Error> {
-    use crate::session_wire::{ProgramArgument, ProgramRule};
-    use serde::de::Error;
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Setting {
-        mode: String,
-        rules: Option<Vec<Rule>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Rule {
-        executable: String,
-        args: Vec<Arg>,
-        cwd_under: String,
-    }
-    #[derive(Deserialize)]
-    #[serde(untagged, deny_unknown_fields)]
-    enum Arg {
-        Literal(String),
-        Pattern { r#type: String },
-    }
-    let setting = Setting::deserialize(deserializer)?;
-    let mut result = ProgramResume::default();
-    match (setting.mode.as_str(), setting.rules) {
-        ("off", None) => (),
-        ("ask", None) => result.enabled = true,
-        ("allowlist", Some(rules)) if rules.len() <= 64 => {
-            result.enabled = true;
-            for rule in rules {
-                if !Path::new(&rule.executable).is_absolute()
-                    || !Path::new(&rule.cwd_under).is_absolute()
-                    || rule.args.len() >= 64
-                {
-                    return Err(D::Error::custom(
-                        "program_resume requires absolute executable and cwd_under and at most 63 args",
-                    ));
-                }
-                let args = rule
-                    .args
-                    .into_iter()
-                    .map(|arg| match arg {
-                        Arg::Literal(text) => Ok(ProgramArgument::Literal(text)),
-                        Arg::Pattern { r#type } if r#type == "uuid" => Ok(ProgramArgument::Uuid),
-                        _ => Err(D::Error::custom("unsupported program argument type")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                result.rules.push(ProgramRule {
-                    image: rule.executable,
-                    args,
-                    cwd_under: rule.cwd_under,
-                });
-            }
-        }
-        _ => {
-            return Err(D::Error::custom(
-                "program_resume expects 'ask', 'off', or 'allowlist' with up to 64 rules",
-            ));
-        }
-    }
-    Ok(result)
-}
-
-fn deserialize_color_output<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<laztty_terminal_api::ColorOutput, D::Error> {
-    use laztty_terminal_api::ColorOutput;
-    let setting = String::deserialize(deserializer)?;
-    match setting.as_str() {
-        "auto" => Ok(ColorOutput::Auto),
-        "always" => Ok(ColorOutput::Always),
-        "never" => Ok(ColorOutput::Never),
-        _ => Err(serde::de::Error::custom(
-            "color_output expects 'auto', 'always', or 'never'",
-        )),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Decorations {
-    #[serde(rename = "TITLE|RESIZE")]
     Full,
-    #[serde(rename = "RESIZE")]
     Resize,
 }
 
-#[derive(Deserialize)]
 pub enum Backdrop {
     Acrylic,
     Disable,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LaunchCommand {
     pub label: Option<String>,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SshLaunch {
     pub host: SshHost,
 }
@@ -245,8 +152,7 @@ pub(crate) enum LaunchTarget<'a> {
     Ssh(&'a SshHost),
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", content = "value")]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Action {
     ShowLauncher,
     SpawnTab,
@@ -271,7 +177,7 @@ pub enum Action {
     /// Widen (positive) or narrow (negative) this window's tab sidebar by columns.
     AdjustSidebarWidth(i16),
     ActivateTabRelative(i32),
-    ActivateTab(#[serde(deserialize_with = "deserialize_tab_index")] isize),
+    ActivateTab(isize),
     CloseCurrentTab(bool),
     ActivateKeyTable(KeyTableActivation),
     PopKeyTable,
@@ -291,21 +197,6 @@ pub enum Action {
     },
     /// A Lua function bound to a key, by its index in the loaded configuration.
     KeyCallback(usize),
-}
-
-fn deserialize_tab_index<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<isize, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum TabIndex {
-        Number(isize),
-        BigInt(String),
-    }
-    match TabIndex::deserialize(deserializer)? {
-        TabIndex::Number(value) => Ok(value),
-        TabIndex::BigInt(value) => value.parse().map_err(serde::de::Error::custom),
-    }
 }
 
 pub fn default_path() -> Option<PathBuf> {
@@ -351,67 +242,6 @@ pub(crate) fn evaluate_with_files(
     let (cfg, mut files) = script::evaluate(path, source)?;
     if let Some(entry) = files.first_mut() {
         entry.1 = raw_source;
-    }
-    ensure!(
-        (2..=32767).contains(&cfg.initial_cols),
-        "window.cols must be between 2 and 32767"
-    );
-    ensure!(
-        (1..=32767).contains(&cfg.initial_rows),
-        "window.rows must be between 1 and 32767"
-    );
-    if let Some(font) = &cfg.font {
-        ensure!(
-            !font.trim().is_empty(),
-            "font.family must have a family name"
-        );
-    }
-    ensure!(
-        cfg.font_size > 0. && cfg.font_size <= 256.,
-        "font.size must be positive and at most 256"
-    );
-    ensure!(
-        (1.01..=2.).contains(&cfg.font_zoom_factor),
-        "font.zoomFactor must be between 1.01 and 2"
-    );
-    for (name, opacity) in [
-        ("window.opacity", cfg.window_background_opacity),
-        ("window.toggleOpacity", Some(cfg.backdrop_toggle_opacity)),
-    ] {
-        ensure!(
-            opacity.is_none_or(|value| (0. ..=1.).contains(&value)),
-            "{name} must be between 0 and 1"
-        );
-    }
-    ensure!(
-        cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
-        "shell.program must include an executable"
-    );
-    ensure!(
-        cfg.cursor_blink_rate != 0,
-        "cursor.blinkInterval must be positive"
-    );
-    ensure!(
-        (1..=256).contains(&cfg.kitty_graphics.image_storage_mib),
-        "images.storageMiB must be between 1 and 256"
-    );
-    for entry in cfg
-        .launch_menu
-        .iter()
-        .chain(
-            cfg.keymap
-                .bindings()
-                .filter_map(|binding| match &binding.action {
-                    Action::SpawnCommandInNewWindow(command)
-                    | Action::SpawnCommandInNewTab(command) => Some(command),
-                    _ => None,
-                }),
-        )
-    {
-        ensure!(
-            entry.args.first().is_some_and(|s| !s.trim().is_empty()),
-            "launch command must include an executable"
-        );
     }
     Ok((cfg, files))
 }

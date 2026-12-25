@@ -45,17 +45,24 @@ on("commandFinished", (event) => {
     let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
     assert!(cfg.shell_handlers.filter().command_finished);
     let result = |exit_code| {
-        cfg.shell_handlers.dispatch(&PaneEvent {
-            pane_id: 27,
-            event: ShellEvent::CommandFinished { exit_code },
-        })
+        cfg.shell_handlers.dispatch(
+            &PaneEvent {
+                pane_id: 27,
+                event: ShellEvent::CommandFinished { exit_code },
+            },
+            &UserVars::default(),
+        )
     };
+    let outcome = result(-42);
+    assert!(outcome.error.is_none());
     assert!(matches!(
-        result(-42).unwrap().as_slice(),
+        outcome.actions.as_slice(),
         [Action::SetCursorColor { color: Some(color) }] if color == "#f07878"
     ));
+    let outcome = result(0);
+    assert!(outcome.error.is_none());
     assert!(matches!(
-        result(0).unwrap().as_slice(),
+        outcome.actions.as_slice(),
         [Action::SetCursorColor { color: None }]
     ));
 }
@@ -99,64 +106,46 @@ on("userVarChanged", (event) => {
         },
     };
     let handlers = load();
-    assert!(
-        handlers
-            .dispatch(&user_var(27, "unregistered", ""))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        handlers
-            .dispatch(&user_var(27, "navigate", ""))
-            .unwrap()
-            .is_empty()
-    );
-    let error = handlers
-        .dispatch(&user_var(u64::MAX, "navigate", ""))
-        .err()
-        .unwrap();
+    let vars = UserVars::default();
+    let dispatch = |event: PaneEvent| handlers.dispatch(&event, &vars);
+    let outcome = dispatch(user_var(27, "unregistered", ""));
+    assert!(outcome.error.is_none() && outcome.actions.is_empty());
+    let outcome = dispatch(user_var(27, "navigate", ""));
+    assert!(outcome.error.is_none() && outcome.actions.is_empty());
+    let outcome = dispatch(user_var(u64::MAX, "navigate", ""));
+    let error = outcome.error.unwrap();
+    assert!(outcome.actions.is_empty());
     assert!(format!("{error:#}").contains("integer range"));
+    let outcome = dispatch(user_var(27, "navigate", "日本"));
+    assert!(outcome.error.is_none());
     assert!(matches!(
-        handlers
-            .dispatch(&user_var(27, "navigate", "日本"))
-            .unwrap()
-            .as_slice(),
+        outcome.actions.as_slice(),
         [Action::AdjustPaneSize(Direction::Right, 1)]
     ));
-    assert!(
-        handlers
-            .dispatch(&user_var(27, "navigate", "invalid"))
-            .is_err()
-    );
-    let error = handlers
-        .dispatch(&user_var(27, "navigate", "timeout"))
-        .err()
-        .unwrap();
+    let outcome = dispatch(user_var(27, "navigate", "invalid"));
+    assert!(outcome.error.is_some() && outcome.actions.is_empty());
+    let outcome = dispatch(user_var(27, "navigate", "timeout"));
+    let error = outcome.error.unwrap();
+    assert!(outcome.actions.is_empty());
     assert!(format!("{error:#}").contains("timed out"));
     // The runtime is rebuilt from the same source after a fatal callback.
+    let outcome = dispatch(user_var(27, "navigate", "日本"));
+    assert!(outcome.error.is_none());
     assert!(matches!(
-        handlers
-            .dispatch(&user_var(27, "navigate", "日本"))
-            .unwrap()
-            .as_slice(),
+        outcome.actions.as_slice(),
         [Action::AdjustPaneSize(Direction::Right, 1)]
     ));
+    let outcome = dispatch(user_var(27, "fallback", "set"));
+    assert!(outcome.error.is_none());
     assert!(matches!(
-        handlers
-            .dispatch(&user_var(27, "fallback", "set"))
-            .unwrap()
-            .as_slice(),
+        outcome.actions.as_slice(),
         [Action::ActivatePaneDirection(Direction::Left)]
     ));
     std::fs::write(&path, "").unwrap();
     let handlers = load();
     assert!(handlers.filter().is_empty());
-    assert!(
-        handlers
-            .dispatch(&user_var(27, "navigate", "日本"))
-            .unwrap()
-            .is_empty()
-    );
+    let outcome = handlers.dispatch(&user_var(27, "navigate", "日本"), &vars);
+    assert!(outcome.error.is_none() && outcome.actions.is_empty());
 }
 
 #[test]
@@ -180,6 +169,9 @@ const values = [
 ];
 if (values.length !== 38) throw new Error("action count");
 if (action.show_launcher !== undefined || action.SpawnTab !== undefined) throw new Error("alias");
+const names = Object.keys(action).sort().join(",");
+const expected = "activateKeyTable,activateTab,activateTabRelative,clearScrollback,closePane,closeTab,commandPalette,copy,copyMode,copyOrInterrupt,decreaseFontSize,focusPane,increaseFontSize,minimizeWindow,newTab,newWindow,paste,popKeyTable,releaseWebviewFocus,reloadConfig,resetFontSize,resizePane,resizeSidebar,scrollLines,scrollPages,scrollPrompts,search,sendText,setCursorColor,showLauncher,splitPane,toggleBackdrop,toggleFullScreen,toggleMaximizeWindow";
+if (names !== expected) throw new Error("action names: " + names);
 for (let index = 0; index < values.length; index++) {
   keymap.set("n", "key" + index, values[index]);
 }
@@ -416,11 +408,11 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
             "window.cols must be between 2 and 32767",
         ),
         (
-            r#"keymap.set("n", "x", action.resizePane("Left", 0));"#,
+            r#"keymap.set("n", "x", action.resizePane("left", 0));"#,
             "expected positive cell count",
         ),
         (
-            r#"keymap.set("n", "x", action.resizePane("Left", 1, 2));"#,
+            r#"keymap.set("n", "x", action.resizePane("left", 1, 2));"#,
             "resizePane expects direction and cell count",
         ),
         (
@@ -645,20 +637,20 @@ on("commandFinished", () => action.newTab());
 on("commandFinished", () => action.search());
 keymap.set("n", "p", () => "pass");
 keymap.set("n", "u", () => undefined);
-keymap.set("n", "n", () => null);
 off();
 "#),
     )
     .unwrap();
-    let actions = cfg
-        .shell_handlers
-        .dispatch(&PaneEvent {
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
             pane_id: 5,
             event: ShellEvent::CommandFinished { exit_code: 1 },
-        })
-        .unwrap();
+        },
+        &UserVars::default(),
+    );
+    assert!(outcome.error.is_none());
     assert!(matches!(
-        actions.as_slice(),
+        outcome.actions.as_slice(),
         [Action::SpawnTab, Action::Search]
     ));
     let index = |key: u8| {
@@ -677,10 +669,6 @@ off();
         cfg.shell_handlers.key(index(b'u'), 5, &vars).unwrap(),
         KeyResult::Consumed
     ));
-    assert!(matches!(
-        cfg.shell_handlers.key(index(b'n'), 5, &vars).unwrap(),
-        KeyResult::Consumed
-    ));
 }
 
 #[test]
@@ -690,41 +678,16 @@ on("commandFinished", async () => action.newTab());
 keymap.set("n", "a", action.newTab());
 "#);
     let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
-    let error = cfg
-        .shell_handlers
-        .dispatch(&PaneEvent {
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
             pane_id: 5,
             event: ShellEvent::CommandFinished { exit_code: 0 },
-        })
-        .err()
-        .unwrap();
+        },
+        &UserVars::default(),
+    );
+    let error = outcome.error.unwrap();
+    assert!(outcome.actions.is_empty());
     assert!(format!("{error:#}").contains("unsupported"), "{error:#}");
-    let error = evaluate(
-        Path::new("post.ts"),
-        &ts(r#"
-let callLater = () => {};
-on("commandFinished", () => { callLater(); });
-keymap.set("n", "x", () => {
-  try { config({}); } catch (error) { return action.newTab(); }
-  return undefined;
-});
-"#),
-    );
-    // Calls after evaluation are rejected by the runtime; register a callback that tries it.
-    assert!(error.is_ok());
-    let cfg = evaluate(
-        Path::new("post2.ts"),
-        &ts(r#"
-let rejected = false;
-keymap.set("n", "x", () => {
-  try { keymap.set("n", "y", "z"); } catch (error) { rejected = true; }
-  try { config({}); } catch (error) { rejected = true; }
-  try { on("commandFinished", () => {}); } catch (error) { rejected = true; }
-  return undefined;
-});
-"#),
-    );
-    assert!(cfg.is_ok());
 }
 
 #[test]
@@ -900,4 +863,405 @@ fn defaults_match_the_documented_configuration_values() {
         cfg.default_cursor_style,
         CursorStyle::BlinkingBlock
     ));
+}
+
+fn action_count(cfg: &Config) -> usize {
+    let handlers = cfg.shell_handlers.0.as_ref().expect("runtime");
+    handlers.borrow().loaded.state.borrow().actions.len()
+}
+
+fn key_index(cfg: &Config, key: u8) -> usize {
+    let vk = u16::from(key.to_ascii_uppercase());
+    let Some(Action::KeyCallback(index)) = cfg.keymap.lookup(vk, Default::default()) else {
+        panic!("function");
+    };
+    *index
+}
+
+#[test]
+fn cyclic_and_oversized_values_are_rejected_for_config_actions_and_keymap_options() {
+    let path = Path::new("cycles.ts");
+    for source in [
+        r#"const o = {}; o.self = o; config({ colors: { foreground: o } });"#,
+        r#"const o = {}; o.self = o; action.newTab(o);"#,
+        r#"const o = {}; o.self = o; keymap.set("n", "a", "x", o);"#,
+    ] {
+        assert!(evaluate(path, &ts(source)).is_err(), "{source}");
+    }
+    for (source, expected) in [
+        (
+            r#"let o = {}; const root = o; for (let i = 0; i < 70; i++) { o.next = {}; o = o.next; } config({ colors: { foreground: root } });"#,
+            "nested too deeply",
+        ),
+        (
+            r#"let o = {}; const root = o; for (let i = 0; i < 70; i++) { o.next = {}; o = o.next; } action.newTab({ args: root });"#,
+            "nested too deeply",
+        ),
+        (
+            r#"config({ shell: { program: new Array(65537).fill("x") } });"#,
+            "too many values",
+        ),
+        (
+            r#"action.newTab({ args: new Array(65537).fill("x") });"#,
+            "too many values",
+        ),
+    ] {
+        let error = evaluate(path, &ts(source)).err().expect(source);
+        assert!(
+            format!("{error:#}").contains(expected),
+            "{source}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn null_is_rejected_while_omission_and_undefined_are_unspecified() {
+    let path = Path::new("nulls.ts");
+    for source in [
+        r#"config({ font: { family: null } });"#,
+        r#"config({ window: { opacity: null } });"#,
+        r#"config({ shell: { program: null } });"#,
+        r#"keymap.set("n", "a", "x", { nowait: null });"#,
+        r#"keymap.set("n", "a", action.newTab(null));"#,
+        r#"keymap.set("n", "a", action.setCursorColor(null));"#,
+        r#"keymap.set("n", "a", action.closePane(null));"#,
+        r#"keymap.set("n", "a", action.activateKeyTable("resize", null));"#,
+        r#"keymap.set("resize", "q", "x"); keymap.set("n", "a", action.activateKeyTable("resize", null));"#,
+        r#"keymap.set("n", "a", action.sendText(null));"#,
+    ] {
+        assert!(evaluate(path, &ts(source)).is_err(), "{source}");
+    }
+    let cfg = evaluate(
+        path,
+        &ts(r#"
+config({ font: { size: undefined }, window: { opacity: undefined } });
+keymap.set("n", "a", action.newTab(undefined));
+keymap.set("n", "b", action.setCursorColor(undefined));
+keymap.set("n", "c", action.closePane(undefined));
+keymap.set("n", "d", action.activateKeyTable("resize", undefined));
+keymap.set("resize", "q", "x");
+"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.font_size, 11.);
+    assert_eq!(cfg.window_background_opacity, None);
+
+    let cfg = evaluate(
+        path,
+        &ts(r#"
+on("commandFinished", () => null);
+keymap.set("n", "n", () => null);
+"#),
+    )
+    .unwrap();
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 5,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    let error = outcome.error.expect("null event result");
+    assert!(format!("{error:#}").contains("null"), "{error:#}");
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'n'), 5, &UserVars::default())
+        .err()
+        .expect("null key result");
+    assert!(format!("{error:#}").contains("null"), "{error:#}");
+}
+
+#[test]
+fn action_factories_are_bounded_and_release_actions_after_each_call() {
+    let cfg = evaluate(
+        Path::new("bounded.ts"),
+        &ts(r#"
+keymap.set("n", "a", () => action.newTab());
+keymap.set("n", "b", () => {
+  let result = action.newTab();
+  for (let i = 0; i < 2000; i++) result = action.newTab();
+  return result;
+});
+keymap.set("n", "c", () => action.sendText("x".repeat(1024 * 1024 + 1)));
+"#),
+    )
+    .unwrap();
+    let baseline = action_count(&cfg);
+    let vars = UserVars::default();
+    let index = key_index(&cfg, b'a');
+    for _ in 0..10_000 {
+        let result = cfg.shell_handlers.key(index, 5, &vars).unwrap();
+        assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+    }
+    assert_eq!(action_count(&cfg), baseline);
+
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'b'), 5, &vars)
+        .err()
+        .expect("action count limit");
+    assert!(
+        format!("{error:#}").contains("too many actions"),
+        "{error:#}"
+    );
+    assert_eq!(action_count(&cfg), baseline);
+
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'c'), 5, &vars)
+        .err()
+        .expect("action text limit");
+    assert!(format!("{error:#}").contains("too much text"), "{error:#}");
+    assert_eq!(action_count(&cfg), baseline);
+}
+
+#[test]
+fn duplicate_unique_binding_does_not_register_a_key_function() {
+    let cfg = evaluate(
+        Path::new("unique.ts"),
+        &ts(r#"
+keymap.set("n", "a", action.newTab());
+try {
+  keymap.set("n", "a", () => action.search(), { unique: true });
+} catch (error) {}
+keymap.set("n", "b", () => action.showLauncher());
+"#),
+    )
+    .unwrap();
+    let handlers = cfg.shell_handlers.0.as_ref().expect("runtime");
+    assert_eq!(
+        handlers.borrow().loaded.state.borrow().key_callbacks.len(),
+        1
+    );
+    assert!(matches!(
+        cfg.keymap.lookup(u16::from(b'A'), Default::default()),
+        Some(Action::SpawnTab)
+    ));
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'b'), 5, &UserVars::default())
+            .unwrap(),
+        KeyResult::Action(Action::ShowLauncher)
+    ));
+}
+
+#[test]
+fn event_handlers_receive_selected_pane_user_vars() {
+    let cfg = evaluate(
+        Path::new("vars.ts"),
+        &ts(r#"
+on("userVarChanged", (event) => {
+  if (event.pane.userVars.IS_NVIM !== "true") throw new Error("user vars");
+  if (event.name !== "laztty_cmd" || event.value !== "split-right") throw new Error("fields");
+  return action.splitPane("right");
+});
+"#),
+    )
+    .unwrap();
+    let vars = UserVars::from_entries([("IS_NVIM".into(), "true".into())]).unwrap();
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 9,
+            event: ShellEvent::UserVarSet {
+                name: "laztty_cmd".into(),
+                value: "split-right".into(),
+            },
+        },
+        &vars,
+    );
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(matches!(
+        outcome.actions.as_slice(),
+        [Action::SplitPane(laztty_session::Direction::Right)]
+    ));
+}
+
+#[test]
+fn event_actions_before_a_failing_handler_are_preserved() {
+    let cfg = evaluate(
+        Path::new("partial.ts"),
+        &ts(r#"
+on("commandFinished", () => action.newTab());
+on("commandFinished", () => { throw new Error("boom"); });
+on("commandFinished", () => action.search());
+"#),
+    )
+    .unwrap();
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 5,
+            event: ShellEvent::CommandFinished { exit_code: 1 },
+        },
+        &UserVars::default(),
+    );
+    assert!(matches!(outcome.actions.as_slice(), [Action::SpawnTab]));
+    let error = outcome.error.expect("handler error");
+    assert!(format!("{error:#}").contains("boom"), "{error:#}");
+}
+
+#[test]
+fn event_handler_can_unsubscribe_itself_and_later_handlers() {
+    let cfg = evaluate(
+        Path::new("unsubscribe.ts"),
+        &ts(r#"
+let offFirst = () => {};
+let offSecond = () => {};
+offFirst = on("commandFinished", () => {
+  offFirst();
+  offSecond();
+  return action.newTab();
+});
+offSecond = on("commandFinished", () => action.search());
+on("commandFinished", () => action.showLauncher());
+"#),
+    )
+    .unwrap();
+    let event = PaneEvent {
+        pane_id: 5,
+        event: ShellEvent::CommandFinished { exit_code: 0 },
+    };
+    let vars = UserVars::default();
+    let outcome = cfg.shell_handlers.dispatch(&event, &vars);
+    assert!(outcome.error.is_none());
+    assert!(matches!(
+        outcome.actions.as_slice(),
+        [Action::SpawnTab, Action::ShowLauncher]
+    ));
+    let outcome = cfg.shell_handlers.dispatch(&event, &vars);
+    assert!(outcome.error.is_none());
+    assert!(matches!(outcome.actions.as_slice(), [Action::ShowLauncher]));
+}
+
+#[test]
+fn resume_callback_timeout_recovers_for_the_next_pane() {
+    let mut cfg = evaluate(
+        Path::new("resume.ts"),
+        &ts(r#"
+config({ shell: { resume: (p) => {
+  if (p.executable.includes("slow")) while (true) {}
+  return "skip";
+} } });
+"#),
+    )
+    .unwrap();
+    let mut review = cfg.shell_handlers.take_resume_review().unwrap();
+    let prompt = |pane, image: &str| ProgramPrompt {
+        id: pane,
+        pane,
+        layout: 1,
+        image: Some(image.into()),
+        argv: vec!["editor".into()],
+        cwd: r"C:\Work".into(),
+        source: "not exposed".into(),
+        reason: None,
+        job: true,
+        policy_eligible: true,
+    };
+    assert!(!review.skips(&prompt(21, r"C:\Apps\slow.exe")));
+    assert!(review.skips(&prompt(22, r"C:\Apps\fast.exe")));
+}
+
+#[test]
+fn configuration_files_and_imports_enforce_size_and_count_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let huge_source = format!(
+        "import {{ config }} from \"laztty\";\nconfig({{}});\n//{}",
+        "x".repeat(1024 * 1024)
+    );
+    let error = evaluate(&entry, &huge_source).err().unwrap();
+    assert!(format!("{error:#}").contains("exceeds 1 MiB"), "{error:#}");
+
+    let big = dir.path().join("big.ts");
+    std::fs::write(
+        &big,
+        format!("export const x = \"{}\";", "a".repeat(1024 * 1024)),
+    )
+    .unwrap();
+    let error = evaluate(&entry, &ts(r#"import { x } from "./big";"#))
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("exceeds 1 MiB"), "{error:#}");
+
+    let mut imports = String::new();
+    for index in 0..256 {
+        let name = format!("m{index}.ts");
+        std::fs::write(
+            dir.path().join(&name),
+            format!("export const v{index} = {index};"),
+        )
+        .unwrap();
+        imports.push_str(&format!("import {{ v{index} }} from \"./m{index}\";\n"));
+    }
+    let error = evaluate(&entry, &ts(&imports)).err().unwrap();
+    assert!(format!("{error:#}").contains("256 files"), "{error:#}");
+}
+
+#[test]
+fn imported_modules_are_evaluated_from_the_entry_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    std::fs::write(
+        dir.path().join("a.ts"),
+        "import { b } from \"./b\";\nexport const a = b + 1;",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("b.ts"), "export const b = 41;").unwrap();
+    let cfg = evaluate(&entry, &ts(r#"import { a } from "./a";"#));
+    assert!(cfg.is_ok(), "{:?}", cfg.err().map(|e| format!("{e:#}")));
+}
+
+#[test]
+fn import_cycles_are_rejected_instead_of_looping() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    std::fs::write(
+        dir.path().join("a.ts"),
+        "import { b } from \"./b\";\nexport const a = 1;\nexport const ab = b;",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("b.ts"),
+        "import { a } from \"./a\";\nexport const b = a + 1;",
+    )
+    .unwrap();
+    let error = evaluate(&entry, &ts(r#"import { ab } from "./a";"#))
+        .err()
+        .expect("module cycles must be rejected rather than loop");
+    let message = format!("{error:#}");
+    assert!(message.contains("cycle"), "{message}");
+}
+
+#[test]
+fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
+    let valid = Sources::new()
+        .with(
+            "laztty.ts",
+            "import { action, keymap } from \"laztty\";\nkeymap.set(\"n\", \"a\", () => action.newTab());\n",
+        )
+        .entry("laztty.ts");
+    let (loaded, _) = build_loaded(valid).unwrap();
+    let invalid = Sources::new()
+        .with("laztty.ts", "const = ;")
+        .entry("laztty.ts");
+    let runtime = Runtime {
+        sources: invalid,
+        loaded,
+        needs_rebuild: true,
+        resume_taken: false,
+    };
+    let handlers = ShellHandlers::new(runtime);
+    let error = handlers
+        .key(0, 5, &UserVars::default())
+        .err()
+        .expect("rebuild must fail");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("TypeScript key function") && message.contains("laztty.ts"),
+        "{message}"
+    );
 }

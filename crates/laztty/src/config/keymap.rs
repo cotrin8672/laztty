@@ -1,20 +1,13 @@
 use super::Action;
 use anyhow::{Context, Result, ensure};
 use laztty_terminal_api::KeyModifiers;
-use serde::Deserialize;
 use std::collections::HashMap;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyTableActivation {
     pub name: String,
-    #[serde(default = "default_true")]
     pub one_shot: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 type Chord = (u16, u8);
@@ -23,14 +16,12 @@ const ALT: u8 = 2;
 const CTRL: u8 = 4;
 const SUPER: u8 = 8;
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub(super) struct Binding {
     pub(super) keys: Vec<(String, u8)>,
     pub(super) lhs: String,
     pub(super) action: Action,
     pub(super) desc: Option<String>,
-    #[serde(default)]
     pub(super) nowait: bool,
 }
 
@@ -89,8 +80,7 @@ pub(crate) fn chord_pressed(vk: u16, mods: KeyModifiers) -> Chord {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PrintableShortcut {
     pub vk: u16,
     pub shift: bool,
