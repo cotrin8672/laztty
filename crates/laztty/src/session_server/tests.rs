@@ -1312,3 +1312,51 @@ pub(crate) fn drop_fixture(
     })?;
     Ok((client, left_id, right_id))
 }
+
+#[test]
+fn view_control_requires_current_session_and_registered_native_window() {
+    let mut h = Harness::new();
+    let mut attached = None;
+    h.ok(
+        &mut attached,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    let mut controller = None;
+    let list = |h: &Harness, controller: &mut Option<Attachment>| {
+        h.server.request(
+            controller,
+            Request::ListViews { name: NAME.into() },
+            std::process::id(),
+        )
+    };
+    let Reply::Views(listing) = list(&h, &mut controller).unwrap() else {
+        panic!("views")
+    };
+    assert!(listing.views.is_empty()); // Attach alone is neither an authenticated HWND nor a running window.
+    let ask = |session_id: String| Request::InvokeView {
+        name: NAME.into(),
+        session_id,
+        view_id: attached.as_ref().unwrap().id,
+        pane_id: None,
+        action: wire::ViewAction::ResetFontSize,
+    };
+    for (session_id, expected) in [
+        (String::from("stale"), "replaced"),
+        (listing.session_id, "unknown local window view"),
+    ] {
+        assert!(
+            h.server
+                .request(&mut controller, ask(session_id), std::process::id())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(expected)
+        );
+    }
+    h.server.scope = Scope::SshShare;
+    assert!(list(&h, &mut controller).is_err());
+    h.ok(&mut attached, Request::Close { name: NAME.into() });
+}

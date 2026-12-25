@@ -380,9 +380,12 @@ fn request_policy(request: &Request) -> Outcome {
         Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
             Outcome::Recovery
         }
-        Request::Create { .. } | Request::CreateAuto { .. } | Request::WatchView { .. } => {
-            Outcome::HostDesktop
-        }
+        Request::Create { .. }
+        | Request::CreateAuto { .. }
+        | Request::WatchView { .. }
+        | Request::ListViews { .. }
+        | Request::InvokeView { .. }
+        | Request::ViewActionResult { .. } => Outcome::HostDesktop,
         Request::Command { command, .. } | Request::PaneCommand { command, .. } => {
             command_policy(command)
         }
@@ -431,6 +434,20 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
             Reply::Ok
         ));
         for (request, expected) in [
+            (
+                Request::ListViews { name: NAME.into() },
+                "window control requires a local logon owner",
+            ),
+            (
+                Request::InvokeView {
+                    name: NAME.into(),
+                    session_id: "test".into(),
+                    view_id: 1,
+                    pane_id: None,
+                    action: wire::ViewAction::ResetFontSize,
+                },
+                "window control requires a local logon owner",
+            ),
             (
                 Request::WatchView { hwnd: 0 },
                 "watching a native window requires the host desktop",

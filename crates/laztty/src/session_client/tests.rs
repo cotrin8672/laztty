@@ -267,6 +267,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         write_reply(
             &mut server,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Unchanged,
@@ -373,6 +374,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
         write_reply(
             &mut server,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snapshot),
@@ -535,6 +537,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         shell_events: Vec::new(),
     };
     let reply = |view| WindowReply {
+        view_action: None,
         link: None,
         dnd: Vec::new(),
         view,
@@ -696,6 +699,7 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
     write_reply(
         &mut server,
         &WindowReply {
+            view_action: None,
             link: None,
             dnd: Vec::new(),
             view: Reply::Unchanged,
@@ -873,6 +877,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             WireCodec::Binary,
             wire::Lane::View,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap1),
@@ -931,6 +936,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             WireCodec::Binary,
             wire::Lane::View,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap2),
@@ -955,6 +961,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             WireCodec::Binary,
             wire::Lane::View,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Ended,
@@ -1026,4 +1033,74 @@ fn fixed_binary_stream_hydrates_cached_images() {
         Some(Ok(WindowUpdate::Ended))
     ));
     mock.join().unwrap();
+}
+
+#[test]
+fn local_view_control_is_delivered_and_acknowledged_but_remote_injection_is_rejected() {
+    for (scope, claimed_host, allowed) in [
+        (Some(Scope::Logon), true, true),
+        (Some(Scope::Logon), false, false),
+        (Some(Scope::SshShare), true, false),
+        (None, true, false),
+    ] {
+        let (mut client, mut server) = test_connection(scope, claimed_host);
+        write_control(&mut server, &Reply::Ok).unwrap();
+        client.prepare_window().unwrap();
+        assert!(matches!(
+            read_request(&mut server).unwrap(),
+            Request::StartWindow
+        ));
+        let (window, ready) = start_window(client);
+        loop {
+            match read_request(&mut server).unwrap() {
+                Request::PollCells { .. } => break,
+                Request::WindowFocus { .. } => (),
+                _ => panic!("unexpected request before view"),
+            }
+        }
+        write_reply(
+            &mut server,
+            &WindowReply {
+                view_action: Some(wire::ViewInvocation {
+                    ticket: 9,
+                    pane_id: None,
+                    expires_at_ms: u64::MAX,
+                    action: wire::ViewAction::IncreaseFontSize,
+                }),
+                link: None,
+                dnd: Vec::new(),
+                view: Reply::Unchanged,
+                clipboard: None,
+                copied: None,
+                notice: None,
+                clipboard_read: None,
+                program_prompt: None,
+            },
+        )
+        .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        if allowed {
+            assert_eq!(window.take_view_action().unwrap().ticket, 9);
+            assert!(window.take_view_action().is_none());
+            window
+                .finish_view_action(9, Some("fixture error".into()))
+                .unwrap();
+            loop {
+                match read_request(&mut server).unwrap() {
+                    Request::ViewActionResult { ticket, error } => {
+                        assert_eq!(ticket, 9);
+                        assert_eq!(error.as_deref(), Some("fixture error"));
+                        break;
+                    }
+                    Request::PollCells { .. } | Request::WindowFocus { .. } => {}
+                    _ => panic!("unexpected response"),
+                }
+            }
+        } else {
+            assert!(window.take_view_action().is_none());
+            assert!(
+                matches!(window.take_update(), Some(Err(error)) if error.to_string().contains("remote window action"))
+            );
+        }
+    }
 }
