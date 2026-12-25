@@ -121,20 +121,26 @@ class PackageWindowsTests(unittest.TestCase):
         self.assertIn("laztty.exe", manifest["bin"])
 
     def test_split_runtime_bytes_match_the_signed_rust_fixture(self):
+        binaries = (*package_windows.X64_BINARIES, package_windows.SPLIT_SERVER)
+
+        def manifest(root):
+            hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                      for name in binaries}
+            return package_windows.encode_runtime_manifest(hashes)
+
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("laztty.exe", "conpty.dll", "OpenConsole.exe"):
                 (root / name).write_bytes(name.encode())
             with self.assertRaises(FileNotFoundError):
-                package_windows.runtime_manifest(root)
+                manifest(root)
             server = root / "laztty-server.exe"
             server.write_bytes(b"laztty.exe")
             with self.assertRaisesRegex(ValueError, "different images"):
-                package_windows.runtime_manifest(root)
+                manifest(root)
             server.write_bytes(b"laztty-server.exe")
             fixture = package_windows.ROOT / "tests/fixtures/split-runtime-v1.json"
-            self.assertEqual(package_windows.runtime_manifest(root),
-                             fixture.read_text(encoding="utf-8"))
+            self.assertEqual(manifest(root), fixture.read_text(encoding="utf-8"))
 
     def test_render_manifest_updates_release_fields_without_mutating_template(self):
         canonical = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))

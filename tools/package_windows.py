@@ -1,5 +1,4 @@
 """Shared contents of the signed Windows package and its Scoop manifest."""
-import hashlib
 import json
 from pathlib import Path
 
@@ -51,15 +50,6 @@ def encode_runtime_manifest(hashes):
         raise ValueError("split client and server must have different images")
     fields = {"format": "laztty-split-v1", **hashes}
     return json.dumps(fields, sort_keys=True) + "\n"
-
-
-def runtime_manifest(source: Path) -> str:
-    binaries = (*X64_BINARIES, SPLIT_SERVER)
-    hashes = {}
-    for name in binaries:
-        with (source / name).open("rb") as stream:
-            hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return encode_runtime_manifest(hashes)
 
 
 def render_manifest(template: dict, *, version: str, download_base: str, archive_name: str, digest: str) -> dict:

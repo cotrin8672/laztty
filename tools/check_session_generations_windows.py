@@ -305,9 +305,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
     parser.add_argument("--previous-zip", type=Path, required=True,
-                        help="previous release ZIP; use both ZIPs without rewriting their binaries")
-    parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
-    parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
+                        help="previous release ZIP, verified against --previous-sha256")
+    parser.add_argument("--previous-sha256", required=True, help="expected SHA-256 of --previous-zip")
+    parser.add_argument("--sha256", required=True, help="expected SHA-256 of --zip")
     parser.add_argument("--save-and-exit", action="store_true", help="test the fixed local control path with two signed split fixtures")
     parser.add_argument("--recover-on-current", action="store_true",
                         help="with --save-and-exit, require B itself to restore A (no forwarding)")
@@ -317,8 +317,6 @@ def main():
         parser.error("--result-json requires --save-and-exit")
     if args.recover_on_current and not args.save_and_exit:
         parser.error("--recover-on-current requires --save-and-exit")
-    if args.previous_sha256 is None or args.sha256 is None:
-        parser.error("--previous-zip requires both --previous-sha256 and --sha256")
     mode = "B-restores-A" if args.recover_on_current else "A-restores-A"
     with native_result(args.result_json, mode) as result:
         run(args, result)

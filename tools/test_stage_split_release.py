@@ -66,10 +66,35 @@ class SplitRelease(unittest.TestCase):
             self.assemble()
 
     def test_stage_rejects_missing_license(self):
-        (self.stage / "ConPTY-LICENSE.txt").unlink()
-        with self.assertRaisesRegex(ValueError, "unexpected unsigned staging layout"):
-            self.assemble()
-        self.assertFalse(self.candidate.exists())
+        try:
+            from package_windows import REQUIRED_FILES
+        except ImportError:
+            REQUIRED_FILES = release.REQUIRED_FILES
+        for name in ("ConPTY-LICENSE.txt", "Ghostty-VT-LICENSE.txt", "Orzma-LICENSE.txt"):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED_FILES)
+                path = self.stage / name
+                data = path.read_bytes()
+                try:
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "unexpected unsigned staging layout"):
+                        self.assemble()
+                    self.assertFalse(self.candidate.exists())
+                finally:
+                    path.write_bytes(data)
+
+    def test_stage_rejects_extra_files(self):
+        for name in ("laztty-view.exe", "integrations/neovim/Laztty-Server.exe"):
+            with self.subTest(name=name):
+                path = self.stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    path.write_bytes(b"extra")
+                    with self.assertRaisesRegex(ValueError, "unexpected unsigned staging layout"):
+                        self.assemble()
+                    self.assertFalse(self.candidate.exists())
+                finally:
+                    path.unlink()
 
     def test_zip_and_manifest_cannot_change_after_acceptance(self):
         digest = self.assemble()
