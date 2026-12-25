@@ -17,7 +17,6 @@ fn layout(offset: u32) -> Layout {
         hotzone: 16,
         hold: 34,
         offset,
-        aperture_top: if offset > 0 { offset + 8 } else { 0 },
         bar_x: SIDEBAR_WIDTH,
         buttons_x: BUTTONS_X,
         button_width: 45,
@@ -231,10 +230,9 @@ fn buttons_and_caption_follow_the_painted_offset() {
     assert!(open.covers(at(SIDEBAR_WIDTH as i32, 25)));
     assert!(open.covers(at(400, 25)));
     assert!(
-        open.covers(at(400, 33)),
-        "top gutter above the moved card aperture shields hidden content"
+        !open.covers(at(400, 26)),
+        "the first pixel below the buttons belongs to the pane"
     );
-    assert!(!open.covers(at(400, 34)));
     assert!(
         !open.covers(at(SIDEBAR_WIDTH as i32 - 1, 25)),
         "sidebar shares the foreground plane"
@@ -256,8 +254,9 @@ fn buttons_and_caption_follow_the_painted_offset() {
     assert!(sliding.caption_contains(at(x, 6)));
     assert!(!sliding.caption_contains(at(x, 25)));
     assert!(sliding.covers(at(x, 6)));
-    assert!(sliding.covers(at(x, 32)));
-    assert!(!sliding.covers(at(x, 33)));
+    assert!(sliding.covers(at(x, 24)));
+    assert!(!sliding.covers(at(x, 25)));
+
     let bar_width = open.layout.unwrap().bar_width();
     assert_eq!(bar_width, 800 - SIDEBAR_WIDTH);
     assert_eq!(
