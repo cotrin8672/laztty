@@ -173,6 +173,7 @@ impl AttachedWindow {
             scene.clear_waiting();
         }
         self.options = new;
+        self.sync_sidebar_config(true);
         self.cursor_color = None;
         self.shell_events.clear();
         self.modal.close_palette();

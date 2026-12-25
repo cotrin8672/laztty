@@ -217,15 +217,17 @@ impl Scene {
                 program: label.program.clone(),
                 ssh_host: label.ssh_host.clone(),
                 status: label.program_status.clone(),
-                progress: label.progress.map(|progress| crate::config::ScriptProgress {
-                    state: match progress.state {
-                        laztty_terminal_api::ProgressState::Normal => "normal",
-                        laztty_terminal_api::ProgressState::Error => "error",
-                        laztty_terminal_api::ProgressState::Indeterminate => "indeterminate",
-                        laztty_terminal_api::ProgressState::Paused => "paused",
-                    },
-                    percent: progress.percent,
-                }),
+                progress: label
+                    .progress
+                    .map(|progress| crate::config::ScriptProgress {
+                        state: match progress.state {
+                            laztty_terminal_api::ProgressState::Normal => "normal",
+                            laztty_terminal_api::ProgressState::Error => "error",
+                            laztty_terminal_api::ProgressState::Indeterminate => "indeterminate",
+                            laztty_terminal_api::ProgressState::Paused => "paused",
+                        },
+                        percent: progress.percent,
+                    }),
             })
             .collect();
         let active_label = self.labels.get(self.tab);
@@ -448,6 +450,7 @@ impl AttachedWindow {
             return Ok(());
         }
         self.refresh_title();
+        self.place_sidebar_ui();
         let Some(scene) = &self.scene else {
             return Ok(());
         };
@@ -478,8 +481,6 @@ impl AttachedWindow {
         panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
         self.draw_input_overlay(scene.active, &mut panes);
         let chrome_frame = crate::chrome::ChromeFrame {
-            tabs: &scene.labels,
-            options: self.options.status_line,
             foreground: scene.chrome_foreground(&self.options.palette),
             dpi: self.size.2,
             maximized: self.window.is_maximized(),
@@ -564,6 +565,11 @@ impl AttachedWindow {
         } else {
             self.schedule_present_retry();
         }
+        if self.sidebar_shared.borrow().retry {
+            self.sidebar_shared.borrow_mut().retry = false;
+            self.mark_sidebar_dirty();
+        }
+        self.run_script_pending(None);
         Ok(())
     }
 

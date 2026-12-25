@@ -1024,7 +1024,9 @@ impl ConfigBuilder {
                 Some(value) => u16::try_from(value)
                     .ok()
                     .filter(|value| *value >= 1)
-                    .ok_or_else(|| anyhow::anyhow!("sidebar.width must be an integer between 1 and 65535"))?,
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("sidebar.width must be an integer between 1 and 65535")
+                    })?,
             };
             let Some(render) = callbacks.sidebar_render.take() else {
                 bail!("sidebar.render must be a function");

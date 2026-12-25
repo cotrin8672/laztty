@@ -1,15 +1,10 @@
 use laztty_terminal_api::{Rgb, TerminalProgress};
-use std::{borrow::Cow, num::NonZeroU16};
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusLineOptions {
     pub background: Rgb,
     pub surface: Rgb,
     pub accent: Rgb,
-    pub tab_max_width: NonZeroU16,
-    pub directory_max_width: NonZeroU16,
 }
 
 impl Default for StatusLineOptions {
@@ -30,8 +25,6 @@ impl Default for StatusLineOptions {
                 g: 180,
                 b: 250,
             },
-            tab_max_width: NonZeroU16::new(24).unwrap(),
-            directory_max_width: NonZeroU16::new(10).unwrap(),
         }
     }
 }
@@ -80,51 +73,6 @@ impl WindowTitle {
         ];
         Some(parts.into_iter().flatten().collect::<Vec<_>>().join(" — "))
     }
-}
-
-/// The label a tab shows: its SSH host and program status, else its directory.
-pub(crate) fn tab_title(tab: &TabLabel) -> Cow<'_, str> {
-    title_text(
-        tab.ssh_host.as_deref(),
-        tab.program_status.as_deref(),
-        &tab.directory,
-    )
-}
-
-fn title_text<'a>(
-    ssh_host: Option<&'a str>,
-    program_status: Option<&'a str>,
-    directory: &'a str,
-) -> Cow<'a, str> {
-    match (ssh_host, program_status) {
-        (Some(host), Some(status)) => Cow::Owned(format!("{host} · {status}")),
-        (Some(host), None) => Cow::Borrowed(host),
-        (None, Some(status)) => Cow::Borrowed(status),
-        (None, None) => Cow::Borrowed(
-            directory
-                .trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(""),
-        ),
-    }
-}
-
-pub(crate) fn shorten(s: &str, limit: usize) -> String {
-    if s.width() <= limit {
-        return s.to_owned();
-    }
-    let mut result = String::new();
-    let mut width = 0;
-    for glyph in s.graphemes(true) {
-        width += glyph.width().max(1);
-        if width >= limit {
-            break;
-        }
-        result.push_str(glyph);
-    }
-    result.push('…');
-    result
 }
 
 #[cfg(test)]

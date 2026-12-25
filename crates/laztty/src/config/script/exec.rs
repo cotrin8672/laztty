@@ -156,7 +156,9 @@ impl ExecManager {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<Data, String> {
@@ -193,7 +195,12 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
     }
     let stdin = request.stdin.as_ref().and_then(|_| child.stdin.take());
     if let Some(mut stdin) = stdin {
-        let bytes = request.stdin.as_deref().unwrap_or_default().as_bytes().to_vec();
+        let bytes = request
+            .stdin
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes()
+            .to_vec();
         let _ = thread::Builder::new()
             .name("laztty script exec stdin".into())
             .spawn(move || {
@@ -249,7 +256,10 @@ fn wait_with_deadline(
     deadline: Instant,
 ) -> Result<std::process::ExitStatus, String> {
     loop {
-        if let Some(status) = child.try_wait().map_err(|error| format!("exec wait: {error}"))? {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("exec wait: {error}"))?
+        {
             return Ok(status);
         }
         if over.load(Ordering::Acquire) != 0 {

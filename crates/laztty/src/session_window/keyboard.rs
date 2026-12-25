@@ -431,12 +431,11 @@ impl AttachedWindow {
                 Command::FocusTab(index)
             }
             Action::ActivateTabById(id) => {
-                let Some(index) = self.scene.as_ref().and_then(|scene| {
-                    scene
-                        .labels()
-                        .iter()
-                        .position(|label| label.id == Some(id))
-                }) else {
+                let Some(index) = self
+                    .scene
+                    .as_ref()
+                    .and_then(|scene| scene.labels().iter().position(|label| label.id == Some(id)))
+                else {
                     return Ok(());
                 };
                 Command::FocusTab(index)

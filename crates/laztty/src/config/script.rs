@@ -34,7 +34,7 @@ pub(crate) enum KeyResult {
     Consumed,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ShellHandlers(Option<Rc<RefCell<Runtime>>>);
 
 struct Runtime {
@@ -53,10 +53,24 @@ struct Loaded {
     sidebar_render: Option<JsFn>,
 }
 
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        if let Ok(state) = self.state.try_borrow() {
+            state.exec.close();
+        }
+    }
+}
+
 pub(crate) struct PollOutcome {
     pub actions: Vec<Action>,
     pub entered: bool,
     pub error: Option<anyhow::Error>,
+}
+
+pub(crate) struct SidebarRenderOutcome {
+    pub el: Option<laztty_render::El>,
+    pub error: Option<String>,
+    pub fatal: bool,
 }
 
 /// Lives only in the window opened by `session recover`, not in a session or its wire format.
@@ -107,6 +121,9 @@ impl Runtime {
     fn rebuild(&mut self) -> Result<()> {
         if !self.needs_rebuild {
             return Ok(());
+        }
+        if let Ok(state) = self.loaded.state.try_borrow() {
+            state.exec.close();
         }
         let view = self.loaded.state.borrow().view.clone();
         let (loaded, _) = build_loaded(self.sources.clone())?;
@@ -194,7 +211,10 @@ impl Runtime {
                     user_vars.iter().map(|(k, v)| (k.clone(), v.clone())),
                 )
             });
-        pane.user_vars = user_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        pane.user_vars = user_vars
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         state::pane_data(&pane)
     }
 
@@ -427,32 +447,86 @@ impl ShellHandlers {
         }
     }
 
-    pub(crate) fn set_view(&self, view: ScriptView) {
-        if let Some(runtime) = &self.0 {
-            if let Ok(mut runtime) = runtime.try_borrow_mut() {
-                runtime.set_view(view);
+    pub(crate) fn render_sidebar(&self) -> SidebarRenderOutcome {
+        let Some(runtime) = &self.0 else {
+            return SidebarRenderOutcome {
+                el: None,
+                error: Some("sidebar rendering is unavailable".into()),
+                fatal: false,
+            };
+        };
+        if let Err(error) = runtime.borrow_mut().rebuild() {
+            return SidebarRenderOutcome {
+                el: None,
+                error: Some(format!("rebuild TypeScript configuration: {error:#}")),
+                fatal: false,
+            };
+        }
+        let result = {
+            let runtime_ref = runtime.borrow();
+            let Some(func) = runtime_ref.sidebar_render() else {
+                return SidebarRenderOutcome {
+                    el: None,
+                    error: Some("sidebar.render is not configured".into()),
+                    fatal: false,
+                };
+            };
+            runtime_ref
+                .loaded
+                .script
+                .try_render_fn::<laztty_render::UiState>(true, &func, &[])
+        };
+        match result {
+            Ok(el) => SidebarRenderOutcome {
+                el: Some(el.unwrap_or_else(laztty_render::col)),
+                error: None,
+                fatal: false,
+            },
+            Err(error) => {
+                let fatal = is_fatal(&error);
+                if fatal {
+                    runtime.borrow_mut().recover_after_failure();
+                }
+                SidebarRenderOutcome {
+                    el: None,
+                    error: Some(script_error(error).to_string()),
+                    fatal,
+                }
             }
         }
     }
 
+    pub(crate) fn vm_calls(&self) -> u64 {
+        let Some(runtime) = &self.0 else {
+            return 0;
+        };
+        runtime.borrow().loaded.script.metrics().vm_calls
+    }
+
+    pub(crate) fn set_view(&self, view: ScriptView) {
+        if let Some(runtime) = &self.0
+            && let Ok(mut runtime) = runtime.try_borrow_mut()
+        {
+            runtime.set_view(view);
+        }
+    }
+
     pub(crate) fn set_waker(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
-        if let Some(runtime) = &self.0 {
-            if let Ok(mut runtime) = runtime.try_borrow_mut() {
-                runtime.set_waker(waker);
-            }
+        if let Some(runtime) = &self.0
+            && let Ok(mut runtime) = runtime.try_borrow_mut()
+        {
+            runtime.set_waker(waker);
         }
     }
 
     pub(crate) fn sidebar_render(&self) -> Option<JsFn> {
         let runtime = self.0.as_ref()?;
-        let render = runtime.borrow().sidebar_render();
-        render
+        runtime.borrow().sidebar_render()
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let runtime = self.0.as_ref()?;
-        let deadline = runtime.borrow().deadline();
-        deadline
+        runtime.borrow().deadline()
     }
 
     pub(crate) fn poll(&self, now: Instant) -> PollOutcome {
@@ -463,16 +537,14 @@ impl ShellHandlers {
                 error: None,
             };
         };
-        let outcome = runtime.borrow_mut().poll(now);
-        outcome
+        runtime.borrow_mut().poll(now)
     }
 
     pub(crate) fn take_pending_actions(&self) -> Vec<Action> {
         let Some(runtime) = &self.0 else {
             return Vec::new();
         };
-        let actions = runtime.borrow().pending_actions();
-        actions
+        runtime.borrow().pending_actions()
     }
 
     fn dispatch_error_outcome(
@@ -572,7 +644,11 @@ impl ShellHandlers {
             let runtime_ref = runtime.borrow();
             runtime_ref.dispatch_registrations(registrations, &Data::Map(event))
         };
-        self.dispatch_error_outcome(runtime, result, "TypeScript handler for focus changes".into())
+        self.dispatch_error_outcome(
+            runtime,
+            result,
+            "TypeScript handler for focus changes".into(),
+        )
     }
 
     /// Runs the function bound to a key.
@@ -785,15 +861,24 @@ return (orig, runResult) => {
   if (typeof orig !== "function") return orig;
   const wrapPress = (fn) => function(...args) {
     const result = fn.apply(this, args);
-    if (result && typeof result === "object" && typeof result.then === "function") return result;
+    if (result && typeof result === "object" && typeof result.then === "function") {
+      return result.then((value) => {
+        if (value !== undefined && value !== null) runResult(value);
+        return value;
+      });
+    }
     if (result !== undefined && result !== null) runResult(result);
     return result;
   };
   const wrapProps = (obj) => {
-    if (!obj || typeof obj !== "object" || typeof obj.onPress !== "function") return obj;
+    if (!obj || typeof obj !== "object") return obj;
+    const hasPress = typeof obj.onPress === "function";
+    const align = obj.textAlign === "left" ? "start" : obj.textAlign === "right" ? "end" : obj.textAlign;
+    if (!hasPress && align === obj.textAlign) return obj;
     const copy = {};
     for (const k in obj) copy[k] = obj[k];
-    copy.onPress = wrapPress(obj.onPress);
+    if (hasPress) copy.onPress = wrapPress(obj.onPress);
+    if (align !== obj.textAlign) copy.textAlign = align;
     return copy;
   };
   return function(tag, style, props, ...children) {
@@ -804,7 +889,9 @@ return (orig, runResult) => {
             "laztty_jsx_wrap",
         )
         .map_err(|error| rune_psychoscript::JsError::runtime(ctx.format_val(error)))?;
-    let run_result = ctx.get_global("__laztty_run_result").unwrap_or(Val::UNDEFINED);
+    let run_result = ctx
+        .get_global("__laztty_run_result")
+        .unwrap_or(Val::UNDEFINED);
     for name in ["__rune_jsx_s", "__rune_jsx"] {
         let Some(original) = ctx.get_global(name) else {
             continue;
@@ -821,7 +908,7 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
     let state = Rc::new(RefCell::new(State::new()));
     let setup_state = Rc::clone(&state);
     let options = ScriptOptions::new()
-        .with_ui(false)
+        .with_ui(true)
         .strict_props(true)
         .time_limit(TIME_LIMIT)
         .memory_limit(MEMORY_LIMIT)

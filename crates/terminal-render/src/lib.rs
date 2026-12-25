@@ -38,6 +38,8 @@ pub use layers::{
 };
 pub use laztty_geometry::GridPlacement;
 pub use paint::PaintRequest;
+pub use rune::{Color, Cursor as UiCursor, El, TextStyle};
+pub use rune::{col, text};
 pub use ui_layer::{UiPlacement, UiPointer, UiPointerResult, UiState};
 
 use background::WindowBackground;

@@ -78,7 +78,6 @@ pub(crate) fn chrome_maximize_hit(
 pub(crate) fn chrome_cursor_icon(hit: Option<ChromeHit>, covered: bool) -> Option<CursorIcon> {
     if let Some(hit) = hit {
         return Some(match hit {
-            ChromeHit::Tab(_) => CursorIcon::Pointer,
             ChromeHit::Button(_) => CursorIcon::Default,
         });
     }
@@ -181,10 +180,6 @@ mod tests {
 
     #[test]
     fn chrome_cursor_icon_maps_hits_and_covered_overlay() {
-        assert_eq!(
-            chrome_cursor_icon(Some(ChromeHit::Tab(0)), true),
-            Some(CursorIcon::Pointer)
-        );
         assert_eq!(
             chrome_cursor_icon(Some(ChromeHit::Button(WindowButton::Close)), true),
             Some(CursorIcon::Default)

@@ -11,6 +11,7 @@ mod pointer;
 mod program;
 mod scene;
 mod script;
+mod sidebar;
 mod surfaces;
 mod wheel;
 
@@ -110,6 +111,8 @@ pub(crate) struct AttachedWindow {
     resume_review: Option<crate::config::ResumeReview>,
     script_view: crate::config::ScriptView,
     session_name: Option<String>,
+    sidebar_shared: std::rc::Rc<std::cell::RefCell<sidebar::SidebarShared>>,
+    sidebar_active: bool,
 }
 
 impl AttachedWindow {
@@ -173,6 +176,15 @@ impl AttachedWindow {
             client.focus(true)?;
         }
         let session_name = client.session_name().map(str::to_owned);
+        let sidebar_shared = std::rc::Rc::new(std::cell::RefCell::new(sidebar::SidebarShared {
+            handlers: options.shell_handlers.clone(),
+            failures: 0,
+            disabled: false,
+            error: None,
+            renders: 0,
+            config_path: options.config_path.clone(),
+            retry: false,
+        }));
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let mut state = Self {
@@ -223,12 +235,15 @@ impl AttachedWindow {
             review_focus: program::ReviewFocus::default(),
             script_view: Default::default(),
             session_name,
+            sidebar_shared,
+            sidebar_active: false,
         };
         let waker = Self::script_waker(proxy);
         state.options.shell_handlers.set_waker(Some(waker));
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
         }
+        state.sync_sidebar_config(false);
         state.resize()?;
         state.sync_script_state();
         Ok(state)

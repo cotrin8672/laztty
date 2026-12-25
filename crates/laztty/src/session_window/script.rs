@@ -1,9 +1,6 @@
 use super::AttachedWindow;
 use crate::config::{Action, ScriptView};
-use std::{
-    sync::Arc,
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 use winit::event_loop::EventLoopProxy;
 
 impl AttachedWindow {
@@ -44,9 +41,10 @@ impl AttachedWindow {
             },
             |scene| scene.script_view(self.session_name.as_deref(), self.focused),
         );
+        let state_changed = self.script_view != next;
         let tabs_changed = self.script_view.tabs != next.tabs;
         let focus_changed = self.script_view.focused != next.focused;
-        if self.script_view != next {
+        if state_changed {
             self.script_view = next.clone();
             self.options.shell_handlers.set_view(next);
         }
@@ -69,7 +67,7 @@ impl AttachedWindow {
                 "TypeScript handler for focus changes",
             );
         }
-        if tabs_changed || focus_changed {
+        if state_changed {
             self.script_state_changed();
         }
     }
@@ -112,6 +110,6 @@ impl AttachedWindow {
     }
 
     pub(super) fn script_state_changed(&mut self) {
-        self.window.request_redraw();
+        self.mark_sidebar_dirty();
     }
 }

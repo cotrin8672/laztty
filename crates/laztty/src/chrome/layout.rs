@@ -20,15 +20,6 @@ pub(super) const BUTTONS: [WindowButton; 3] = [
     WindowButton::Maximize,
     WindowButton::Close,
 ];
-pub(super) const PILL_HEIGHT_DIP: u32 = 32;
-pub(super) const PILL_GAP_DIP: u32 = 4;
-pub(super) const PILL_PAD_X_DIP: u32 = 10;
-pub(super) const CARD_MARGIN_DIP: u32 = 6;
-pub(super) const ICON_WIDTH_DIP: u32 = 14;
-pub(super) const ICON_HEIGHT_DIP: u32 = 11;
-pub(super) const ICON_GAP_DIP: u32 = 8;
-pub(super) const STATUS_DOT_DIP: u32 = 6;
-pub(super) const STATUS_DOT_GAP_DIP: u32 = 8;
 
 pub(super) fn dips(value: u32, dpi: u32) -> u32 {
     (value * dpi + 48) / 96
@@ -85,58 +76,6 @@ impl Reveal {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SidebarMetrics {
-    pub(super) width: u32,
-    pub(super) pill_height: u32,
-    pub(super) gap: u32,
-    pub(super) pad_x: u32,
-    pub(super) icon_width: u32,
-    pub(super) icon_height: u32,
-    pub(super) icon_gap: u32,
-    pub(super) rows: u16,
-    pub(super) title_cols: u16,
-    pub(super) dpi: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SidebarLayout {
-    pub(super) x: i32,
-    pub(super) y: i32,
-    pub(super) metrics: SidebarMetrics,
-}
-
-impl SidebarMetrics {
-    pub(super) fn stride(&self) -> u32 {
-        self.pill_height + self.gap
-    }
-
-    pub(super) fn text_offset_x(&self) -> u32 {
-        self.pad_x + self.icon_width + self.icon_gap
-    }
-
-    pub(super) fn text_offset_y(&self, cell_height: u32) -> u32 {
-        self.pill_height.saturating_sub(cell_height) / 2
-    }
-}
-
-impl SidebarLayout {
-    pub(super) fn row_at(&self, point: POINT, bottom: u32) -> Option<usize> {
-        if point.x < self.x
-            || point.x >= self.x + self.metrics.width as i32
-            || point.y < self.y
-            || point.y >= bottom as i32
-        {
-            return None;
-        }
-        let rel_y = u32::try_from(point.y - self.y).unwrap_or(0);
-        let stride = self.metrics.stride().max(1);
-        let row = (rel_y / stride) as usize;
-        let in_row = rel_y % stride;
-        (row < usize::from(self.metrics.rows) && in_row < self.metrics.pill_height).then_some(row)
-    }
-}
-
 /// Geometry of the painted frame, in client pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Layout {
@@ -150,13 +89,8 @@ pub(super) struct Layout {
     /// top gutter, in client pixels. Zero while the title bar is hidden.
     pub(super) aperture_top: u32,
     /// Left edge of the top title-bar overlay band, in client pixels. Starts
-    /// past the sidebar so both share the foreground plane while only the
-    /// recessed terminal/card opening is covered.
+    /// past the sidebar so the sidebar keeps its own foreground plane.
     pub(super) bar_x: u32,
-    /// Sidebar pills and titles, in client pixels.
-    pub(super) sidebar: Option<SidebarLayout>,
-    /// Where the cards end; sidebar rows clip here.
-    pub(super) bottom: u32,
     pub(super) buttons_x: i32,
     pub(super) button_width: u32,
 }
@@ -164,49 +98,8 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn new(renderer: &Renderer, client: (u32, u32), dpi: u32, offset: u32) -> Self {
         let cell = renderer.cell_size();
-        let inset = renderer.card_inset();
         let band = dips(REVEAL_DIP, dpi).max(cell.1);
-        let top = renderer.grid_placement().origin.1;
-        let bottom = client.1.saturating_sub(inset);
-        let cols = renderer.sidebar_columns_for(client.0);
         let bar_x = renderer.sidebar_width_for(client.0).min(client.0);
-        let card_margin = if inset > 0 {
-            dips(CARD_MARGIN_DIP, dpi).min(inset)
-        } else {
-            0
-        };
-        let sidebar_x = inset.saturating_sub(card_margin);
-        let sidebar_top = top - card_margin as i32;
-        let width = u32::from(cols) * cell.0 + card_margin;
-        let pill_height = dips(PILL_HEIGHT_DIP, dpi).max(cell.1 + dips(8, dpi));
-        let gap = dips(PILL_GAP_DIP, dpi);
-        let pad_x = dips(PILL_PAD_X_DIP, dpi);
-        let icon_width = dips(ICON_WIDTH_DIP, dpi);
-        let icon_height = dips(ICON_HEIGHT_DIP, dpi);
-        let icon_gap = dips(ICON_GAP_DIP, dpi);
-        let dot_reserve = dips(STATUS_DOT_DIP + STATUS_DOT_GAP_DIP, dpi);
-        let stride = pill_height + gap;
-        let available =
-            u32::try_from((i64::from(bottom) - i64::from(sidebar_top)).max(0)).unwrap_or(0);
-        let rows = (available + gap) / stride.max(1);
-        let text_x = pad_x + icon_width + icon_gap;
-        let title_cols = width.saturating_sub(text_x + pad_x + dot_reserve) / cell.0.max(1);
-        let sidebar = (cols > 0 && rows > 0 && title_cols > 0).then_some(SidebarLayout {
-            x: sidebar_x as i32,
-            y: sidebar_top,
-            metrics: SidebarMetrics {
-                width,
-                pill_height,
-                gap,
-                pad_x,
-                icon_width,
-                icon_height,
-                icon_gap,
-                rows: rows.min(u32::from(u16::MAX)) as u16,
-                title_cols: title_cols.min(u32::from(u16::MAX)) as u16,
-                dpi,
-            },
-        });
         // Like the native caption, Close meets the window's top-right corner;
         // DWM rounds that corner of its hover fill on a restored window.
         let button_width = dips(BUTTON_WIDTH_DIP, dpi);
@@ -219,8 +112,6 @@ impl Layout {
             offset,
             aperture_top: renderer.chrome_aperture_top(),
             bar_x,
-            sidebar,
-            bottom,
             buttons_x: client.0 as i32 - buttons_width(button_width) as i32,
             button_width,
         }
@@ -257,13 +148,6 @@ impl Layout {
         }
         let index = usize::try_from(x / width).ok()?;
         BUTTONS.get(index).copied()
-    }
-
-    pub(super) fn sidebar_row(&self, point: POINT) -> Option<usize> {
-        if self.covers(point) {
-            return None;
-        }
-        self.sidebar?.row_at(point, self.bottom)
     }
 
     pub(super) fn in_zone(&self, point: POINT, zone: u32) -> bool {

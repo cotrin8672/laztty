@@ -477,11 +477,7 @@ struct CloseOptions {
     confirm: Option<bool>,
 }
 
-fn parse_close_confirm(
-    ctx: &mut HostCtx<'_>,
-    value: Val,
-    name: &str,
-) -> Result<bool, String> {
+fn parse_close_confirm(ctx: &mut HostCtx<'_>, value: Val, name: &str) -> Result<bool, String> {
     if value.is_undefined() {
         return Ok(true);
     }
@@ -942,7 +938,11 @@ fn set_integer(ctx: &mut HostCtx<'_>, object: Val, name: &str, value: i64) {
     ctx.obj_set_str(object, name, Val::from(value));
 }
 
-pub(super) fn tab_object(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<State>>, tab: &ScriptTab) -> Val {
+pub(super) fn tab_object(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    tab: &ScriptTab,
+) -> Val {
     let object = ctx.new_object(12);
     set_integer(ctx, object, "id", tab.id as i64);
     set_integer(ctx, object, "index", tab.index as i64);
@@ -991,7 +991,10 @@ pub(super) fn tab_object(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<State>>, tab:
         };
         let mut state = close_state.borrow_mut();
         state
-            .queue_action(Action::CloseTabById { id: tab_id, confirm })
+            .queue_action(Action::CloseTabById {
+                id: tab_id,
+                confirm,
+            })
             .map_err(|message| ctx.error(&message))?;
         Ok(Val::UNDEFINED)
     });
@@ -1150,12 +1153,21 @@ fn parse_exec_command(ctx: &HostCtx<'_>, value: Val) -> Result<Vec<String>, Stri
     Ok(command)
 }
 
-fn parse_exec_options(
-    ctx: &HostCtx<'_>,
-    value: Val,
-) -> Result<(Option<String>, Vec<(String, String)>, Option<String>, Duration), String> {
+struct ExecOptionsParsed {
+    cwd: Option<String>,
+    env: Vec<(String, String)>,
+    stdin: Option<String>,
+    timeout: Duration,
+}
+
+fn parse_exec_options(ctx: &HostCtx<'_>, value: Val) -> Result<ExecOptionsParsed, String> {
     if value.is_undefined() {
-        return Ok((None, Vec::new(), None, Duration::from_millis(10_000)));
+        return Ok(ExecOptionsParsed {
+            cwd: None,
+            env: Vec::new(),
+            stdin: None,
+            timeout: Duration::from_millis(10_000),
+        });
     }
     if !ctx.is_plain_object(value) {
         return Err("exec options must be an object".into());
@@ -1210,21 +1222,26 @@ fn parse_exec_options(
         return Err(message);
     }
     let timeout = u64::try_from(timeout).map_err(|_| "exec timeout is out of range".to_owned())?;
-    Ok((cwd, env, stdin, Duration::from_millis(timeout)))
-}
-
-fn parse_exec(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>) -> Result<ExecRequest, String> {
-    if args.len() < 1 || args.len() > 2 {
-        return Err("exec expects a command and optional options".into());
-    }
-    let command = parse_exec_command(ctx, args.get(0))?;
-    let (cwd, env, stdin, timeout) = parse_exec_options(ctx, args.get(1))?;
-    Ok(ExecRequest {
-        command,
+    Ok(ExecOptionsParsed {
         cwd,
         env,
         stdin,
-        timeout,
+        timeout: Duration::from_millis(timeout),
+    })
+}
+
+fn parse_exec(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>) -> Result<ExecRequest, String> {
+    if args.is_empty() || args.len() > 2 {
+        return Err("exec expects a command and optional options".into());
+    }
+    let command = parse_exec_command(ctx, args.get(0))?;
+    let options = parse_exec_options(ctx, args.get(1))?;
+    Ok(ExecRequest {
+        command,
+        cwd: options.cwd,
+        env: options.env,
+        stdin: options.stdin,
+        timeout: options.timeout,
     })
 }
 

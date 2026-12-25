@@ -749,7 +749,6 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
     harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
-
 #[test]
 fn tab_labels_report_ids_and_titles_and_close_by_id_closes_a_hidden_tab() {
     let harness = Harness::new();

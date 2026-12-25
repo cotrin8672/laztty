@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use laztty_render::{UiCursor, UiPointer};
 use laztty_terminal_api::{
     KittyDropPosition, Modes, Modifiers, MouseButton, MouseEvent, MousePixels,
 };
@@ -61,6 +62,9 @@ pub(super) struct Pointer {
     /// move waits for the server's reply to it, since a command naming an
     /// older layout is rejected.
     divider_sent: Option<(u64, std::time::Instant)>,
+    ui_captured: bool,
+    ui_hovering: bool,
+    ui_cursor: Option<CursorIcon>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +101,7 @@ enum Target {
     Divider,
     Terminal,
     Chrome,
+    Sidebar,
     Body,
 }
 
@@ -220,10 +225,47 @@ struct Hit {
     modes: Modes,
 }
 
+fn ui_cursor_icon(cursor: UiCursor) -> CursorIcon {
+    match cursor {
+        UiCursor::Pointer => CursorIcon::Pointer,
+        UiCursor::Text => CursorIcon::Text,
+        UiCursor::Grab => CursorIcon::Grab,
+        UiCursor::Grabbing => CursorIcon::Grabbing,
+        UiCursor::NotAllowed => CursorIcon::NotAllowed,
+        UiCursor::Move => CursorIcon::Move,
+        UiCursor::AllScroll => CursorIcon::AllScroll,
+        UiCursor::ResizeColumn => CursorIcon::ColResize,
+        UiCursor::ResizeRow => CursorIcon::RowResize,
+        UiCursor::ResizeEw => CursorIcon::EwResize,
+        UiCursor::ResizeNs => CursorIcon::NsResize,
+        UiCursor::ResizeNwse => CursorIcon::NwseResize,
+        UiCursor::ResizeNesw => CursorIcon::NeswResize,
+        _ => CursorIcon::Default,
+    }
+}
+
 impl AttachedWindow {
     fn pointer_target(&self) -> Target {
-        self.pointer
-            .target(|| self.chrome.pressing() || self.chrome_at_pointer().is_some())
+        let base = self
+            .pointer
+            .target(|| self.chrome.pressing() || self.chrome_at_pointer().is_some());
+        if base != Target::Body {
+            return base;
+        }
+        if self.pointer.ui_captured {
+            return Target::Sidebar;
+        }
+        if self.divider_at_pointer().is_some() {
+            return Target::Divider;
+        }
+        if self
+            .pointer
+            .position
+            .is_some_and(|point| self.sidebar_contains(point))
+        {
+            return Target::Sidebar;
+        }
+        Target::Body
     }
 
     fn web_pointer(
@@ -244,13 +286,30 @@ impl AttachedWindow {
             self.chrome_cursor();
             return;
         }
-        self.chrome_cursor();
         let target = self.pointer_target();
-        if target == Target::Chrome {
+        if target == Target::Sidebar || self.pointer.ui_captured {
             self.surface_leave();
+            let result = self.dispatch_ui_pointer(UiPointer::Move {
+                x: point.x as f32,
+                y: point.y as f32,
+            });
+            self.pointer.ui_hovering = result.consumed;
+            self.pointer.ui_cursor = result.consumed.then(|| ui_cursor_icon(result.cursor));
+            if result.consumed {
+                self.chrome_cursor();
+                self.clear_link();
+                return;
+            }
+        } else if self.pointer.ui_hovering {
+            self.surface_leave();
+            let _ = self.dispatch_ui_pointer(UiPointer::Leave);
+            self.pointer.ui_hovering = false;
+            self.pointer.ui_cursor = None;
         }
+        self.chrome_cursor();
         if self.modal.is_active()
             || target == Target::Chrome
+            || target == Target::Divider
             || self.web_pointer(target, point, None)
         {
             self.clear_link();
@@ -279,6 +338,11 @@ impl AttachedWindow {
 
     pub(super) fn leave_pointer(&mut self) {
         self.surface_leave();
+        if self.pointer.ui_hovering || self.pointer.ui_captured {
+            let _ = self.dispatch_ui_pointer(UiPointer::Leave);
+        }
+        self.pointer.ui_hovering = false;
+        self.pointer.ui_cursor = None;
         if let Some(previous) = self.pointer.position.take() {
             self.pointer.last_position = Some(previous);
         }
@@ -310,7 +374,15 @@ impl AttachedWindow {
                         .pointer
                         .position
                         .is_some_and(|point| self.chrome.covers(point));
-                    crate::window_state::chrome_cursor_icon(self.chrome_at_pointer(), covered)
+                    let chrome =
+                        crate::window_state::chrome_cursor_icon(self.chrome_at_pointer(), covered);
+                    chrome
+                        .or_else(|| {
+                            self.pointer
+                                .position
+                                .filter(|point| self.sidebar_contains(*point))
+                                .map(|_| self.pointer.ui_cursor.unwrap_or(CursorIcon::Default))
+                        })
                         .or_else(|| self.pointer.links.active().then_some(CursorIcon::Pointer))
                 }
             })
@@ -326,6 +398,12 @@ impl AttachedWindow {
         self.surface_cancel_drag();
         self.pointer.selection = None;
         self.pointer.drag = None;
+        if self.pointer.ui_captured || self.pointer.ui_hovering {
+            let _ = self.dispatch_ui_pointer(UiPointer::Leave);
+        }
+        self.pointer.ui_captured = false;
+        self.pointer.ui_hovering = false;
+        self.pointer.ui_cursor = None;
         if self.chrome.cancel_press(std::time::Instant::now()) {
             self.window.request_redraw();
         }
@@ -402,8 +480,35 @@ impl AttachedWindow {
             return;
         }
         let target = self.pointer_target();
+        if target == Target::Sidebar
+            && let Some(point) = self.pointer.position
+        {
+            let event = match state {
+                ElementState::Pressed => UiPointer::Down {
+                    x: point.x as f32,
+                    y: point.y as f32,
+                },
+                ElementState::Released => UiPointer::Up {
+                    x: point.x as f32,
+                    y: point.y as f32,
+                },
+            };
+            let result = self.dispatch_ui_pointer(event);
+            self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
+            if state == ElementState::Pressed {
+                self.pointer.ui_captured = result.consumed;
+                self.pointer.ui_hovering = result.consumed;
+            } else {
+                self.pointer.ui_captured = false;
+                self.pointer.ui_hovering = result.consumed;
+            }
+            self.chrome_cursor();
+            if result.consumed {
+                return;
+            }
+        }
         if target == Target::Chrome {
-            // A real tab or button wins. A masked area without a hit still
+            // A real button wins. A masked area without a hit still
             // allows a captured WebView to receive its release.
             if state == ElementState::Released {
                 self.surface_cancel_drag();
@@ -414,7 +519,7 @@ impl AttachedWindow {
             return;
         }
         let mods = self.keys.mods;
-        if target == Target::Body
+        if matches!(target, Target::Body | Target::Divider)
             && button == MouseButton::Left
             && state == ElementState::Pressed
             && let Some(drag) = self.divider_at_pointer()
@@ -465,14 +570,8 @@ impl AttachedWindow {
             && let Some(hit) = self.chrome_at_pointer()
         {
             // The sidebar selects this view's tab; other views keep their own.
-            match (hit, button) {
-                (ChromeHit::Tab(tab), MouseButton::Left) => {
-                    self.send(Command::FocusTab(tab));
-                }
-                (ChromeHit::Button(window_button), MouseButton::Left) => {
-                    self.chrome.press(window_button);
-                }
-                _ => (),
+            if let (ChromeHit::Button(window_button), MouseButton::Left) = (hit, button) {
+                self.chrome.press(window_button);
             }
             return;
         }
@@ -546,6 +645,22 @@ impl AttachedWindow {
             return Ok(());
         }
         let target = self.pointer_target();
+        if target == Target::Sidebar {
+            if let Some(point) = self.pointer.position {
+                let delta_y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 120.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                let result = self.dispatch_ui_pointer(UiPointer::Wheel {
+                    x: point.x as f32,
+                    y: point.y as f32,
+                    delta_y,
+                });
+                self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
+                self.chrome_cursor();
+            }
+            return Ok(());
+        }
         if matches!(target, Target::Divider | Target::Chrome) {
             return Ok(());
         }

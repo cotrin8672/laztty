@@ -707,7 +707,11 @@ on("commandFinished", async () => {
         },
         &UserVars::default(),
     );
-    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
 }
 
 #[test]
@@ -1478,18 +1482,29 @@ on("tabsChanged", (event) => {
     // First sync fakes the focus change from the default focused=false.
     cfg.shell_handlers.set_view(view.clone());
     let outcome = cfg.shell_handlers.dispatch_focus_changed(true);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
     assert!(matches!(
         outcome.actions.as_slice(),
         [
             Action::ActivateTabById(7),
             Action::Search,
-            Action::CloseTabById { id: 8, confirm: false },
+            Action::CloseTabById {
+                id: 8,
+                confirm: false
+            },
             Action::SpawnTab
         ]
     ));
     let outcome = cfg.shell_handlers.dispatch_tabs_changed();
-    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
     assert!(matches!(outcome.actions.as_slice(), [Action::ShowLauncher]));
     view.focused = false;
     cfg.shell_handlers.set_view(view);
@@ -1522,11 +1537,11 @@ exec(["cmd.exe", "/d", "/c", "echo hello & echo err 1>&2 & exit /b 3"]).then(
         let runtime = cfg.shell_handlers.0.as_ref().unwrap();
         let runtime = runtime.borrow();
         let value = runtime.loaded.script.query("result", []).unwrap();
-        if let Some(text) = value.as_str() {
-            if text != "pending" {
-                assert!(text.starts_with("3|hello|err"), "{text}");
-                break;
-            }
+        if let Some(text) = value.as_str()
+            && text != "pending"
+        {
+            assert!(text.starts_with("3|hello|err"), "{text}");
+            break;
         }
         assert!(Instant::now() < deadline, "exec timed out in test");
         std::thread::sleep(Duration::from_millis(10));
@@ -1559,12 +1574,15 @@ exec(["cmd.exe", "/d", "/c", "ping -n 6 127.0.0.1 >nul"], { timeout: 100 }).catc
             let runtime = cfg.shell_handlers.0.as_ref().unwrap();
             let runtime = runtime.borrow();
             let value = runtime.loaded.script.query("result", []).unwrap();
-            if let Some(text) = value.as_str() {
-                if text != "pending" {
-                    assert!(text.contains(expected), "{text}");
-                    assert!(text.contains("timed out") || text.contains("missing"), "{text}");
-                    break;
-                }
+            if let Some(text) = value.as_str()
+                && text != "pending"
+            {
+                assert!(text.contains(expected), "{text}");
+                assert!(
+                    text.contains("timed out") || text.contains("missing"),
+                    "{text}"
+                );
+                break;
             }
             assert!(Instant::now() < deadline, "loop timed out in test");
             std::thread::sleep(Duration::from_millis(10));
@@ -1584,12 +1602,147 @@ const id = setInterval(() => { clearInterval(id); }, 10000);
     assert!(cfg.shell_handlers.deadline().is_some());
     std::thread::sleep(Duration::from_millis(35));
     let outcome = cfg.shell_handlers.poll(Instant::now());
-    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
     assert!(outcome.entered);
     let runtime = cfg.shell_handlers.0.as_ref().unwrap();
     let value = runtime.borrow().loaded.script.query("result", []).unwrap();
     assert_eq!(value.as_str(), Some("timeout"));
     assert!(cfg.shell_handlers.deadline().is_some());
-    cfg.shell_handlers.poll(Instant::now() + Duration::from_secs(20));
+    cfg.shell_handlers
+        .poll(Instant::now() + Duration::from_secs(20));
     assert!(cfg.shell_handlers.deadline().is_none());
+}
+
+#[test]
+fn sidebar_render_returns_ui_and_reports_render_errors() {
+    let source = ts(r#"
+import { DefaultSidebar } from "laztty/defaults";
+config({ sidebar: { render: DefaultSidebar } });
+"#);
+    let cfg = evaluate(Path::new("sidebar.tsx"), &source).unwrap();
+    for _ in 0..2 {
+        let rendered = cfg.shell_handlers.render_sidebar();
+        assert!(rendered.error.is_none(), "{:?}", rendered.error);
+        assert!(rendered.el.is_some());
+    }
+    let broken = ts(r#"
+config({ sidebar: { render: () => { throw new Error("boom"); } } });
+"#);
+    let cfg = evaluate(Path::new("broken-sidebar.tsx"), &broken).unwrap();
+    let rendered = cfg.shell_handlers.render_sidebar();
+    let message = rendered.error.unwrap();
+    assert!(message.contains("boom"), "{message}");
+    assert!(message.contains("broken-sidebar.tsx:"), "{message}");
+    assert!(!rendered.fatal);
+}
+
+#[test]
+fn sidebar_configuration_validates_width_and_render_function() {
+    let path = Path::new("sidebar-config.tsx");
+    let cfg = evaluate(
+        path,
+        &ts(r#"config({ sidebar: { width: 20, render: () => <col /> } });"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.sidebar_width, Some(20));
+    let cfg = evaluate(
+        path,
+        &ts(r#"config({ sidebar: { render: () => <col /> } });"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.sidebar_width, Some(24));
+    for (source, expected) in [
+        (
+            r#"config({ sidebar: { width: 0, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (
+            r#"config({ sidebar: { width: 65536, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (
+            r#"config({ sidebar: { width: 1.5, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (r#"config({ sidebar: { width: 20 } });"#, "sidebar.render"),
+        (
+            r#"config({ sidebar: { width: 20, render: 1 } });"#,
+            "sidebar.render",
+        ),
+    ] {
+        let error = evaluate(path, &ts(source)).err().expect(source);
+        let message = format!("{error:#}");
+        assert!(message.contains(expected), "{source}: {message}");
+    }
+    let cfg = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
+    assert_eq!(cfg.sidebar_width, None);
+}
+
+#[test]
+fn key_and_event_pane_matches_panes_active_shape() {
+    use std::collections::BTreeMap;
+    let cfg = evaluate(
+        Path::new("pane-shape.ts"),
+        &ts(r#"
+import { panes } from "laztty";
+on("userVarChanged", (event) => {
+  const active = panes.active();
+  for (const key of ["id", "title", "cwd", "program", "sshHost"]) {
+    if (event.pane[key] !== active[key]) throw new Error("event pane shape " + key);
+  }
+  if (Object.keys(active).length !== Object.keys(event.pane).length) throw new Error("field count");
+  if (event.pane.userVars.X !== active.userVars.X) throw new Error("userVars");
+  return action.search();
+});
+keymap.set("n", "a", (event) => {
+  if (event.pane.id !== 9 || event.pane.title !== "shell" || event.pane.cwd !== "C:/work"
+      || event.pane.program !== "nu" || event.pane.sshHost !== "lab" || event.pane.userVars.X !== "1") {
+    throw new Error("key pane shape");
+  }
+  return action.showLauncher();
+});
+"#),
+    )
+    .unwrap();
+    let view = ScriptView {
+        session_name: "s".into(),
+        tabs: Vec::new(),
+        active_tab: None,
+        active_pane: Some(ScriptPane {
+            id: 9,
+            title: "shell".into(),
+            cwd: "C:/work".into(),
+            program: "nu".into(),
+            ssh_host: Some("lab".into()),
+            user_vars: BTreeMap::from([("X".into(), "1".into())]),
+        }),
+        focused: true,
+        cols: 80,
+        rows: 25,
+    };
+    cfg.shell_handlers.set_view(view);
+    let vars = UserVars::from_entries([("X".into(), "1".into())]).unwrap();
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 9,
+            event: ShellEvent::UserVarSet {
+                name: "X".into(),
+                value: "1".into(),
+            },
+        },
+        &vars,
+    );
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(matches!(outcome.actions.as_slice(), [Action::Search]));
+    let index = key_index(&cfg, b'a');
+    let result = cfg.shell_handlers.key(index, 9, &vars).unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::ShowLauncher)));
 }
