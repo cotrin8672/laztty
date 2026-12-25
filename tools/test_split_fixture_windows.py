@@ -262,6 +262,7 @@ class SplitFixtureTest(unittest.TestCase):
         client = cargo_argv("laztty", "client", "8.1")
         server = cargo_argv("laztty-server", "server-bin", "8.2")
         for command, feature in ((client, "client"), (server, "server-bin")):
+            self.assertEqual(command[:4], ["cargo", "rustc", "--profile", "fixture"])
             self.assertIn("--no-default-features", command)
             self.assertNotIn("--release", command)
             self.assertEqual(command[command.index("--features") + 1], feature)
