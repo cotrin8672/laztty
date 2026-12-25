@@ -168,7 +168,7 @@ impl AttachedWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drag, Target, mouse_pixels};
+    use super::super::{Drag, Target, mouse_pixels, pointer_target, wheel_reaches_terminal};
     use super::*;
     use crate::window_state::report_mouse_press;
     use laztty_terminal_api::MouseButton;
@@ -287,6 +287,91 @@ mod tests {
         assert_eq!(tick(&mut pointer, due), Some((next, -1)));
         pointer.stop_selection(7);
         assert_eq!(tick(&mut pointer, next), None);
+    }
+
+    #[test]
+    fn pointer_priority_orders_drag_terminal_chrome_sidebar_body() {
+        let mut pointer = Pointer {
+            drag: Some(Drag::Sidebar(3)),
+            ..Default::default()
+        };
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || panic!("divider"),
+                || panic!("sidebar")
+            ),
+            Target::Divider
+        );
+        pointer.drag = None;
+        pointer.press = Some((
+            MouseButton::Left,
+            Hit {
+                pane: 7,
+                col: 0,
+                row: 0,
+                pixels: mouse_pixels((0, 0), (10, 20)),
+                modes: Default::default(),
+            },
+        ));
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || panic!("divider"),
+                || panic!("sidebar")
+            ),
+            Target::Terminal
+        );
+        pointer.press = None;
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || true,
+                || panic!("divider"),
+                || panic!("sidebar")
+            ),
+            Target::Chrome
+        );
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || true),
+            Target::Sidebar
+        );
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || false),
+            Target::Body
+        );
+    }
+
+    #[test]
+    fn sidebar_wheel_and_right_click_do_not_reach_the_terminal() {
+        let pointer = Pointer {
+            position: Some(POINT { x: 8, y: 9 }),
+            ..Default::default()
+        };
+        let target = pointer_target(&pointer, || false, || false, || true);
+        assert_eq!(target, Target::Sidebar);
+        assert!(!wheel_reaches_terminal(target));
+        assert!(!target.web(|| panic!("sidebar must not reach web content")));
+        assert_ne!(target, Target::Terminal);
+    }
+
+    #[test]
+    fn selection_started_in_terminal_still_ends_when_released_over_sidebar() {
+        let now = Instant::now();
+        let mut pointer = selecting(now);
+        pointer.position = Some(POINT { x: 8, y: 9 });
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || true),
+            Target::Terminal
+        );
+        pointer.stop_selection(7);
+        assert!(pointer.selection_pane().is_none());
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || true),
+            Target::Sidebar
+        );
     }
 
     #[test]

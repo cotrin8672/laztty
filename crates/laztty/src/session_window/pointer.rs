@@ -111,6 +111,33 @@ impl Target {
     }
 }
 
+fn pointer_target(
+    pointer: &Pointer,
+    chrome: impl FnOnce() -> bool,
+    divider: impl FnOnce() -> bool,
+    sidebar: impl FnOnce() -> bool,
+) -> Target {
+    if pointer.drag.is_some() {
+        Target::Divider
+    } else if pointer.terminal_gesture() {
+        Target::Terminal
+    } else if chrome() {
+        Target::Chrome
+    } else if pointer.ui_captured {
+        Target::Sidebar
+    } else if divider() {
+        Target::Divider
+    } else if sidebar() {
+        Target::Sidebar
+    } else {
+        Target::Body
+    }
+}
+
+fn wheel_reaches_terminal(target: Target) -> bool {
+    matches!(target, Target::Terminal | Target::Body)
+}
+
 impl Pointer {
     fn allows_selection(&self, button: MouseButton, mods: Modifiers) -> bool {
         button == MouseButton::Left
@@ -130,16 +157,9 @@ impl Pointer {
         Some(hit)
     }
 
+    #[cfg(test)]
     fn target(&self, chrome: impl FnOnce() -> bool) -> Target {
-        if self.drag.is_some() {
-            Target::Divider
-        } else if self.terminal_gesture() {
-            Target::Terminal
-        } else if chrome() {
-            Target::Chrome
-        } else {
-            Target::Body
-        }
+        pointer_target(self, chrome, || false, || false)
     }
 
     fn divider_button(&mut self, state: ElementState, button: MouseButton) -> bool {
@@ -246,26 +266,16 @@ fn ui_cursor_icon(cursor: UiCursor) -> CursorIcon {
 
 impl AttachedWindow {
     fn pointer_target(&self) -> Target {
-        let base = self
-            .pointer
-            .target(|| self.chrome.pressing() || self.chrome_at_pointer().is_some());
-        if base != Target::Body {
-            return base;
-        }
-        if self.pointer.ui_captured {
-            return Target::Sidebar;
-        }
-        if self.divider_at_pointer().is_some() {
-            return Target::Divider;
-        }
-        if self
-            .pointer
-            .position
-            .is_some_and(|point| self.sidebar_contains(point))
-        {
-            return Target::Sidebar;
-        }
-        Target::Body
+        pointer_target(
+            &self.pointer,
+            || self.chrome.pressing() || self.chrome_at_pointer().is_some(),
+            || self.divider_at_pointer().is_some(),
+            || {
+                self.pointer
+                    .position
+                    .is_some_and(|point| self.sidebar_contains(point))
+            },
+        )
     }
 
     fn web_pointer(
@@ -507,6 +517,9 @@ impl AttachedWindow {
                 return;
             }
         }
+        if target == Target::Sidebar {
+            return;
+        }
         if target == Target::Chrome {
             // A real button wins. A masked area without a hit still
             // allows a captured WebView to receive its release.
@@ -661,7 +674,7 @@ impl AttachedWindow {
             }
             return Ok(());
         }
-        if matches!(target, Target::Divider | Target::Chrome) {
+        if !wheel_reaches_terminal(target) {
             return Ok(());
         }
         if let Some(point) = self.pointer.position
