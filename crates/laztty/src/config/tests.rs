@@ -339,7 +339,7 @@ fn rejects_malformed_settings_and_unsupported_actions() {
         "config({ window: { opacity: 1.1 } });",
         "config({ cursor: { style: \"round\" } });",
         "config({ cursor: { blinkInterval: 0 } });",
-        "config({ colors: { accent: \"#000000\" } });",
+        "config({ theme: { accent: \"#000000\" } });",
         "config(7);",
         "config({ shell: { program: [] } });",
         "config({ shell: { colorOutput: \"force\" } });",
