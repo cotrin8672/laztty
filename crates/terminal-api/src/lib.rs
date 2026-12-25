@@ -1,6 +1,7 @@
 //! Values exchanged with the terminal engine. No native PTY, VT or window system.
 #![forbid(unsafe_code)]
 
+pub mod default_colors;
 mod dnd;
 mod input;
 mod link;
