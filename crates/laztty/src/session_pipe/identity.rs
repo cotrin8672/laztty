@@ -1,20 +1,9 @@
 use super::{Access, PeerImage, Scope, build::sha256};
-use crate::lock_or_recover;
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "server")]
 use laztty_win_ipc::security::SecurityDescriptor;
 use laztty_win_ipc::{process::ProcessQuery, security::ProcessToken};
-use std::{
-    collections::HashMap,
-    fs::File,
-    os::windows::io::AsRawHandle,
-    path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
-    time::SystemTime,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-};
+use std::{fs::File, path::Path, sync::Arc};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Identity {
@@ -49,15 +38,18 @@ impl Identity {
         pid: u32,
         scope: Scope,
         expected: PeerImage<'_>,
-    ) -> Result<Access> {
+    ) -> Result<(Access, Option<Arc<File>>)> {
         let process = ProcessQuery::open(pid).context("open the session pipe peer process")?;
         let peer = Self::from_token(process.token().context("open the Windows process token")?)?;
         let access = self.access_to(&peer, scope)?;
-        match expected {
-            PeerImage::Logon => ensure!(scope == Scope::Logon, "wrong endpoint scope"),
+        let kept = match expected {
+            PeerImage::Logon => {
+                ensure!(scope == Scope::Logon, "wrong endpoint scope");
+                None
+            }
             PeerImage::Split(runtime, role) => {
                 let image = process.image_path()?;
-                let _held = runtime.pin_peer(Path::new(&image), role)?;
+                Some(runtime.pin_peer(Path::new(&image), role)?)
             }
             PeerImage::Signed { role, generation } => {
                 ensure!(
@@ -71,26 +63,22 @@ impl Identity {
                     super::build::pins(),
                 )?;
                 require_control_generation(generation, runtime.manifest().generation())?;
+                None
             }
-            PeerImage::Legacy(build) => {
+            PeerImage::Combined(build) => {
                 let image = process
                     .image_path()
                     .context("query the session pipe peer's executable path")?;
-
-                if scope == Scope::Logon {
-                    let file = laztty_win_ipc::package::pin_file(Path::new(&image))?;
-                    ensure!(sha256(&file)? == build, "legacy generation image mismatch");
-                } else {
-                    let file =
-                        File::open(&image).context("open the session pipe peer's executable")?;
-                    ensure!(
-                        cached_sha256(Path::new(&image), file)? == build,
-                        "the SSH-shared session pipe peer is from a different laztty build"
-                    );
-                }
+                // Both roles of a combined build run from the same executable.
+                ensure!(
+                    build == super::build_id()?
+                        && super::hook_peer(Path::new(&image), super::Role::Server),
+                    "the session pipe peer is from a different laztty build"
+                );
+                None
             }
-        }
-        Ok(access)
+        };
+        Ok((access, kept))
     }
 
     fn access_to(&self, peer: &Self, scope: Scope) -> Result<Access> {
@@ -151,60 +139,6 @@ fn require_control_generation(requested: Option<&str>, authenticated: &str) -> R
         "wrong control generation"
     );
     Ok(())
-}
-
-/// Digest of a peer executable, reused while its identity, length and
-/// modification time stay the same.
-pub(super) fn cached_sha256(path: &Path, file: File) -> Result<String> {
-    let stamp = file_stamp(&file);
-    if let Some(stamp) = stamp
-        && let Some((cached_stamp, hash)) = lock_or_recover(sha256_cache()).get(path)
-        && *cached_stamp == stamp
-    {
-        return Ok(hash.clone());
-    }
-    let hash = sha256(file)?;
-    if let Some(stamp) = stamp {
-        let mut cache = lock_or_recover(sha256_cache());
-        // Executables are a small fixed set; the cap only bounds stranger paths.
-        if cache.len() >= 16 && !cache.contains_key(path) {
-            cache.clear();
-        }
-        cache.insert(path.to_path_buf(), (stamp, hash.clone()));
-    }
-    Ok(hash)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    len: u64,
-    modified: SystemTime,
-    volume: u32,
-    index: u64,
-}
-
-fn file_stamp(file: &File) -> Option<FileStamp> {
-    let metadata = file.metadata().ok()?;
-    let modified = metadata.modified().ok()?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: `file` is an open handle and `info` is a valid out-pointer.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-    if ok == 0 {
-        return None;
-    }
-    Some(FileStamp {
-        len: metadata.len(),
-        modified,
-        volume: info.dwVolumeSerialNumber,
-        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    })
-}
-
-type ExeDigestCache = Mutex<HashMap<PathBuf, (FileStamp, String)>>;
-
-fn sha256_cache() -> &'static ExeDigestCache {
-    static CACHE: OnceLock<ExeDigestCache> = OnceLock::new();
-    CACHE.get_or_init(Mutex::default)
 }
 
 #[cfg(test)]
@@ -326,21 +260,25 @@ mod tests {
         let identity = Identity::current()?;
         let pid = std::process::id();
         let build = crate::session_pipe::build_id()?;
-        let access = identity.check_peer(pid, Scope::SshShare, PeerImage::Legacy(&build))?;
+        let access = identity
+            .check_peer(pid, Scope::SshShare, PeerImage::Combined(&build))?
+            .0;
         assert_eq!(access, identity.access_to(&identity, Scope::SshShare)?);
         assert_eq!(
-            identity.check_peer(pid, Scope::Logon, PeerImage::Legacy(&build))?,
+            identity
+                .check_peer(pid, Scope::Logon, PeerImage::Combined(&build))?
+                .0,
             Access::Owner
         );
         assert!(
             identity
-                .check_peer(pid, Scope::Logon, PeerImage::Legacy("wrong"))
+                .check_peer(pid, Scope::Logon, PeerImage::Combined("wrong"))
                 .is_err()
         );
 
         let other_build = format!("other-{build}");
         let error = identity
-            .check_peer(pid, Scope::SshShare, PeerImage::Legacy(&other_build))
+            .check_peer(pid, Scope::SshShare, PeerImage::Combined(&other_build))
             .unwrap_err();
         assert!(error.to_string().contains("different laztty build"));
         Ok(())
@@ -383,47 +321,6 @@ mod tests {
         // The accepting server authenticates the caller's image but does not
         // require the caller to be built from its own generation.
         assert!(require_control_generation(None, &authenticated).is_ok());
-    }
-
-    #[test]
-    fn executable_digest_is_cached_until_the_file_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("laztty.exe");
-        std::fs::write(&path, b"first").unwrap();
-        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-        let first = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
-        assert_eq!(first, sha256(&b"first"[..]).unwrap());
-
-        // Same path, length and modification time: the cached digest is reused.
-        std::fs::write(&path, b"other").unwrap();
-        set_modified(&path, modified);
-        assert_eq!(
-            cached_sha256(&path, File::open(&path).unwrap()).unwrap(),
-            first
-        );
-
-        // A changed modification time invalidates the entry.
-        set_modified(&path, modified + std::time::Duration::from_secs(60));
-        let second = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
-        assert_eq!(second, sha256(&b"other"[..]).unwrap());
-        assert_ne!(second, first);
-
-        // Replacing the file with a distinct inode/file index also invalidates even with matching mtime.
-        let replacement = dir.path().join("replacement.exe");
-        std::fs::write(&replacement, b"third").unwrap();
-        set_modified(&replacement, modified + std::time::Duration::from_secs(60));
-        std::fs::rename(&replacement, &path).unwrap();
-        let third = cached_sha256(&path, File::open(&path).unwrap()).unwrap();
-        assert_eq!(third, sha256(&b"third"[..]).unwrap());
-    }
-
-    fn set_modified(path: &Path, modified: SystemTime) {
-        File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
     }
 
     #[test]

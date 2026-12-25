@@ -1,9 +1,8 @@
 name: Scoop autoupdate
 
 on:
-  workflow_run:
-    workflows: ['Windows']
-    types: [completed]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -21,13 +20,7 @@ concurrency:
 jobs:
   autoupdate:
     name: Update Scoop manifest via checkver
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        startsWith(github.event.workflow_run.head_branch, 'v')
-      )
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:

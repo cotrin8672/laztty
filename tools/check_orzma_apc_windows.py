@@ -376,7 +376,7 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                 owner = open_window("owner", owner_args)
                 wait_record(owner, case / "ready", "owned ConPTY child",
                             lambda pane: pane_input.require_children(server, [pane]))
-                report["runtime"] = bundle.loaded_runtime(server, binaries, localappdata=case)
+                report["runtime"] = bundle.loaded_runtime(server, binaries)
                 windows = {"owner": owner}
                 if name:
                     windows["ssh_guest"] = open_window(

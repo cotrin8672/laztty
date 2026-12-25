@@ -19,10 +19,6 @@ on:
         type: choice
         default: windows
         options: [windows, quality, runtime]
-      scoop_050:
-        description: Test public Scoop 0.4.0 to the staged monolithic 0.5.0 (Windows suite)
-        type: boolean
-        default: false
       quality_check:
         description: Check to select when suite is quality
         type: choice
@@ -426,8 +422,6 @@ jobs:
   distribution:
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows')
     runs-on: windows-latest
-    outputs:
-      publish-legacy: ${{ steps.candidate.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -443,13 +437,8 @@ jobs:
           python -m unittest discover -s tools -p test_session_wire_probe.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_session_protocol_windows.py --binary target/distribution/laztty.exe
-      - name: Select the release channel
-        id: candidate
-        run: python tools/release_version.py
       - name: Package release and Scoop manifest
         shell: pwsh
-        env:
-          CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
           python -m pip install cryptography==50.0.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -457,7 +446,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools -p test_package_windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = $env:CANDIDATE_VERSION
+          $version = "0.0.0-ci.$env:GITHUB_RUN_ID"
           $base = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v$version"
           python tools/package_windows.py target/distribution target/package --version $version --download-base $base
       - name: Prepare isolated Scoop installation
@@ -483,15 +472,6 @@ jobs:
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
-
-  scoop-rollout:
-    needs: distribution
-    if: |
-      (github.event_name == 'pull_request' && (github.event.pull_request.number == 212 ||
-         (github.base_ref == 'main' && contains(github.event.pull_request.title, '0.5.0')))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.suite == 'windows' && inputs.scoop_050) ||
-      (github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0')
-    uses: ./.github/workflows/public-scoop-rollout-windows.yml
 
   desktop:
     name: Desktop E2E (${{ matrix.shard }})
@@ -621,7 +601,7 @@ jobs:
 
   check:
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, split-distribution, quality, runtime, desktop-plan, desktop, scoop-rollout]
+    needs: [debug, distribution, split-distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -662,7 +642,6 @@ jobs:
           SPLIT_RESULT: ${{ needs.split-distribution.result }}
           SPLIT_REQUIRED: ${{ !startsWith(github.ref, 'refs/tags/v') }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
-          SCOOP_RESULT: ${{ needs.scoop-rollout.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           QUALITY_PASSED: ${{ needs.quality.outputs.passed }}
@@ -682,7 +661,6 @@ jobs:
             false) case "$SPLIT_RESULT" in success|skipped) ;; *) exit 1 ;; esac ;;
             *) echo '::error::Missing split fixture check decision.'; exit 1 ;;
           esac
-          case "$SCOOP_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$ABI_REQUIRED" in
             true) test "$ABI_RESULT" = success ;;
             false) ;;
@@ -704,29 +682,3 @@ jobs:
               *) echo '::error::Missing desktop E2E check decision.'; exit 1 ;;
             esac
           fi
-
-  release:
-    # Tag runs skip quality and runtime. The aggregate check handles those skips.
-    if: ${{ !cancelled() && needs.check.result == 'success' && github.ref_type == 'tag' && github.event_name == 'push' && needs.distribution.outputs.publish-legacy == 'true' }}
-    needs: [check, distribution]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-x64
-          path: package
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: github.ref == 'refs/tags/v0.5.0'
-        with:
-          path: release-source
-          persist-credentials: false
-          sparse-checkout: docs/releases
-      - name: Publish tested ZIP and manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          notes=(--generate-notes)
-          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then notes=(--notes-file release-source/docs/releases/0.5.0.md); fi
-          gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag "${notes[@]}"

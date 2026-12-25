@@ -1,27 +1,20 @@
 use super::*;
 use crate::session_wire as wire;
-use std::io::Seek;
 
 pub(super) fn fixture() -> (tempfile::TempDir, Registry) {
     let temp = tempfile::tempdir().unwrap();
-    let mut hashes = Digests::new();
-    for name in FILES {
-        fs::write(temp.path().join(name), name).unwrap();
-        hashes.insert(name.into(), sha256(name.as_bytes()).unwrap());
-    }
-    fs::write(
-        temp.path().join(MANIFEST),
-        serde_json::to_vec(&hashes).unwrap(),
-    )
-    .unwrap();
-    let registry = Registry::lock(
-        temp.path().join("runtimes"),
-        temp.path().into(),
-        hashes[FILES[0]].clone(),
-        "a".repeat(64),
-    )
-    .unwrap();
+    let registry =
+        Registry::lock(temp.path().join("runtimes"), "b".repeat(64), "a".repeat(64)).unwrap();
     (temp, registry)
+}
+
+fn legacy_dir(registry: &Registry) -> PathBuf {
+    let dir = registry.root.join(&registry.build);
+    ensure_private_directory(&dir).unwrap();
+    for name in FILES.into_iter().chain([MANIFEST]) {
+        atomic_write(&dir.join(name), name.as_bytes()).unwrap();
+    }
+    dir
 }
 
 #[test]
@@ -35,7 +28,7 @@ fn administrators_owned_parent_accepts_a_private_runtime_registry() -> Result<()
         return Ok(());
     }
     let root = crate::app_dir::under(temp.path())?.join("runtimes");
-    let registry = Registry::lock(root, temp.path().into(), "build".into(), "login".into())?;
+    let registry = Registry::lock(root, "build".into(), "login".into())?;
     verify_private_directory(&registry.root)?;
     assert_eq!(directory_owner_sid(&parent)?, "S-1-5-32-544");
     assert_eq!(
@@ -43,42 +36,6 @@ fn administrators_owned_parent_accepts_a_private_runtime_registry() -> Result<()
         laztty_win_ipc::security::current_user_sid()?
     );
     Ok(())
-}
-
-#[test]
-fn runtime_manifest_rejects_extra_or_legacy_entries() {
-    let (temp, registry) = fixture();
-    let mut files = hashes(
-        &fs::read(temp.path().join(MANIFEST)).unwrap(),
-        &registry.build,
-    )
-    .unwrap();
-    files.insert(LEGACY_VIEW.into(), "a".repeat(64));
-    assert!(hashes(&serde_json::to_vec(&files).unwrap(), &registry.build).is_err());
-    files.remove(LEGACY_VIEW);
-    files.insert("unknown.exe".into(), "b".repeat(64));
-    assert!(hashes(&serde_json::to_vec(&files).unwrap(), &registry.build).is_err());
-}
-
-#[test]
-fn package_is_pinned_and_mixed_versions_fail_closed() {
-    let (temp, registry) = fixture();
-    let image = VerifiedImage::open(&temp.path().join(FILES[0]))
-        .unwrap()
-        .unwrap();
-    let dir = registry.stage(Some(&image)).unwrap();
-    assert_eq!(registry.stage(Some(&image)).unwrap(), dir);
-    let runtime = dir.join("conpty.dll");
-    fs::write(temp.path().join("conpty.dll"), "update").unwrap();
-    assert_eq!(fs::read_to_string(&runtime).unwrap(), "conpty.dll");
-    fs::remove_file(&runtime).unwrap();
-    assert!(registry.stage(Some(&image)).is_err());
-    assert!(!runtime.exists());
-    atomic_write(&runtime, b"mixed").unwrap();
-    assert!(registry.stage(Some(&image)).is_err());
-    assert_eq!(fs::read(&runtime).unwrap(), b"mixed");
-    assert!(!valid_hash(&"../".repeat(24)));
-    assert!(hashes(b"{}", &registry.build).is_err());
 }
 
 pub(super) fn registration(registry: &Registry) -> Registration {
@@ -89,59 +46,9 @@ pub(super) fn registration(registry: &Registry) -> Registration {
 }
 
 #[test]
-fn staged_server_rechecks_files_before_publishing_registration() {
-    let (_temp, launcher) = fixture();
-    let dir = launcher.stage(None).unwrap();
-    let _lease = pin(&dir).unwrap();
-    let entry = registration(&launcher);
-    let root = launcher.root.clone();
-    let login = launcher.login.clone();
-    drop(launcher);
-
-    atomic_write(&dir.join("conpty.dll"), b"CONPTY.dll").unwrap();
-    let server = Registry::lock(root, dir.clone(), entry.owner.build.clone(), login).unwrap();
-    let image = VerifiedImage::open(&dir.join(FILES[0])).unwrap().unwrap();
-    let error = server.register(&entry, Some(&image)).unwrap_err();
-    assert!(
-        error.to_string().contains("runtime hash mismatch"),
-        "{error:#}"
-    );
-    assert!(!server.instance_file(&dir).exists());
-
-    atomic_write(&dir.join("conpty.dll"), b"conpty.dll").unwrap();
-    let _lease = server.register(&entry, Some(&image)).unwrap();
-    assert!(server.instance_file(&dir).exists());
-}
-
-#[test]
-fn executable_digest_is_reused_only_for_the_held_local_file() {
-    let (temp, registry) = fixture();
-    let dir = registry.stage(None).unwrap();
-    let path = dir.join(FILES[0]);
-    let image = VerifiedImage::open(&path).unwrap().unwrap();
-    let mut file = checked_file(&path, &registry.build, Some(&image)).unwrap();
-    // Matching handles do not read the full executable again.
-    assert_eq!(file.stream_position().unwrap(), 0);
-    drop(file);
-    assert!(checked_file(&path, &"0".repeat(64), Some(&image)).is_err());
-    assert!(File::options().write(true).open(&path).is_err());
-
-    // A verified source is not a verification of an independent copy.
-    let source = VerifiedImage::open(&temp.path().join(FILES[0]))
-        .unwrap()
-        .unwrap();
-    let mut file = checked_file(&path, &registry.build, Some(&source)).unwrap();
-    assert_eq!(file.stream_position().unwrap(), FILES[0].len() as u64);
-    drop(file);
-    drop(image);
-    atomic_write(&path, b"different bytes").unwrap();
-    assert!(checked_file(&path, &registry.build, Some(&source)).is_err());
-}
-
-#[test]
 fn collection_requires_exclusive_use_and_dead_owners() {
     let (_temp, registry) = fixture();
-    let dir = registry.stage(None).unwrap();
+    let dir = legacy_dir(&registry);
     let path = registry.instance_file(&dir);
     let mut entry = serde_json::to_value(registration(&registry)).unwrap();
     atomic_write(&path, &serde_json::to_vec(&entry).unwrap()).unwrap();
@@ -175,12 +82,30 @@ fn previous_runtime_directory_distinguishes_release_layout() {
     ] {
         assert_eq!(generation_directory(&invalid), None);
     }
+    assert!(!valid_hash(&"../".repeat(24)));
+}
+
+#[test]
+fn collection_keeps_the_current_generation_and_removes_a_stopped_0_5_directory() {
+    let (_temp, registry) = fixture();
+    let mut entry = serde_json::to_value(registration(&registry)).unwrap();
+    entry["owner"]["created"] = serde_json::json!(1);
+    let entry = serde_json::to_vec(&entry).unwrap();
+    let old = legacy_dir(&registry);
+    let current = registry.split_dir();
+    ensure_private_directory(&current).unwrap();
+    for dir in [&old, &current] {
+        atomic_write(&registry.instance_file(dir), &entry).unwrap();
+    }
+    registry.retire_others().unwrap();
+    assert!(!old.exists());
+    assert!(registry.instance_file(&current).is_file());
 }
 
 #[test]
 fn collection_rejects_unknown_members_without_partially_retiring_a_package() {
     let (_temp, registry) = fixture();
-    let dir = registry.stage(None).unwrap();
+    let dir = legacy_dir(&registry);
     let path = registry.instance_file(&dir);
     let mut entry = serde_json::to_value(registration(&registry)).unwrap();
     entry["owner"]["created"] = serde_json::json!(1);

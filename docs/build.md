@@ -16,7 +16,7 @@ WebView のデモには `laztty test webview` を使う。対話シェルから�
 
 ### 起動中のセッションを保った更新
 
-日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。通常権限でローカルのセッションサーバーを自動起動するときは、この組を `%LOCALAPPDATA%\laztty\runtimes\<laztty.exe の SHA-256>` に固定する。Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
+日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。単一 exe の開発ビルドは、サーバーを自分の exe からその場で起動する。世代を `%LOCALAPPDATA%\laztty\runtimes` に固定するのは分離版だけ。分離版では、Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
 
 ZIP は更新のたびに別のフォルダーに展開し、新しいフォルダーの `laztty.exe` を起動する。新しいセッションはその版で作られる。`session list` と `session recover --list` では以前の版も探し、既存のセッションの接続や復旧には対応する版のクライアントを起動する。切り戻すときは元のフォルダーの exe を起動する。保存形式の自動変換は行わない。
 
@@ -43,7 +43,7 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 ## Windows CI
 
-開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。リリースタグでは `check` の成功後に `release` が実行され、そのタグの CI が検証した ZIP とマニフェストを GitHub Release に公開する。配布用 bucket の更新に進む前に、公開ジョブと両方の添付ファイルを確認する。[Windows ワークフロー](../.github/workflows/windows.yml)
+開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。タグの CI は検査だけを行い、公開はしない。公開は[分離版の手順](session-server/split-release.md)で手動で行う。[Windows ワークフロー](../.github/workflows/windows.yml)
 
 Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・版・チェックサム）単位で共有する。ビルド済み依存のキーは Cargo が解決した外部依存の機能、プロファイル、vendor の内容も含む。内部クレート名だけの変更はキーを変えない。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
 
@@ -53,7 +53,7 @@ Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・�
 
 ### Scoop bucket の更新
 
-配布用 bucket はこのリポジトリの `main` に置き、`bucket/laztty.json` に Scoop 公式の `checkver`（`github`）と `autoupdate` を定義して正本とする。タグの CI が GitHub Release に ZIP を公開すると、[Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) が固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir bucket -Update` を実行し、`main` 宛ての配布 PR を自動作成する。
+配布用 bucket はこのリポジトリの `main` に置き、`bucket/laztty.json` に Scoop 公式の `checkver`（`github`）と `autoupdate` を定義して正本とする。正式版の GitHub Release を公開すると、[Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) が固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir bucket -Update` を実行し、`main` 宛ての配布 PR を自動作成する。
 
 手動で更新する場合は、GitHub Actions の `Scoop autoupdate` を手動実行するか、リリースの `laztty.json` を `bucket/laztty.json` へ反映して `main` 宛ての PR を作る。
 

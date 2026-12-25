@@ -77,21 +77,14 @@ def verify_generation_manifest(directory, binaries):
             "layout": SPLIT_FORMAT}
 
 
-def loaded_runtime(pid, binaries, *, localappdata=None, server_name="laztty.exe", staged_dir=None):
+def loaded_runtime(pid, binaries, *, server_name="laztty.exe", staged_dir=None):
     import psutil
 
     from .window import file_version
 
     process = psutil.Process(pid)
     image = Path(process.exe())
-    expected_image = binaries[server_name]
-    directory = staged_dir or Path(expected_image["path"]).parent
-    if staged_dir is None and not image.samefile(expected_image["path"]):
-        if localappdata is None:
-            localappdata = process.environ()["LOCALAPPDATA"]
-        directory = Path(localappdata) / "laztty/runtimes" / expected_image["sha256"]
-        if image.parent != directory:
-            raise RuntimeError(f"Unexpected runtime image for PID {pid}: {image}")
+    directory = staged_dir or Path(binaries[server_name]["path"]).parent
     dlls = [Path(item.path) for item in process.memory_maps()
             if Path(item.path).name.casefold() == "conpty.dll"]
     hosts = {child.pid: Path(child.exe()) for child in process.children(recursive=True)

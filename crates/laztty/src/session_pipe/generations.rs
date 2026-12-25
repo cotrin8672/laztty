@@ -1,4 +1,4 @@
-//! A packaged server keeps its original ConPTY pair even when Scoop's
+//! A packaged split server keeps its original ConPTY pair even when Scoop's
 //! current junction moves. Registry entries contain identities, never paths
 //! to execute: all file names are derived locally under a private root.
 #[cfg(all(test, feature = "server"))]
@@ -6,78 +6,40 @@ mod tests;
 
 #[cfg(feature = "server")]
 use super::Endpoint;
-use super::{
-    Identity, Role, Scope, VerifiedImage,
-    build::{self, sha256},
-    build_id,
-};
+use super::{Identity, Role, Scope, build, build_id};
 #[cfg(feature = "server")]
 use crate::persistence::Owner;
-use crate::persistence::{atomic_write, read_bytes};
-use anyhow::{Context, Result, ensure};
-use laztty_win_ipc::package::{PinnedRuntime, SIGNATURE, pin_file};
+use crate::persistence::atomic_write;
+#[cfg(feature = "server")]
+use crate::persistence::read_bytes;
+#[cfg(feature = "server")]
+use anyhow::Context;
+use anyhow::{Result, ensure};
+use laztty_win_ipc::package::{MANIFEST, PinnedRuntime, SIGNATURE};
 #[cfg(feature = "server")]
 use laztty_win_ipc::security::verify_private_directory;
-use laztty_win_ipc::security::{ensure_private_directory, open_private_lock, verify_private_file};
+use laztty_win_ipc::security::{ensure_private_directory, open_private_lock};
 #[cfg(feature = "server")]
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     fs::{self, File},
-    io::Read,
     path::{Path, PathBuf},
 };
 
-pub(super) use laztty_win_ipc::package::MANIFEST;
 const SPLIT_PREFIX: &str = "split-v1-";
+// Only cleanup of stopped 0.5 directories still knows this file.
 #[cfg(feature = "server")]
 const LEGACY_VIEW: &str = "laztty-view.exe";
 const LEASE_FILE: &str = "in-use.lock";
+#[cfg(feature = "server")]
 const FILES: [&str; 3] = ["laztty.exe", "conpty.dll", "OpenConsole.exe"];
-type Digests = BTreeMap<String, String>;
 
+#[cfg(feature = "server")]
 fn valid_hash(value: &str) -> bool {
     value.len() == 64
         && data_encoding::HEXLOWER
             .decode_mut(value.as_bytes(), &mut [0; 32])
             .is_ok()
-}
-
-fn hashes(bytes: &[u8], build: &str) -> Result<Digests> {
-    let hashes: Digests = serde_json::from_slice(bytes)?;
-    ensure!(
-        hashes.len() == FILES.len()
-            && FILES
-                .iter()
-                .all(|name| hashes.get(*name).is_some_and(|v| valid_hash(v)))
-            && hashes[FILES[0]] == build,
-        "invalid laztty runtime manifest"
-    );
-    Ok(hashes)
-}
-
-fn checked_file(path: &Path, expected: &str, image: Option<&VerifiedImage>) -> Result<File> {
-    let mut file = pin_file(path)?;
-    verify_private_file(&file)?;
-    ensure!(
-        image.is_some_and(|image| image.proves(&file, expected)) || sha256(&mut file)? == expected,
-        "runtime hash mismatch for {}",
-        path.display()
-    );
-    Ok(file)
-}
-
-fn package_contents(path: &Path, expected: &str, image: Option<&VerifiedImage>) -> Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    ensure!(
-        image.is_some_and(|image| image.proves(&file, expected))
-            || sha256(bytes.as_slice())? == expected,
-        "package changed during staging: {}",
-        path.display()
-    );
-    Ok(bytes)
 }
 
 #[cfg(feature = "server")]
@@ -91,34 +53,28 @@ struct Registration {
 struct Registry {
     root: PathBuf,
     build: String,
-    source: PathBuf,
     #[cfg(feature = "server")]
     login: String,
     _exclusive: File,
 }
 
 impl Registry {
-    fn open(exe: &Path, scope: Scope) -> Result<Option<Self>> {
-        let source = exe.parent().context("missing executable directory")?;
-        // Manifest presence selects staging only for legacy builds. A split
-        // build always goes through signed verification, even if files are missing.
-        if scope != Scope::Logon || (!build::SPLIT && !source.join(MANIFEST).try_exists()?) {
+    /// Only the signed split build stages generations. A combined development
+    /// build runs its server in place.
+    fn open(scope: Scope) -> Result<Option<(Self, &'static PinnedRuntime)>> {
+        let Some(package) = build::split()? else {
             return Ok(None);
-        }
+        };
         let identity = Identity::current()?;
-        if !identity.can_persist() {
+        if scope != Scope::Logon || !identity.can_persist() {
             return Ok(None);
         }
         let root = crate::app_dir::local()?.join("runtimes");
-        Ok(Some(Self::lock(
-            root,
-            source.into(),
-            build_id()?,
-            identity.pipe_scope(scope)?,
-        )?))
+        let registry = Self::lock(root, build_id()?, identity.pipe_scope(scope)?)?;
+        Ok(Some((registry, package)))
     }
 
-    fn lock(root: PathBuf, source: PathBuf, build: String, login: String) -> Result<Self> {
+    fn lock(root: PathBuf, build: String, login: String) -> Result<Self> {
         ensure_private_directory(&root)?;
         let exclusive = open_private_lock(&root.join("registry.lock"))?;
         exclusive.lock()?;
@@ -126,7 +82,6 @@ impl Registry {
         let _ = login;
         Ok(Self {
             root,
-            source,
             build,
             #[cfg(feature = "server")]
             login,
@@ -139,12 +94,8 @@ impl Registry {
         dir.join(format!("server-{}.json", self.login))
     }
 
-    fn runtime_dir(&self) -> PathBuf {
-        self.root.join(runtime_name(&self.build, build::SPLIT))
-    }
-
     fn split_dir(&self) -> PathBuf {
-        self.root.join(runtime_name(&self.build, true))
+        self.root.join(format!("{SPLIT_PREFIX}{}", self.build))
     }
 
     fn stage_split(
@@ -172,36 +123,6 @@ impl Registry {
         PinnedRuntime::staged(&dir, &self.build, pins)
     }
 
-    fn stage(&self, image: Option<&VerifiedImage>) -> Result<PathBuf> {
-        let dir = self.runtime_dir();
-        ensure_private_directory(&dir)?;
-        let mut bytes = Vec::new();
-        File::open(self.source.join(MANIFEST))?
-            .take(4097)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 4096, "oversized runtime manifest");
-        let expected = hashes(&bytes, &self.build)?;
-        for name in FILES {
-            let path = dir.join(name);
-            if path.try_exists()? {
-                checked_file(&path, &expected[name], image)?;
-            } else {
-                let contents = package_contents(&self.source.join(name), &expected[name], image)?;
-                atomic_write(&path, &contents)?;
-            }
-        }
-        let manifest = dir.join(MANIFEST);
-        if manifest.try_exists()? {
-            ensure!(
-                hashes(&read_bytes(&manifest, 4096)?, &self.build)? == expected,
-                "inconsistent runtime set"
-            );
-        } else {
-            atomic_write(&manifest, &bytes)?;
-        }
-        Ok(dir)
-    }
-
     #[cfg(feature = "server")]
     fn staged_server(&self, package: &PinnedRuntime) -> Result<PathBuf> {
         let dir = self.split_dir();
@@ -212,14 +133,9 @@ impl Registry {
     }
 
     #[cfg(feature = "server")]
-    fn register(&self, entry: &Registration, image: Option<&VerifiedImage>) -> Result<File> {
+    fn register(&self, entry: &Registration, package: &PinnedRuntime) -> Result<File> {
         // The launcher's lease prevents retirement, not file replacement.
-        // Verify every file in this process. Only reuse the digest of the very
-        // same executable still pinned open since this process identified it.
-        let dir = match build::split()? {
-            Some(package) => self.staged_server(package)?,
-            None => self.stage(image)?,
-        };
+        let dir = self.staged_server(package)?;
         let lease = pin(&dir)?;
         atomic_write(&self.instance_file(&dir), &serde_json::to_vec(entry)?)?;
         Ok(lease)
@@ -232,16 +148,6 @@ fn pin(dir: &Path) -> Result<File> {
     let lease = open_private_lock(&dir.join(LEASE_FILE))?;
     lease.lock_shared()?;
     Ok(lease)
-}
-
-// A legacy collector enumerates only plain 64-hex directories. It must never
-// partially retire a new runtime. Pipe and workspace IDs remain unprefixed.
-fn runtime_name(build: &str, split: bool) -> String {
-    if split {
-        format!("{SPLIT_PREFIX}{build}")
-    } else {
-        build.to_owned()
-    }
 }
 
 pub(super) struct Launch {
@@ -260,51 +166,39 @@ impl Launch {
     }
 }
 
-pub(super) fn server_binary(scope: Scope, image: Option<&VerifiedImage>) -> Result<Launch> {
-    let exe = build::role_path(Role::Server)?;
-    let Some(registry) = Registry::open(&exe, scope)? else {
+pub(super) fn server_binary(scope: Scope) -> Result<Launch> {
+    let Some((registry, package)) = Registry::open(scope)? else {
         return Ok(Launch {
-            exe,
+            exe: build::role_path(Role::Server)?,
             _lease: None,
             staged: None,
         });
     };
-    let (exe, staged) = match build::split()? {
-        Some(package) => {
-            let staged = registry.stage_split(package, build::pins())?;
-            (staged.path(Role::Server), Some(staged))
-        }
-        None => (registry.stage(image)?.join(FILES[0]), None),
-    };
+    let staged = registry.stage_split(package, build::pins())?;
     Ok(Launch {
-        exe,
-        _lease: Some(pin(&registry.runtime_dir())?),
-        staged,
+        exe: staged.path(Role::Server),
+        _lease: Some(pin(&registry.split_dir())?),
+        staged: Some(staged),
     })
 }
 
 #[cfg(feature = "server")]
-pub(super) fn register(
-    endpoint: &Endpoint,
-    instance: &str,
-    image: Option<&VerifiedImage>,
-) -> Result<Option<File>> {
-    let exe = build::role_path(Role::Server)?;
-    let Some(registry) = Registry::open(&exe, endpoint.scope)? else {
+pub(super) fn register(endpoint: &Endpoint, instance: &str) -> Result<Option<File>> {
+    let Some((registry, package)) = Registry::open(endpoint.scope)? else {
         return Ok(None);
     };
     let entry = Registration {
         wire: crate::session_wire::VERSION,
         owner: Owner::current(&endpoint.build, instance, &endpoint.name)?,
     };
-    registry.register(&entry, image).map(Some)
+    registry.register(&entry, package).map(Some)
 }
 
 // Ordinary launches need not enumerate or attach to prior generations.
 // Use the same registry and per-runtime locks during cleanup.
 #[cfg(feature = "server")]
 pub(crate) fn retire_unused() -> Result<()> {
-    let Some(registry) = Registry::open(&std::env::current_exe()?, Scope::Logon)? else {
+    let Some((registry, _)) = Registry::open(Scope::Logon)? else {
         return Ok(());
     };
     registry.retire_others()
@@ -327,7 +221,7 @@ impl Registry {
             let Some((build, split)) = name.to_str().and_then(generation_directory) else {
                 continue;
             };
-            if build == self.build || (split && super::build::split()?.is_none()) {
+            if split && build == self.build {
                 continue;
             }
             let dir = item.path();
