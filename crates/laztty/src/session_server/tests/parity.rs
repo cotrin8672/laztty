@@ -354,6 +354,7 @@ fn command_policy(command: &Command) -> Outcome {
         | Command::DecideProgram { .. }
         | Command::FocusDirection(_)
         | Command::FocusTab(_)
+        | Command::FocusTabById(_)
         | Command::RelativeTab(_)
         | Command::NewTab
         | Command::OpenSsh(_)

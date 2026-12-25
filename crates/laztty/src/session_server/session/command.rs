@@ -59,6 +59,12 @@ impl Live {
                 self.focus_direction(id, location.pane, direction)?
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
+            Command::FocusTabById(tab) => {
+                // A tab that has already closed is simply not selected.
+                if let Some(index) = self.mux.tab_index_for_id(tab) {
+                    self.focus_tab(id, index)?;
+                }
+            }
             Command::RelativeTab(delta) => self.relative_tab(id, location.tab, delta)?,
             Command::NewTab => self.open_default(id, location.pane, None)?,
             Command::OpenSsh(host) => {

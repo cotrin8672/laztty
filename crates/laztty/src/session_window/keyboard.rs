@@ -424,16 +424,7 @@ impl AttachedWindow {
                 };
                 Command::FocusTab(index)
             }
-            Action::ActivateTabById(id) => {
-                let Some(index) = self
-                    .scene
-                    .as_ref()
-                    .and_then(|scene| scene.labels().iter().position(|label| label.id == Some(id)))
-                else {
-                    return Ok(());
-                };
-                Command::FocusTab(index)
-            }
+            Action::ActivateTabById(id) => Command::FocusTabById(id),
             Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
                 let tab = matches!(action, Action::CloseCurrentTab(_));
                 let Some(command) = close_command(self.active_pane(), tab, confirm, |label| {
