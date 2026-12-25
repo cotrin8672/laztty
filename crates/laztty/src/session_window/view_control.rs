@@ -78,3 +78,92 @@ impl AttachedWindow {
             .finish_view_action(ticket, result.err().map(|error| format!("{error:#}")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_public_view_action_uses_the_same_typed_shortcut_action() {
+        for (view, shortcut) in [
+            (ViewAction::ShowLauncher, Action::ShowLauncher),
+            (
+                ViewAction::ActivateCommandPalette,
+                Action::ActivateCommandPalette,
+            ),
+            (ViewAction::Search, Action::Search),
+            (ViewAction::ActivateCopyMode, Action::ActivateCopyMode),
+            (
+                ViewAction::ScrollByPrompt { count: -3 },
+                Action::ScrollByPrompt(-3),
+            ),
+            (
+                ViewAction::ScrollByPage { count: i16::MIN },
+                Action::ScrollByPage(i16::MIN),
+            ),
+            (
+                ViewAction::ScrollByLine { count: i16::MAX },
+                Action::ScrollByLine(i16::MAX),
+            ),
+            (ViewAction::CopyTo, Action::CopyTo),
+            (ViewAction::PasteFrom, Action::PasteFrom),
+            (ViewAction::CopyOrInterrupt, Action::CopyOrInterrupt),
+            (
+                ViewAction::ActivateKeyTable {
+                    name: "editor".into(),
+                    sticky: true,
+                },
+                Action::ActivateKeyTable(KeyTableActivation {
+                    name: "editor".into(),
+                    one_shot: false,
+                }),
+            ),
+            (
+                ViewAction::ActivateKeyTable {
+                    name: "editor".into(),
+                    sticky: false,
+                },
+                Action::ActivateKeyTable(KeyTableActivation {
+                    name: "editor".into(),
+                    one_shot: true,
+                }),
+            ),
+            (ViewAction::PopKeyTable, Action::PopKeyTable),
+            (ViewAction::ReleaseWebViewFocus, Action::ReleaseWebViewFocus),
+            (
+                ViewAction::AdjustSidebarWidth { columns: -2 },
+                Action::AdjustSidebarWidth(-2),
+            ),
+            (ViewAction::ReloadConfiguration, Action::ReloadConfiguration),
+            (ViewAction::MinimizeWindow, Action::MinimizeWindow),
+            (
+                ViewAction::ToggleMaximizeWindow,
+                Action::ToggleMaximizeWindow,
+            ),
+            (ViewAction::ToggleFullScreen, Action::ToggleFullScreen),
+            (ViewAction::ToggleBackdrop, Action::ToggleBackdrop),
+            (ViewAction::IncreaseFontSize, Action::IncreaseFontSize),
+            (ViewAction::DecreaseFontSize, Action::DecreaseFontSize),
+            (ViewAction::ResetFontSize, Action::ResetFontSize),
+            (
+                ViewAction::SetCursorColor { color: None },
+                Action::SetCursorColor { color: None },
+            ),
+            (
+                ViewAction::SetCursorColor {
+                    color: Some("#123456".into()),
+                },
+                Action::SetCursorColor {
+                    color: Some("#123456".into()),
+                },
+            ),
+        ] {
+            let protected = matches!(
+                shortcut,
+                Action::CopyTo | Action::PasteFrom | Action::CopyOrInterrupt
+            );
+            assert_eq!(view.needs_foreground(), protected);
+            assert!(Action::from(view) == shortcut);
+        }
+    }
+}
