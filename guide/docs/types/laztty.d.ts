@@ -82,89 +82,88 @@ declare module "laztty" {
   /** カーソルの形状。点滅は `cursor.blink` で指定する。 */
   export type CursorShape = "block" | "bar" | "underline";
 
-  /** 端末・カーソル・選択・分割線の配色。 */
-  export interface Colors {
+  /** ANSI の 16 色。番号順に 0〜7 が通常色、8〜15 が高輝度色。 */
+  export interface Palette16 {
+    black: Color;
+    red: Color;
+    green: Color;
+    yellow: Color;
+    blue: Color;
+    magenta: Color;
+    cyan: Color;
+    white: Color;
+    brightBlack: Color;
+    brightRed: Color;
+    brightGreen: Color;
+    brightYellow: Color;
+    brightBlue: Color;
+    brightMagenta: Color;
+    brightCyan: Color;
+    brightWhite: Color;
+  }
+
+  /**
+   * 配色テーマ。端末の色と、laztty が描く分割線・選択などの色。
+   * 1 色だけ変えるときはスプレッド構文で組み込みテーマを上書きする。
+   * 色はすべて `#RRGGBB`（7 文字、16 進数 6 桁）。
+   */
+  export interface Theme {
+    /** 表示名。laztty は使わない。 */
+    name?: string;
     /**
      * 既定の文字色。
-     * @defaultValue `#ffffff`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
      * 反映: セッションで共有
      */
-    foreground?: Color;
+    foreground: Color;
     /**
      * 既定の背景色。
-     * @defaultValue `#16181a`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
      * 反映: セッションで共有
      */
-    background?: Color;
+    background: Color;
+    /**
+     * ANSI の 16 色。
+     * 反映: セッションで共有
+     */
+    palette: Palette16;
+    /**
+     * カーソル本体の色。
+     * @defaultValue `foreground`
+     * 反映: セッションで共有
+     */
+    cursor?: Color;
+    /**
+     * ブロックカーソルに重なる文字の色。
+     * @defaultValue `background`
+     * 反映: セッションで共有
+     */
+    cursorText?: Color;
+    /**
+     * カーソル輪郭の色。
+     * @defaultValue `cursor`
+     * 反映: セッションで共有
+     */
+    cursorBorder?: Color;
+    /**
+     * 選択範囲・検索強調の色。
+     * @defaultValue 文字色は `foreground`、背景色は `palette.brightBlack`
+     * 反映: 各ウィンドウの起動・再読み込み時
+     */
+    selection?: { foreground?: Color; background: Color };
     /**
      * ペイン分割線の色。
-     * @defaultValue `#7b8496`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
+     * @defaultValue `palette.brightBlack`
      * 反映: 各ウィンドウの起動・再読み込み時
      */
     split?: Color;
     /**
      * Acrylic のアクティブペインの光彩色。
      * @defaultValue `#8edbb4`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
      * 反映: 各ウィンドウの起動・再読み込み時
      */
     paneFocusGlow?: Color;
     /**
-     * ANSI 通常色 8 色。
-     * @defaultValue 8 色定義
-     * 範囲: `#RRGGBB` を 8 要素持つ readonly タプル
-     * 反映: セッションで共有
-     */
-    ansi?: readonly [Color, Color, Color, Color, Color, Color, Color, Color];
-    /**
-     * ANSI 高輝度色 8 色。
-     * @defaultValue 8 色定義
-     * 範囲: `#RRGGBB` を 8 要素持つ readonly タプル
-     * 反映: セッションで共有
-     */
-    brights?: readonly [Color, Color, Color, Color, Color, Color, Color, Color];
-    /**
-     * ブロックカーソルに重なる文字の色。
-     * @defaultValue `#16181a`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
-     * 反映: セッションで共有
-     */
-    cursorFg?: Color;
-    /**
-     * カーソル本体の色。
-     * @defaultValue `#ffffff`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
-     * 反映: セッションで共有
-     */
-    cursorBg?: Color;
-    /**
-     * カーソル輪郭の色。
-     * @defaultValue `#ffffff`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
-     * 反映: セッションで共有
-     */
-    cursorBorder?: Color;
-    /**
-     * 選択範囲・検索強調の文字色。
-     * @defaultValue `#ffffff`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
-     * 反映: 各ウィンドウの起動・再読み込み時
-     */
-    selectionFg?: Color;
-    /**
-     * 選択範囲・検索強調の背景色。
-     * @defaultValue `#3c4048`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
-     * 反映: 各ウィンドウの起動・再読み込み時
-     */
-    selectionBg?: Color;
-    /**
      * Leader 待機中と IME 変換中のカーソル色。
-     * @defaultValue `#ffbd5e`
-     * 範囲: `#RRGGBB`（7 文字、16 進数 6 桁）
+     * @defaultValue `palette.yellow`
      * 反映: 各ウィンドウの起動・再読み込み時
      */
     composeCursor?: Color;
@@ -416,11 +415,12 @@ declare module "laztty" {
     };
 
     /**
-     * 端末・カーソル・選択・分割線の配色。
-     * @defaultValue ダーク配色
-     * 反映: 項目により異なる（各項目を参照）
+     * 配色テーマ。テーマ 1 つか、Windows のアプリモード（ライト/ダーク）で切り替える組。
+     * 組のときは、アプリモードを変えると開いているウィンドウも切り替わる。
+     * @defaultValue `{ light: lazttyLight, dark: lazttyDark }`（`laztty/themes`）
+     * 反映: 項目により異なる（{@link Theme} の各項目を参照）
      */
-    colors?: Colors;
+    theme?: Theme | { light: Theme; dark: Theme };
 
     /**
      * カーソルの設定。
@@ -1101,6 +1101,26 @@ declare namespace JSX {
     /** 余白を確保する。 */
     spacer: import("laztty").BoxProps;
   }
+}
+
+/**
+ * 組み込みの配色テーマ。
+ * 第三者のテーマの色は iTerm2-Color-Schemes（MIT）から取り、各テーマのライセンスに従う。
+ */
+declare module "laztty/themes" {
+  type Theme = import("laztty").Theme;
+  export const lazttyDark: Theme;
+  export const lazttyLight: Theme;
+  export const catppuccinLatte: Theme;
+  export const catppuccinMocha: Theme;
+  export const tokyoNightDay: Theme;
+  export const tokyoNight: Theme;
+  export const gruvboxLight: Theme;
+  export const gruvboxDark: Theme;
+  export const githubLight: Theme;
+  export const githubDark: Theme;
+  export const rosePineDawn: Theme;
+  export const rosePine: Theme;
 }
 
 /**

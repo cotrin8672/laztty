@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Appearance;
 use crate::{
     config::{Action, KeyResult, evaluate as evaluate_config},
     session_wire::{PaneEvent, ProgramPrompt},
@@ -229,6 +230,7 @@ fn typescript_profile_applies_settings_and_named_mode_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.ts");
     let source = ts(r##"
+import { lazttyDark } from "laztty/themes";
 config({
   shell: {
     program: ["cmd.exe"],
@@ -242,11 +244,10 @@ config({
     opacity: 0.625, toggleOpacity: 0.75,
     titleBar: { accent: '#123456' },
   },
-  colors: {
-    split: '#7b8496', paneFocusGlow: '#9dc7f4',
-    selectionFg: '#ffffff', selectionBg: '#3c4048', composeCursor: '#ffbd5e',
-    ansi: ['#101010', '#202020', '#303030', '#404040', '#505050', '#606060', '#707070', '#808080'],
-    brights: ['#909090', '#a0a0a0', '#b0b0b0', '#c0c0c0', '#d0d0d0', '#e0e0e0', '#f0f0f0', '#ffffff'],
+  theme: {
+    ...lazttyDark,
+    paneFocusGlow: '#9dc7f4',
+    palette: { ...lazttyDark.palette, black: '#101010', brightWhite: '#ffffff' },
   },
   cursor: { style: "bar", blink: false, blinkInterval: 420, jumpTrail: true },
   mouse: { reportUnmodifiedAuxiliaryButtons: false },
@@ -411,9 +412,10 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
     for (source, expected) in [
         (r#"config({ initial_row: 30 });"#, "unknown field"),
         (
-            r#"config({ colors: { split_line: '#ffffff' } });"#,
+            r#"config({ theme: { split_line: '#ffffff' } });"#,
             "unknown field",
         ),
+        (r#"config({ colors: {} });"#, "unknown field"),
         (
             r#"config({ window: { titleBar: { accent_tint: '#ffffff' } } });"#,
             "unknown field",
@@ -482,13 +484,15 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
 #[test]
 fn appearance_recipe_uses_the_terminal_config() {
     let source = ts(r##"
+import { lazttyDark } from "laztty/themes";
 config({
   font: { family: "Cascadia Mono", size: 13.5 },
   window: { backdrop: "acrylic", opacity: 0.85 },
   cursor: { style: "bar", blink: true, blinkInterval: 500, jumpTrail: true },
-  colors: {
+  theme: {
+    ...lazttyDark,
     foreground: '#e6e8eb', background: '#171a20',
-    cursorFg: '#171a20', cursorBg: '#ffd166', cursorBorder: '#ffd166',
+    cursorText: '#171a20', cursor: '#ffd166', cursorBorder: '#ffd166',
     paneFocusGlow: '#9dc7f4',
   },
 });
@@ -509,7 +513,7 @@ config({
     assert!(cfg.cursor_jump_trail);
     let bare = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
     assert!(!bare.cursor_jump_trail);
-    let palette = cfg.colors.palette().unwrap();
+    let palette = cfg.theme.theme(Appearance::Light).palette();
     let color = |hex| Some(crate::config::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));
     assert_eq!(palette.background, color("#171a20"));
@@ -523,42 +527,154 @@ config({
 fn pane_focus_glow_defaults_and_requires_rgb() {
     let path = Path::new("laztty.ts");
     let cfg = evaluate(path, &ts("")).unwrap();
-    let palette = cfg.colors.palette().unwrap();
+    let palette = cfg.theme.theme(Appearance::Dark).palette();
     assert_eq!(
         palette.pane_focus_glow(),
         crate::config::parse_rgb("#8edbb4").unwrap()
     );
 
-    let source = "import { config } from \"laztty\";\nconfig({\n  colors: {\n    paneFocusGlow: '#1234',\n  },\n});\n";
-    let error = evaluate(path, source).err().unwrap();
+    let source = format!(
+        "{IMPORTS}\nconfig({{\n  theme: {{\n    ...lazttyDark, paneFocusGlow: '#1234',\n  }},\n}});\n"
+    );
+    let error = evaluate(path, &source).err().unwrap();
     let message = format!("{error:#}");
-    assert!(message.contains("colors.paneFocusGlow"), "{message}");
+    assert!(message.contains("theme.paneFocusGlow"), "{message}");
     assert!(message.contains("expected #RRGGBB"), "{message}");
     assert!(message.contains("laztty.ts:2"), "{message}");
 }
 
+/// One line, so that `config(` stays on line 2 for the location checks.
+const IMPORTS: &str =
+    "import { config } from \"laztty\"; import { lazttyDark, lazttyLight } from \"laztty/themes\";";
+
 #[test]
-fn color_values_are_validated_in_config_with_line_numbers() {
+fn theme_values_are_validated_in_config_with_line_numbers() {
     let path = Path::new("colors.ts");
-    for (field, source) in [
+    for (expected, theme) in [
         (
-            "colors.foreground",
-            "import { config } from \"laztty\";\nconfig({\n  colors: { foreground: '#1234' },\n});\n",
+            "theme.foreground: invalid color",
+            "{ ...lazttyDark, foreground: '#1234' }",
         ),
         (
-            "colors.ansi[1]",
-            "import { config } from \"laztty\";\nconfig({\n  colors: { ansi: ['#000000', 'bad', '#000000', '#000000', '#000000', '#000000', '#000000', '#000000'] },\n});\n",
+            "theme.palette.red: invalid color",
+            "{ ...lazttyDark, palette: { ...lazttyDark.palette, red: 'bad' } }",
         ),
         (
-            "colors.brights",
-            "import { config } from \"laztty\";\nconfig({\n  colors: { brights: ['#000000'] },\n});\n",
+            "theme.palette.brightCyan is required",
+            "{ ...lazttyDark, palette: { ...lazttyDark.palette, brightCyan: undefined } }",
+        ),
+        (
+            "theme.palette is required",
+            "{ foreground: '#000000', background: '#ffffff' }",
+        ),
+        (
+            "theme.background is required",
+            "{ ...lazttyDark, background: undefined }",
+        ),
+        (
+            "theme.selection.background is required",
+            "{ ...lazttyDark, selection: { foreground: '#000000' } }",
+        ),
+        (
+            "theme.dark.cursor: invalid color",
+            "{ light: lazttyLight, dark: { ...lazttyDark, cursor: 'white' } }",
+        ),
+        (
+            "theme.dark is required with theme.light",
+            "{ light: lazttyLight }",
+        ),
+        (
+            "theme.light is required with theme.dark",
+            "{ dark: lazttyDark }",
+        ),
+        (
+            "theme with light and dark takes no other fields",
+            "{ light: lazttyLight, dark: lazttyDark, background: '#000000' }",
+        ),
+        (
+            "theme.light cannot contain another light/dark pair",
+            "{ light: { light: lazttyLight, dark: lazttyDark }, dark: lazttyDark }",
+        ),
+        (
+            "unknown field",
+            "{ ...lazttyDark, palette: { ...lazttyDark.palette, orange: '#ff8800' } }",
         ),
     ] {
-        let error = evaluate(path, source).err().expect(field);
+        let source = format!("{IMPORTS}\nconfig({{\n  theme: {theme},\n}});\n");
+        let error = evaluate(path, &source).err().expect(expected);
         let message = format!("{error:#}");
-        assert!(message.contains(field), "{field}: {message}");
-        assert!(message.contains("colors.ts:2"), "{field}: {message}");
+        assert!(message.contains(expected), "{expected}: {message}");
+        assert!(message.contains("colors.ts:2"), "{expected}: {message}");
     }
+}
+
+#[test]
+fn built_in_laztty_themes_match_the_default_theme() {
+    // `laztty/themes` and the Rust defaults describe the same two themes.
+    let source =
+        format!("{IMPORTS}\nconfig({{ theme: {{ light: lazttyLight, dark: lazttyDark }} }});\n");
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    assert_eq!(cfg.theme, crate::config::ThemeChoice::default());
+    let bare = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
+    assert_eq!(bare.theme, crate::config::ThemeChoice::default());
+}
+
+#[test]
+fn every_built_in_theme_loads_and_light_themes_have_light_backgrounds() {
+    let names = [
+        ("lazttyDark", false),
+        ("lazttyLight", true),
+        ("catppuccinLatte", true),
+        ("catppuccinMocha", false),
+        ("tokyoNightDay", true),
+        ("tokyoNight", false),
+        ("gruvboxLight", true),
+        ("gruvboxDark", false),
+        ("githubLight", true),
+        ("githubDark", false),
+        ("rosePineDawn", true),
+        ("rosePine", false),
+    ];
+    let declared = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guide/docs/types/laztty.d.ts"),
+    )
+    .unwrap();
+    let module = &declared[declared.find("declare module \"laztty/themes\"").unwrap()..];
+    let module = &module[..module.find("\n}").unwrap()];
+    let exported: Vec<_> = module
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("export const "))
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(exported, names.map(|(name, _)| name));
+    let mut backgrounds = Vec::new();
+    for (name, light) in names {
+        let source = format!(
+            "import {{ config }} from \"laztty\";\nimport {{ {name} }} from \"laztty/themes\";\nconfig({{ theme: {name} }});\n"
+        );
+        let cfg =
+            evaluate(Path::new("laztty.ts"), &source).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let crate::config::ThemeChoice::Single(theme) = cfg.theme else {
+            panic!("{name} is not a single theme");
+        };
+        let luminance = |c: laztty_terminal_api::Rgb| {
+            (0.299 * f64::from(c.r) + 0.587 * f64::from(c.g) + 0.114 * f64::from(c.b)) / 255.
+        };
+        assert_eq!(luminance(theme.background) > 0.5, light, "{name}");
+        // Text must stand out from the background in every theme.
+        assert!(
+            (luminance(theme.foreground) - luminance(theme.background)).abs() > 0.4,
+            "{name}"
+        );
+        backgrounds.push(theme.background);
+    }
+    backgrounds.sort_by_key(|c| (c.r, c.g, c.b));
+    backgrounds.dedup();
+    assert_eq!(
+        backgrounds.len(),
+        names.len(),
+        "two themes share a background"
+    );
 }
 
 #[test]
@@ -819,9 +935,10 @@ fn config_calls_replace_top_level_groups_and_keep_other_groups() {
     let cfg = evaluate(
         Path::new("merge.ts"),
         &ts(r#"
+import { lazttyDark } from "laztty/themes";
 config({
   font: { family: "First", size: 13 },
-  colors: { split: '#111111' },
+  theme: { ...lazttyDark, split: '#111111' },
 });
 config({ font: { size: 20 } });
 "#),
@@ -829,7 +946,10 @@ config({ font: { size: 20 } });
     .unwrap();
     assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
     assert_eq!(cfg.font_size, 20.);
-    assert_eq!(cfg.colors.split.as_deref(), Some("#111111"));
+    assert_eq!(
+        cfg.theme.theme(Appearance::Dark).split,
+        Some(crate::config::parse_rgb("#111111").unwrap())
+    );
 }
 
 #[test]
@@ -939,7 +1059,7 @@ fn defaults_match_the_documented_configuration_values() {
     assert_eq!(cfg.cursor_blink_rate, 500);
     assert!(!cfg.cursor_jump_trail);
 
-    let palette = cfg.colors.palette().unwrap();
+    let palette = cfg.theme.theme(Appearance::Dark).palette();
     let rgb = |hex| Some(crate::config::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, rgb("#ffffff"));
     assert_eq!(palette.background, rgb("#16181a"));
@@ -978,7 +1098,7 @@ fn key_index(cfg: &Config, key: u8) -> usize {
 fn cyclic_and_oversized_values_are_rejected_for_config_actions_and_keymap_options() {
     let path = Path::new("cycles.ts");
     for source in [
-        r#"const o = {}; o.self = o; config({ colors: { foreground: o } });"#,
+        r#"const o = {}; o.self = o; config({ theme: { foreground: o } });"#,
         r#"const o = {}; o.self = o; action.newTab(o);"#,
         r#"const o = {}; o.self = o; keymap.set("n", "a", "x", o);"#,
     ] {
@@ -986,7 +1106,7 @@ fn cyclic_and_oversized_values_are_rejected_for_config_actions_and_keymap_option
     }
     for (source, expected) in [
         (
-            r#"let o = {}; const root = o; for (let i = 0; i < 70; i++) { o.next = {}; o = o.next; } config({ colors: { foreground: root } });"#,
+            r#"let o = {}; const root = o; for (let i = 0; i < 70; i++) { o.next = {}; o = o.next; } config({ theme: { foreground: root } });"#,
             "nested too deeply",
         ),
         (

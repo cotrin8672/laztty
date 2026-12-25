@@ -21,6 +21,7 @@ mod keys;
 pub(super) mod load;
 mod options;
 mod state;
+mod theme;
 
 pub(crate) use state::{ScriptPane, ScriptProgress, ScriptTab, ScriptView};
 
