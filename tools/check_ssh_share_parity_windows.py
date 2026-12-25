@@ -29,7 +29,7 @@ from win32_harness import ProbeTimeout, wait_until
 ENTRY = Path(__file__).resolve()
 REMOTE = ("--via-ssh", "fixture.invalid")
 SHARED = ("--ssh-share",)
-INITIAL_PALETTE = (37, 55, 75)  # #25374b in the fixture Lua below
+INITIAL_PALETTE = (37, 55, 75)  # #25374b in the fixture profile below
 PALETTE = (57, 88, 121)
 DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
@@ -92,7 +92,7 @@ def argv(folder, label, *args):
     return [sys.executable, str(ENTRY), "--fixture", str(folder), label, *args]
 
 
-def lua(path, command, background):
+def write_profile(path, command, background):
     values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
     path.write_text(f"""import {{ action, config, keymap }} from "laztty";
 
@@ -256,7 +256,7 @@ def session_window(test, desktop, label, arguments, *, foreground=True):
 
 
 def new_session(test, desktop, name, proof_dir):
-    lua(test.profile, argv(proof_dir, "host"), "#25374b")
+    write_profile(test.profile, argv(proof_dir, "host"), "#25374b")
     with session_window(test, desktop, f"new-{name}", [
         "session", "new", name, *SHARED, "--config-file", test.profile, "--cwd", test.cwd,
     ]):
@@ -312,7 +312,7 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
     profile_dir = test.root / "remote"
     profile_dir.mkdir()
     profile = profile_dir / "laztty.ts"
-    lua(profile, ["not-the-host-default.exe"], "#25374b")
+    write_profile(profile, ["not-the-host-default.exe"], "#25374b")
     trace = test.output / "link-trace"
     trace.mkdir()
     environment = dict(test.env, LAZTTY_TEST_LINK_TRACE=str(trace),
@@ -340,7 +340,7 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
             # A valid HWND and resize grips do not prove the observer has painted yet.
             show_color(observer, INITIAL_PALETTE, "local observer rendered the original shared palette")
             test.record("local observer rendered the original shared palette")
-            lua(profile, ["not-the-host-default.exe"], "#395879")
+            write_profile(profile, ["not-the-host-default.exe"], "#395879")
             remote.focus_terminal()
             remote.key(0x78)  # F9: ReloadConfiguration
             show_color(observer, PALETTE, "SSH reload reached the shared palette")

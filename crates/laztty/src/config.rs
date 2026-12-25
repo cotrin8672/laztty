@@ -195,7 +195,7 @@ pub enum Action {
     SetCursorColor {
         color: Option<String>,
     },
-    /// A Lua function bound to a key, by its index in the loaded configuration.
+    /// A TypeScript function bound to a key, by its index in the loaded configuration.
     KeyCallback(usize),
 }
 
@@ -264,19 +264,13 @@ pub(crate) fn evaluate_with_files(path: &Path, source: &str) -> ConfigEvaluation
             watch_paths: vec![file],
         };
     }
-    let (result, mut watch_paths) = match script::evaluate(path, source) {
-        Ok((cfg, mut files)) => {
-            if let Some(entry) = files.first_mut() {
-                entry.1 = raw_source;
-            }
-            let watch_paths = files.iter().map(|(file, _)| file.clone()).collect();
-            (Ok((cfg, files)), watch_paths)
+    let (result, watch_paths) = script::evaluate(path, source);
+    let result = result.map(|(cfg, mut files)| {
+        if let Some(entry) = files.first_mut() {
+            entry.1 = raw_source;
         }
-        Err(error) => (Err(error), script::load::recovery_watch_paths(path, source)),
-    };
-    if result.is_err() && watch_paths.is_empty() {
-        watch_paths = script::load::recovery_watch_paths(path, source);
-    }
+        (cfg, files)
+    });
     ConfigEvaluation {
         result,
         watch_paths,

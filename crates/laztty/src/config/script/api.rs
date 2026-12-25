@@ -45,7 +45,6 @@ const MAX_CALL_ACTIONS: usize = 1024;
 const MAX_CALL_STRING_BYTES: usize = 1024 * 1024;
 
 struct CallBudget {
-    floor: usize,
     actions: usize,
     string_bytes: usize,
 }
@@ -54,6 +53,9 @@ pub(super) struct State {
     pub loading: bool,
     pub config: ConfigBuilder,
     pub actions: Vec<Action>,
+    call_actions: Vec<Action>,
+    call_base: usize,
+    next_call_base: usize,
     pub mappings: BTreeMap<String, BTreeMap<String, StoredBinding>>,
     pub key_callbacks: Vec<JsFn>,
     pub events: Events,
@@ -67,6 +69,9 @@ impl State {
             loading: true,
             config: ConfigBuilder::default(),
             actions: Vec::new(),
+            call_actions: Vec::new(),
+            call_base: 0,
+            next_call_base: 0,
             mappings: BTreeMap::new(),
             key_callbacks: Vec::new(),
             events: Events::default(),
@@ -76,16 +81,18 @@ impl State {
     }
 
     pub(super) fn begin_callback(&mut self) {
+        self.call_actions.clear();
+        self.call_base = self.next_call_base.max(self.actions.len());
         self.call = Some(CallBudget {
-            floor: self.actions.len(),
             actions: 0,
             string_bytes: 0,
         });
     }
 
     pub(super) fn end_callback(&mut self) {
-        if let Some(call) = self.call.take() {
-            self.actions.truncate(call.floor);
+        if self.call.take().is_some() {
+            self.next_call_base = self.call_base + self.call_actions.len();
+            self.call_actions.clear();
         }
     }
 
@@ -179,20 +186,30 @@ fn action_string_bytes(action: &Action) -> usize {
     }
 }
 
+fn check_call_budget(call: &mut CallBudget, action: &Action) -> Result<(), String> {
+    if call.actions >= MAX_CALL_ACTIONS {
+        return Err(format!(
+            "too many actions in one callback (limit {MAX_CALL_ACTIONS})"
+        ));
+    }
+    let bytes = action_string_bytes(action);
+    if call.string_bytes.saturating_add(bytes) > MAX_CALL_STRING_BYTES {
+        return Err("callback actions contain too much text".to_owned());
+    }
+    call.actions += 1;
+    call.string_bytes += bytes;
+    Ok(())
+}
+
 fn push_action(state: &Rc<RefCell<State>>, action: Action) -> Result<usize, String> {
     let mut state = state.borrow_mut();
-    if let Some(call) = &mut state.call {
-        if call.actions >= MAX_CALL_ACTIONS {
-            return Err(format!(
-                "too many actions in one callback (limit {MAX_CALL_ACTIONS})"
-            ));
-        }
-        let bytes = action_string_bytes(&action);
-        if call.string_bytes.saturating_add(bytes) > MAX_CALL_STRING_BYTES {
-            return Err("callback actions contain too much text".to_owned());
-        }
-        call.actions += 1;
-        call.string_bytes += bytes;
+    if let Some(call) = state.call.as_mut() {
+        check_call_budget(call, &action)?;
+    }
+    if state.call.is_some() {
+        let id = state.call_base + state.call_actions.len();
+        state.call_actions.push(action);
+        return Ok(id);
     }
     let id = state.actions.len();
     state.actions.push(action);
@@ -211,6 +228,26 @@ fn action_id(data: &rune_psychoscript::Data) -> Option<usize> {
     };
     let id = map.get(ACTION_KEY)?.as_i64()?;
     usize::try_from(id).ok()
+}
+
+fn lookup_action(state: &State, id: usize) -> Result<Action, String> {
+    if let Some(action) = state.actions.get(id) {
+        return Ok(action.clone());
+    }
+    if state.call.is_some() {
+        if let Some(action) = id
+            .checked_sub(state.call_base)
+            .and_then(|offset| state.call_actions.get(offset))
+        {
+            return Ok(action.clone());
+        }
+        if id >= state.actions.len() && id < state.call_base {
+            return Err("expired action".to_owned());
+        }
+    } else if id >= state.actions.len() && id < state.next_call_base {
+        return Err("expired action".to_owned());
+    }
+    Err("expected a laztty action".to_owned())
 }
 
 fn decode_action_val(
@@ -233,12 +270,7 @@ fn decode_action_val(
             ctx.format_val(value)
         ));
     };
-    let action = state
-        .borrow()
-        .actions
-        .get(id)
-        .cloned()
-        .ok_or_else(|| "expected a laztty action".to_owned())?;
+    let action = lookup_action(&state.borrow(), id)?;
     Ok((id, action))
 }
 
@@ -622,6 +654,8 @@ fn keymap_options(ctx: &mut HostCtx<'_>, value: Val) -> Result<KeymapOptions, St
     options::decode_action_arg(ctx, value, "keymap options")
 }
 
+const MAX_MODES: usize = 64;
+
 fn parse_modes(ctx: &HostCtx<'_>, value: Val) -> Result<Vec<String>, String> {
     let names = if let Some(name) = ctx.as_str(value) {
         vec![name]
@@ -629,6 +663,9 @@ fn parse_modes(ctx: &HostCtx<'_>, value: Val) -> Result<Vec<String>, String> {
         let len = ctx.array_len(value).unwrap_or(0);
         if len == 0 {
             return Err("expected a mode or list of modes".into());
+        }
+        if len > MAX_MODES {
+            return Err(format!("too many modes (limit {MAX_MODES})"));
         }
         let mut names = Vec::with_capacity(len);
         for index in 0..len {
@@ -991,10 +1028,5 @@ pub(super) fn action_from_data(
     data: &rune_psychoscript::Data,
 ) -> Result<Action, String> {
     let id = action_id(data).ok_or_else(|| "expected a laztty action".to_owned())?;
-    state
-        .borrow()
-        .actions
-        .get(id)
-        .cloned()
-        .ok_or_else(|| "expected a laztty action".to_owned())
+    lookup_action(&state.borrow(), id)
 }

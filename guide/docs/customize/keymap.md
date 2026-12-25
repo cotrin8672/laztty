@@ -77,7 +77,7 @@ keymap.set("n", "<C-h>", (event) => {
 
 - `event.pane.userVars` は、ペインのプログラムが `OSC 1337;SetUserVar` で設定した値を Base64 デコードした文字列です。設定されていない名前は `undefined` です。
 - 関数を割り当てていないキーは関数を呼び出しません。WebView にフォーカスがあるときは関数を呼ばず、ページへキーを渡します（Leader の後やキーテーブル内のキーは消費します）。
-- smart-splits.nvim 連携は Neovim の中断・終了時に `IS_NVIM` を空文字列にします。空文字列も真になる可能性があるため、`if (event.pane.userVars.IS_NVIM)` ではなく `=== "true"` で判定してください。Neovim が終了処理を経ずに終わっても、シェルが OSC 133 のプロンプト開始を送るとそのペインの `IS_NVIM` を消します。
+- smart-splits.nvim 連携は Neovim の中断・終了時に `IS_NVIM` を空文字列にします。`"true"` 以外の文字列を真と扱わないため、`if (event.pane.userVars.IS_NVIM)` ではなく `=== "true"` で判定してください。Neovim が終了処理を経ずに終わっても、シェルが OSC 133 のプロンプト開始を送るとそのペインの `IS_NVIM` を消します。
 
 ## 割り当てを消す・調べる
 

@@ -1161,6 +1161,7 @@ dependencies = [
  "oxc_allocator",
  "oxc_parser",
  "oxc_span",
+ "oxc_syntax",
  "percent-encoding",
  "proptest",
  "rune-psychoscript",

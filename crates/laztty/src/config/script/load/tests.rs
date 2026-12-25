@@ -125,12 +125,14 @@ fn canonical_containment_allows_only_configured_roots() {
     fs::create_dir_all(&target_folder).unwrap();
     fs::create_dir_all(&outside).unwrap();
     let roots = [
-        fs::canonicalize(&link_folder).unwrap(),
-        fs::canonicalize(&target_folder).unwrap(),
+        dunce::canonicalize(&link_folder).unwrap(),
+        dunce::canonicalize(&target_folder).unwrap(),
     ];
-    let inside_link = fs::canonicalize(&link_folder).unwrap().join("colors.ts");
-    let inside_target = fs::canonicalize(&target_folder).unwrap().join("colors.ts");
-    let outside_file = fs::canonicalize(&outside).unwrap().join("colors.ts");
+    let inside_link = dunce::canonicalize(&link_folder).unwrap().join("colors.ts");
+    let inside_target = dunce::canonicalize(&target_folder)
+        .unwrap()
+        .join("colors.ts");
+    let outside_file = dunce::canonicalize(&outside).unwrap().join("colors.ts");
     assert!(
         roots
             .iter()
@@ -188,18 +190,78 @@ fn junction_or_symlink_outside_the_folder_is_rejected_after_canonicalize() {
 }
 
 #[test]
-fn case_insensitive_import_aliases_share_one_real_file() {
+fn case_insensitive_import_aliases_are_rejected_with_both_spellings() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("laztty.ts");
     let colors = dir.path().join("Colors.ts");
     fs::write(&colors, "export const size = 14;").unwrap();
     let source = "import { size } from \"./colors\";\nimport { size as cached } from \"./Colors\";";
+    let error = load_sources(&entry, source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("./colors") && message.contains("./Colors"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_single_import_spelling_may_differ_from_the_real_file_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("Colors.ts");
+    fs::write(&colors, "export const size = 14;").unwrap();
+    let source = "import { size } from \"./colors\";";
     let (sources, files) = load_sources(&entry, source).unwrap();
-    let real = fs::canonicalize(&colors).unwrap();
     assert_eq!(files.len(), 2);
-    assert_eq!(files[1].0, real);
     assert_eq!(sources.get("colors.ts").unwrap(), "export const size = 14;");
+}
+
+#[test]
+fn uppercase_entry_and_import_extensions_are_recognized() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("LAZTTY.TS");
+    let colors = dir.path().join("Colors.TS");
+    fs::write(&colors, "export const size = 14;").unwrap();
+    let source = "import { size } from \"./Colors.TS\";";
+    fs::write(&entry, source).unwrap();
+    let (sources, files) = load_sources(&entry, source).unwrap();
+    assert_eq!(files.len(), 2);
     assert_eq!(sources.get("Colors.ts").unwrap(), "export const size = 14;");
+    assert!(!is_script_path("types.D.TS"));
+    let config_source = "import { config } from \"laztty\";\nimport { size } from \"./Colors.TS\";\nconfig({ font: { size } });";
+    let cfg = crate::config::evaluate(&entry, config_source).unwrap();
+    assert_eq!(cfg.font_size, 14.);
+}
+
+#[test]
+fn non_relative_imports_report_the_supported_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let source = "import fs from \"node:fs\";";
+    let error = load_sources(&entry, source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("only relative imports inside the configuration folder are supported"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("escapes configuration folder"),
+        "{message}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn verbatim_entry_path_is_stored_in_normal_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    fs::write(&entry, "").unwrap();
+    let verbatim = std::fs::canonicalize(&entry).unwrap();
+    assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+    let normal = dunce::canonicalize(&entry).unwrap();
+    assert_eq!(entry_watch_path(&verbatim), normal);
+    let (_, files) = load_sources(&verbatim, "").unwrap();
+    assert_eq!(files[0].0, normal);
 }
 
 #[test]
@@ -229,7 +291,7 @@ fn missing_imports_report_candidate_paths_for_recovery_watching() {
     let watch = recovery_watch_paths(&entry, source);
     let expected = std::path::absolute(dir.path().join("parts/colors.ts")).unwrap();
     assert!(watch.iter().any(|path| path == &expected), "{watch:?}");
-    assert!(watch.contains(&fs::canonicalize(&entry).unwrap()));
+    assert!(watch.contains(&dunce::canonicalize(&entry).unwrap()));
 }
 
 #[test]
@@ -242,7 +304,7 @@ fn recovery_watch_paths_include_a_broken_existing_import() {
     let source = "import { value } from \"./broken\";";
     let watch = recovery_watch_paths(&entry, source);
     assert!(
-        watch.contains(&fs::canonicalize(&broken).unwrap()),
+        watch.contains(&dunce::canonicalize(&broken).unwrap()),
         "{watch:?}"
     );
 }
@@ -294,8 +356,8 @@ fn circular_imports_are_loaded_once() {
     fs::write(&entry, source).unwrap();
     let (_, files) = load_sources(&entry, source).unwrap();
     assert_eq!(files.len(), 2);
-    assert_eq!(files[0].0, fs::canonicalize(&entry).unwrap());
-    assert_eq!(files[1].0, fs::canonicalize(&other).unwrap());
+    assert_eq!(files[0].0, dunce::canonicalize(&entry).unwrap());
+    assert_eq!(files[1].0, dunce::canonicalize(&other).unwrap());
 }
 
 #[cfg(windows)]
@@ -327,19 +389,19 @@ fn linked_entry_resolves_from_the_link_folder_and_allows_the_entry_target_folder
             let source = fs::read_to_string(&target_entry).unwrap();
             let (_, files) = load_sources(&link_entry, &source).unwrap();
             assert_eq!(files.len(), 3);
-            assert_eq!(files[0].0, fs::canonicalize(&link_entry).unwrap());
-            assert_eq!(files[1].0, fs::canonicalize(&link_colors).unwrap());
+            assert_eq!(files[0].0, dunce::canonicalize(&link_entry).unwrap());
+            assert_eq!(files[1].0, dunce::canonicalize(&link_colors).unwrap());
             assert_eq!(
                 files[2].0,
-                fs::canonicalize(link_dir.join("local.ts")).unwrap()
+                dunce::canonicalize(link_dir.join("local.ts")).unwrap()
             );
         }
         Err(error) if error.raw_os_error() == Some(1314) => {
             let roots = [
-                fs::canonicalize(&link_dir).unwrap(),
-                fs::canonicalize(&target_dir).unwrap(),
+                dunce::canonicalize(&link_dir).unwrap(),
+                dunce::canonicalize(&target_dir).unwrap(),
             ];
-            let target_colors = fs::canonicalize(&target_only).unwrap();
+            let target_colors = dunce::canonicalize(&target_only).unwrap();
             assert!(
                 roots
                     .iter()

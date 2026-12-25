@@ -306,7 +306,7 @@ config({
 | `colors.foreground`・`colors.background`・`colors.ansi`・`colors.brights`・`colors.cursorFg`・`colors.cursorBg`・`colors.cursorBorder`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
 | `shell.program`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
-| 上記以外の `colors`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse` | 各ウィンドウの起動・再読み込み時 |
+| 上記以外の `colors`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse` | 各ウィンドウの起動・再読み込み時 |
 | `window.cols`・`window.rows`・`window.startMaximized` | ウィンドウの起動時のみ |
 | `shell.resume` | 通常権限のローカルセッションの作成時・復旧時 |
 | `shell.launchMenu`、キーマップ、`on()` のハンドラ | 各ウィンドウの起動・再読み込み時 |

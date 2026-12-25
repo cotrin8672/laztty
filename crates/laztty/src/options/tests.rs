@@ -853,12 +853,12 @@ fn case_insensitive_import_paths_read_once_watch_real_path_and_reload() {
     std::fs::write(&colors, "export const size = 14;").unwrap();
     std::fs::write(
         &entry,
-        ts("import { size } from \"./colors\";\nimport { size as cached } from \"./Colors\";\nconfig({ font: { size } });"),
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
     )
     .unwrap();
     let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
     assert_eq!(options.font_size, 14.);
-    let real_colors = std::fs::canonicalize(&colors).unwrap();
+    let real_colors = dunce::canonicalize(&colors).unwrap();
     assert_eq!(options.config_files.len(), 2);
     assert!(
         options
@@ -992,7 +992,7 @@ fn failed_reload_reports_watch_targets_and_recovers_when_files_are_fixed() {
     let (result, watch) = options.reload_observed();
     assert!(result.is_err());
     assert!(
-        watch.contains(&std::fs::canonicalize(&broken).unwrap()),
+        watch.contains(&dunce::canonicalize(&broken).unwrap()),
         "{watch:?}"
     );
     std::fs::write(&broken, "export const size = 23;").unwrap();

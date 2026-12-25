@@ -273,7 +273,7 @@ def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=F
     if not send(edit, 0x0D, len(details), ctypes.addressof(details), 2, 3000, None):  # WM_GETTEXT
         raise ctypes.WinError(ctypes.get_last_error())
     assert USER.GetDlgItem(dialog, 1001), "Resume missing on an eligible server"
-    assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
+    assert f"Executable = {ts_string(image)}\r\n" in details.value, "incorrect executable in resume dialog"
     for index, value in enumerate(reported_argv()):
         if index == 3:  # The path may contain user-specific escaped Unicode.
             continue
@@ -533,27 +533,27 @@ def verify_job_return(check, mode, client, process, shell, server, name):
     return parent
 
 
-def lua(value):
+def ts_string(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
 def policy_config(mode, cwd):
     if mode in ("ask", "off"):
-        return lua(mode)
+        return ts_string(mode)
     if mode == "callback-skip":
         # Exercise the distribution's config, local recovery window and decision channel.
         # Nothing is clicked. Asking instead of skipping leaves the candidate pending.
         return """(p) => {
           if (p.owner !== "root" || typeof p.executable !== "string" || typeof p.cwd !== "string") throw new Error("candidate");
-          if (p.argv[5] !== "--resumed" || p.argv[6] !== "" || p.argv[7] !== "日本語") throw new Error("argv");
+          if (p.argv[4] !== "--resumed" || p.argv[5] !== "" || p.argv[6] !== "日本語") throw new Error("argv");
           return "skip";
         }"""
     args = reported_argv()[1:-1]
     if mode == "allowlist-mismatch":
         args[5] = "different"
-    literals = ", ".join(map(lua, args))
+    literals = ", ".join(map(ts_string, args))
     return f"""{{ mode: "allowlist", rules: [{{
-    executable: {lua(PYTHON)}, cwdUnder: {lua(cwd)},
+    executable: {ts_string(PYTHON)}, cwdUnder: {ts_string(cwd)},
     args: [{literals}, {{ type: "uuid" }}],
   }}] }}"""
 
@@ -745,7 +745,7 @@ def scenario(check, mode, desktop):
         profile.write_text(f"""import {{ config }} from "laztty";
 config({{
   shell: {{
-    program: [{', '.join(map(lua, program))}],
+    program: [{', '.join(map(ts_string, program))}],
     resume: {policy_config(policy, check.cwd)},
   }},
 }});

@@ -53,6 +53,18 @@ impl Config {
         self.deadline = Some(Instant::now() + Duration::from_millis(150));
     }
 
+    fn set_failed_watch_paths(&mut self, watch_paths: Vec<PathBuf>) {
+        if watch_paths.is_empty() {
+            return;
+        }
+        if let Some(watcher) = &mut self.watcher
+            && let Err(error) = watcher.set_paths(watch_paths)
+        {
+            tracing::warn!("{error:#}");
+        }
+        self.arm();
+    }
+
     fn read(&self, current: &Options, force: bool) -> (Result<Option<Options>>, Vec<PathBuf>) {
         if !force
             && (self.error.is_none() || self.error == current.config_error)
@@ -106,12 +118,8 @@ impl AttachedWindow {
 
     fn apply_config(&mut self, force: bool) -> Result<()> {
         let (read, watch_paths) = self.config.read(&self.options, force);
-        if read.is_err()
-            && !watch_paths.is_empty()
-            && let Some(watcher) = &mut self.config.watcher
-            && let Err(error) = watcher.set_paths(watch_paths)
-        {
-            tracing::warn!("{error:#}");
+        if read.is_err() {
+            self.config.set_failed_watch_paths(watch_paths);
         }
         let Some(mut new) = read? else {
             return Ok(());
@@ -266,6 +274,35 @@ mod tests {
             config.read(&options, true).0.unwrap().unwrap().font_size,
             18.
         );
+    }
+
+    #[test]
+    fn failed_read_arms_after_broadening_watch_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("laztty.ts");
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nconfig({ font: { size: 14 } });",
+        )
+        .unwrap();
+        let options = Options::load_with_default_path(std::iter::empty(), Some(entry.clone()))
+            .unwrap()
+            .unwrap();
+        let watcher = PathWatcher::files([entry.clone()], || {}).unwrap();
+        let mut config = Config {
+            watcher: Some(watcher),
+            deadline: None,
+            error: None,
+        };
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nimport { size } from \"./parts/colors\";\nconfig({ font: { size } });",
+        )
+        .unwrap();
+        let (result, watch) = config.read(&options, false);
+        assert!(result.is_err());
+        config.set_failed_watch_paths(watch);
+        assert!(config.deadline.is_some());
     }
 
     #[test]

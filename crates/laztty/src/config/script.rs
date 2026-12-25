@@ -407,19 +407,40 @@ fn is_promise(ctx: &rune_psychoscript::HostCtx<'_>, value: Val) -> bool {
             .is_some_and(|then| ctx.is_fn(then))
 }
 
+fn read_callback_result(
+    ctx: &rune_psychoscript::HostCtx<'_>,
+    value: Val,
+) -> std::result::Result<Data, String> {
+    if value.is_null() {
+        return Err("null is not a valid callback result".to_owned());
+    }
+    if is_promise(ctx, value) {
+        return Err("async handlers are unsupported".to_owned());
+    }
+    if value.is_undefined() {
+        return Ok(Data::Nil);
+    }
+    if let Some(text) = ctx.as_str(value) {
+        return Ok(Data::String(text));
+    }
+    if ctx.is_plain_object(value)
+        && let Some(id) = ctx
+            .obj_get_str(value, api::ACTION_KEY)
+            .and_then(|id| id.as_i64())
+            .and_then(|id| usize::try_from(id).ok())
+    {
+        let mut map = BTreeMap::new();
+        map.insert(api::ACTION_KEY.to_owned(), Data::Integer(id as i64));
+        return Ok(Data::Map(map));
+    }
+    Err("expected a laztty action, \"pass\", or undefined".to_owned())
+}
+
 fn call_js(script: &Script, func: &JsFn, data: &Data) -> std::result::Result<Data, ScriptError> {
     let result = script.eval_fn_with(
         func,
         |ctx| [data.to_val(ctx)],
-        |ctx, value| {
-            if value.is_null() {
-                return Err("null is not a valid callback result".to_owned());
-            }
-            if is_promise(ctx, value) {
-                return Err("async handlers are unsupported".to_owned());
-            }
-            Ok(Data::from_val(ctx, value))
-        },
+        |ctx, value| read_callback_result(ctx, value),
     );
     match result {
         Ok(Ok(data)) => Ok(data),
@@ -529,19 +550,24 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
     ))
 }
 
-pub(super) fn evaluate(path: &Path, source: &str) -> Result<(Config, Vec<(PathBuf, String)>)> {
-    let (sources, files) = load::load_sources(path, source)?;
-    let rebuild_sources = sources.clone();
-    let (loaded, mut config) = build_loaded(sources)?;
-    if loaded.state.borrow().has_handlers() || loaded.resume_callback.is_some() {
-        config.shell_handlers = ShellHandlers::new(Runtime {
-            sources: rebuild_sources,
-            loaded,
-            needs_rebuild: false,
-            resume_taken: false,
-        });
-    }
-    Ok((config, files))
+type LoadedConfig = (Config, Vec<(PathBuf, String)>);
+
+pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<PathBuf>) {
+    let (loaded_sources, watch) = load::load_sources_with_watch(path, source);
+    let result = loaded_sources.and_then(|(sources, files)| {
+        let rebuild_sources = sources.clone();
+        let (loaded, mut config) = build_loaded(sources)?;
+        if loaded.state.borrow().has_handlers() || loaded.resume_callback.is_some() {
+            config.shell_handlers = ShellHandlers::new(Runtime {
+                sources: rebuild_sources,
+                loaded,
+                needs_rebuild: false,
+                resume_taken: false,
+            });
+        }
+        Ok((config, files))
+    });
+    (result, watch)
 }
 
 #[cfg(test)]

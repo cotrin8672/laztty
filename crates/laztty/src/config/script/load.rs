@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -7,14 +8,19 @@ use anyhow::{Result, anyhow};
 use oxc_allocator::Allocator;
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
+use oxc_syntax::module_record::{ModuleRecord, RequestedModule};
 use rune_psychoscript::Sources;
 
 use super::{MAX_FILE_BYTES, MAX_FILES};
+use crate::watch::normalize_path;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) fn load_sources(path: &Path, source: &str) -> Result<(Sources, Vec<(PathBuf, String)>)> {
+pub(super) type LoadedSources = (Sources, Vec<(PathBuf, String)>);
+
+#[cfg(test)]
+pub(super) fn load_sources(path: &Path, source: &str) -> Result<LoadedSources> {
     let scan = scan(path, source);
     if let Some(error) = scan.error {
         return Err(error);
@@ -22,14 +28,29 @@ pub(super) fn load_sources(path: &Path, source: &str) -> Result<(Sources, Vec<(P
     Ok((scan.sources, scan.files))
 }
 
+pub(super) fn load_sources_with_watch(
+    path: &Path,
+    source: &str,
+) -> (Result<LoadedSources>, Vec<PathBuf>) {
+    let scan = scan(path, source);
+    let watch = scan.watch;
+    let result = match scan.error {
+        Some(error) => Err(error),
+        None => Ok((scan.sources, scan.files)),
+    };
+    (result, watch)
+}
+
+#[cfg(test)]
 pub(crate) fn recovery_watch_paths(path: &Path, source: &str) -> Vec<PathBuf> {
     scan(path, source).watch
 }
 
 pub(crate) fn entry_watch_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path)
+    dunce::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_owned())
+        .map(|path| normalize_path(&path))
+        .unwrap_or_else(|_| normalize_path(path))
 }
 
 struct Scan {
@@ -45,13 +66,193 @@ fn record_error(slot: &mut Option<anyhow::Error>, error: anyhow::Error) {
     }
 }
 
+struct ScanState<'a> {
+    folder: &'a Path,
+    roots: Vec<PathBuf>,
+    watch: Vec<PathBuf>,
+    watch_seen: HashSet<String>,
+    sources: Sources,
+    files: Vec<(PathBuf, String)>,
+    seen: HashMap<String, String>,
+    imported_names: HashMap<String, (String, String)>,
+    queue: Vec<(String, String)>,
+    error: Option<anyhow::Error>,
+}
+
+impl<'a> ScanState<'a> {
+    fn new(folder: &'a Path, roots: Vec<PathBuf>, entry_path: PathBuf) -> Self {
+        let mut state = Self {
+            folder,
+            roots,
+            watch: Vec::new(),
+            watch_seen: HashSet::new(),
+            sources: Sources::new(),
+            files: Vec::new(),
+            seen: HashMap::new(),
+            imported_names: HashMap::new(),
+            queue: Vec::new(),
+            error: None,
+        };
+        state.add_watch(entry_path);
+        state
+    }
+
+    fn add_watch(&mut self, candidate: PathBuf) {
+        let candidate = normalize_path(&candidate);
+        if self.watch_seen.insert(path_key(&candidate)) {
+            self.watch.push(candidate);
+        }
+    }
+
+    fn record_error(&mut self, error: anyhow::Error) {
+        record_error(&mut self.error, error);
+    }
+
+    fn add_missing_watch(&mut self, resolved: &str) {
+        for candidate in candidate_paths(resolved) {
+            let candidate = self.folder.join(candidate);
+            let candidate = std::path::absolute(&candidate).unwrap_or(candidate);
+            self.add_watch(candidate);
+        }
+    }
+
+    fn start_entry(&mut self, entry_name: String, entry_path: PathBuf, source: &str) {
+        let module_name = normalize_extension(&entry_name);
+        let normalized = normalize_imports(source, &module_name);
+        self.sources = Sources::new()
+            .with(&module_name, normalized.clone())
+            .entry(&module_name);
+        self.files.push((entry_path, source.to_owned()));
+        self.seen.insert(path_key(&self.files[0].0), normalized);
+        self.queue.push((module_name, source.to_owned()));
+    }
+
+    fn process_import(&mut self, from_file: &str, spec: &str) {
+        if spec == "laztty" {
+            return;
+        }
+        if !(spec.starts_with("./") || spec.starts_with("../")) {
+            self.record_error(anyhow!(
+                "{from_file}: only relative imports inside the configuration folder are supported: {spec:?}"
+            ));
+            return;
+        }
+        if invalid_specifier(spec) {
+            self.record_error(anyhow!(
+                "{from_file}: import escapes configuration folder: {spec:?}"
+            ));
+            return;
+        }
+        let Some(resolved) = resolve_confined(parent_dir(from_file), spec) else {
+            self.record_error(anyhow!(
+                "{from_file}: import escapes configuration folder: {spec:?}"
+            ));
+            return;
+        };
+        let Some(found) = find_file(self.folder, &resolved) else {
+            self.record_error(anyhow!("{from_file}: module not found: {spec:?}"));
+            self.add_missing_watch(&resolved);
+            return;
+        };
+        self.import_found(from_file, spec, found);
+    }
+
+    fn import_found(&mut self, from_file: &str, spec: &str, found: String) {
+        let file_path = self.folder.join(&found);
+        let real = match dunce::canonicalize(&file_path) {
+            Ok(real) => normalize_path(&real),
+            Err(cause) => {
+                self.record_error(
+                    anyhow::Error::new(cause).context(format!("read {}", file_path.display())),
+                );
+                let candidate =
+                    std::path::absolute(&file_path).unwrap_or_else(|_| file_path.clone());
+                self.add_watch(candidate);
+                return;
+            }
+        };
+        if !self.roots.iter().any(|root| path_starts_with(&real, root)) {
+            self.record_error(anyhow!(
+                "{from_file}: import escapes configuration folder: {spec:?}"
+            ));
+            return;
+        }
+        self.add_watch(real.clone());
+        let key = path_key(&real);
+        if let Some(imported) = self.seen.get(&key).cloned() {
+            self.handle_seen(from_file, spec, &found, key, imported);
+            return;
+        }
+        self.load_new_import(spec, found, real, key);
+    }
+
+    fn handle_seen(
+        &mut self,
+        from_file: &str,
+        spec: &str,
+        found: &str,
+        key: String,
+        imported: String,
+    ) {
+        if let Some((previous, _)) = self.imported_names.get(&key) {
+            if previous != spec {
+                self.record_error(anyhow!(
+                    "{from_file}: import {spec:?} conflicts with {previous:?} for the same file; use one spelling"
+                ));
+            }
+            return;
+        }
+        self.imported_names
+            .insert(key, (spec.to_owned(), found.to_owned()));
+        let module_name = normalize_extension(found);
+        if self.sources.get(&module_name).is_none() {
+            self.sources.insert(&module_name, imported);
+        }
+    }
+
+    fn load_new_import(&mut self, spec: &str, found: String, real: PathBuf, key: String) {
+        if self.files.len() >= MAX_FILES {
+            self.record_error(anyhow!("configuration imports exceed {MAX_FILES} files"));
+            return;
+        }
+        let file_path = self.folder.join(&found);
+        let imported = match read_import_file(&file_path, &real) {
+            Ok(imported) => imported,
+            Err(error) => {
+                self.record_error(error);
+                return;
+            }
+        };
+        let stripped = imported.trim_start_matches('\u{feff}').to_owned();
+        let module_name = normalize_extension(&found);
+        let normalized = normalize_imports(&stripped, &module_name);
+        self.imported_names
+            .insert(key.clone(), (spec.to_owned(), found.clone()));
+        self.seen.insert(key, normalized.clone());
+        self.sources.insert(&module_name, normalized);
+        self.files.push((real, imported));
+        self.queue.push((module_name, stripped));
+    }
+
+    fn into_scan(self) -> Scan {
+        Scan {
+            sources: self.sources,
+            files: self.files,
+            watch: self.watch,
+            error: self.error,
+        }
+    }
+}
+
 fn scan(path: &Path, source: &str) -> Scan {
     let folder = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let folder_abs = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
-    let folder_real = std::fs::canonicalize(&folder_abs).unwrap_or_else(|_| folder_abs.clone());
+    let folder_real = dunce::canonicalize(&folder_abs)
+        .map(|path| normalize_path(&path))
+        .unwrap_or_else(|_| normalize_path(&folder_abs));
     let entry_path = entry_watch_path(path);
     let mut roots = vec![folder_real];
     if let Some(parent) = entry_path.parent()
@@ -61,162 +262,62 @@ fn scan(path: &Path, source: &str) -> Scan {
     {
         roots.push(parent.to_owned());
     }
-
-    let mut watch = Vec::new();
-    let mut watch_seen = HashSet::new();
-    let mut add_watch = |candidate: PathBuf| {
-        if watch_seen.insert(path_key(&candidate)) {
-            watch.push(candidate);
-        }
-    };
-    add_watch(entry_path.clone());
-
+    let mut state = ScanState::new(folder, roots, entry_path.clone());
     let Some(entry_name) = path.file_name().and_then(|name| name.to_str()) else {
-        return Scan {
-            sources: Sources::new(),
-            files: Vec::new(),
-            watch,
-            error: Some(anyhow!("configuration file name is not valid UTF-8")),
-        };
+        state.record_error(anyhow!("configuration file name is not valid UTF-8"));
+        return state.into_scan();
     };
     if source.len() > MAX_FILE_BYTES {
-        return Scan {
-            sources: Sources::new(),
-            files: Vec::new(),
-            watch,
-            error: Some(anyhow!(
-                "configuration file exceeds 1 MiB: {}",
-                path.display()
-            )),
-        };
+        state.record_error(anyhow!(
+            "configuration file exceeds 1 MiB: {}",
+            path.display()
+        ));
+        return state.into_scan();
     }
-
-    let entry_name = entry_name.to_owned();
-    let mut sources = Sources::new().with(&entry_name, source).entry(&entry_name);
-    let mut files = vec![(entry_path, source.to_owned())];
-    let mut seen = HashMap::new();
-    seen.insert(path_key(&files[0].0), source.to_owned());
-    let mut queue = vec![(entry_name, source.to_owned())];
+    state.start_entry(entry_name.to_owned(), entry_path, source);
     let mut index = 0;
-    let mut error = None;
-
-    while index < queue.len() {
-        let (from_file, text) = queue[index].clone();
+    while index < state.queue.len() {
+        let (from_file, text) = state.queue[index].clone();
         index += 1;
         for spec in import_specs(&text, &from_file) {
-            if invalid_specifier(&spec) {
-                record_error(
-                    &mut error,
-                    anyhow!("{from_file}: import escapes configuration folder: {spec:?}"),
-                );
-                continue;
-            }
-            if !(spec.starts_with("./") || spec.starts_with("../")) {
-                continue;
-            }
-            let from_dir = parent_dir(&from_file);
-            let Some(resolved) = resolve_confined(from_dir, &spec) else {
-                record_error(
-                    &mut error,
-                    anyhow!("{from_file}: import escapes configuration folder: {spec:?}"),
-                );
-                continue;
-            };
-            let Some(found) = find_file(folder, &resolved) else {
-                record_error(
-                    &mut error,
-                    anyhow!("{from_file}: module not found: {spec:?}"),
-                );
-                for candidate in candidate_paths(&resolved) {
-                    let candidate = folder.join(candidate);
-                    add_watch(std::path::absolute(&candidate).unwrap_or(candidate));
-                }
-                continue;
-            };
-            let file_path = folder.join(&found);
-            let real = match std::fs::canonicalize(&file_path) {
-                Ok(real) => real,
-                Err(cause) => {
-                    record_error(
-                        &mut error,
-                        anyhow::Error::new(cause).context(format!("read {}", file_path.display())),
-                    );
-                    add_watch(
-                        std::path::absolute(&file_path).unwrap_or_else(|_| file_path.clone()),
-                    );
-                    continue;
-                }
-            };
-            if !roots.iter().any(|root| path_starts_with(&real, root)) {
-                record_error(
-                    &mut error,
-                    anyhow!("{from_file}: import escapes configuration folder: {spec:?}"),
-                );
-                continue;
-            }
-            add_watch(real.clone());
-            let key = path_key(&real);
-            if let Some(imported) = seen.get(&key) {
-                if sources.get(&found).is_none() {
-                    sources.insert(&found, imported.clone());
-                }
-                continue;
-            }
-            if files.len() >= MAX_FILES {
-                record_error(
-                    &mut error,
-                    anyhow!("configuration imports exceed {MAX_FILES} files"),
-                );
-                continue;
-            }
-            let metadata = match std::fs::metadata(&file_path) {
-                Ok(metadata) => metadata,
-                Err(cause) => {
-                    record_error(
-                        &mut error,
-                        anyhow::Error::new(cause).context(format!("read {}", file_path.display())),
-                    );
-                    continue;
-                }
-            };
-            if metadata.len() > MAX_FILE_BYTES as u64 {
-                record_error(
-                    &mut error,
-                    anyhow!("configuration file exceeds 1 MiB: {}", file_path.display()),
-                );
-                continue;
-            }
-            let imported = match std::fs::read_to_string(&file_path) {
-                Ok(imported) => imported,
-                Err(cause) => {
-                    record_error(
-                        &mut error,
-                        anyhow::Error::new(cause).context(format!("read {}", file_path.display())),
-                    );
-                    continue;
-                }
-            };
-            if imported.len() > MAX_FILE_BYTES {
-                record_error(
-                    &mut error,
-                    anyhow!("configuration file exceeds 1 MiB: {}", file_path.display()),
-                );
-                continue;
-            }
-            let stripped = imported.trim_start_matches('\u{feff}').to_owned();
-            seen.insert(key, stripped.clone());
-            sources.insert(&found, stripped.clone());
-            files.push((real, imported));
-            queue.push((found, stripped));
+            state.process_import(&from_file, &spec);
         }
     }
+    state.into_scan()
+}
 
-    Scan {
-        sources,
-        files,
-        watch,
-        error,
+fn read_error(file_path: &Path, cause: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(cause).context(format!("read {}", file_path.display()))
+}
+
+fn read_import_file(file_path: &Path, real: &Path) -> Result<String> {
+    let file = std::fs::File::open(real).map_err(|cause| read_error(file_path, cause))?;
+    let metadata = file
+        .metadata()
+        .map_err(|cause| read_error(file_path, cause))?;
+    if metadata.len() > MAX_FILE_BYTES as u64 {
+        return Err(anyhow!(
+            "configuration file exceeds 1 MiB: {}",
+            file_path.display()
+        ));
     }
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|cause| read_error(file_path, cause))?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(anyhow!(
+            "configuration file exceeds 1 MiB: {}",
+            file_path.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|cause| {
+        read_error(
+            file_path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, cause.utf8_error()),
+        )
+    })
 }
 
 fn invalid_specifier(spec: &str) -> bool {
@@ -273,12 +374,21 @@ fn is_normal_name(name: &str) -> bool {
     matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
+fn strip_suffix_ci<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
+    let start = value.len().checked_sub(suffix.len())?;
+    let tail = value.get(start..)?;
+    tail.eq_ignore_ascii_case(suffix).then(|| &value[..start])
+}
+
+fn ends_with_ci(value: &str, suffix: &str) -> bool {
+    strip_suffix_ci(value, suffix).is_some()
+}
+
 fn is_script_path(path: &str) -> bool {
-    path.ends_with(".js")
-        || path.ends_with(".jsx")
-        || path.ends_with(".tsx")
-        || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
-        || path.ends_with(".json")
+    [".js", ".jsx", ".tsx", ".json"]
+        .iter()
+        .any(|suffix| ends_with_ci(path, suffix))
+        || (ends_with_ci(path, ".ts") && !ends_with_ci(path, ".d.ts"))
 }
 
 const SUFFIXES: [&str; 13] = [
@@ -302,13 +412,16 @@ fn candidate_paths(base: &str) -> Vec<String> {
     if is_script_path(base) {
         candidates.push(base.to_owned());
     }
-    if let Some(stem) = base.strip_suffix(".js") {
+    if let Some(stem) = strip_suffix_ci(base, ".js") {
         for ext in [".ts", ".tsx", ".jsx"] {
             candidates.push(format!("{stem}{ext}"));
         }
-    } else if let Some(stem) = base.strip_suffix(".jsx") {
+    } else if let Some(stem) = strip_suffix_ci(base, ".jsx") {
         candidates.push(format!("{stem}.tsx"));
-    } else if !(base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".json")) {
+    } else if !(ends_with_ci(base, ".ts")
+        || ends_with_ci(base, ".tsx")
+        || ends_with_ci(base, ".json"))
+    {
         for suffix in SUFFIXES {
             candidates.push(format!("{base}{suffix}"));
         }
@@ -323,6 +436,7 @@ fn find_file(folder: &Path, base: &str) -> Option<String> {
 }
 
 fn path_key(path: &Path) -> String {
+    let path = normalize_path(path);
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
@@ -335,6 +449,8 @@ fn path_key(path: &Path) -> String {
 }
 
 fn path_starts_with(path: &Path, base: &Path) -> bool {
+    let path = normalize_path(path);
+    let base = normalize_path(base);
     #[cfg(windows)]
     {
         let mut path_parts = path.components();
@@ -352,22 +468,144 @@ fn path_starts_with(path: &Path, base: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        path.starts_with(base)
+        path.starts_with(&base)
     }
+}
+
+fn normalize_extension(name: &str) -> String {
+    for suffix in [".tsx", ".jsx", ".json", ".ts", ".js"] {
+        if let Some(stem) = strip_suffix_ci(name, suffix) {
+            return format!("{stem}{suffix}");
+        }
+    }
+    name.to_owned()
+}
+
+fn specifier_content_span(source: &str, start: u32, end: u32) -> Option<(usize, usize)> {
+    let start = start as usize;
+    let end = end as usize;
+    let slice = source.get(start..end)?;
+    let quote = slice.as_bytes().first().copied()?;
+    if matches!(quote, b'"' | b'\'') && slice.as_bytes().last() == Some(&quote) {
+        Some((start + 1, end - 1))
+    } else {
+        Some((start, end))
+    }
+}
+
+fn normalize_imports(source: &str, file: &str) -> String {
+    if ends_with_ci(file, ".json") {
+        return source.to_owned();
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type_for(file))
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            enable_ident_hashes: false,
+            ..Default::default()
+        })
+        .parse();
+    if !parsed.diagnostics.is_empty() {
+        return source.to_owned();
+    }
+    let mut edits = Vec::new();
+    for (name, occurrences) in parsed.module_record.requested_modules.iter() {
+        let normalized = normalize_extension(name.as_str());
+        if normalized == name.as_str() {
+            continue;
+        }
+        for occurrence in occurrences.iter() {
+            if let Some((start, end)) =
+                specifier_content_span(source, occurrence.span.start, occurrence.span.end)
+            {
+                edits.push((start, end, normalized.clone()));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return source.to_owned();
+    }
+    edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+    let mut result = source.to_owned();
+    for (start, end, replacement) in edits {
+        result.replace_range(start..end, &replacement);
+    }
+    result
+}
+
+fn source_type_for(file: &str) -> SourceType {
+    if ends_with_ci(file, ".tsx") {
+        SourceType::tsx()
+    } else if ends_with_ci(file, ".jsx") {
+        SourceType::unambiguous().with_jsx(true)
+    } else if ends_with_ci(file, ".ts") {
+        SourceType::ts()
+    } else {
+        SourceType::unambiguous()
+    }
+}
+
+fn entries_are_type_only(flags: impl Iterator<Item = bool>) -> bool {
+    let mut matched = false;
+    for is_type in flags {
+        matched = true;
+        if !is_type {
+            return false;
+        }
+    }
+    matched
+}
+
+fn occurrence_is_type_only(record: &ModuleRecord<'_>, occurrence: &RequestedModule) -> bool {
+    if occurrence.is_type {
+        return true;
+    }
+    if occurrence.is_import {
+        return entries_are_type_only(
+            record
+                .import_entries
+                .iter()
+                .filter(|entry| {
+                    entry.statement_span == occurrence.statement_span
+                        && entry.module_request.span == occurrence.span
+                })
+                .map(|entry| entry.is_type),
+        );
+    }
+    entries_are_type_only(
+        record
+            .local_export_entries
+            .iter()
+            .chain(record.indirect_export_entries.iter())
+            .chain(record.star_export_entries.iter())
+            .filter(|entry| {
+                entry
+                    .module_request
+                    .as_ref()
+                    .is_some_and(|request| request.span == occurrence.span)
+            })
+            .map(|entry| entry.is_type),
+    )
+}
+
+fn requested_spec(
+    record: &ModuleRecord<'_>,
+    name: &str,
+    occurrences: &[RequestedModule],
+) -> Option<(u32, String)> {
+    let first_span = occurrences
+        .iter()
+        .map(|occurrence| occurrence.span.start)
+        .min()?;
+    let has_value = occurrences
+        .iter()
+        .any(|occurrence| !occurrence_is_type_only(record, occurrence));
+    has_value.then(|| (first_span, name.to_owned()))
 }
 
 fn import_specs(source: &str, file: &str) -> Vec<String> {
     let allocator = Allocator::default();
-    let source_type = if file.ends_with(".tsx") {
-        SourceType::tsx()
-    } else if file.ends_with(".jsx") {
-        SourceType::unambiguous().with_jsx(true)
-    } else if file.ends_with(".ts") {
-        SourceType::ts()
-    } else {
-        SourceType::unambiguous()
-    };
-    let parsed = Parser::new(&allocator, source, source_type)
+    let parsed = Parser::new(&allocator, source, source_type_for(file))
         .with_options(ParseOptions {
             allow_return_outside_function: true,
             enable_ident_hashes: false,
@@ -378,60 +616,11 @@ fn import_specs(source: &str, file: &str) -> Vec<String> {
         return Vec::new();
     }
     let record = &parsed.module_record;
-    let mut specs = Vec::new();
-    for (name, occurrences) in record.requested_modules.iter() {
-        let mut first_span = u32::MAX;
-        let mut has_value = false;
-        for occurrence in occurrences.iter() {
-            first_span = first_span.min(occurrence.span.start);
-            if occurrence.is_type {
-                continue;
-            }
-            let type_only = if occurrence.is_import {
-                let mut matched = false;
-                let mut only_type = true;
-                for entry in record.import_entries.iter() {
-                    if entry.statement_span == occurrence.statement_span
-                        && entry.module_request.span == occurrence.span
-                    {
-                        matched = true;
-                        if !entry.is_type {
-                            only_type = false;
-                            break;
-                        }
-                    }
-                }
-                matched && only_type
-            } else {
-                let mut matched = false;
-                let mut only_type = true;
-                for entry in record
-                    .local_export_entries
-                    .iter()
-                    .chain(record.indirect_export_entries.iter())
-                    .chain(record.star_export_entries.iter())
-                {
-                    if let Some(request) = &entry.module_request
-                        && request.span == occurrence.span
-                    {
-                        matched = true;
-                        if !entry.is_type {
-                            only_type = false;
-                            break;
-                        }
-                    }
-                }
-                matched && only_type
-            };
-            if !type_only {
-                has_value = true;
-                break;
-            }
-        }
-        if has_value {
-            specs.push((first_span, name.as_str().to_owned()));
-        }
-    }
+    let mut specs: Vec<(u32, String)> = record
+        .requested_modules
+        .iter()
+        .filter_map(|(name, occurrences)| requested_spec(record, name.as_str(), occurrences))
+        .collect();
     specs.sort_by_key(|(span, _)| *span);
     specs.into_iter().map(|(_, spec)| spec).collect()
 }

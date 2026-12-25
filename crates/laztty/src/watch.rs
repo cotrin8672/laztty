@@ -11,7 +11,22 @@ pub struct PathWatcher {
     watched: Vec<PathBuf>,
 }
 
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
+    let simplified = dunce::simplified(path);
+    #[cfg(windows)]
+    if let Some(text) = simplified.to_str()
+        && text
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        return PathBuf::from(format!(r"\\{}", &text[8..]));
+    }
+    simplified.to_owned()
+}
+
 fn paths_equal(left: &Path, right: &Path) -> bool {
+    let left = normalize_path(left);
+    let right = normalize_path(right);
     #[cfg(windows)]
     {
         let mut left_parts = left.components();
@@ -33,6 +48,8 @@ fn paths_equal(left: &Path, right: &Path) -> bool {
 }
 
 fn path_starts_with(path: &Path, base: &Path) -> bool {
+    let path = normalize_path(path);
+    let base = normalize_path(base);
     #[cfg(windows)]
     {
         let mut path_parts = path.components();
@@ -50,7 +67,7 @@ fn path_starts_with(path: &Path, base: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        path.starts_with(base)
+        path.starts_with(&base)
     }
 }
 
@@ -93,7 +110,11 @@ impl PathWatcher {
     ) -> Result<Self> {
         let normalized: Vec<PathBuf> = paths
             .into_iter()
-            .map(|path| std::path::absolute(path).map_err(Into::into))
+            .map(|path| {
+                std::path::absolute(path)
+                    .map(|path| normalize_path(&path))
+                    .map_err(Into::into)
+            })
             .collect::<Result<_>>()?;
         let targets = Arc::new(Mutex::new(normalized));
         let watched_targets = Arc::clone(&targets);
@@ -120,7 +141,11 @@ impl PathWatcher {
     pub fn set_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> Result<()> {
         let normalized: Vec<PathBuf> = paths
             .into_iter()
-            .map(|path| std::path::absolute(path).map_err(Into::into))
+            .map(|path| {
+                std::path::absolute(path)
+                    .map(|path| normalize_path(&path))
+                    .map_err(Into::into)
+            })
             .collect::<Result<_>>()?;
         *self
             .targets
@@ -255,6 +280,28 @@ mod tests {
         let ancestor = Event::new(EventKind::Create(notify::event::CreateKind::Folder))
             .add_path(PathBuf::from(r"C:\SETTINGS\laztty"));
         assert!(affects_path(target, &ancestor));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_canonical_paths_match_normal_events_and_unc() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("laztty.ts");
+        fs::write(&file, "").unwrap();
+        let verbatim = fs::canonicalize(&file).unwrap();
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        let normal = dunce::canonicalize(&file).unwrap();
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(normal.clone());
+        assert!(affects_path(&verbatim, &event));
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(verbatim.clone());
+        assert!(affects_path(&normal, &event));
+
+        let unc = Path::new(r"\\server\share\laztty.ts");
+        let unc_verbatim = Path::new(r"\\?\UNC\server\share\laztty.ts");
+        assert!(paths_equal(unc, unc_verbatim));
+        assert!(path_starts_with(unc_verbatim, Path::new(r"\\server\share")));
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(unc.to_path_buf());
+        assert!(affects_path(unc_verbatim, &event));
     }
 
     #[test]
