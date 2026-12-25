@@ -98,6 +98,7 @@ config({ colors });
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `program` | `string[]`（先頭の要素は空白だけにできない実行ファイル名またはパス） | `["nu"]`、不在時は `%COMSPEC%`（未設定時は `cmd.exe`） | セッションで共有し、新しいペインから |
+| `env` | 環境変数名と値の辞書 | `{}` | ホストで共有し、新しいローカルペインから |
 | `colorOutput` | `"auto"` / `"always"` / `"never"` | `"always"` | セッションで共有し、新しいペインから |
 | `launchMenu` | `LaunchCommand[]`（下の表を参照） | `[]` | 各ウィンドウの起動・再読み込み時にランチャーへ反映 |
 | `resume` | `"off"` / `"ask"` / 規則テーブル / 関数 | `"off"` | 通常権限のローカルセッションの作成時・復旧時 |
@@ -114,6 +115,9 @@ config({ colors });
 | `size` | 数値 `0 < pt <= 256`（ポイント） | `11` | 各ウィンドウの起動・再読み込み時 |
 | `zoomFactor` | 数値 `1.01`〜`2` | `1.1` | 各ウィンドウの起動・再読み込み時 |
 | `syntheticBold` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+| `ligatures` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+
+`font.ligatures: false` では演算子の合字だけを無効にできます。結合文字や絵文字の表示は維持します。
 
 ### ウィンドウ・背景・タイトルバー (`window`) { #backdrop }
 
@@ -122,6 +126,7 @@ config({ colors });
 | `cols` | 整数 `2`〜`32767` | `80` | 起動時のみ |
 | `rows` | 整数 `1`〜`32767` | `25` | 起動時のみ |
 | `startMaximized` | 真偽値 | `true` | 起動時のみ |
+| `motion` | `"system"` / `"off"` | `"system"` | 各ウィンドウの起動・再読み込み時 |
 | `decorations` | `"resize"` / `"title-resize"` | `"resize"` | 各ウィンドウの起動・再読み込み時 |
 | `backdrop` | `"acrylic"` / `"none"` | `"acrylic"` | 各ウィンドウの起動・再読み込み時 |
 | `opacity` | 数値 `0`〜`1` | `"acrylic"` で `0`、`"none"` で `1` | 各ウィンドウの起動・再読み込み時 |
@@ -129,6 +134,8 @@ config({ colors });
 | `titleBar.background` | `#RRGGBB` | `#181825` | 各ウィンドウの起動・再読み込み時 |
 | `titleBar.surface` | `#RRGGBB` | `#313244` | 各ウィンドウの起動・再読み込み時 |
 | `titleBar.accent` | `#RRGGBB` | `#89b4fa` | 各ウィンドウの起動・再読み込み時 |
+
+`window.motion: "off"` は laztty の分割・カーソル・履歴スクロールのアニメーションを無効にする指定です。`"system"` は Windows の設定に従います。
 
 `backdrop` を `"acrylic"` にすると、Windows 11 の Desktop Acrylic がウィンドウの外周とペイン間の余白に透け、角丸ペインには薄い色が重なります。`opacity` は既定背景の不透明度で、低いほどデスクトップが透けます。`"none"` でも `opacity` を `1` 未満にすると透過背景になります。`"acrylic"` が使えない環境では不透明表示になります。
 
@@ -170,8 +177,6 @@ Acrylic で起動したウィンドウでは、`action.toggleBackdrop()` で背�
 
 `style` と `blink` の組み合わせが端末の初期形状になります。アプリが形状を指定したときはそちらを使います。`jumpTrail` を有効にすると、表示中の主カーソルが同じペイン内で 6 セル以上移動したときに即座に着地し、短い残像を表示します。アプリが隠したカーソルは表示しません。
 
-`font.ligatures: false` では演算子の合字だけを無効にできます（既定は `true`）。結合文字や絵文字の表示は維持します。`window.motion: "off"` は laztty の分割・カーソル・履歴スクロールのアニメーションを無効にする指定です（既定は `"system"`、Windows 設定に追従）。
-
 ### クリップボード (`clipboard`) { #clipboard }
 
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
@@ -200,6 +205,7 @@ config({
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `reportUnmodifiedAuxiliaryButtons` | 真偽値 | `false` | 各ウィンドウの起動・再読み込み時 |
+| `wheelScrollLines` | 整数 `1`〜`100` | `3` | 各ウィンドウの起動・再読み込み時 |
 
 マウス報告が有効なとき、修飾キーなしの左以外のボタンを端末へ送るかどうかを決めます。
 

@@ -90,10 +90,7 @@ impl Cache {
             let mut wide = DefaultHasher::new();
             cols.hash(&mut narrow);
             cols.hash(&mut wide);
-            let has_eligible_pair = font.ligatures()
-                && line
-                    .windows(2)
-                    .any(|pair| ligatures::eligible(&pair[0]) && ligatures::eligible(&pair[1]));
+            let has_eligible_pair = ligatures::enabled_for_row(font.ligatures(), line);
             if has_eligible_pair {
                 ligatures::row_boundaries(
                     &mut self.boundaries,
