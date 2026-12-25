@@ -121,7 +121,10 @@ impl<'a> ScanState<'a> {
         let normalized = normalize_imports(source, &module_name);
         self.sources = Sources::new()
             .with(&module_name, normalized.clone())
-            .with("__laztty_defaults.tsx", include_str!("defaults.tsx"))
+            .with(
+                "__laztty_defaults.tsx",
+                include_str!("../../../../../guide/docs/types/defaults.tsx"),
+            )
             .entry(&module_name);
         let key = path_key(&entry_path);
         self.imported_names

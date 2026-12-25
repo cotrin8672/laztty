@@ -18,7 +18,7 @@ config({
 });
 ```
 
-`width` は端末のセル数、中の `h` や `pad` は論理ピクセルです。
+`width` は端末のセル数（表示時は最小 8 列、端末に 40 列を残せない幅では隠れます）、中の `h` や `pad` は論理ピクセルです。
 
 タブ一覧だけを使う場合は、`laztty.ts` に次のように書きます。
 
@@ -45,7 +45,7 @@ export const Sidebar = () => (
         <row key={tab.id} w="full" h={32} px={10} radius={8} align="center"
           fill={tab.active ? "#313244" : undefined} hover="#45475a"
           onPress={() => tab.activate()}>
-          <text size={12} truncate>{tab.title}</text>
+          <text size={12} truncate>{tab.title || tab.program}</text>
         </row>
       ))}
     </col>
@@ -69,7 +69,10 @@ config({
 
 - `grow={1}`: 余った空間を広げ、サイドバーの残りの高さを埋めます。
 - `scrollY`: 中身があふれたら縦にスクロールできるようにします。
+- `scrollIntoView`: `key` を持つ要素を表示範囲へスクロールします。`false` から `true` に変わったとき、または対象の要素が変わったときだけ働きます。
 - `onPress`: 押されたときの処理です。`tab.activate()` でそのタブに切り替わります。
+
+`tab.title` はシェルがタイトルを設定するまで空文字列になることがあります。`tab.title || tab.program` のようにすると空でも表示できます。
 
 ## 下に固定する
 
@@ -114,7 +117,7 @@ export const UsageMeter = () => (
 );
 ```
 
-コマンドが見つからないと `exec` は失敗します。`sidebar.tsx` で import し、外側の `<col>` の最後（`grow={1}` の要素の後ろ）に `<UsageMeter />` を置きます。描画中に読んだ状態が変わったときと、タイマー・`exec`・`onPress`・`onHover`・イベントの処理が終わったときに描き直されます。ウィンドウごとに実行されます。
+コマンドが見つからないと `exec` は失敗します。`sidebar.tsx` で import し、外側の `<col>` の最後（`grow={1}` の要素の後ろ）に `<UsageMeter />` を置きます。`tabs`・`panes`・`session`・`window` の状態が変わったときと、タイマー・`exec`・`onPress`・`onHover`・イベントの処理が終わったときに描き直されます。ウィンドウごとに実行されます。
 
 ## 使える要素
 

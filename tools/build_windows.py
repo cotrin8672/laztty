@@ -130,7 +130,7 @@ def stage_distribution(binary, arch, dest, *, write_runtime_manifest=True):
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
     install(dest / "types/laztty.d.ts", (ROOT / "guide/docs/types/laztty.d.ts").read_bytes())
-    install(dest / "types/defaults.tsx", (ROOT / "crates/laztty/src/config/script/defaults.tsx").read_bytes())
+    install(dest / "types/defaults.tsx", (ROOT / "guide/docs/types/defaults.tsx").read_bytes())
     install(dest / "types/tsconfig.json", (ROOT / "guide/docs/types/tsconfig.json").read_bytes())
     for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
         path = dest / name

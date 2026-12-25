@@ -22,7 +22,7 @@ declare module "laztty" {
 
   /**
    * アクションを実行する。
-   * 設定ファイルの読み込み後にだけ呼べる。UI の `onPress` やタイマーなど、戻り値を返せない場所で使う。
+   * 設定ファイルの読み込み後にだけ呼べる。タイマーや `await` の後など、戻り値を返せない場所で使う。
    * 実行は呼び出しが終わった後、順番に行う。
    * @param action 実行するアクション。
    */
@@ -32,7 +32,7 @@ declare module "laztty" {
    * イベントハンドラを登録する。
    * 設定ファイルの評価中にだけ呼べる。複数登録でき、戻り値を呼ぶとその登録だけを解除する。
    * ハンドラはアクションを返すとそれを実行し、`undefined` を返すと何もしない。`null` はエラーになる。
-   * `async` 関数も渡せる。`async` 関数の中でアクションを実行するときは {@link run} を使う。実行時間の上限は `script.timeLimit`（既定 100 ms）。
+   * `async` 関数も渡せる。`async` 関数の中でアクションを実行するときは {@link run} を使う。実行時間の上限は `script.timeLimit`（既定 10 ms）。
    * @param name イベント名。
    * @param handler イベント受信時に呼ばれるハンドラ。
    * @returns 登録を解除する関数。
@@ -48,6 +48,7 @@ declare module "laztty" {
    * `await` せずに放置しても端末は止まらない。
    * コマンドが見つからない場合と timeout を超えた場合は Promise が失敗する（reject）。
    * コマンドが 0 以外で終了しても失敗にはならず、code で分かる。
+   * 同時実行は 8 件、待ち行列は 256 件まで。標準出力・標準エラーはそれぞれ 1 MiB を超えると失敗する。
    * @param command 実行ファイルと引数。先頭は実行ファイル。
    * @param options 実行オプション。
    * @returns 終了コードと標準出力・標準エラー出力。
@@ -57,9 +58,9 @@ declare module "laztty" {
     options?: {
       /** 作業フォルダー。 @defaultValue 未指定 */
       cwd?: string;
-      /** 追加の環境変数。 @defaultValue 未指定 */
+      /** 追加の環境変数（最大 256 件）。 @defaultValue 未指定 */
       env?: Readonly<Record<string, string>>;
-      /** 標準入力へ渡す文字列。 @defaultValue 未指定 */
+      /** 標準入力へ渡す文字列（最大 1 MiB）。 @defaultValue 未指定 */
       stdin?: string;
       /** タイムアウト（ミリ秒）。範囲: 1 以上の整数。 @defaultValue 10000 */
       timeout?: number;
@@ -281,7 +282,7 @@ declare module "laztty" {
        * アプリの再開候補の保存と復旧時の扱い。
        * `"off"` で復旧すると保存済みの再開候補は失効する。
        * 関数を実行するのは `session recover` を起動したウィンドウだけ。
-       * 関数は 1 回 `script.timeLimit`（既定 100 ms）以内に戻り値を返し、Promise を返せない。
+       * 関数は 1 回 `script.timeLimit`（既定 10 ms）以内に戻り値を返し、Promise を返せない。
        * @defaultValue `"off"`
        * 範囲: `"off"` | `"ask"` | ResumeRules | ((candidate: ResumeCandidate) => "ask" | "skip")
        * 反映: 通常権限のローカルセッションの作成時・復旧時
@@ -523,8 +524,8 @@ declare module "laztty" {
       /**
        * 設定の読み込みと各コールバック（キー関数・イベント・タイマー・サイドバーの描画・再開関数）に使う CPU 時間の上限（ミリ秒）。
        * 長くすると、その間は画面と入力が止まる。
-       * @defaultValue 100
-       * 範囲: 整数 20〜1000
+       * @defaultValue 10
+       * 範囲: 整数 5〜1000
        * 反映: 各ウィンドウの起動・再読み込み時
        */
       timeLimit?: number;
@@ -536,15 +537,15 @@ declare module "laztty" {
    */
   export interface Sidebar {
     /**
-     * サイドバーの幅（端末のセル数）。
+     * サイドバーの幅（端末のセル数）。表示時は最小 8 列で、端末に 40 列を残せない幅では隠れる。
      * @defaultValue 24
-     * 範囲: 整数 1〜65535
+     * 範囲: 整数 8〜65535
      * 反映: 各ウィンドウの起動・再読み込み時
      */
     width?: number;
     /**
      * サイドバーの内容を返す関数。
-     * 描画中に読んだ状態が変わったとき、およびタイマー・exec・onPress・onHover・イベントの処理が終わったときに描き直す。
+     * `tabs`・`panes`・`session`・`window` の状態が変わったとき、およびタイマー・exec・onPress・onHover・イベントの処理が終わったときに描き直す。
      * @defaultValue なし（必須）
      * @returns サイドバーに描画する UI ノード。
      */
@@ -694,7 +695,7 @@ declare module "laztty" {
   /**
    * キー入力時に呼ばれるハンドラ。
    * アクションを返すと実行し、`"pass"` を返すとキーをペインへ送る。
-   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は `script.timeLimit`（既定 100 ms）。
+   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は `script.timeLimit`（既定 10 ms）。
    */
   export type KeyHandler = (event: { pane: Pane }) => Action | "pass" | void;
 
@@ -982,6 +983,12 @@ declare module "laztty" {
     opacity?: number;
     /** 中身があふれたら縦にスクロールする。 */
     scrollY?: boolean;
+    /**
+     * `key` を持つ要素を表示範囲へスクロールする。
+     * `false` から `true` に変わったとき、または対象の要素が変わったときだけスクロールする。
+     * @defaultValue false
+     */
+    scrollIntoView?: boolean;
     /** 親に対する固定位置（論理ピクセル）。 */
     pin?: {
       /** 左からの距離（論理ピクセル）。 */
