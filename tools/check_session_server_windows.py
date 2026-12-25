@@ -469,9 +469,9 @@ def stop_server(check, process):
 
 def cleanup_servers(check):
     # A CLI command can auto-start a server before any workspace is published.
-    names = {Path(image).name for image in getattr(check, "servers", (check.binary,))}
+    names = {Path(image).name.casefold() for image in getattr(check, "servers", (check.binary,))}
     for process in psutil.process_iter(["exe"]):
-        if (process.info["exe"] and Path(process.info["exe"]).name in names
+        if (process.info["exe"] and Path(process.info["exe"]).name.casefold() in names
                 and serves(check, process.info["exe"])):
             try:
                 if fixture_server(process, check):

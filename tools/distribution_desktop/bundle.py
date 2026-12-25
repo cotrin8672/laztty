@@ -84,9 +84,7 @@ def loaded_runtime(pid, binaries, *, server_name=None, staged_dir=None):
 
     process = psutil.Process(pid)
     image = Path(process.exe())
-    server_name = server_name or image.name
-    if server_name not in binaries:
-        raise RuntimeError(f"Unexpected runtime image for PID {pid}: {image}")
+    server_name = server_name or (SERVER_IMAGE if SERVER_IMAGE in binaries else "laztty.exe")
     directory = staged_dir or (
         image.parent if image.parent.name.startswith(SPLIT_PREFIX)
         else Path(binaries[server_name]["path"]).parent)

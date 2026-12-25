@@ -462,10 +462,12 @@ def retry_with_resize(check, client, server, shell, name):
 
 
 def job_parents(check, process, shell):
+    from distribution_desktop import server
+
     helper = process.parent()
     parent = helper.parent()
-    assert (Path(helper.exe()).name == check.binary.name
-            and Path(helper.exe()).parent in {image.parent for image in check.servers}
+    assert (any(server.same_image(helper.exe(), image.with_name(check.binary.name))
+                for image in check.servers)
             and helper.cmdline()[1] == "__resume-job")
     assert Path(parent.exe()).samefile(shell[0])
     return helper, parent
@@ -575,6 +577,8 @@ def volatile_session(check, mode, desktop):
         server.server_image(check.binary, check.env, check.report["sha256"])
         # A regular file where the store expects its private v1 directory.
         obstacle = check.root / "LOCALAPPDATA/laztty/workspaces/v1"
+        if obstacle.is_dir():
+            shutil.rmtree(obstacle)
         obstacle.parent.mkdir(parents=True, exist_ok=True)
         obstacle.write_bytes(b"preserve me")
     name = f"volatile-{mode}-{secrets.token_hex(6)}"

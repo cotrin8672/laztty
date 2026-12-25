@@ -60,7 +60,11 @@ def server_image(client, env, build, *, ssh_share=False):
     # client creates. It stages the files before the runner's job refuses the server it would
     # start next. An elevated client never stages.
     staged, = staged
-    if staged.is_file():
+
+    def staged_ready():
+        return staged.is_file() and staged.with_name(RUNTIME_MANIFEST).is_file()
+
+    if staged_ready():
         return staged  # Already staged by an earlier start.
     # Recover must not reach someone else's server.
     require_no_server(build)
@@ -75,7 +79,7 @@ def server_image(client, env, build, *, ssh_share=False):
                 process.wait(10)
             except psutil.NoSuchProcess:
                 pass
-    if staged.is_file():
+    if staged_ready():
         return staged
     if "requires medium integrity" in result.stderr:
         return package

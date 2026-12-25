@@ -35,7 +35,7 @@ def cargo_argv(binary, feature, image_version):
 
 
 def cargo_image(binary, feature, image_version, env):
-    if os.getenv("CARGO_BUILD_TARGET", TARGET) != TARGET:
+    if env.get("CARGO_BUILD_TARGET", TARGET) != TARGET:
         raise ValueError(f"requires a native {TARGET} compiler")
     result = subprocess.run(cargo_argv(binary, feature, image_version), cwd=ROOT, env=env,
                             text=True, encoding="utf-8", stdout=subprocess.PIPE, check=True)
