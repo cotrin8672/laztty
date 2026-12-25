@@ -15,7 +15,10 @@ nav = [
     { "アクション・イベント一覧" = "config/actions.md" },
     { "エディター補完" = "config/editor.md" },
   ] },
-  { "Orzma v2" = "protocol/orzma-v2.md" },
+  { "端末の制御列" = [
+    { "色の問い合わせと変更通知" = "protocol/colors.md" },
+    { "Orzma v2" = "protocol/orzma-v2.md" },
+  ] },
   { "テストの読み方" = "quality-methods.md" },
   { "品質レポート" = "https://cotrin8672.github.io/laztty/quality/" },
 ]
