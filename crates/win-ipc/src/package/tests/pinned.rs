@@ -1,6 +1,6 @@
 use super::*;
 use crate::security::{create_private_directory, create_private_file};
-use std::{fs, io::Write, path::Path};
+use std::{fs, io::Write, path::Path, sync::Arc};
 
 fn populate(dir: &Path, private: bool) -> Result<()> {
     let write = |name: &str, bytes: &[u8]| {
@@ -64,6 +64,15 @@ fn a_peer_copy_requires_the_right_role_and_signed_bytes() -> Result<()> {
     fs::copy(runtime.path(Role::Client), &client)?;
     assert!(runtime.require_local_image(&client, Role::Client).is_err());
     let held = runtime.pin_peer(&client, Role::Client)?;
+    assert!(Arc::ptr_eq(
+        &held,
+        &runtime.pin_peer(&client, Role::Client)?
+    ));
+    let second = tempfile::tempdir()?;
+    let other_client = second.path().join(Role::Client.filename());
+    fs::copy(runtime.path(Role::Client), &other_client)?;
+    let other = runtime.pin_peer(&other_client, Role::Client)?;
+    assert!(!Arc::ptr_eq(&held, &other));
     assert!(fs::write(&client, "changed").is_err());
     drop(held);
     fs::write(&client, "changed")?;

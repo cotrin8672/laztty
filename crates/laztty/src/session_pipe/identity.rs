@@ -9,7 +9,7 @@ use std::{
     fs::File,
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -49,15 +49,18 @@ impl Identity {
         pid: u32,
         scope: Scope,
         expected: PeerImage<'_>,
-    ) -> Result<Access> {
+    ) -> Result<(Access, Option<Arc<File>>)> {
         let process = ProcessQuery::open(pid).context("open the session pipe peer process")?;
         let peer = Self::from_token(process.token().context("open the Windows process token")?)?;
         let access = self.access_to(&peer, scope)?;
-        match expected {
-            PeerImage::Logon => ensure!(scope == Scope::Logon, "wrong endpoint scope"),
+        let kept = match expected {
+            PeerImage::Logon => {
+                ensure!(scope == Scope::Logon, "wrong endpoint scope");
+                None
+            }
             PeerImage::Split(runtime, role) => {
                 let image = process.image_path()?;
-                let _held = runtime.pin_peer(Path::new(&image), role)?;
+                Some(runtime.pin_peer(Path::new(&image), role)?)
             }
             PeerImage::Signed { role, generation } => {
                 ensure!(
@@ -71,6 +74,7 @@ impl Identity {
                     super::build::pins(),
                 )?;
                 require_control_generation(generation, runtime.manifest().generation())?;
+                None
             }
             PeerImage::Legacy(build) => {
                 let image = process
@@ -88,9 +92,10 @@ impl Identity {
                         "the SSH-shared session pipe peer is from a different laztty build"
                     );
                 }
+                None
             }
-        }
-        Ok(access)
+        };
+        Ok((access, kept))
     }
 
     fn access_to(&self, peer: &Self, scope: Scope) -> Result<Access> {
@@ -326,10 +331,14 @@ mod tests {
         let identity = Identity::current()?;
         let pid = std::process::id();
         let build = crate::session_pipe::build_id()?;
-        let access = identity.check_peer(pid, Scope::SshShare, PeerImage::Legacy(&build))?;
+        let access = identity
+            .check_peer(pid, Scope::SshShare, PeerImage::Legacy(&build))?
+            .0;
         assert_eq!(access, identity.access_to(&identity, Scope::SshShare)?);
         assert_eq!(
-            identity.check_peer(pid, Scope::Logon, PeerImage::Legacy(&build))?,
+            identity
+                .check_peer(pid, Scope::Logon, PeerImage::Legacy(&build))?
+                .0,
             Access::Owner
         );
         assert!(

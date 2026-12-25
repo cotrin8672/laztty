@@ -35,6 +35,8 @@ use laztty_win_ipc::{
     security::{checked, win_error},
 };
 #[cfg(feature = "server")]
+use std::fs::File;
+#[cfg(feature = "server")]
 use std::sync::Arc;
 use std::{
     io,
@@ -195,18 +197,22 @@ impl Endpoint {
     }
 
     #[cfg(feature = "server")]
-    fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
+    fn client(&self, pipe: &Pipe) -> Result<(Access, u32, Option<Arc<File>>)> {
         self.authenticate_client(pipe, self.expected(Role::Client)?)
     }
 
     #[cfg(feature = "server")]
-    fn authenticate_client(&self, pipe: &Pipe, expected: PeerImage<'_>) -> Result<(Access, u32)> {
+    fn authenticate_client(
+        &self,
+        pipe: &Pipe,
+        expected: PeerImage<'_>,
+    ) -> Result<(Access, u32, Option<Arc<File>>)> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
-        let access = self.identity.check_peer(pid, self.scope, expected)?;
-        Ok((access, pid))
+        let (access, image) = self.identity.check_peer(pid, self.scope, expected)?;
+        Ok((access, pid, image))
     }
 }
 
@@ -355,11 +361,15 @@ pub(crate) fn listen(
                 Err(error) => return Err(error).context("prepare the next local session pipe"),
             }
         };
-        if connected && let Ok((access, peer_pid)) = endpoint.client(&pending) {
+        if connected && let Ok((access, peer_pid, client_image)) = endpoint.client(&pending) {
             let accept = Arc::clone(&accept);
+            // Keep the verified image open for the connection so later ones can reuse its hash.
             if let Err(error) = thread::Builder::new()
                 .name("laztty-session-client".to_owned())
-                .spawn(move || accept(pending, access, peer_pid))
+                .spawn(move || {
+                    let _image = client_image;
+                    accept(pending, access, peer_pid)
+                })
             {
                 tracing::error!("start a session connection: {error}");
             }
