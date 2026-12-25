@@ -67,9 +67,12 @@ impl TerminalSession {
         });
     }
 
-    pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16]) {
+    /// Set the 16 configured colors. With `generate_extended`, indices
+    /// 16–255 are interpolated from them and the default colors.
+    pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16], generate_extended: bool) {
         self.worker.update(true, move |screen| {
             screen.configured_colors.ansi = palette;
+            screen.configured_colors.generate_extended = generate_extended;
             screen.apply_ghostty_colors();
             ((), true)
         });

@@ -167,6 +167,14 @@ declare module "laztty" {
      * 反映: 各ウィンドウの起動・再読み込み時
      */
     composeCursor?: Color;
+    /**
+     * 256 色のうち 16〜255 番の決め方。
+     * `"xterm"` は標準の 6×6×6 の色と灰色。`"generate"` は 16 色と文字色・背景色から補間し、
+     * 256 色を使うプログラムの色もテーマに合わせる。
+     * @defaultValue `"xterm"`
+     * 反映: セッションで共有
+     */
+    extended?: "xterm" | "generate";
   }
 
   /** ランチャーや新規タブ・ウィンドウで起動するコマンド。 */

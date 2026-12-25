@@ -61,6 +61,8 @@ pub(crate) struct ConfiguredColors {
     pub(crate) foreground: Option<Rgb>,
     pub(crate) background: Option<Rgb>,
     pub(crate) cursor: Option<Rgb>,
+    /// Interpolate indices 16–255 from the 16 colors instead of xterm's cube.
+    pub(crate) generate_extended: bool,
 }
 
 const ANSI: [u32; 16] = [
@@ -77,6 +79,16 @@ fn rgb(n: u32) -> Rgb {
 }
 
 impl ConfiguredColors {
+    /// All 256 palette entries handed to the terminal.
+    pub(crate) fn palette_table(&self) -> [Rgb; 256] {
+        if self.generate_extended {
+            let base = std::array::from_fn(|i| self.palette(i));
+            laztty_ghostty::generated_palette(&base, self.background(), self.foreground())
+        } else {
+            std::array::from_fn(|i| self.palette(i))
+        }
+    }
+
     pub(crate) fn palette(&self, i: usize) -> Rgb {
         match i {
             0..16 => self.ansi[i].unwrap_or_else(|| rgb(ANSI[i])),
