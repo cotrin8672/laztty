@@ -514,13 +514,36 @@ fn pane_focus_glow_defaults_and_requires_rgb() {
         crate::config::parse_rgb("#8edbb4").unwrap()
     );
 
-    let cfg = evaluate(
-        path,
-        &ts(r#"config({ colors: { paneFocusGlow: '#1234' } });"#),
-    )
-    .unwrap();
-    let error = cfg.colors.palette().err().unwrap();
-    assert!(error.to_string().contains("expected #RRGGBB"));
+    let source = "import { config } from \"laztty\";\nconfig({\n  colors: {\n    paneFocusGlow: '#1234',\n  },\n});\n";
+    let error = evaluate(path, source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("colors.paneFocusGlow"), "{message}");
+    assert!(message.contains("expected #RRGGBB"), "{message}");
+    assert!(message.contains("laztty.ts:2"), "{message}");
+}
+
+#[test]
+fn color_values_are_validated_in_config_with_line_numbers() {
+    let path = Path::new("colors.ts");
+    for (field, source) in [
+        (
+            "colors.foreground",
+            "import { config } from \"laztty\";\nconfig({\n  colors: { foreground: '#1234' },\n});\n",
+        ),
+        (
+            "colors.ansi[1]",
+            "import { config } from \"laztty\";\nconfig({\n  colors: { ansi: ['#000000', 'bad', '#000000', '#000000', '#000000', '#000000', '#000000', '#000000'] },\n});\n",
+        ),
+        (
+            "colors.brights",
+            "import { config } from \"laztty\";\nconfig({\n  colors: { brights: ['#000000'] },\n});\n",
+        ),
+    ] {
+        let error = evaluate(path, source).err().expect(field);
+        let message = format!("{error:#}");
+        assert!(message.contains(field), "{field}: {message}");
+        assert!(message.contains("colors.ts:2"), "{field}: {message}");
+    }
 }
 
 #[test]
@@ -672,7 +695,7 @@ off();
 }
 
 #[test]
-fn async_and_post_load_calls_are_rejected() {
+fn async_event_handler_is_rejected() {
     let source = ts(r#"
 on("commandFinished", async () => action.newTab());
 keymap.set("n", "a", action.newTab());
@@ -1013,6 +1036,113 @@ keymap.set("n", "c", () => action.sendText("x".repeat(1024 * 1024 + 1)));
         .expect("action text limit");
     assert!(format!("{error:#}").contains("too much text"), "{error:#}");
     assert_eq!(action_count(&cfg), baseline);
+}
+
+#[test]
+fn action_from_a_previous_callback_is_rejected_as_expired() {
+    let cfg = evaluate(
+        Path::new("expired.ts"),
+        &ts(r#"
+let saved = undefined;
+keymap.set("n", "a", () => {
+  saved = action.newTab();
+  return action.search();
+});
+keymap.set("n", "b", () => {
+  action.showLauncher();
+  return saved;
+});
+keymap.set("n", "c", () => action.showLauncher());
+"#),
+    )
+    .unwrap();
+    let vars = UserVars::default();
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'a'), 5, &vars)
+            .unwrap(),
+        KeyResult::Action(Action::Search)
+    ));
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'b'), 5, &vars)
+        .err()
+        .expect("expired action");
+    assert!(format!("{error:#}").contains("expired action"), "{error:#}");
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'c'), 5, &vars)
+            .unwrap(),
+        KeyResult::Action(Action::ShowLauncher)
+    ));
+}
+
+#[test]
+fn callback_results_only_accept_undefined_strings_and_action_ids() {
+    let cfg = evaluate(
+        Path::new("results.ts"),
+        &ts(r#"
+keymap.set("n", "a", () => ({ kind: "KeyCallback", value: 0, huge: new Array(1000000).fill(0) }));
+keymap.set("n", "b", () => 1);
+keymap.set("n", "c", () => "pass");
+keymap.set("n", "d", () => undefined);
+keymap.set("n", "e", () => {
+  const result = action.newTab();
+  result.extra = new Array(1000000).fill(0);
+  return result;
+});
+"#),
+    )
+    .unwrap();
+    let vars = UserVars::default();
+    for key in *b"ab" {
+        let error = cfg
+            .shell_handlers
+            .key(key_index(&cfg, key), 5, &vars)
+            .err()
+            .expect("rejected result");
+        assert!(
+            format!("{error:#}").contains("expected a laztty action"),
+            "{error:#}"
+        );
+    }
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'c'), 5, &vars)
+            .unwrap(),
+        KeyResult::Pass
+    ));
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'd'), 5, &vars)
+            .unwrap(),
+        KeyResult::Consumed
+    ));
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'e'), 5, &vars)
+            .unwrap(),
+        KeyResult::Action(Action::SpawnTab)
+    ));
+}
+
+#[test]
+fn keymap_modes_are_limited_before_allocating_sparse_arrays() {
+    let path = Path::new("modes.ts");
+    for source in [
+        r#"keymap.set(new Array(1000000), "x", "y");"#,
+        r#"keymap.set(new Array(65).fill("m"), "x", "y");"#,
+    ] {
+        let error = evaluate(path, &ts(source)).err().expect(source);
+        assert!(
+            format!("{error:#}").contains("too many modes"),
+            "{source}: {error:#}"
+        );
+    }
+    let source = ts(
+        r#"const modes = []; for (let i = 0; i < 64; i++) modes.push("m" + i); keymap.set(modes, "x", "y");"#,
+    );
+    assert!(evaluate(path, &source).is_ok());
 }
 
 #[test]

@@ -483,6 +483,7 @@ fn read_config_file(path: &Path, explicit: bool) -> Result<Option<String>> {
 }
 
 fn push_unique_watch(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    let path = crate::watch::normalize_path(&path);
     if !paths.contains(&path) {
         paths.push(path);
     }

@@ -129,7 +129,7 @@ keymap.set("n", "<C-h>", (event) => {
 | `send_string(text)` | `action.sendText(text)` |
 | `split_pane({ direction = d })` | `action.splitPane(d)` |
 | `activate_pane_direction(d)` | `action.focusPane(d)` |
-| `adjust_pane_size(d, cells)` または `adjust_pane_size({ dir = d, cells })` | `action.resizePane(d, cells)` |
+| `adjust_pane_size(d, cells)` または `adjust_pane_size({ dir, cells })` | `action.resizePane(d, cells)` |
 | `adjust_sidebar_width(columns)` | `action.resizeSidebar(columns)` |
 | `activate_tab_relative(offset)` | `action.activateTabRelative(offset)` |
 | `activate_tab(index)` | `action.activateTab(index)` |
@@ -149,7 +149,7 @@ keymap.set("n", "<C-h>", (event) => {
 | `toggle_backdrop()` | `action.toggleBackdrop()` |
 | `set_cursor_color(color?)` | `action.setCursorColor(color?)` |
 
-方向 `d` は `"left"`・`"right"`・`"up"`・`"down"` の小文字だけで、大文字はエラーです。`closePane()` と `closeTab()` の `confirm` は省略でき、既定は `true` です。`activateKeyTable()` の `oneShot` も省略でき、既定は `true` です。
+方向 `d` は `"left"`・`"right"`・`"up"`・`"down"` の小文字だけで、大文字はエラーです。`closePane()` と `closeTab()` の `confirm` は省略でき、既定は `true` です。`activateKeyTable()` の `oneShot` も省略でき、既定は `true` です。旧 `adjust_pane_size` の表形式は `{ dir, cells }` の並びで、`dir` と `cells` の順に値を入れます。旧 Lua の `keymap.del(mode, lhs, opts)` の第 3 引数は廃止され、`keymap.del(mode, lhs)` になります。
 
 ## イベントの対応
 
@@ -161,7 +161,9 @@ keymap.set("n", "<C-h>", (event) => {
 | `event.name` / `event.value` | 同じ |
 | `event.exit_code` | `event.exitCode` |
 
-`on("userVarChanged", ...)` は名前を指定せず、フォーカス中のウィンドウで選択中のペインからのユーザー変数変更をすべて受け取ります。名前で絞るときはハンドラの中で `event.name` を確認してください。`on` のハンドラは関数だけで、イベントを待つときは `on("userVarChanged", () => action.newTab())` のように関数を渡します。詳細は [イベント](../reference/events.md) を参照してください。
+`on("userVarChanged", ...)` は名前を指定せず、フォーカス中のウィンドウで選択中のペインからのユーザー変数変更をすべて受け取ります。名前で絞るときはハンドラの中で `event.name` を確認してください。`on` のハンドラは関数だけで、イベントを待つときは `on("userVarChanged", () => action.newTab())` のように関数を渡します。`on()` は同じイベントに複数回登録でき、戻り値の関数を呼ぶとその登録だけを解除します。詳細は [イベント](../reference/events.md) を参照してください。
+
+`shell.resume` の関数に渡る `argv` は 0 始まりで、`argv[0]` が実行ファイル名です。
 
 ## キー関数の戻り値の違い
 

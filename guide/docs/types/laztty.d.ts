@@ -155,6 +155,7 @@ declare module "laztty" {
      * @defaultValue 未指定
      */
     label?: string;
+    ssh?: never;
   }
 
   /** SSH プロファイルで開く対象。 */
@@ -164,6 +165,8 @@ declare module "laztty" {
      */
     ssh: string;
     args?: never;
+    cwd?: never;
+    label?: never;
   }
 
   /** アプリの再開候補を確認したときの入力。 */

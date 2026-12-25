@@ -183,6 +183,114 @@ fn decode_data<T: serde::de::DeserializeOwned>(data: &Data, path: &str) -> Resul
 const MAX_DEPTH: usize = 64;
 const MAX_VALUES: usize = 65_536;
 
+fn check_value_budget(path: &str, budget: &mut usize, depth: usize) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err(format!("{path}: configuration is nested too deeply"));
+    }
+    if *budget == 0 {
+        return Err(format!("{path}: too many values"));
+    }
+    *budget -= 1;
+    Ok(())
+}
+
+fn primitive_data(value: Val) -> Option<Data> {
+    if let Some(value) = value.as_bool() {
+        return Some(Data::Bool(value));
+    }
+    if let Some(value) = value.as_i64() {
+        return Some(Data::Integer(value));
+    }
+    value.as_f64().map(Data::Number)
+}
+
+fn function_data(
+    ctx: &mut HostCtx<'_>,
+    value: Val,
+    path: &str,
+    resume: &mut Option<JsFn>,
+    allow_functions: bool,
+) -> Result<Option<Data>, String> {
+    if !allow_functions {
+        return Err(format!("{path}: expected a value, got function"));
+    }
+    if path == "shell.resume" {
+        *resume = JsFn::pin(ctx, value);
+        return Ok(None);
+    }
+    let mut marker = std::collections::BTreeMap::new();
+    marker.insert("__lazttyFunction".into(), Data::Bool(true));
+    Ok(Some(Data::Map(marker)))
+}
+
+fn array_data(
+    ctx: &mut HostCtx<'_>,
+    value: Val,
+    path: &str,
+    resume: &mut Option<JsFn>,
+    allow_functions: bool,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Option<Data>, String> {
+    let len = ctx.array_len(value).unwrap_or(0);
+    if len > *budget {
+        return Err(format!("{path}: too many values"));
+    }
+    let mut items = Vec::with_capacity(len.min(1024));
+    for index in 0..len {
+        let item = ctx.array_get(value, index).unwrap_or(Val::UNDEFINED);
+        let child = format!("{path}[{index}]");
+        let converted = child_val_to_data(
+            ctx,
+            item,
+            &child,
+            resume,
+            allow_functions,
+            budget,
+            depth + 1,
+        )?
+        .unwrap_or(Data::Nil);
+        items.push(converted);
+    }
+    Ok(Some(Data::List(items)))
+}
+
+fn object_data(
+    ctx: &mut HostCtx<'_>,
+    value: Val,
+    path: &str,
+    resume: &mut Option<JsFn>,
+    allow_functions: bool,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Option<Data>, String> {
+    let mut entries = Vec::new();
+    ctx.obj_for_each(value, |key, item| {
+        if !item.is_undefined() {
+            entries.push((key.to_owned(), item));
+        }
+    });
+    if entries.len() > *budget {
+        return Err(format!("{path}: too many values"));
+    }
+    let mut map = std::collections::BTreeMap::new();
+    for (key, item) in entries {
+        let child = child_path(path, &key);
+        if let Some(converted) = child_val_to_data(
+            ctx,
+            item,
+            &child,
+            resume,
+            allow_functions,
+            budget,
+            depth + 1,
+        )? {
+            map.insert(key, converted);
+        }
+    }
+    Ok(Some(Data::Map(map)))
+}
+
 fn child_val_to_data(
     ctx: &mut HostCtx<'_>,
     value: Val,
@@ -192,92 +300,27 @@ fn child_val_to_data(
     budget: &mut usize,
     depth: usize,
 ) -> Result<Option<Data>, String> {
-    if depth > MAX_DEPTH {
-        return Err(format!("{path}: configuration is nested too deeply"));
-    }
-    if *budget == 0 {
-        return Err(format!("{path}: too many values"));
-    }
-    *budget -= 1;
+    check_value_budget(path, budget, depth)?;
     if value.is_null() {
         return Err(format!("{path}: null is not a valid value"));
     }
     if value.is_undefined() {
         return Ok(Some(Data::Nil));
     }
-    if let Some(value) = value.as_bool() {
-        return Ok(Some(Data::Bool(value)));
-    }
-    if let Some(value) = value.as_i64() {
-        return Ok(Some(Data::Integer(value)));
-    }
-    if let Some(value) = value.as_f64() {
-        return Ok(Some(Data::Number(value)));
+    if let Some(data) = primitive_data(value) {
+        return Ok(Some(data));
     }
     if let Some(text) = ctx.as_str(value) {
         return Ok(Some(Data::String(text)));
     }
     if ctx.is_fn(value) {
-        if !allow_functions {
-            return Err(format!("{path}: expected a value, got function"));
-        }
-        if path == "shell.resume" {
-            *resume = JsFn::pin(ctx, value);
-            return Ok(None);
-        }
-        let mut marker = std::collections::BTreeMap::new();
-        marker.insert("__lazttyFunction".into(), Data::Bool(true));
-        return Ok(Some(Data::Map(marker)));
+        return function_data(ctx, value, path, resume, allow_functions);
     }
     if ctx.is_array(value) {
-        let len = ctx.array_len(value).unwrap_or(0);
-        if len > *budget {
-            return Err(format!("{path}: too many values"));
-        }
-        let mut items = Vec::with_capacity(len.min(1024));
-        for index in 0..len {
-            let item = ctx.array_get(value, index).unwrap_or(Val::UNDEFINED);
-            let child = format!("{path}[{index}]");
-            let converted = child_val_to_data(
-                ctx,
-                item,
-                &child,
-                resume,
-                allow_functions,
-                budget,
-                depth + 1,
-            )?
-            .unwrap_or(Data::Nil);
-            items.push(converted);
-        }
-        return Ok(Some(Data::List(items)));
+        return array_data(ctx, value, path, resume, allow_functions, budget, depth);
     }
     if ctx.is_object(value) {
-        let mut entries = Vec::new();
-        ctx.obj_for_each(value, |key, item| {
-            if !item.is_undefined() {
-                entries.push((key.to_owned(), item));
-            }
-        });
-        if entries.len() > *budget {
-            return Err(format!("{path}: too many values"));
-        }
-        let mut map = std::collections::BTreeMap::new();
-        for (key, item) in entries {
-            let child = child_path(path, &key);
-            if let Some(converted) = child_val_to_data(
-                ctx,
-                item,
-                &child,
-                resume,
-                allow_functions,
-                budget,
-                depth + 1,
-            )? {
-                map.insert(key, converted);
-            }
-        }
-        return Ok(Some(Data::Map(map)));
+        return object_data(ctx, value, path, resume, allow_functions, budget, depth);
     }
     Err(format!(
         "{path}: unsupported configuration value {}",
@@ -682,30 +725,48 @@ fn convert_resume(
     Ok((Some(program_resume), None))
 }
 
+fn validate_color(value: Option<String>, field: &str) -> Result<Option<String>> {
+    if let Some(color) = &value {
+        config::parse_rgb(color).map_err(|error| anyhow::anyhow!("{field}: {error}"))?;
+    }
+    Ok(value)
+}
+
+fn validate_color_array(value: Option<Vec<String>>, name: &str) -> Result<Option<[String; 8]>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let len = value.len();
+    let value: [String; 8] = value
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("{name} must have 8 colors, got {len}"))?;
+    for (index, color) in value.iter().enumerate() {
+        config::parse_rgb(color).map_err(|error| anyhow::anyhow!("{name}[{index}]: {error}"))?;
+    }
+    Ok(Some(value))
+}
+
 fn convert_colors(config: ColorsConfig) -> Result<Colors> {
     let mut colors = Colors::default();
-    fn array(value: Option<Vec<String>>, name: &str) -> Result<Option<[String; 8]>> {
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        let len = value.len();
-        let value: [String; 8] = value
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("{name} must have 8 colors, got {len}"))?;
-        Ok(Some(value))
-    }
-    colors.foreground = config.foreground.or(colors.foreground);
-    colors.background = config.background.or(colors.background);
-    colors.split = config.split.or(colors.split);
-    colors.pane_focus_glow = config.pane_focus_glow.or(colors.pane_focus_glow);
-    colors.ansi = array(config.ansi, "colors.ansi")?.or(colors.ansi);
-    colors.brights = array(config.brights, "colors.brights")?.or(colors.brights);
-    colors.cursor_fg = config.cursor_fg.or(colors.cursor_fg);
-    colors.cursor_bg = config.cursor_bg.or(colors.cursor_bg);
-    colors.cursor_border = config.cursor_border.or(colors.cursor_border);
-    colors.selection_fg = config.selection_fg.or(colors.selection_fg);
-    colors.selection_bg = config.selection_bg.or(colors.selection_bg);
-    colors.compose_cursor = config.compose_cursor.or(colors.compose_cursor);
+    colors.foreground =
+        validate_color(config.foreground, "colors.foreground")?.or(colors.foreground);
+    colors.background =
+        validate_color(config.background, "colors.background")?.or(colors.background);
+    colors.split = validate_color(config.split, "colors.split")?.or(colors.split);
+    colors.pane_focus_glow =
+        validate_color(config.pane_focus_glow, "colors.paneFocusGlow")?.or(colors.pane_focus_glow);
+    colors.ansi = validate_color_array(config.ansi, "colors.ansi")?.or(colors.ansi);
+    colors.brights = validate_color_array(config.brights, "colors.brights")?.or(colors.brights);
+    colors.cursor_fg = validate_color(config.cursor_fg, "colors.cursorFg")?.or(colors.cursor_fg);
+    colors.cursor_bg = validate_color(config.cursor_bg, "colors.cursorBg")?.or(colors.cursor_bg);
+    colors.cursor_border =
+        validate_color(config.cursor_border, "colors.cursorBorder")?.or(colors.cursor_border);
+    colors.selection_fg =
+        validate_color(config.selection_fg, "colors.selectionFg")?.or(colors.selection_fg);
+    colors.selection_bg =
+        validate_color(config.selection_bg, "colors.selectionBg")?.or(colors.selection_bg);
+    colors.compose_cursor =
+        validate_color(config.compose_cursor, "colors.composeCursor")?.or(colors.compose_cursor);
     Ok(colors)
 }
 
