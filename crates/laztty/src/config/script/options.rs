@@ -208,11 +208,13 @@ fn primitive_data(value: Val) -> Option<Data> {
 pub(super) struct ConfigCallbacks {
     pub resume: Option<JsFn>,
     pub sidebar_render: Option<JsFn>,
+    pub open_link: Option<JsFn>,
 }
 
 pub(super) struct ScriptCallbacks {
     pub resume: Option<JsFn>,
     pub sidebar_render: Option<JsFn>,
+    pub open_link: Option<JsFn>,
 }
 
 fn function_data(
@@ -228,6 +230,10 @@ fn function_data(
     match path {
         "shell.resume" => {
             callbacks.resume = JsFn::pin(ctx, value);
+            return Ok(None);
+        }
+        "openLink" => {
+            callbacks.open_link = JsFn::pin(ctx, value);
             return Ok(None);
         }
         "sidebar.render" => {
@@ -635,6 +641,7 @@ pub(super) struct ConfigBuilder {
     images: Option<KittyGraphicsOptions>,
     sidebar: Option<SidebarPatch>,
     sidebar_render: Option<JsFn>,
+    open_link: Option<JsFn>,
     time_limit: Option<u32>,
 }
 
@@ -957,6 +964,7 @@ impl ConfigBuilder {
         let mut callbacks = callbacks;
         let config: ScriptConfig =
             decode_data(data, decoded).map_err(|error| anyhow::anyhow!(error))?;
+        self.open_link = callbacks.open_link.take().or(self.open_link.take());
         if let Some(shell) = config.shell {
             if let Some(program) = &shell.program
                 && program.first().is_none_or(|arg| arg.trim().is_empty())
@@ -1120,6 +1128,7 @@ impl ConfigBuilder {
             ScriptCallbacks {
                 resume: resume_callback,
                 sidebar_render: self.sidebar_render,
+                open_link: self.open_link,
             },
         )
     }

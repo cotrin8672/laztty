@@ -34,6 +34,10 @@ impl SessionClient {
 }
 
 impl LocalSession {
+    pub(crate) fn is_logon(&self) -> bool {
+        self.scope == Scope::Logon
+    }
+
     /// A terminal label can contain an SSH path. Only use the resolved local
     /// directory of the same session generation for a new window.
     pub(crate) fn directory(&self, pane: u64) -> Result<PathBuf> {

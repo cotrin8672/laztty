@@ -180,7 +180,11 @@ impl Server {
                     .webview(attachment.id, request)
                     .map(|()| Reply::Ok),
                 Request::LinkAt(point) => {
-                    let link = attachment.session.link_at(attachment.id, point);
+                    let link = attachment.session.link_at(
+                        attachment.id,
+                        point,
+                        self.scope == crate::session_pipe::Scope::Logon,
+                    );
                     lock_or_recover(feedback).link =
                         Some(crate::session_wire::LinkResult { point, link });
                     if let Some(wake) = wake {

@@ -249,8 +249,23 @@ declare module "laztty" {
     | { mode: "off" | "ask" }
     | { mode: "allowlist"; rules: readonly ResumeRule[] };
 
+  export interface LinkClick {
+    /** 検証された URL (HTTP(S) またはローカル file URI)。 */
+    readonly url: string;
+    /** クリックされたペインの ID。 */
+    readonly paneId: number;
+    /** file URI の場合だけ、デコード済みの絶対 Windows パス。 */
+    readonly path?: string;
+  }
+
   /** 設定のルート。 */
   export interface Config {
+    /**
+     * リンクを端末側でクリックしたときの同期ハンドラ。
+     * `"default"` を返すと既定のアプリで開く。`"handled"` または
+     * 戻り値なしの場合は既定動作を行わない。未指定時は既定のアプリで開く。
+     */
+    openLink?: (link: LinkClick) => "default" | "handled" | void;
     /**
      * シェル・起動コマンド・再開の設定。
      * @defaultValue 各項目の既定値

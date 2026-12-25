@@ -385,18 +385,22 @@ impl Session {
         &self,
         id: u64,
         point: crate::session_wire::LinkPoint,
+        local_scope: bool,
     ) -> Option<(String, std::ops::RangeInclusive<usize>)> {
         let guard = self.lock_live();
         let live = guard.as_ref()?;
-        let tab = live.views.get(&id)?.location.tab;
-        live.mux.visible_rect_in(tab, point.pane)?;
-        live.mux.terminal(point.pane)?.link_from_frame(
+        let view = live.views.get(&id)?;
+        live.mux.visible_rect_in(view.location.tab, point.pane)?;
+        let link = live.mux.terminal(point.pane)?.link_from_frame(
             point.col,
             point.row,
             point.offset,
             point.revision,
             point.preceding,
-        )
+        )?;
+        (laztty_core::web_address(&link.0)
+            || (local_scope && view.host_desktop && live.mux.is_local_program(point.pane)))
+        .then_some(link)
     }
 
     pub fn watch_shell_events(&self, id: u64, filter: ShellEventFilter) -> Result<()> {

@@ -2940,3 +2940,70 @@ export function later() { setTimeout(() => run(action.newTab()), 0); }
     assert!(matches!(polled.actions.as_slice(), [Action::SpawnTab]));
     assert_eq!(polled.source_pane, None);
 }
+
+#[test]
+fn link_click_defaults_and_configured_handling() {
+    let url = "file:///C:/test%20file.png";
+    let path = r"C:\test file.png";
+    let handlers = ShellHandlers::default();
+    assert!(handlers.open_link(url, Some(path), 17).unwrap());
+    let cfg = evaluate(
+        Path::new("laztty.ts"),
+        &ts(r#"
+        config({ openLink(link) {
+            if (link.paneId !== 17) throw new Error("pane");
+            if (link.url === "file:///C:/test%20file.png") {
+                if (link.path !== "C:\\test file.png") throw new Error("path");
+                return "handled";
+            }
+            if ("path" in link) throw new Error("web path");
+            if (link.url === "https://example.org/default") return "default";
+        } });
+        config({font: {size: 12}});
+    "#),
+    )
+    .unwrap();
+    assert!(!cfg.shell_handlers.open_link(url, Some(path), 17).unwrap());
+    assert!(
+        cfg.shell_handlers
+            .open_link("https://example.org/default", None, 17)
+            .unwrap()
+    );
+    assert!(
+        !cfg.shell_handlers
+            .open_link("https://example.org/ignore", None, 17)
+            .unwrap()
+    );
+    assert!(cfg.shell_handlers.open_link(url, Some(path), 18).is_err());
+}
+
+#[test]
+fn invalid_link_callback_results_never_fall_back_to_default_open() {
+    for body in [
+        "return 'typo';",
+        "return true;",
+        "return null;",
+        "return action.newTab();",
+        "throw new Error('failed');",
+        "return Promise.resolve('default');",
+    ] {
+        let cfg = evaluate(
+            Path::new("laztty.ts"),
+            &ts(&format!("config({{openLink(){{{body}}}}});")),
+        )
+        .unwrap();
+        assert!(
+            cfg.shell_handlers
+                .open_link("https://example.org/", None, 17)
+                .is_err(),
+            "{body}"
+        );
+    }
+    assert!(
+        evaluate(
+            Path::new("laztty.ts"),
+            &ts("config({openLink: 'default'});")
+        )
+        .is_err()
+    );
+}

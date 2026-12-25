@@ -58,6 +58,7 @@ struct Loaded {
     time_limit: Duration,
     resume_callback: Option<JsFn>,
     sidebar_render: Option<JsFn>,
+    open_link: Option<JsFn>,
 }
 
 impl Drop for Loaded {
@@ -494,6 +495,38 @@ impl Runtime {
         Ok((actions, async_pending))
     }
 
+    fn open_link(
+        &self,
+        url: &str,
+        path: Option<&str>,
+        pane: u64,
+    ) -> std::result::Result<bool, ScriptError> {
+        let Some(func) = self.loaded.open_link.clone() else {
+            return Ok(true);
+        };
+        let pane = i64::try_from(pane).map_err(|_| {
+            ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range")
+        })?;
+        let mut event = BTreeMap::from([
+            ("url".into(), Data::String(url.into())),
+            ("paneId".into(), Data::Integer(pane)),
+        ]);
+        if let Some(path) = path {
+            event.insert("path".into(), Data::String(path.into()));
+        }
+        let _guard = CallGuard::new(&self.loaded.state);
+        let (value, _) = call_js(&self.loaded.script, &func, &Data::Map(event), false)?;
+        match value {
+            Data::String(value) if value == "default" => Ok(true),
+            Data::String(value) if value == "handled" => Ok(false),
+            Data::Nil => Ok(false),
+            _ => Err(ScriptError::new(
+                ErrorKind::Runtime,
+                "openLink must return 'default', 'handled', or undefined",
+            )),
+        }
+    }
+
     fn resume(&self, data: &Data) -> std::result::Result<bool, ScriptError> {
         let Some(func) = self.loaded.resume_callback.clone() else {
             return Ok(false);
@@ -508,6 +541,20 @@ impl Runtime {
 impl ShellHandlers {
     fn new(runtime: Runtime) -> Self {
         Self(Some(Rc::new(RefCell::new(runtime))))
+    }
+
+    pub(crate) fn open_link(&self, url: &str, path: Option<&str>, pane: u64) -> Result<bool> {
+        let Some(runtime) = &self.0 else {
+            return Ok(true);
+        };
+        runtime.borrow_mut().rebuild()?;
+        let result = runtime.borrow().open_link(url, path, pane);
+        result.map_err(|error| {
+            if is_fatal(&error) {
+                runtime.borrow_mut().recover_after_failure();
+            }
+            script_error(error)
+        })
     }
 
     pub(crate) fn take_resume_review(&mut self) -> Option<ResumeReview> {
@@ -1334,6 +1381,7 @@ fn finish_loaded(
                 time_limit,
                 resume_callback: callbacks.resume,
                 sidebar_render: callbacks.sidebar_render,
+                open_link: callbacks.open_link,
             },
             config,
         ))
