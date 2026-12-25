@@ -83,16 +83,12 @@ impl Display {
             |frame| frame.scroll_offset,
         );
         let grid = frame.map_or_else(|| screen.ghostty.native().grid_size(), |f| (f.cols, f.rows));
-        let scroll_fraction = frame.map_or_else(
-            || {
-                if scroll_offset < scroll_limit {
-                    screen.scroll_fraction
-                } else {
-                    0.0
-                }
-            },
-            |f| f.scroll_fraction,
-        );
+        let fallback_scroll_fraction = if scroll_offset < scroll_limit {
+            screen.scroll_fraction
+        } else {
+            0.0
+        };
+        let scroll_fraction = frame.map_or(fallback_scroll_fraction, |f| f.scroll_fraction);
         let directory =
             frame.map_or_else(|| screen.directory.display.clone(), |f| f.directory.clone());
         let progress = frame.map_or_else(|| screen.displayed_progress(), |f| f.progress);

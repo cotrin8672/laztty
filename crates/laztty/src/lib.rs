@@ -99,7 +99,8 @@ pub mod client {
         if entry != Entry::ResumeJob {
             initialize();
         }
-        if entry != Entry::Server
+        // Window entries verify on the connection worker while the GUI initializes.
+        if !matches!(entry, Entry::Server | Entry::Window | Entry::SessionWindow)
             && let Err(err) = session_pipe::verify_runtime()
         {
             return report_service_result("runtime", Err(err));
@@ -248,7 +249,8 @@ fn interactive_window_command() -> Option<std::process::Command> {
         }
         return None;
     }
-    let mut launch = Command::new(session_pipe::role_path(session_pipe::Role::Client).ok()?);
+    // The window process verifies the runtime itself. Do not hash it here as well.
+    let mut launch = Command::new(std::env::current_exe().ok()?);
     // The long-lived child uses its own stdio. In particular, retaining an
     // inherited copy of PowerShell's stderr pipe keeps a redirected command
     // waiting for EOF even after this launcher has exited.

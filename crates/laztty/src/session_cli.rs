@@ -414,6 +414,9 @@ fn open_session_window(
     let filter = options.shell_handlers.filter();
     let ssh = matches!(target, Target::Ssh(_));
     host::run_connecting(options, move || {
+        // Hashing the runtime is slow. Overlap it with GUI startup, but finish it
+        // before contacting or starting any server.
+        crate::session_pipe::verify_runtime()?;
         target.with_connection(start, move |mut client| {
             attach_window(&mut client, request, filter)?;
             if take_size {
