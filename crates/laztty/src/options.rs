@@ -45,6 +45,9 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
     config_files: Vec<(PathBuf, String)>,
+    /// Watched paths that are symbolic links (or pass through one) to a file
+    /// in `config_files`, with the file each led to when loaded.
+    config_links: Vec<(PathBuf, PathBuf)>,
     config_watch: Vec<PathBuf>,
     default_config_path: Option<PathBuf>,
     pub(crate) config_error: Option<String>,
@@ -260,6 +263,7 @@ impl Options {
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,
+            config_links: linked_config_files(watch_paths, &config_files),
             config_files,
             config_watch: watch_paths.clone(),
             default_config_path: selection.default_path,
@@ -310,9 +314,15 @@ impl Options {
             return true;
         };
         if !self.config_files.is_empty() {
-            return self.config_files.iter().all(|(file, expected)| {
-                std::fs::read_to_string(file).is_ok_and(|actual| &actual == expected)
+            // Pointing a link at another file leaves the files read before
+            // unchanged, so their text alone cannot show it.
+            let links_unchanged = self.config_links.iter().all(|(link, real)| {
+                dunce::canonicalize(link).is_ok_and(|now| crate::watch::paths_equal(&now, real))
             });
+            return links_unchanged
+                && self.config_files.iter().all(|(file, expected)| {
+                    std::fs::read_to_string(file).is_ok_and(|actual| &actual == expected)
+                });
         }
         match std::fs::read_to_string(path) {
             Ok(source) => self.config_text.as_ref() == Some(&source),
@@ -358,6 +368,20 @@ struct ConfigSelection {
     path: Option<PathBuf>,
     default_path: Option<PathBuf>,
     legacy_lua: bool,
+}
+
+fn linked_config_files(watch: &[PathBuf], files: &[(PathBuf, String)]) -> Vec<(PathBuf, PathBuf)> {
+    use crate::watch::{normalize_path, paths_equal};
+    watch
+        .iter()
+        .filter_map(|watched| {
+            let real = dunce::canonicalize(watched).ok()?;
+            let written = std::path::absolute(watched).ok()?;
+            let read = files.iter().any(|(file, _)| paths_equal(file, &real));
+            (read && !paths_equal(&normalize_path(&written), &real))
+                .then(|| (watched.clone(), real))
+        })
+        .collect()
 }
 
 fn select_config(
