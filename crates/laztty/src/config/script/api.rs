@@ -1217,84 +1217,114 @@ struct ExecOptionsParsed {
     timeout: Duration,
 }
 
-fn parse_exec_options(ctx: &HostCtx<'_>, value: Val) -> Result<ExecOptionsParsed, String> {
-    if value.is_undefined() {
-        return Ok(ExecOptionsParsed {
+struct ExecOptionValues {
+    cwd: Option<String>,
+    env: Vec<(String, String)>,
+    stdin: Option<String>,
+    timeout: i64,
+}
+
+impl ExecOptionValues {
+    fn new() -> Self {
+        Self {
             cwd: None,
             env: Vec::new(),
             stdin: None,
-            timeout: Duration::from_millis(10_000),
+            timeout: 10_000,
+        }
+    }
+
+    fn apply(&mut self, ctx: &HostCtx<'_>, name: &str, item: Val) -> Result<(), String> {
+        match name {
+            "cwd" => self.set_cwd(ctx, item),
+            "stdin" => self.set_stdin(ctx, item),
+            "timeout" => self.set_timeout(item),
+            "env" => self.set_env(ctx, item),
+            _ => Err(format!("unknown exec option: {name}")),
+        }
+    }
+
+    fn set_cwd(&mut self, ctx: &HostCtx<'_>, item: Val) -> Result<(), String> {
+        let text = ctx
+            .as_str(item)
+            .ok_or_else(|| "exec cwd must be a string".to_owned())?;
+        self.cwd = Some(text);
+        Ok(())
+    }
+
+    fn set_stdin(&mut self, ctx: &HostCtx<'_>, item: Val) -> Result<(), String> {
+        let text = ctx
+            .as_str(item)
+            .ok_or_else(|| "exec stdin must be a string".to_owned())?;
+        if text.len() > 1024 * 1024 {
+            return Err("exec stdin exceeds 1 MiB".to_owned());
+        }
+        self.stdin = Some(text);
+        Ok(())
+    }
+
+    fn set_timeout(&mut self, item: Val) -> Result<(), String> {
+        let timeout = item
+            .as_i64()
+            .filter(|value| *value >= 1)
+            .ok_or_else(|| "exec timeout must be a positive integer".to_owned())?;
+        self.timeout = timeout;
+        Ok(())
+    }
+
+    fn set_env(&mut self, ctx: &HostCtx<'_>, item: Val) -> Result<(), String> {
+        if !ctx.is_plain_object(item) {
+            return Err("exec env must be an object of strings".to_owned());
+        }
+        let mut bad = None;
+        ctx.obj_for_each(item, |key, val| {
+            if bad.is_some() {
+                return;
+            }
+            match ctx.as_str(val) {
+                Some(text) => self.env.push((key.to_owned(), text)),
+                None => bad = Some("exec env values must be strings".to_owned()),
+            }
         });
+        if self.env.len() > 256 {
+            return Err("exec env exceeds 256 variables".to_owned());
+        }
+        bad.map_or(Ok(()), Err)
+    }
+
+    fn finish(self) -> Result<ExecOptionsParsed, String> {
+        let timeout =
+            u64::try_from(self.timeout).map_err(|_| "exec timeout is out of range".to_owned())?;
+        Ok(ExecOptionsParsed {
+            cwd: self.cwd,
+            env: self.env,
+            stdin: self.stdin,
+            timeout: Duration::from_millis(timeout),
+        })
+    }
+}
+
+fn parse_exec_options(ctx: &HostCtx<'_>, value: Val) -> Result<ExecOptionsParsed, String> {
+    if value.is_undefined() {
+        return ExecOptionValues::new().finish();
     }
     if !ctx.is_plain_object(value) {
         return Err("exec options must be an object".into());
     }
-    let mut cwd = None;
-    let mut env = Vec::new();
-    let mut stdin = None;
-    let mut timeout = 10_000i64;
+    let mut options = ExecOptionValues::new();
     let mut error = None;
     ctx.obj_for_each(value, |name, item| {
         if error.is_some() {
             return;
         }
-        let result = match name {
-            "cwd" => ctx
-                .as_str(item)
-                .map(|text| cwd = Some(text))
-                .ok_or_else(|| "exec cwd must be a string".to_owned()),
-            "stdin" => ctx
-                .as_str(item)
-                .map(|text| {
-                    if text.len() > 1024 * 1024 {
-                        return Err("exec stdin exceeds 1 MiB".to_owned());
-                    }
-                    stdin = Some(text);
-                    Ok(())
-                })
-                .unwrap_or_else(|| Err("exec stdin must be a string".to_owned())),
-            "timeout" => item
-                .as_i64()
-                .filter(|value| *value >= 1)
-                .map(|value| timeout = value)
-                .ok_or_else(|| "exec timeout must be a positive integer".to_owned()),
-            "env" => {
-                if !ctx.is_plain_object(item) {
-                    Err("exec env must be an object of strings".to_owned())
-                } else {
-                    let mut bad = None;
-                    ctx.obj_for_each(item, |key, val| {
-                        if bad.is_some() {
-                            return;
-                        }
-                        match ctx.as_str(val) {
-                            Some(text) => env.push((key.to_owned(), text)),
-                            None => bad = Some("exec env values must be strings".to_owned()),
-                        }
-                    });
-                    if env.len() > 256 {
-                        Err("exec env exceeds 256 variables".to_owned())
-                    } else {
-                        bad.map_or(Ok(()), Err)
-                    }
-                }
-            }
-            _ => Err(format!("unknown exec option: {name}")),
-        };
-        if let Err(message) = result {
+        if let Err(message) = options.apply(ctx, name, item) {
             error = Some(message);
         }
     });
     if let Some(message) = error {
         return Err(message);
     }
-    let timeout = u64::try_from(timeout).map_err(|_| "exec timeout is out of range".to_owned())?;
-    Ok(ExecOptionsParsed {
-        cwd,
-        env,
-        stdin,
-        timeout: Duration::from_millis(timeout),
-    })
+    options.finish()
 }
 
 fn parse_exec(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>) -> Result<ExecRequest, String> {
