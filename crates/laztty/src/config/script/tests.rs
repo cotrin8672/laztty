@@ -1411,6 +1411,7 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         loaded,
         needs_rebuild: true,
         resume_taken: false,
+        clock: budget::thread_cpu,
     };
     let handlers = ShellHandlers::new(runtime);
     let error = handlers
@@ -1422,4 +1423,49 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         message.contains("TypeScript key function") && message.contains("laztty.ts"),
         "{message}"
     );
+}
+
+#[test]
+fn handlers_for_one_event_share_one_time_limit() {
+    let cfg = evaluate(
+        Path::new("budget.ts"),
+        &ts(r#"
+for (let i = 0; i < 5; i++) on("commandFinished", () => action.newTab());
+"#),
+    )
+    .unwrap();
+    // Each read of the clock moves 40 ms: the first two handlers fit in the
+    // 100 ms limit, the third would start after it is used up.
+    budget::test_clock::set_step(Duration::from_millis(40));
+    cfg.shell_handlers.set_clock(budget::test_clock::stepping);
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 1,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    assert!(
+        matches!(
+            outcome.actions.as_slice(),
+            [Action::SpawnTab, Action::SpawnTab]
+        ),
+        "{} actions",
+        outcome.actions.len()
+    );
+    let error = outcome.error.expect("skipped handlers are reported");
+    assert!(format!("{error:#}").contains("100 ms"), "{error:#}");
+
+    // Running out of the shared budget is not a VM timeout: the runtime stays
+    // and the next event starts with a full budget.
+    budget::test_clock::set_step(Duration::ZERO);
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 1,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    assert_eq!(outcome.actions.len(), 5);
+    assert!(outcome.error.is_none());
 }

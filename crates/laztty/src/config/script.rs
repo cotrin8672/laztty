@@ -14,6 +14,7 @@ use super::{Action, Config, KeyMap, keymap::Binding, script::api::State};
 use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
+mod budget;
 mod keys;
 pub(super) mod load;
 mod options;
@@ -37,6 +38,7 @@ struct Runtime {
     loaded: Loaded,
     needs_rebuild: bool,
     resume_taken: bool,
+    clock: budget::Clock,
 }
 
 struct Loaded {
@@ -171,6 +173,7 @@ impl Runtime {
             }
         };
         let mut actions = Vec::new();
+        let budget = budget::EventBudget::start(TIME_LIMIT, self.clock);
         for (id, func) in registrations {
             let active = {
                 let state = self.loaded.state.borrow();
@@ -183,6 +186,9 @@ impl Runtime {
             };
             if !active {
                 continue;
+            }
+            if let Err(error) = budget.check() {
+                return Err((actions, error));
             }
             let guard = CallGuard::new(&self.loaded.state);
             let value = match call_js(&self.loaded.script, &func, &data) {
@@ -290,6 +296,13 @@ impl ShellHandlers {
                     error: Some(script_error(error).context(context)),
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn set_clock(&self, clock: budget::Clock) {
+        if let Some(runtime) = &self.0 {
+            runtime.borrow_mut().clock = clock;
         }
     }
 
@@ -563,6 +576,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<
                 loaded,
                 needs_rebuild: false,
                 resume_taken: false,
+                clock: budget::thread_cpu,
             });
         }
         Ok((config, files))
