@@ -542,6 +542,7 @@ fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
     let watch = wire::ShellEventFilter {
         user_vars: BTreeSet::from(["status".to_owned()]),
         command_finished: true,
+        desktop_notifications: false,
     };
     assert!(matches!(
         control_request(pipe, Request::WatchShellEvents(watch)),
@@ -550,6 +551,7 @@ fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
     let invalid = wire::ShellEventFilter {
         user_vars: BTreeSet::from([String::new()]),
         command_finished: false,
+        desktop_notifications: false,
     };
     expect_error(
         pipe,

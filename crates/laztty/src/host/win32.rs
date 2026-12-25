@@ -241,6 +241,10 @@ pub(super) unsafe extern "system" fn window_proc(
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => {
                 return forward_button(dispatch, hwnd, id, wp, lp);
             }
+            super::notification::CALLBACK => {
+                super::notification::callback(hwnd, lp as u32);
+                return 0;
+            }
             id if dispatch.taskbar.is_button_created(id) => {
                 dispatch.enqueue(WindowEvent::TaskbarButtonCreated);
             }

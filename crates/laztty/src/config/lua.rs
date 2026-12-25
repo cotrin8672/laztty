@@ -96,6 +96,7 @@ impl ShellHandlers {
         self.0
             .as_ref()
             .map_or_else(ShellEventFilter::default, |runtime| ShellEventFilter {
+                desktop_notifications: false,
                 user_vars: runtime.handlers.user_vars.keys().cloned().collect(),
                 command_finished: runtime.handlers.command_finished.is_some(),
             })
@@ -106,6 +107,7 @@ impl ShellHandlers {
             return Ok(None);
         };
         let callback = match &event.event {
+            ShellEvent::DesktopNotification { .. } => None,
             ShellEvent::UserVarSet { name, .. } => match runtime.handlers.user_vars.get(name) {
                 Some(UserVarHandler::Action(action)) => return Ok(Some(action.clone())),
                 Some(UserVarHandler::Callback(callback)) => Some(callback),
@@ -122,6 +124,7 @@ impl ShellHandlers {
                 ShellEvent::UserVarSet { name, .. } => {
                     format!("Lua handler for user variable {name:?}")
                 }
+                ShellEvent::DesktopNotification { .. } => "desktop notification".into(),
                 ShellEvent::CommandFinished { .. } => "Lua handler for command completion".into(),
             })
     }
@@ -153,6 +156,7 @@ impl ShellRuntime {
                 data.set("name", name.as_str())?;
                 data.set("value", value.as_str())?;
             }
+            ShellEvent::DesktopNotification { .. } => return Ok(None),
             ShellEvent::CommandFinished { exit_code } => data.set("exit_code", *exit_code)?,
         }
         self.call(callback, data, "Lua shell event handler timed out")

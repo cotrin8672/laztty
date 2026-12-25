@@ -18,6 +18,7 @@ pub enum NativeEvent {
     ProgramStatus(ProgramStatusReport),
     Progress(Option<TerminalProgress>),
     SemanticPrompt(SemanticPrompt),
+    DesktopNotification { title: String, body: String },
     Bell,
 }
 
@@ -118,6 +119,36 @@ impl effect::OnReset for Effects {
     fn on_reset(&mut self, _: &Terminal<'_>) {
         self.win32_input = false;
         self.events.push(NativeEvent::Reset);
+    }
+}
+
+impl effect::OnDesktopNotification for Effects {
+    fn on_desktop_notification<'t>(
+        &mut self,
+        _: &'t Terminal<'_>,
+        note: effect::DesktopNotification<'t>,
+    ) {
+        use std::time::{Duration, Instant};
+        if self
+            .last_notification
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        // Bound both allocations before a notification leaves its PTY worker.
+        let text = |bytes: &[u8], limit| {
+            String::from_utf8_lossy(&bytes[..bytes.len().min(limit)])
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+        };
+        let title = text(note.title(), 256);
+        let body = text(note.body(), 1024);
+        if !title.is_empty() || !body.is_empty() {
+            self.last_notification = Some(Instant::now());
+            self.events
+                .push(NativeEvent::DesktopNotification { title, body });
+        }
     }
 }
 
