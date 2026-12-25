@@ -131,11 +131,7 @@ impl SpawnContext {
         env.push(("LAZTTY_SESSION_ID".into(), id.into()));
         env.push((
             "LAZTTY_SESSION_SCOPE".into(),
-            match scope {
-                crate::session_pipe::Scope::Logon => "logon",
-                crate::session_pipe::Scope::SshShare => "ssh-share",
-            }
-            .into(),
+            scope.environment_name().into(),
         ));
         if let Some(executable) =
             crate::session_pipe::role_path(crate::session_pipe::Role::Client)?.to_str()

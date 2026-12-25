@@ -39,6 +39,7 @@ impl ControlTarget {
 
     pub(super) fn resolve_with(self, env: impl Fn(&str) -> Option<String>) -> Result<Resolved> {
         if let Some(name) = self.name {
+            ensure!(!name.is_empty(), "session name must not be empty");
             return Ok(Resolved {
                 target: self.remote.into_target(),
                 name,
@@ -64,11 +65,8 @@ impl ControlTarget {
         let pane_id = required("LAZTTY_PANE_ID")?
             .parse()
             .context("invalid LAZTTY_PANE_ID")?;
-        let scope = match required("LAZTTY_SESSION_SCOPE")?.as_str() {
-            "logon" => Scope::Logon,
-            "ssh-share" => Scope::SshShare,
-            _ => bail!("invalid LAZTTY_SESSION_SCOPE"),
-        };
+        let scope = Scope::from_environment_name(&required("LAZTTY_SESSION_SCOPE")?)
+            .context("invalid LAZTTY_SESSION_SCOPE")?;
         Ok(Resolved {
             target: Target::Local(scope),
             name,
@@ -181,33 +179,12 @@ impl Resolved {
             "standard output is unavailable"
         );
         let mut client = connect(self.target)?;
-        let valid: fn(&ControlReply) -> bool = match &operation {
-            Control::Panes {} => |reply: &ControlReply| matches!(reply, ControlReply::Panes { .. }),
-            Control::Split { .. } | Control::NewTab { .. } => {
-                |reply: &ControlReply| matches!(reply, ControlReply::Created { .. })
-            }
-            Control::Focus { .. } => {
-                |reply: &ControlReply| matches!(reply, ControlReply::Focused { .. })
-            }
-            Control::Resize { .. } => {
-                |reply: &ControlReply| matches!(reply, ControlReply::Resized { .. })
-            }
-            Control::ActivateTab { .. } | Control::ActivateTabRelative { .. } => {
-                |reply| matches!(reply, ControlReply::Activated { .. })
-            }
-            Control::ClosePane { .. } | Control::CloseTab { .. } => {
-                |reply| matches!(reply, ControlReply::Closed { .. })
-            }
-            Control::ClearScrollback { .. } => |reply| matches!(reply, ControlReply::Cleared {}),
-            Control::SendText { .. } => |reply| matches!(reply, ControlReply::Sent {}),
-            Control::GetText { .. } => |reply| matches!(reply, ControlReply::Text { .. }),
-        };
-        let Reply::Controlled(reply) =
-            client.request(control_request(self.name, self.session_id, operation))?
+        let Reply::Controlled(reply) = checked_reply(operation, |operation| {
+            client.request(control_request(self.name, self.session_id, operation))
+        })?
         else {
             bail!("unexpected session control response");
         };
-        ensure!(valid(&reply), "unexpected session control response");
         let mut output = io::stdout().lock();
         match reply {
             ControlReply::Panes { panes } => write_json(&mut output, &panes),
@@ -263,6 +240,40 @@ fn control_request(name: String, session_id: Option<String>, operation: Control)
     }
 }
 
+fn checked_reply(
+    operation: Control,
+    request: impl FnOnce(Control) -> Result<Reply>,
+) -> Result<Reply> {
+    let valid: fn(&ControlReply) -> bool = match &operation {
+        Control::Panes {} => |reply: &ControlReply| matches!(reply, ControlReply::Panes { .. }),
+        Control::Split { .. } | Control::NewTab { .. } => {
+            |reply: &ControlReply| matches!(reply, ControlReply::Created { .. })
+        }
+        Control::Focus { .. } => {
+            |reply: &ControlReply| matches!(reply, ControlReply::Focused { .. })
+        }
+        Control::Resize { .. } => {
+            |reply: &ControlReply| matches!(reply, ControlReply::Resized { .. })
+        }
+        Control::ActivateTab { .. } | Control::ActivateTabRelative { .. } => {
+            |reply| matches!(reply, ControlReply::Activated { .. })
+        }
+        Control::ClosePane { .. } | Control::CloseTab { .. } => {
+            |reply| matches!(reply, ControlReply::Closed { .. })
+        }
+        Control::ClearScrollback { .. } => |reply| matches!(reply, ControlReply::Cleared {}),
+        Control::SendText { .. } => |reply| matches!(reply, ControlReply::Sent {}),
+        Control::GetText { .. } => |reply| matches!(reply, ControlReply::Text { .. }),
+    };
+    let reply = request(operation)?;
+    ensure!(
+        matches!(&reply, Reply::Error(_))
+            || matches!(&reply, Reply::Controlled(value) if valid(value)),
+        "unexpected session control response"
+    );
+    Ok(reply)
+}
+
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
@@ -278,18 +289,20 @@ fn serve(
         if bytes == 0 {
             return Ok(());
         }
-        let operation = if line.ends_with(b"\n") {
-            serde_json::from_slice(&line).context("invalid control request")
-        } else if bytes > MAX_REQUEST_BYTES {
-            input
-                .skip_until(b'\n')
-                .context("could not discard oversized control request")?;
+        let operation = if bytes > MAX_REQUEST_BYTES {
+            if !line.ends_with(b"\n") {
+                input
+                    .skip_until(b'\n')
+                    .context("could not discard oversized control request")?;
+            }
             Err(anyhow!("control request exceeds {MAX_REQUEST_BYTES} bytes"))
+        } else if line.ends_with(b"\n") {
+            serde_json::from_slice(&line).context("invalid control request")
         } else {
             Err(anyhow!("control request ended before its newline"))
         };
         let reply = match operation {
-            Ok(operation) => request(operation)?,
+            Ok(operation) => checked_reply(operation, &mut request)?,
             Err(error) => Reply::Error(format!("{error:#}")),
         };
         match reply {
@@ -394,6 +407,9 @@ mod tests {
         let mut args = implicit();
         args.remote.ssh_share = true;
         assert!(args.resolve_with(current).is_err());
+        let mut args = implicit();
+        args.remote.via_ssh = Some("lab".parse().unwrap());
+        assert!(args.resolve_with(current).is_err());
     }
 
     #[test]
@@ -407,6 +423,9 @@ mod tests {
         assert_eq!(result.session_id.as_deref(), Some("its-instance"));
         assert!(result.pane(None).is_err());
         assert_eq!(result.pane(Some(11)).unwrap(), 11);
+        let mut empty = implicit();
+        empty.name = Some(String::new());
+        assert!(empty.resolve_with(current).is_err());
     }
 
     #[test]
@@ -482,6 +501,63 @@ mod tests {
             replies[5],
             serde_json::json!({"error":"control request ended before its newline"})
         );
+    }
+
+    #[test]
+    fn stdio_enforces_inclusive_line_limit_and_preserves_the_next_request() {
+        let json = b"{\"op\":\"panes\"}";
+        let mut input = Vec::new();
+        for length in [
+            MAX_REQUEST_BYTES,
+            MAX_REQUEST_BYTES + 1,
+            MAX_REQUEST_BYTES + 2,
+        ] {
+            input.extend_from_slice(json);
+            input.resize(input.len() + length - json.len() - 1, b' ');
+            input.push(b'\n');
+        }
+        input.extend_from_slice(json);
+        input.push(b'\n');
+        let mut output = Vec::new();
+        let mut count = 0;
+        serve(input.as_slice(), &mut output, |op| {
+            assert!(matches!(op, Control::Panes {}));
+            count += 1;
+            Ok(Reply::Controlled(ControlReply::Panes { panes: Vec::new() }))
+        })
+        .unwrap();
+        let lines = String::from_utf8(output).unwrap();
+        let results = lines
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(count, 2);
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0]["result"], "panes");
+        assert_eq!(results[1]["error"], "control request exceeds 262144 bytes");
+        assert_eq!(results[2]["error"], "control request exceeds 262144 bytes");
+        assert_eq!(results[3]["result"], "panes");
+    }
+
+    #[test]
+    fn unexpected_responses_are_rejected_before_output() {
+        let mut output = Vec::new();
+        for reply in [
+            Reply::Controlled(ControlReply::Focused { moved: true }),
+            Reply::Ok,
+        ] {
+            let mut reply = Some(reply);
+            let err = serve(b"{\"op\":\"panes\"}\n".as_slice(), &mut output, |_| {
+                Ok(reply.take().unwrap())
+            })
+            .unwrap_err();
+            assert_eq!(err.to_string(), "unexpected session control response");
+            assert!(output.is_empty());
+        }
+        let reply = checked_reply(Control::Panes {}, |_| {
+            Ok(Reply::Controlled(ControlReply::Resized { resized: true }))
+        });
+        assert!(reply.is_err());
     }
 
     #[test]

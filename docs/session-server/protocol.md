@@ -10,7 +10,7 @@
 
 ## ローカルクライアントからの操作
 
-`laztty session control NAME --stdio` は GUI を開かずにセッションを操作する常設クライアント。UTF-8 の JSON を一行送ると一行返る。同じ接続に次の要求を送るときは前の応答を受け取ってから送る。入力行の上限は 256 KiB。セッションの子が使う場合は `--session-id` に `LAZTTY_SESSION_ID` を指定すると、同名セッションの作り直しを検出できる。
+`laztty session control NAME --stdio` は GUI を開かずにセッションを操作する常設クライアント。UTF-8 の JSON を一行送ると一行返る。同じ接続に次の要求を送るときは前の応答を受け取ってから送る。入力行の上限は改行バイトを含めて 256 KiB。セッションの子が使う場合は `--session-id` に `LAZTTY_SESSION_ID` を指定すると、同名セッションの作り直しを検出できる。
 
 現在のペインからは名前とペイン ID を省略できます。サーバーが子プロセスへ渡した `LAZTTY_SESSION`、`LAZTTY_SESSION_ID`、`LAZTTY_PANE_ID`、`LAZTTY_SESSION_SCOPE`（`logon` / `ssh-share`）を使い、同じ名前の別セッションには接続しません。欠落や不正値、世代の不一致はエラーになります。通常の SSH で別のマシンへログインしただけでは、この情報は自動では共有されません。
 
