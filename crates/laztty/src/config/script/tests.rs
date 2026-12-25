@@ -14,8 +14,13 @@ fn ts(body: &str) -> String {
     format!("import {{ action, config, keymap, on, run }} from \"laztty\";\n{body}\n")
 }
 
+/// A cold `powershell.exe` can take about ten seconds to start on a loaded CI
+/// runner, which is the default exec timeout, so tests that run it allow more.
+const POWERSHELL_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn wait_script_text(cfg: &Config, name: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Returns as soon as the value arrives; the deadline only bounds a hang.
+    let deadline = Instant::now() + POWERSHELL_EXEC_TIMEOUT + Duration::from_secs(15);
     loop {
         cfg.shell_handlers.poll(Instant::now());
         let value = {
@@ -2664,6 +2669,7 @@ exec({command}, {{ cwd: {cwd}, env: {{ LAZTTY_TEST_ENV: "env-value" }}, stdin: "
 
 #[test]
 fn exec_replaces_invalid_utf8_and_limits_output() {
+    let timeout_ms = POWERSHELL_EXEC_TIMEOUT.as_millis();
     let invalid = serde_json::to_string(&[
         "powershell.exe".to_owned(),
         "-NoProfile".to_owned(),
@@ -2678,7 +2684,7 @@ import {{ exec }} from "laztty";
 config({{ script: {{ timeLimit: 1000 }} }});
 let output = "pending";
 export function result() {{ return output; }}
-exec({invalid}).then(
+exec({invalid}, {{ timeout: {timeout_ms} }}).then(
   (r) => {{ output = "ok:" + r.stdout; }},
   (e) => {{ output = "error:" + e; }},
 );
@@ -2711,7 +2717,7 @@ import {{ exec }} from "laztty";
 config({{ script: {{ timeLimit: 1000 }} }});
 let output = "pending";
 export function result() {{ return output; }}
-exec({command}).then(
+exec({command}, {{ timeout: {timeout_ms} }}).then(
   (r) => {{ output = "ok:" + r.code; }},
   (e) => {{ output = "error:" + e; }},
 );
