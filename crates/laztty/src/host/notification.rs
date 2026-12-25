@@ -15,7 +15,8 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-fn wide_text(dst: &mut [u16], text: &str) {
+fn wide_text<const N: usize>(text: &str) -> [u16; N] {
+    let mut dst = [0; N];
     let mut pos = 0;
     for ch in text.chars() {
         if pos + ch.len_utf16() >= dst.len() {
@@ -23,10 +24,10 @@ fn wide_text(dst: &mut [u16], text: &str) {
         }
         pos += ch.encode_utf16(&mut dst[pos..]).len();
     }
-    dst[pos] = 0;
+    dst
 }
 
-pub(crate) fn show(hwnd: HWND, title: &str, body: &str) {
+fn notification(hwnd: HWND, title: &str, body: &str) -> NOTIFYICONDATAW {
     let mut data = icon(hwnd);
     data.uFlags = NIF_INFO | NIF_MESSAGE | NIF_REALTIME;
     data.uCallbackMessage = CALLBACK;
@@ -39,8 +40,13 @@ pub(crate) fn show(hwnd: HWND, title: &str, body: &str) {
     } else {
         (format!("laztty: {title}"), body)
     };
-    wide_text(&mut data.szInfoTitle, &heading);
-    wide_text(&mut data.szInfo, message);
+    data.szInfoTitle = wide_text(&heading);
+    data.szInfo = wide_text(message);
+    data
+}
+
+pub(crate) fn show(hwnd: HWND, title: &str, body: &str) {
+    let data = notification(hwnd, title, body);
     // SAFETY: The notification data contains bounded, terminated inline strings
     // and the HWND belongs to the GUI thread invoking this function.
     let submitted = unsafe {
@@ -70,11 +76,28 @@ pub(crate) fn callback(hwnd: HWND, event: u32) {
 mod tests {
     use super::*;
     #[test]
+    fn native_notification_keeps_plain_text_and_identifies_laztty() {
+        fn text(buf: &[u16]) -> String {
+            String::from_utf16(buf.split(|&ch| ch == 0).next().unwrap()).unwrap()
+        }
+        for (title, body, heading, message) in [
+            ("", "<done>", "laztty", "<done>"),
+            ("完成", "", "laztty", "完成"),
+            ("test", "OK", "laztty: test", "OK"),
+        ] {
+            let data = notification(std::ptr::null_mut(), title, body);
+            assert_eq!(text(&{ data.szInfoTitle }), heading);
+            assert_eq!(text(&{ data.szInfo }), message);
+            assert_eq!(
+                data.dwInfoFlags & NIIF_RESPECT_QUIET_TIME,
+                NIIF_RESPECT_QUIET_TIME
+            );
+        }
+    }
+
+    #[test]
     fn native_text_never_splits_a_surrogate_or_uses_markup() {
-        let mut dst = [0xffff; 5];
-        wide_text(&mut dst, "<😀>X");
-        assert_eq!(&dst, &[60, 0xd83d, 0xde00, 62, 0]);
-        wide_text(&mut dst[..3], "X😀");
-        assert_eq!(&dst[..2], &[88, 0]);
+        assert_eq!(wide_text::<5>("<😀>X"), [60, 0xd83d, 0xde00, 62, 0]);
+        assert_eq!(wide_text::<3>("X😀"), [88, 0, 0]);
     }
 }
