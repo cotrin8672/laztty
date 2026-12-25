@@ -43,6 +43,19 @@ impl Links {
     }
 }
 
+impl super::Pointer {
+    fn finish_link_selection(&mut self, current: Option<LinkPoint>) {
+        // End selection without discarding a click still waiting for the server.
+        self.selection = None;
+        self.links.clicked = self
+            .links
+            .pressed
+            .take()
+            .filter(|&start| Some(start) == current)
+            .map(|start| (start, Instant::now()));
+    }
+}
+
 impl AttachedWindow {
     pub(super) fn clear_link(&mut self) {
         let hovered = self.pointer.links.active();
@@ -83,7 +96,7 @@ impl AttachedWindow {
         })
     }
 
-    pub(super) fn update_link(&mut self) {
+    pub(in crate::session_window) fn update_link(&mut self) {
         let point = self.link_point();
         let state = &mut self.pointer.links;
         if state.pressed.is_some_and(|start| Some(start) != point)
@@ -114,13 +127,10 @@ impl AttachedWindow {
         self.pointer.links.pressed = plain.then(|| self.link_point()).flatten();
     }
 
-    pub(super) fn release_link(&mut self) {
-        if let Some(point) = self.pointer.links.pressed.take()
-            && self.link_point() == Some(point)
-        {
-            self.pointer.links.clicked = Some((point, Instant::now()));
-            self.open_clicked_link();
-        }
+    pub(super) fn finish_link_selection(&mut self) {
+        let point = self.link_point();
+        self.pointer.finish_link_selection(point);
+        self.open_clicked_link();
     }
 
     fn open_clicked_link(&mut self) {
@@ -199,6 +209,23 @@ mod tests {
         state.clicked = Some((point(), Instant::now()));
         assert_eq!(state.ready(Some(point())), Some(url));
         assert_eq!(state.ready(Some(point())), None);
+    }
+
+    #[test]
+    fn quick_release_waits_for_the_matching_reply_and_opens_only_once() {
+        let mut pointer = super::super::Pointer::default();
+        pointer.links.pressed = Some(point());
+        pointer.finish_link_selection(Some(point()));
+        assert_eq!(pointer.links.ready(Some(point())), None); // no reply yet
+        pointer.links.shown = Some(response("https://example.org/"));
+        assert_eq!(
+            pointer.links.ready(Some(point())),
+            Some("https://example.org/")
+        );
+        assert_eq!(pointer.links.ready(Some(point())), None);
+        pointer.links.pressed = Some(point());
+        pointer.finish_link_selection(None); // released outside the original cell
+        assert_eq!(pointer.links.ready(Some(point())), None);
     }
 
     #[test]

@@ -37,11 +37,14 @@ def child(directory, base):
     # Plain URL starts in the last four columns and wraps onto the fourth row.
     print(
         "\x1b[2J\x1b[H\x1b[48;2;37;111;158m    \x1b[0m"
-        f"\x1b[2;1H\x1b]8;;{base}/label\x1b\\日本語 label\x1b]8;;\x1b\\"
+        "\x1b[2;1H日本語 label"
         f"\x1b[3;{cols - 3}H{base}/plain\x1b[7;1H",
         end="",
         flush=True,
     )
+    wait_until((directory / "reveal").exists, 30, "pointer parked on ordinary text")
+    print(f"\x1b[2;1H\x1b]8;;{base}/label\x1b\\日本語 label\x1b]8;;\x1b\\"
+          "\x1b[7;1H", end="", flush=True)
     wait_until((directory / "tui").exists, 80, "mouse reporting test")
     setup = directory / "mouse.vim"
     setup.write_text(
@@ -56,6 +59,18 @@ def child(directory, base):
         cwd=directory,
         check=True,
     )
+
+
+def pointer_is_hand():
+    class CursorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("cursor", wintypes.HANDLE), ("point", wintypes.POINT)]
+
+    info = CursorInfo(ctypes.sizeof(CursorInfo))
+    user.LoadCursorW.restype = wintypes.HANDLE
+    if not user.GetCursorInfo(ctypes.byref(info)):
+        raise ctypes.WinError()
+    return info.flags & 1 and info.cursor == user.LoadCursorW(None, 32649)  # IDC_HAND
 
 
 def run(kind, binary, directory, server, routes):
@@ -123,16 +138,18 @@ def run(kind, binary, directory, server, routes):
 
         # Compare the whole label crop. A terminal cursor and the OS pointer
         # are outside this area or excluded from the desktop capture.
-        move(10, 6)
+        move(2, 1)
         crop = (0, top + ch, 10 * cw, top + 2 * ch)
         before = capture(hwnd).crop(crop).tobytes()
-        move(2, 1)
-        after = capture(hwnd)
-        if after.crop(crop).tobytes() == before:
-            after.save(ROOT / "target" / f"{kind}-link-hover.png")
-            print(kind, "no label pixel change on hover", cw, ch, top, flush=True)
-            if kind == "laztty":
-                raise AssertionError("link hover did not change the label")
+        (directory / "reveal").touch()
+        if kind == "laztty":
+            # A new frame turns identical glyphs into a link beneath a stationary pointer.
+            wait_until(lambda: capture(hwnd).crop(crop).tobytes() != before, 8,
+                       "OSC 8 hover without another mouse move")
+            wait_until(pointer_is_hand, 2, "native hand cursor on the link")
+        else:
+            move(10, 6)
+            move(2, 1)
         # Prevent both terminals' copy-on-release from modifying the desktop clipboard.
         wait_until(lambda: user.OpenClipboard(None), 2, "protect clipboard")
         try:
