@@ -175,10 +175,12 @@ mod tests {
     #[test]
     fn recent_text_uses_the_latest_physical_rows_not_the_view_scroll_position() {
         let mut terminal = Terminal::new(Size::new(12, 3).unwrap()).unwrap();
-        terminal.write("one\r\ntwo\r\nthree\r\n界 e\u{301}\r\nlast".as_bytes());
+        terminal.write("zero\r\none\r\ntwo\r\nthree\r\n界 e\u{301}\r\nlast".as_bytes());
         terminal.scroll(Scroll::Delta(2));
+        let compact = terminal.search_capture().unwrap();
+        assert!(matches!(compact, SearchCapture::Snapshot(_)));
         for capture in [
-            terminal.search_capture().unwrap(),
+            compact,
             SearchCapture::Rendered(terminal.text_history().unwrap()),
         ] {
             assert_eq!(
