@@ -44,6 +44,14 @@ def server_images(client, env, build):
     return client.with_name(SERVER_IMAGE), staged
 
 
+def same_image(path, image):
+    """Compare by file identity; callers see 8.3 short names and different case."""
+    try:
+        return Path(path).samefile(image)
+    except OSError:
+        return False
+
+
 def server_image(client, env, build, *, ssh_share=False):
     package, *staged = server_images(client, env, build)
     if ssh_share or not staged:
@@ -51,15 +59,27 @@ def server_image(client, env, build, *, ssh_share=False):
     # A standard user's server registers only from the private runtime directory, which the
     # client creates. It stages the files before the runner's job refuses the server it would
     # start next. An elevated client never stages.
-    subprocess.run([client, "session", "recover", "--list"], cwd=client.parent, env=env,
-                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     staged, = staged
+    if staged.is_file():
+        return staged  # Already staged by an earlier start.
+    # Recover must not reach someone else's server.
+    require_no_server(build)
+    result = subprocess.run([client, "session", "recover", "--list"], cwd=client.parent, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=60)
     # Outside such a job the client did start a server. The test owns its own.
     for process in psutil.process_iter(["exe"]):
-        if process.info["exe"] and Path(process.info["exe"]) == staged:
-            process.kill()
-            process.wait(10)
-    return staged if staged.is_file() else package
+        if process.info["exe"] and same_image(process.info["exe"], staged):
+            try:
+                process.kill()
+                process.wait(10)
+            except psutil.NoSuchProcess:
+                pass
+    if staged.is_file():
+        return staged
+    if "requires medium integrity" in result.stderr:
+        return package
+    raise RuntimeError(f"The client did not stage its runtime: {result.stderr}")
 
 
 def pipe_exists(build, *, ssh_share=False):
@@ -69,6 +89,11 @@ def pipe_exists(build, *, ssh_share=False):
         WaitNamedPipe(endpoint(build, ssh_share=ssh_share), 100)
     except FileNotFoundError:
         return False
+    except OSError as error:
+        # Every instance is busy, so the pipe exists.
+        if error.winerror == 121:
+            return True
+        raise
     return True
 
 

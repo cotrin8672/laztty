@@ -509,6 +509,8 @@ def verify_job_return(check, mode, client, process, shell):
             # A key sent before PSReadLine reads can be lost, so retry until the file appears.
             for _ in range(4):
                 tap(client.hwnd, 0x1B)  # Escape clears a partly received line.
+                # Escape directly followed by a key reads as Alt+key in VT input.
+                time.sleep(.15)
                 command(client.hwnd, prompt)
                 deadline = time.monotonic() + 3
                 while not returned.exists() and time.monotonic() < deadline:
@@ -567,6 +569,10 @@ def volatile_session(check, mode, desktop):
     """An elevated server or unavailable storage must still allow live sessions."""
     blocked = mode == "storage-unavailable"
     if blocked:
+        from distribution_desktop import server
+
+        # The obstacle must block only the store, not the private parent directory.
+        server.server_image(check.binary, check.env, check.report["sha256"])
         # A regular file where the store expects its private v1 directory.
         obstacle = check.root / "LOCALAPPDATA/laztty/workspaces/v1"
         obstacle.parent.mkdir(parents=True, exist_ok=True)

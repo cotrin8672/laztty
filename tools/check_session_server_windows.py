@@ -448,8 +448,15 @@ def start_managed_server(check, desktop, label, *, ssh_share=False):
     check.record("managed server ready on isolated pipe", pid=process.pid, label=label)
 
 
+def serves(check, exe):
+    from distribution_desktop import server
+
+    images = getattr(check, "servers", (check.binary,))
+    return any(server.same_image(exe, image) for image in images)
+
+
 def fixture_server(process, check):
-    return (Path(process.exe()) in getattr(check, "servers", (check.binary,))
+    return (serves(check, process.exe())
             and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]))
 
 
@@ -462,9 +469,10 @@ def stop_server(check, process):
 
 def cleanup_servers(check):
     # A CLI command can auto-start a server before any workspace is published.
+    names = {Path(image).name for image in getattr(check, "servers", (check.binary,))}
     for process in psutil.process_iter(["exe"]):
-        if (process.info["exe"]
-                and Path(process.info["exe"]) in getattr(check, "servers", (check.binary,))):
+        if (process.info["exe"] and Path(process.info["exe"]).name in names
+                and serves(check, process.info["exe"])):
             try:
                 if fixture_server(process, check):
                     stop_server(check, process)
@@ -669,7 +677,7 @@ def ordinary(check, *, baseline=False):
         assert name and primary.environ()["LAZTTY_SESSION"] == name
         check.report.update(session=name, session_started=True)
         # The first GUI may itself have started the independent server.
-        owner = next(parent for parent in primary.parents() if Path(parent.exe()) in check.servers)
+        owner = next(parent for parent in primary.parents() if serves(check, parent.exe()))
         assert fixture_server(owner, check) and owner.pid != client.process.pid
     show_color(client, READY["D"], "initial pane")
     check.next_pane("E")
