@@ -1346,6 +1346,34 @@ fn imported_modules_are_evaluated_from_the_entry_folder() {
 }
 
 #[test]
+fn equivalent_imports_from_another_folder_evaluate_a_module_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let parts = dir.path().join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(
+        dir.path().join("colors.ts"),
+        r#"import { keymap } from "laztty";
+keymap.set("n", "c", () => {});
+export const size = 14;"#,
+    )
+    .unwrap();
+    std::fs::write(
+        parts.join("theme.ts"),
+        "import { size } from \"../colors\";\nexport const themeSize = size + 1;",
+    )
+    .unwrap();
+    let source = ts(r#"
+import { size } from "./colors";
+import { themeSize } from "./parts/theme";
+config({ font: { size: size + themeSize } });
+"#);
+    let cfg = evaluate(&entry, &source);
+    let cfg = cfg.unwrap_or_else(|error| panic!("{error:#}"));
+    assert_eq!(cfg.font_size, 29.);
+}
+
+#[test]
 fn import_cycles_are_rejected_instead_of_looping() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("laztty.ts");

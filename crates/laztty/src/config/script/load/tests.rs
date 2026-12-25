@@ -351,13 +351,62 @@ fn circular_imports_are_loaded_once() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("laztty.ts");
     let other = dir.path().join("other.ts");
-    fs::write(&other, "import \"./LAZTTY\";\nexport const value = 1;").unwrap();
+    fs::write(&other, "import \"./laztty\";\nexport const value = 1;").unwrap();
     let source = "import \"./other\";";
     fs::write(&entry, source).unwrap();
     let (_, files) = load_sources(&entry, source).unwrap();
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].0, dunce::canonicalize(&entry).unwrap());
     assert_eq!(files[1].0, dunce::canonicalize(&other).unwrap());
+}
+
+#[test]
+fn same_file_imported_from_another_folder_loads_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("colors.ts");
+    let parts = dir.path().join("parts");
+    fs::create_dir_all(&parts).unwrap();
+    fs::write(&colors, "export const size = 14;").unwrap();
+    fs::write(
+        parts.join("theme.ts"),
+        "import { size } from \"../colors\";\nexport const themeSize = size + 1;",
+    )
+    .unwrap();
+    let source = "import { size } from \"./colors\";\nimport { themeSize } from \"./parts/theme\";";
+    let (sources, files) = load_sources(&entry, source).unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[1].0, dunce::canonicalize(&colors).unwrap());
+    assert_eq!(sources.get("colors.ts").unwrap(), "export const size = 14;");
+}
+
+#[test]
+fn import_specifiers_with_and_without_extension_share_one_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("colors.ts");
+    fs::write(&colors, "export const size = 14;").unwrap();
+    let source =
+        "import { size } from \"./colors\";\nimport { size as again } from \"./colors.ts\";";
+    let (sources, files) = load_sources(&entry, source).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(sources.get("colors.ts").unwrap(), "export const size = 14;");
+}
+
+#[test]
+fn reimporting_the_entry_with_different_case_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let other = dir.path().join("other.ts");
+    fs::write(&other, "import \"./LAZTTY\";\nexport const value = 1;").unwrap();
+    let source = "import \"./other\";";
+    fs::write(&entry, source).unwrap();
+    let error = load_sources(&entry, source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("./LAZTTY") && message.contains("same file"),
+        "{message}"
+    );
 }
 
 #[cfg(windows)]

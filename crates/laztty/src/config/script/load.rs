@@ -122,8 +122,11 @@ impl<'a> ScanState<'a> {
         self.sources = Sources::new()
             .with(&module_name, normalized.clone())
             .entry(&module_name);
+        let key = path_key(&entry_path);
+        self.imported_names
+            .insert(key.clone(), (module_name.clone(), module_name.clone()));
         self.files.push((entry_path, source.to_owned()));
-        self.seen.insert(path_key(&self.files[0].0), normalized);
+        self.seen.insert(key, normalized);
         self.queue.push((module_name, source.to_owned()));
     }
 
@@ -194,8 +197,11 @@ impl<'a> ScanState<'a> {
         key: String,
         imported: String,
     ) {
-        if let Some((previous, _)) = self.imported_names.get(&key) {
-            if previous != spec {
+        let module_name = normalize_extension(found);
+        if let Some((previous, previous_module)) = self.imported_names.get(&key) {
+            if previous_module != &module_name
+                && previous_module.to_lowercase() == module_name.to_lowercase()
+            {
                 self.record_error(anyhow!(
                     "{from_file}: import {spec:?} conflicts with {previous:?} for the same file; use one spelling"
                 ));
@@ -203,8 +209,7 @@ impl<'a> ScanState<'a> {
             return;
         }
         self.imported_names
-            .insert(key, (spec.to_owned(), found.to_owned()));
-        let module_name = normalize_extension(found);
+            .insert(key, (spec.to_owned(), module_name.clone()));
         if self.sources.get(&module_name).is_none() {
             self.sources.insert(&module_name, imported);
         }
@@ -227,7 +232,7 @@ impl<'a> ScanState<'a> {
         let module_name = normalize_extension(&found);
         let normalized = normalize_imports(&stripped, &module_name);
         self.imported_names
-            .insert(key.clone(), (spec.to_owned(), found.clone()));
+            .insert(key.clone(), (spec.to_owned(), module_name.clone()));
         self.seen.insert(key, normalized.clone());
         self.sources.insert(&module_name, normalized);
         self.files.push((real, imported));
