@@ -87,21 +87,19 @@ fn previous_runtime_directory_distinguishes_release_layout() {
 
 #[test]
 fn collection_keeps_the_current_generation_and_removes_a_stopped_0_5_directory() {
-    let (_temp, mut registry) = fixture();
-    let old = legacy_dir(&registry);
+    let (_temp, registry) = fixture();
     let mut entry = serde_json::to_value(registration(&registry)).unwrap();
     entry["owner"]["created"] = serde_json::json!(1);
-    atomic_write(
-        &registry.instance_file(&old),
-        &serde_json::to_vec(&entry).unwrap(),
-    )
-    .unwrap();
-    registry.build = "c".repeat(64);
+    let entry = serde_json::to_vec(&entry).unwrap();
+    let old = legacy_dir(&registry);
     let current = registry.split_dir();
     ensure_private_directory(&current).unwrap();
+    for dir in [&old, &current] {
+        atomic_write(&registry.instance_file(dir), &entry).unwrap();
+    }
     registry.retire_others().unwrap();
     assert!(!old.exists());
-    assert!(current.is_dir());
+    assert!(registry.instance_file(&current).is_file());
 }
 
 #[test]
