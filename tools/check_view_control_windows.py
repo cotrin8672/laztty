@@ -15,15 +15,18 @@ from uuid import uuid4
 
 from check_session_generations_windows import Commands
 from distribution_desktop import window
-from distribution_desktop.bundle import extract, sha256, verify_generation_manifest
+from distribution_desktop.bundle import extract, SPLIT_FORMAT, verify_generation_manifest
 from split_managed_smoke import fixture_env
 from win32_harness import wait_until
+from windows_rollout_preflight import require_assertions, verified_archive
 
 
 def exercise(archive, root):
     package = root / "image"
     images = extract(archive, package, allow_split=True)
     identity = verify_generation_manifest(package, images)
+    if identity["layout"] != SPLIT_FORMAT:
+        raise RuntimeError("expected a signed split Windows fixture")
     name = "view-test-" + uuid4().hex[:8]
     desktop = "laztty_verification_" + uuid4().hex
     handle = window.check(window.create_desktop(desktop, None, None, 0, window.DESKTOP_RIGHTS, None))
@@ -49,11 +52,11 @@ def exercise(archive, root):
             except RuntimeError:
                 return None
             return value if len(value["views"]) == count else None
-        return wait_until(read, 30, f"{count} live native views")
+        return wait_until(read, 30, f"{count} live native views", interval=0.1)
 
     def open_gui(*args):
         result = window.PrivateWindow(client, root, root / ("gui-" + str(len(opened)) + ".log"),
-                                      None, arguments=args, desktop_name=desktop,
+                                      None, arguments=("session", *args), desktop_name=desktop,
                                       webview_profile_override=False, environment=env)
         opened.append(result)
         return result
@@ -90,25 +93,29 @@ def exercise(archive, root):
         assert cli(*target, "--pane-id", str(second_info["pane_id"]), "scroll-by-line", "1") == {"result": "invoked"}
         print("two native windows: explicit view only, stale/missing IDs rejected, acknowledgment verified")
     finally:
-        if opened:
-            subprocess.run([client, "session", "close", name], env=env, cwd=root,
-                           capture_output=True, timeout=15)
-        for gui in reversed(opened):
-            gui.close()
-        # This generation and storage directory are unique to the signed test ZIP.
-        # Never stop a process from the user's installed package.
-        import psutil
-        runtime = root / "LOCALAPPDATA/laztty/runtimes" / identity["directory_key"]
-        image = runtime / "laztty-server.exe"
-        for process in psutil.process_iter(["exe"]):
+        try:
+            if opened:
+                subprocess.run([client, "session", "close", name], env=env, cwd=root,
+                               capture_output=True, timeout=15)
+            for gui in reversed(opened):
+                gui.close()
+        finally:
+            # Never stop a process from the user's installed package.
+            # Match the unique fixture storage directory and signed generation.
             try:
-                exe = process.info.get("exe")
-                if exe and Path(exe) == image:
-                    process.terminate()
-                    process.wait(10)
-            except (psutil.AccessDenied, psutil.NoSuchProcess):
-                pass
-        window.close_desktop(handle)
+                import psutil
+                image = root / "LOCALAPPDATA/laztty/runtimes" / identity["directory_key"] / "laztty-server.exe"
+                for process in psutil.process_iter(["exe"]):
+                    try:
+                        exe = process.info.get("exe")
+                        if exe and Path(exe) == image:
+                            process.terminate()
+                            process.wait(10)
+                    except (psutil.AccessDenied, psutil.NoSuchProcess):
+                        pass
+            finally:
+                window.check(window.close_desktop(handle))
+
 
 
 if __name__ == "__main__":
@@ -116,9 +123,11 @@ if __name__ == "__main__":
     parser.add_argument("--zip", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
-    assert os.name == "nt"
-    assert sha256(args.zip) == args.sha256
+    require_assertions()
+    if os.name != "nt":
+        parser.error("native Windows is required")
+    archive = verified_archive(args.zip, args.sha256)
     original = window.input_desktop_name()
     with tempfile.TemporaryDirectory(prefix="laztty-view-control-") as directory:
-        exercise(args.zip, Path(directory))
+        exercise(archive, Path(directory))
     assert window.input_desktop_name() == original
