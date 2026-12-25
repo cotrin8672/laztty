@@ -2145,6 +2145,33 @@ config({{ script: {{ timeLimit: 1000 }} }});
 }
 
 #[test]
+fn timed_out_limit_is_not_evaluated_again_after_the_retry() {
+    assert_eq!(retry_configured_limit(100, 500, Some(100)), None);
+    assert_eq!(retry_configured_limit(10, 500, Some(100)), Some(100));
+    assert_eq!(retry_configured_limit(100, 500, Some(200)), Some(200));
+    assert_eq!(retry_configured_limit(100, 500, Some(500)), None);
+    assert_eq!(retry_configured_limit(100, 500, Some(10)), None);
+}
+
+#[test]
+fn retry_warning_reports_the_effective_time_limit() {
+    let preamble = busy_loop_body(busy_loop_count(Duration::from_millis(120)));
+    let source = ts(&format!(
+        r#"
+{{ {preamble} }}
+config({{ script: {{ timeLimit: 5 }} }});
+"#
+    ));
+    let logs = capture_logs(|| {
+        evaluate(Path::new("limit-warning.ts"), &source).unwrap();
+    });
+    assert!(
+        logs.contains("exceeded script.timeLimit (5 ms); loaded with 500 ms"),
+        "warning must report the limit read by the retry: {logs:?}"
+    );
+}
+
+#[test]
 fn take_ui_fatal_does_not_repeat_after_poll_requests_a_rebuild() {
     let source = ts("setTimeout(() => { while (true) {} }, 5);");
     let cfg = evaluate(Path::new("ui-fatal-poll.ts"), &source).unwrap();

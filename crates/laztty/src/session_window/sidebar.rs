@@ -120,6 +120,26 @@ fn poll_ui_callback(
     (after_calls > before_calls.saturating_add(rendered)).then(|| handlers.poll(Instant::now()))
 }
 
+fn poll_ui_continuation(
+    handlers: &ShellHandlers,
+    before_calls: u64,
+    before_renders: u64,
+    after_calls: u64,
+    after_renders: u64,
+    fatal: bool,
+) -> Option<PollOutcome> {
+    if fatal {
+        return None;
+    }
+    poll_ui_callback(
+        handlers,
+        before_calls,
+        before_renders,
+        after_calls,
+        after_renders,
+    )
+}
+
 impl AttachedWindow {
     pub(super) fn sync_sidebar_config(&mut self, reset: bool) {
         {
@@ -203,6 +223,10 @@ impl AttachedWindow {
     }
 
     pub(super) fn dispatch_ui_pointer(&mut self, event: UiPointer) -> UiPointerResult {
+        if let Err(error) = self.options.shell_handlers.rebuild() {
+            self.show_notice(format!("TypeScript configuration rebuild: {error:#}"));
+            return UiPointerResult::default();
+        }
         let before_calls = self.options.shell_handlers.vm_calls();
         let before_renders = self.sidebar_shared.borrow().renders;
         let guard = self.options.shell_handlers.callback_guard();
@@ -212,7 +236,8 @@ impl AttachedWindow {
         for error in errors {
             self.show_notice(format!("TypeScript UI callback: {error}"));
         }
-        if self.options.shell_handlers.take_ui_fatal() {
+        let fatal = self.options.shell_handlers.take_ui_fatal();
+        if fatal {
             self.show_notice("TypeScript UI callback stopped by the time or memory limit");
             self.mark_sidebar_dirty();
         }
@@ -220,12 +245,13 @@ impl AttachedWindow {
             self.run_script_pending(None);
             let after_calls = self.options.shell_handlers.vm_calls();
             let after_renders = self.sidebar_shared.borrow().renders;
-            if let Some(outcome) = poll_ui_callback(
+            if let Some(outcome) = poll_ui_continuation(
                 &self.options.shell_handlers,
                 before_calls,
                 before_renders,
                 after_calls,
                 after_renders,
+                fatal,
             ) {
                 self.apply_script_poll(outcome);
                 self.mark_sidebar_dirty();
@@ -911,6 +937,97 @@ config({
         drop(guard);
         assert!(cfg.shell_handlers.take_ui_fatal());
         assert_eq!(shared.borrow().failures, 0);
+    }
+
+    #[test]
+    fn sidebar_pointer_rebuilds_before_arming_the_callback_guard() {
+        let source = r#"
+import { action, config, tabs } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="press" w="full" h={30} onPress={() => {
+          if (tabs.list()[0].title === "fatal") { while (true) {} }
+          return action.newTab();
+        }}>
+          <text>press</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let mut fatal_view = demo_view();
+        fatal_view.tabs[0].title = "fatal".into();
+        let (cfg, shared, mut renderer, frame) = render_sidebar_renderer(source, fatal_view);
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        assert!(cfg.shell_handlers.take_ui_fatal());
+        assert_eq!(shared.borrow().failures, 0);
+        cfg.shell_handlers.set_view(demo_view());
+        renderer.update_ui(|_, _| true);
+        cfg.shell_handlers.rebuild().unwrap();
+        let _ = renderer.render_rgba(&frame).unwrap();
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        let actions = cfg.shell_handlers.take_pending_actions();
+        assert!(
+            matches!(actions.as_slice(), [crate::config::Action::SpawnTab]),
+            "pointer callback after a rebuild must run against the new state: {}",
+            actions.len()
+        );
+    }
+
+    #[test]
+    fn fatal_ui_callback_skips_poll_for_pending_continuations() {
+        let source = r#"
+import { config } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="slow" w="full" h={30} onPress={() => { while (true) {} }}>
+          <text>slow</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let (cfg, shared, mut renderer, _frame) = render_sidebar_renderer(source, demo_view());
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let before_calls = cfg.shell_handlers.vm_calls();
+        let before_renders = shared.borrow().renders;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        let fatal = cfg.shell_handlers.take_ui_fatal();
+        assert!(fatal);
+        let outcome = poll_ui_continuation(
+            &cfg.shell_handlers,
+            before_calls,
+            before_renders,
+            cfg.shell_handlers.vm_calls(),
+            shared.borrow().renders,
+            fatal,
+        );
+        assert!(
+            outcome.is_none(),
+            "a fatal UI callback must not poll pending continuations"
+        );
     }
 
     #[test]

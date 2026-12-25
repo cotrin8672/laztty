@@ -488,6 +488,13 @@ impl ShellHandlers {
         Some(CallGuard::new(&runtime.loaded.state))
     }
 
+    pub(crate) fn rebuild(&self) -> Result<()> {
+        let Some(runtime) = &self.0 else {
+            return Ok(());
+        };
+        runtime.borrow_mut().rebuild()
+    }
+
     pub(crate) fn close_exec(&self) {
         if let Some(runtime) = &self.0
             && let Ok(runtime) = runtime.try_borrow()
@@ -1211,6 +1218,11 @@ fn timeout_hint(error: anyhow::Error) -> anyhow::Error {
     anyhow!("{error:#}; raise script.timeLimit to allow longer configuration loading")
 }
 
+fn retry_configured_limit(limit_ms: u32, retry_ms: u32, retry_limit: Option<u32>) -> Option<u32> {
+    retry_limit
+        .filter(|&limit| limit > DEFAULT_TIME_LIMIT_MS && limit != retry_ms && limit != limit_ms)
+}
+
 fn finish_timed_out_attempt(
     sources: Sources,
     error: ScriptError,
@@ -1220,9 +1232,7 @@ fn finish_timed_out_attempt(
     let original = script_error(error);
     let retry_ms = limit_ms.max(LOADING_RETRY_TIME_LIMIT_MS);
     let retry = evaluate_attempt(sources.clone(), Duration::from_millis(u64::from(retry_ms)));
-    let configured = retry
-        .time_limit
-        .filter(|&limit| limit > DEFAULT_TIME_LIMIT_MS && limit != retry_ms);
+    let configured = retry_configured_limit(limit_ms, retry_ms, retry.time_limit);
     if let Some(configured) = configured
         && retry
             .error
@@ -1259,7 +1269,7 @@ fn finish_timed_out_attempt(
     let effective_limit = retry.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
     if retry_ms > effective_limit {
         tracing::warn!(
-            "configuration loading exceeded script.timeLimit ({limit_ms} ms); loaded with {retry_ms} ms"
+            "configuration loading exceeded script.timeLimit ({effective_limit} ms); loaded with {retry_ms} ms"
         );
     }
     finish_loaded(retry, waker)

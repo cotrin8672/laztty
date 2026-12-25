@@ -317,8 +317,12 @@ impl UiLayer {
     }
 
     fn step_input(&mut self) {
+        let was_animating = self.animating;
         self.runtime.frame(0.0);
         self.animating = self.runtime.animating();
+        if !was_animating && self.animating {
+            self.last_frame = Instant::now();
+        }
         self.dirty = true;
     }
 
@@ -1068,6 +1072,38 @@ mod tests {
         );
         renderer.prepare_ui_layer(start + Duration::from_millis(16));
         Ok(renderer)
+    }
+
+    #[test]
+    fn input_starting_from_rest_does_not_advance_a_full_frame() -> Result<()> {
+        let mut renderer = new_renderer(200, 120)?;
+        renderer.set_ui(Some(UiState::new((), hover_view)));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [0, 0, 200, 120],
+            scale: 1.0,
+        }));
+        let idle_start = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("clock supports one second");
+        renderer.prepare_ui_layer(idle_start);
+        assert!(renderer.ui_deadline().is_none());
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Move { x: 10.0, y: 10.0 })
+                .consumed
+        );
+        let first_frame = Instant::now() + Duration::from_millis(16);
+        renderer.prepare_ui_layer(first_frame);
+        let clock = renderer.ui_layer().expect("UI layer").runtime().clock();
+        assert!(
+            clock < 0.1,
+            "the first frame after idling must not advance by the 250 ms cap: {clock}"
+        );
+        assert!(
+            renderer.ui_deadline().is_some(),
+            "the hover transition must not finish on its first frame after idling"
+        );
+        Ok(())
     }
 
     #[test]
