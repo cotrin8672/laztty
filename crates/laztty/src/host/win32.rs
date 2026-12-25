@@ -379,10 +379,8 @@ pub(crate) fn pin_link_document(path: &str) -> Result<Vec<std::fs::File>> {
     let mut chain: Vec<_> = path.ancestors().collect();
     let root = chain.pop().context("missing drive root")?;
     // SAFETY: the lexical validator supplied an absolute drive path.
-    ensure!(
-        unsafe { GetDriveTypeW(wide(&root.to_string_lossy()).as_ptr()) } == 3,
-        "file link is not on a fixed local drive"
-    );
+    let drive_type = unsafe { GetDriveTypeW(wide(&root.to_string_lossy()).as_ptr()) };
+    ensure!(drive_type == 3, "file link is not on a fixed local drive");
     let mut files = Vec::with_capacity(chain.len());
     for component in chain.into_iter().rev() {
         let file = File::options()
@@ -407,10 +405,9 @@ pub(crate) fn pin_link_document(path: &str) -> Result<Vec<std::fs::File>> {
     }
     let mut binary_type = 0;
     // SAFETY: an absolute path with checked components; out points to a u32.
-    ensure!(
-        unsafe { GetBinaryTypeW(wide(&path.to_string_lossy()).as_ptr(), &mut binary_type) } == 0,
-        "file link points to an executable"
-    );
+    let executable =
+        unsafe { GetBinaryTypeW(wide(&path.to_string_lossy()).as_ptr(), &mut binary_type) };
+    ensure!(executable == 0, "file link points to an executable");
     Ok(files)
 }
 
