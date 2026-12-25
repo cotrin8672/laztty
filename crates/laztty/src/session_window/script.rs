@@ -119,7 +119,7 @@ impl AttachedWindow {
             self.show_notice("TypeScript callback stopped by the time or memory limit");
         }
         if !outcome.actions.is_empty() {
-            self.run_script_actions(outcome.actions, None, "TypeScript action");
+            self.run_script_actions(outcome.actions, outcome.source_pane, "TypeScript action");
         }
         if outcome.entered {
             self.script_state_changed();

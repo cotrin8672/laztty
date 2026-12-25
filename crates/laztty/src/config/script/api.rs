@@ -75,6 +75,32 @@ pub(super) struct State {
     pending_scroll: Option<String>,
     callback_errors: Vec<String>,
     overrun: OverrunWatch,
+    pub async_origins: AsyncOrigins,
+}
+
+/// Shell event handlers still awaiting, by token, with the pane whose event
+/// started them. Shared with each handler's settle callback, which runs from
+/// the VM and must not need a borrow of [`State`].
+#[derive(Clone, Default)]
+pub(super) struct AsyncOrigins(Rc<RefCell<(u64, BTreeMap<u64, u64>)>>);
+
+impl AsyncOrigins {
+    pub(super) fn begin(&self, pane: u64) -> u64 {
+        let mut inner = self.0.borrow_mut();
+        let token = inner.0;
+        inner.0 = token.wrapping_add(1);
+        inner.1.insert(token, pane);
+        token
+    }
+
+    pub(super) fn end(&self, token: u64) {
+        self.0.borrow_mut().1.remove(&token);
+    }
+
+    /// The panes whose shell event handlers are still awaiting.
+    pub(super) fn panes(&self) -> std::collections::BTreeSet<u64> {
+        self.0.borrow().1.values().copied().collect()
+    }
 }
 
 /// The VM stops a call only at the time limit it was built with. A
@@ -139,6 +165,7 @@ impl State {
             pending_scroll: None,
             callback_errors: Vec::new(),
             overrun: OverrunWatch::new(),
+            async_origins: AsyncOrigins::default(),
         }
     }
 

@@ -70,6 +70,9 @@ impl Drop for Loaded {
 
 pub(crate) struct PollOutcome {
     pub actions: Vec<Action>,
+    /// The pane `actions` act on when they do not name one: the pane of the
+    /// shell event whose handler was awaiting, or `None` for the active pane.
+    pub source_pane: Option<u64>,
     pub entered: bool,
     pub error: Option<anyhow::Error>,
 }
@@ -124,6 +127,32 @@ fn script_error(error: ScriptError) -> anyhow::Error {
 
 fn is_fatal(error: &ScriptError) -> bool {
     matches!(error.kind, ErrorKind::Timeout | ErrorKind::Memory)
+}
+
+/// The pane that actions run by a poll act on. `run` cannot tell which
+/// awaiting handler called it, so while handlers from one pane are awaiting,
+/// the poll's actions go to that pane (a timer's action in the same poll
+/// goes there too). With handlers from several panes awaiting, the actions
+/// are dropped rather than sent to a pane that may not be theirs.
+fn poll_source_pane(
+    origins: &BTreeSet<u64>,
+    actions: &mut Vec<Action>,
+) -> (Option<u64>, Option<anyhow::Error>) {
+    let mut panes = origins.iter().copied();
+    match (panes.next(), panes.next()) {
+        (None, _) => (None, None),
+        (Some(pane), None) => (Some(pane), None),
+        (Some(_), Some(_)) if actions.is_empty() => (None, None),
+        (Some(_), Some(_)) => {
+            actions.clear();
+            (
+                None,
+                Some(anyhow!(
+                    "TypeScript actions were skipped: event handlers from several panes were awaiting, so their pane is unknown"
+                )),
+            )
+        }
+    }
 }
 
 fn deadline_from(started: Instant, seconds: f64) -> Option<Instant> {
@@ -202,17 +231,22 @@ impl Runtime {
         if let Err(error) = self.rebuild() {
             return PollOutcome {
                 actions: Vec::new(),
+                source_pane: None,
                 entered: false,
                 error: Some(error.context("rebuild TypeScript configuration")),
             };
         }
         let now_secs = now.saturating_duration_since(self.started).as_secs_f64();
         let mut tx = Default::default();
+        // A handler that finishes in this poll is gone afterwards, but its
+        // last `run` calls happened during the poll, so look before it.
+        let origins = self.loaded.state.borrow().async_origins.panes();
         let entered = {
             let _guard = CallGuard::new(&self.loaded.state);
             self.loaded.script.poll(now_secs, &mut tx)
         };
-        let actions = self.loaded.state.borrow_mut().take_pending_actions();
+        let mut actions = self.loaded.state.borrow_mut().take_pending_actions();
+        let (source_pane, origin_error) = poll_source_pane(&origins, &mut actions);
         let fatal = self
             .loaded
             .script
@@ -223,17 +257,19 @@ impl Runtime {
             self.loaded.state.borrow_mut().exec.close();
             return PollOutcome {
                 actions,
+                source_pane,
                 entered: true,
                 error: Some(anyhow!(
                     "TypeScript timer callback stopped by the time or memory limit"
                 )),
             };
         }
-        let entered = entered || !actions.is_empty();
+        let entered = entered || !actions.is_empty() || origin_error.is_some();
         PollOutcome {
             actions,
+            source_pane,
             entered,
-            error: None,
+            error: origin_error,
         }
     }
 
@@ -349,13 +385,16 @@ impl Runtime {
                 (registrations, Data::Map(event_map))
             }
         };
-        self.dispatch_registrations(registrations, &data)
+        self.dispatch_registrations(registrations, &data, Some(event.pane_id))
     }
 
+    /// `origin` is the pane a shell event came from; an awaiting handler
+    /// keeps it until its promise settles, so later `run` calls reach it.
     fn dispatch_registrations(
         &self,
         registrations: Vec<(u64, JsFn)>,
         data: &Data,
+        origin: Option<u64>,
     ) -> std::result::Result<(Vec<Action>, bool), (Vec<Action>, ScriptError)> {
         let mut actions = Vec::new();
         let mut async_pending = false;
@@ -368,7 +407,8 @@ impl Runtime {
                 return Err((actions, error));
             }
             let guard = CallGuard::new(&self.loaded.state);
-            let (value, promise) = match call_js(&self.loaded.script, &func, data, true) {
+            let origin = origin.map(|pane| (&self.loaded.state, pane));
+            let (value, promise) = match call_js_from(&self.loaded.script, &func, data, origin) {
                 Ok(result) => result,
                 Err(error) => {
                     drop(guard);
@@ -668,6 +708,7 @@ impl ShellHandlers {
         let Some(runtime) = &self.0 else {
             return PollOutcome {
                 actions: Vec::new(),
+                source_pane: None,
                 entered: false,
                 error: None,
             };
@@ -785,7 +826,7 @@ impl ShellHandlers {
         event.insert("focused".into(), Data::Bool(focused));
         let result = {
             let runtime_ref = runtime.borrow();
-            runtime_ref.dispatch_registrations(registrations, &Data::Map(event))
+            runtime_ref.dispatch_registrations(registrations, &Data::Map(event), None)
         };
         self.dispatch_error_outcome(
             runtime,
@@ -945,6 +986,57 @@ fn call_js(
         Ok(Ok(data)) => Ok(data),
         Ok(Err(message)) => Err(ScriptError::new(ErrorKind::Runtime, message)),
         Err(error) => Err(error),
+    }
+}
+
+/// Like [`call_js`] with promises allowed. When the call returns a promise,
+/// `origin` records its pane until the promise settles.
+fn call_js_from(
+    script: &Script,
+    func: &JsFn,
+    data: &Data,
+    origin: Option<(&Rc<RefCell<State>>, u64)>,
+) -> std::result::Result<(Data, bool), ScriptError> {
+    let result = script.eval_fn_with(
+        func,
+        |ctx| [data.to_val(ctx)],
+        |ctx, value| {
+            let result = read_callback_result(ctx, value, true);
+            if let (Ok((_, true)), Some((state, pane))) = (&result, origin) {
+                track_async_origin(ctx, value, state, pane);
+            }
+            result
+        },
+    );
+    match result {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(message)) => Err(ScriptError::new(ErrorKind::Runtime, message)),
+        Err(error) => Err(error),
+    }
+}
+
+fn track_async_origin(
+    ctx: &mut rune_psychoscript::HostCtx<'_>,
+    promise: Val,
+    state: &Rc<RefCell<State>>,
+    pane: u64,
+) {
+    let Some(finally) = ctx
+        .obj_get_str(promise, "finally")
+        .filter(|finally| ctx.is_fn(*finally))
+    else {
+        return;
+    };
+    let origins = state.borrow().async_origins.clone();
+    let token = origins.begin(pane);
+    let settled = origins.clone();
+    let settle = ctx.new_local_fn("settle", move |_, _| {
+        settled.end(token);
+        Ok(Val::UNDEFINED)
+    });
+    // `finally` passes a rejection on, so it is still reported as unhandled.
+    if ctx.call_fn_val(finally, promise, &[settle]).is_err() {
+        origins.end(token);
     }
 }
 

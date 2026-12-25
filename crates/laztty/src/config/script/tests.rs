@@ -2838,3 +2838,105 @@ keymap.set("n", "a", () => action.newTab());
         Some(Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)))
     );
 }
+
+const AWAITING_HANDLER: &str = r#"
+const waiting = [];
+on("commandFinished", async () => {
+  await new Promise((resolve) => waiting.push(resolve));
+  run(action.sendText("late"));
+});
+export function release() {
+  setTimeout(() => { for (const resolve of waiting.splice(0)) resolve(); }, 0);
+}
+export function later() {
+  setTimeout(() => run(action.newTab()), 0);
+}
+"#;
+
+fn finish_command(cfg: &Config, pane_id: u64) {
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    assert!(outcome.async_pending);
+    assert!(outcome.actions.is_empty());
+}
+
+fn call_export(cfg: &Config, name: &str) {
+    let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+    runtime.borrow().loaded.script.query(name, []).unwrap();
+}
+
+#[test]
+fn actions_after_an_await_reach_the_pane_whose_event_started_the_handler() {
+    let cfg = evaluate(Path::new("origin.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    finish_command(&cfg, 7);
+    // The user moves to another pane while the handler awaits; the window
+    // would send unaddressed text to that pane, so the poll must name pane 7.
+    call_export(&cfg, "release");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(1));
+    assert!(polled.error.is_none(), "{:?}", polled.error);
+    assert!(
+        matches!(polled.actions.as_slice(), [Action::SendString(text)] if text == "late"),
+        "{} actions",
+        polled.actions.len()
+    );
+    assert_eq!(polled.source_pane, Some(7));
+
+    // Once the handler has finished, a timer's action is unaddressed again.
+    call_export(&cfg, "later");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(2));
+    assert!(matches!(polled.actions.as_slice(), [Action::SpawnTab]));
+    assert_eq!(polled.source_pane, None);
+}
+
+#[test]
+fn actions_after_awaits_from_several_panes_are_not_guessed() {
+    let cfg = evaluate(Path::new("origins.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    finish_command(&cfg, 7);
+    finish_command(&cfg, 8);
+    call_export(&cfg, "release");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(1));
+    assert!(
+        polled.actions.is_empty(),
+        "{} actions",
+        polled.actions.len()
+    );
+    let error = polled.error.expect("skipped actions are reported");
+    assert!(format!("{error:#}").contains("several panes"), "{error:#}");
+}
+
+#[test]
+fn a_rejected_awaiting_handler_releases_its_pane() {
+    let cfg = evaluate(
+        Path::new("origin-reject.ts"),
+        &ts(r#"
+let fail = () => {};
+on("commandFinished", async () => {
+  await new Promise((_, reject) => { fail = reject; });
+});
+export function reject() { setTimeout(() => fail(new Error("boom")), 0); }
+export function later() { setTimeout(() => run(action.newTab()), 0); }
+"#),
+    )
+    .unwrap();
+    finish_command(&cfg, 7);
+    call_export(&cfg, "reject");
+    cfg.shell_handlers
+        .poll(Instant::now() + Duration::from_secs(1));
+    call_export(&cfg, "later");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(2));
+    assert!(matches!(polled.actions.as_slice(), [Action::SpawnTab]));
+    assert_eq!(polled.source_pane, None);
+}
