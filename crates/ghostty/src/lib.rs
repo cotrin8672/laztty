@@ -37,7 +37,7 @@ pub use render_state::{
     RenderCells, RenderCursor, RenderRow, RenderRows, RenderSnapshot, StyleId,
 };
 pub use selection::{SelectionKind, SelectionRange, SelectionSnapshot};
-pub use style::{CellWidth, RenderColors, Style, generated_palette};
+pub use style::{CellWidth, RenderColors, Style};
 pub use values::{
     CursorShape, Image, ImageLayer, ImagePlacement, Modes, ProgressState, Rgb, TerminalProgress,
     UnderlineStyle,

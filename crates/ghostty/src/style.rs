@@ -133,23 +133,25 @@ mod tests {
     }
 }
 
-/// A 256-color palette whose cube (16–231) and gray ramp (232–255) are
-/// interpolated from the 16 base colors and the default colors, as Ghostty's
-/// `palette-generate` does. The cube runs from dark to light even for light
-/// themes, as programs that pick cube colors by index expect.
-pub fn generated_palette(base: &[Rgb; 16], background: Rgb, foreground: Rgb) -> [Rgb; 256] {
-    let mut full = libghostty_vt::color::Palette::default();
-    for (slot, color) in full.0.iter_mut().zip(base) {
-        *slot = native_rgb(*color);
+impl RenderColors {
+    /// A 256-color palette whose cube (16–231) and gray ramp (232–255) are
+    /// interpolated from the 16 base colors and the default colors, as Ghostty's
+    /// `palette-generate` does. The cube runs from dark to light even for light
+    /// themes, as programs that pick cube colors by index expect.
+    pub fn generated_palette(base: &[Rgb; 16], background: Rgb, foreground: Rgb) -> [Rgb; 256] {
+        let mut full = libghostty_vt::color::Palette::default();
+        for (slot, color) in full.0.iter_mut().zip(base) {
+            *slot = native_rgb(*color);
+        }
+        let generated = libghostty_vt::color::Palette::generate(
+            Some(&full),
+            None,
+            native_rgb(background),
+            native_rgb(foreground),
+            false,
+        );
+        generated.0.map(display_rgb)
     }
-    let generated = libghostty_vt::color::Palette::generate(
-        Some(&full),
-        None,
-        native_rgb(background),
-        native_rgb(foreground),
-        false,
-    );
-    generated.0.map(display_rgb)
 }
 
 #[cfg(test)]
@@ -178,7 +180,7 @@ mod generated_palette_tests {
             (rgb(0x1e1e2e), rgb(0xcdd6f4)),
             (rgb(0xeff1f5), rgb(0x4c4f69)),
         ] {
-            let palette = generated_palette(&base(), background, foreground);
+            let palette = RenderColors::generated_palette(&base(), background, foreground);
             assert_eq!(palette[..16], base());
             let (dark, light) = if luma(background) < luma(foreground) {
                 (background, foreground)
@@ -197,7 +199,7 @@ mod generated_palette_tests {
 
     #[test]
     fn generated_cube_differs_from_the_xterm_cube() {
-        let palette = generated_palette(&base(), rgb(0x1e1e2e), rgb(0xcdd6f4));
+        let palette = RenderColors::generated_palette(&base(), rgb(0x1e1e2e), rgb(0xcdd6f4));
         // xterm's index 16 is pure black; the generated one is the background.
         assert_ne!(palette[16], rgb(0x000000));
     }

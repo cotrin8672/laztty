@@ -83,7 +83,11 @@ impl ConfiguredColors {
     pub(crate) fn palette_table(&self) -> [Rgb; 256] {
         if self.generate_extended {
             let base = std::array::from_fn(|i| self.palette(i));
-            laztty_ghostty::generated_palette(&base, self.background(), self.foreground())
+            laztty_ghostty::RenderColors::generated_palette(
+                &base,
+                self.background(),
+                self.foreground(),
+            )
         } else {
             std::array::from_fn(|i| self.palette(i))
         }
