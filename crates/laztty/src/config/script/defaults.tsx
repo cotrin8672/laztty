@@ -1,4 +1,4 @@
-import { tabs, window } from "laztty";
+import { tabs, window, type Tab } from "laztty";
 
 const FOREGROUND = "#e6e8eb";
 const SELECTED_FILL = "#e6e8eb1a";
@@ -11,36 +11,37 @@ const STATUS_OK = "#8edbb4";
 const STATUS_PAUSED = "#f9e2af";
 const STATUS_ERROR = "#f38ba8";
 
-function basename(path) {
+type StatusColor = typeof STATUS_OK | typeof STATUS_PAUSED | typeof STATUS_ERROR;
+
+function basename(path: string): string {
   const trimmed = String(path || "").replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || "";
 }
 
-function programName(program) {
+function programName(program: string): string {
   const name = basename(program);
   const dot = name.lastIndexOf(".");
   return (dot > 0 ? name.slice(0, dot) : name).toLowerCase();
 }
 
-function baseTitle(tab) {
-  if (tab.sshHost || tab.status) {
-    if (tab.sshHost && tab.status) return `${tab.sshHost} · ${tab.status}`;
-    return tab.sshHost || tab.status;
-  }
+function baseTitle(tab: Tab): string {
+  if (tab.sshHost && tab.status) return `${tab.sshHost} · ${tab.status}`;
+  if (tab.sshHost) return tab.sshHost;
+  if (tab.status) return tab.status;
   const directory = basename(tab.cwd);
   const program = programName(tab.program);
   if (!program) return directory;
   return `${program} · ${directory}`;
 }
 
-function tabTitle(tab, list) {
+function tabTitle(tab: Tab, list: readonly Tab[]): string {
   const title = baseTitle(tab);
   const duplicates = list.filter((other) => baseTitle(other) === title).length;
   return duplicates > 1 ? `${title} ${tab.index + 1}` : title;
 }
 
-function statusColor(tab) {
+function statusColor(tab: Tab): StatusColor | undefined {
   if (tab.progress) {
     if (tab.progress.state === "error") return STATUS_ERROR;
     if (tab.progress.state === "paused") return STATUS_PAUSED;
@@ -55,7 +56,7 @@ function statusColor(tab) {
   return STATUS_OK;
 }
 
-function visibleTabs(list) {
+function visibleTabs(list: readonly Tab[]): readonly Tab[] {
   const rows = Math.max(1, Math.floor((window.rows - 3) / 2));
   if (list.length <= rows) return list;
   const active = Math.max(0, list.findIndex((tab) => tab.active));
@@ -66,7 +67,12 @@ function visibleTabs(list) {
   return list.slice(start, start + rows);
 }
 
-function TabRow({ tab, list }) {
+interface TabRowProps {
+  tab: Tab;
+  list: readonly Tab[];
+}
+
+function TabRow({ tab, list }: TabRowProps) {
   const color = statusColor(tab);
   const fill = tab.active ? SELECTED_FILL : undefined;
   return (
