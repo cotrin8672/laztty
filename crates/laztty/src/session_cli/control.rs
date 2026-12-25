@@ -1,6 +1,7 @@
-use super::Target;
+use super::{RemoteTargetArgs, Target};
 use crate::{
     attach_cli,
+    session_pipe::Scope,
     session_wire::{Control, ControlReply, Reply, Request},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -12,6 +13,99 @@ use windows_sys::Win32::System::Console::{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
+/// The same target syntax for every single-request and JSONL control command.
+#[derive(Args)]
+pub(super) struct ControlTarget {
+    /// Session name. Omit inside a laztty pane to use its current session.
+    name: Option<String>,
+    #[command(flatten)]
+    remote: RemoteTargetArgs,
+    /// Bind requests to a particular session instance.
+    #[arg(long, value_name = "ID")]
+    session_id: Option<String>,
+}
+
+pub(super) struct Resolved {
+    pub(super) target: Target,
+    name: String,
+    session_id: Option<String>,
+    pane_id: Option<u64>,
+}
+
+impl ControlTarget {
+    pub(super) fn resolve(self) -> Result<Resolved> {
+        self.resolve_with(|key| std::env::var(key).ok())
+    }
+
+    pub(super) fn resolve_with(self, env: impl Fn(&str) -> Option<String>) -> Result<Resolved> {
+        if let Some(name) = self.name {
+            return Ok(Resolved {
+                target: self.remote.into_target(),
+                name,
+                session_id: self.session_id,
+                pane_id: None,
+            });
+        }
+        ensure!(
+            self.remote.via_ssh.is_none() && !self.remote.ssh_share,
+            "specify a session name with an explicit connection target"
+        );
+        let required = |key| {
+            env(key)
+                .filter(|value| !value.is_empty())
+                .with_context(|| format!("specify a session name: missing {key}"))
+        };
+        let name = required("LAZTTY_SESSION")?;
+        let session_id = required("LAZTTY_SESSION_ID")?;
+        ensure!(
+            self.session_id.as_ref().is_none_or(|id| *id == session_id),
+            "specified session instance does not match the current pane"
+        );
+        let pane_id = required("LAZTTY_PANE_ID")?
+            .parse()
+            .context("invalid LAZTTY_PANE_ID")?;
+        let scope = match required("LAZTTY_SESSION_SCOPE")?.as_str() {
+            "logon" => Scope::Logon,
+            "ssh-share" => Scope::SshShare,
+            _ => bail!("invalid LAZTTY_SESSION_SCOPE"),
+        };
+        Ok(Resolved {
+            target: Target::Local(scope),
+            name,
+            session_id: Some(session_id),
+            pane_id: Some(pane_id),
+        })
+    }
+}
+
+#[derive(Args)]
+#[group(id = "direction", required = true, multiple = false)]
+pub(super) struct DirectionArgs {
+    #[arg(long)]
+    left: bool,
+    #[arg(long)]
+    right: bool,
+    #[arg(long)]
+    up: bool,
+    #[arg(long)]
+    down: bool,
+}
+
+impl DirectionArgs {
+    pub(super) fn into_direction(self) -> Direction {
+        if self.left {
+            Direction::Left
+        } else if self.right {
+            Direction::Right
+        } else if self.up {
+            Direction::Above
+        } else {
+            debug_assert!(self.down);
+            Direction::Below
+        }
+    }
+}
+
 #[derive(Args)]
 pub(super) struct LaunchArgs {
     /// Working directory for the new pane, resolved on the host when using --via-ssh.
@@ -22,40 +116,84 @@ pub(super) struct LaunchArgs {
     pub(super) argv: Vec<String>,
 }
 
-pub(super) fn panes(target: Target, name: String) -> Result<()> {
-    run_request(target, name, Control::Panes {})
-}
+impl Resolved {
+    pub(super) fn pane(&self, explicit: Option<u64>) -> Result<u64> {
+        explicit
+            .or(self.pane_id)
+            .context("specify --pane-id when targeting a named session")
+    }
 
-pub(super) fn split(
-    target: Target,
-    name: String,
-    pane_id: u64,
-    direction: Direction,
-    launch: LaunchArgs,
-) -> Result<()> {
-    let cwd = launch_cwd(&target, launch.cwd)?;
-    run_request(
-        target,
-        name,
-        Control::Split {
+    pub(super) fn split(
+        self,
+        pane_id: Option<u64>,
+        direction: Direction,
+        launch: LaunchArgs,
+    ) -> Result<()> {
+        let pane_id = self.pane(pane_id)?;
+        let cwd = launch_cwd(&self.target, launch.cwd)?;
+        self.request(Control::Split {
             pane_id,
             direction,
             cwd,
             argv: launch.argv,
-        },
-    )
-}
+        })
+    }
 
-pub(super) fn new_tab(target: Target, name: String, launch: LaunchArgs) -> Result<()> {
-    let cwd = launch_cwd(&target, launch.cwd)?;
-    run_request(
-        target,
-        name,
-        Control::NewTab {
+    pub(super) fn new_tab(self, launch: LaunchArgs) -> Result<()> {
+        let cwd = launch_cwd(&self.target, launch.cwd)?;
+        self.request(Control::NewTab {
             cwd,
             argv: launch.argv,
-        },
-    )
+        })
+    }
+
+    pub(super) fn request(self, operation: Control) -> Result<()> {
+        ensure!(
+            attach_cli(STD_OUTPUT_HANDLE),
+            "standard output is unavailable"
+        );
+        let mut client = connect(self.target)?;
+        let valid: fn(&ControlReply) -> bool = match &operation {
+            Control::Panes {} => |reply: &ControlReply| matches!(reply, ControlReply::Panes { .. }),
+            Control::Split { .. } | Control::NewTab { .. } => {
+                |reply: &ControlReply| matches!(reply, ControlReply::Created { .. })
+            }
+            Control::Focus { .. } => {
+                |reply: &ControlReply| matches!(reply, ControlReply::Focused { .. })
+            }
+            Control::Resize { .. } => {
+                |reply: &ControlReply| matches!(reply, ControlReply::Resized { .. })
+            }
+        };
+        let Reply::Controlled(reply) =
+            client.request(control_request(self.name, self.session_id, operation))?
+        else {
+            bail!("unexpected session control response");
+        };
+        ensure!(valid(&reply), "unexpected session control response");
+        let mut output = io::stdout().lock();
+        match reply {
+            ControlReply::Panes { panes } => write_json(&mut output, &panes),
+            _ => write_json(&mut output, &reply),
+        }
+    }
+
+    pub(super) fn stdio(self) -> Result<()> {
+        ensure!(
+            attach_cli(STD_INPUT_HANDLE) && attach_cli(STD_OUTPUT_HANDLE),
+            "session control --stdio requires standard input and output"
+        );
+        let mut client = connect(self.target)?;
+        serve(io::stdin().lock(), io::stdout().lock(), |operation| {
+            client
+                .exchange(control_request(
+                    self.name.clone(),
+                    self.session_id.clone(),
+                    operation,
+                ))
+                .context("session control exchange failed")
+        })
+    }
 }
 
 fn launch_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String>> {
@@ -71,37 +209,6 @@ fn launch_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String>> {
             .map_err(|_| anyhow!("working directory is not Unicode"))
     })
     .transpose()
-}
-
-fn run_request(target: Target, name: String, operation: Control) -> Result<()> {
-    ensure!(
-        attach_cli(STD_OUTPUT_HANDLE),
-        "standard output is unavailable"
-    );
-    let mut client = connect(target)?;
-    let panes_requested = matches!(operation, Control::Panes {});
-    let Reply::Controlled(reply) = client.request(control_request(name, None, operation))? else {
-        bail!("unexpected session control response");
-    };
-    let mut output = io::stdout().lock();
-    match reply {
-        ControlReply::Panes { panes } if panes_requested => write_json(&mut output, &panes),
-        ControlReply::Created { .. } if !panes_requested => write_json(&mut output, &reply),
-        _ => bail!("unexpected session control response"),
-    }
-}
-
-pub(super) fn run_stdio(target: Target, name: String, session_id: Option<String>) -> Result<()> {
-    ensure!(
-        attach_cli(STD_INPUT_HANDLE) && attach_cli(STD_OUTPUT_HANDLE),
-        "session control --stdio requires standard input and output"
-    );
-    let mut client = connect(target)?;
-    serve(io::stdin().lock(), io::stdout().lock(), |operation| {
-        client
-            .exchange(control_request(name.clone(), session_id.clone(), operation))
-            .context("session control exchange failed")
-    })
 }
 
 fn connect(target: Target) -> Result<crate::session_client::SessionClient> {
@@ -168,6 +275,102 @@ fn write_json(output: &mut impl Write, reply: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn current(key: &str) -> Option<String> {
+        Some(
+            match key {
+                "LAZTTY_SESSION" => "here",
+                "LAZTTY_SESSION_ID" => "instance-9",
+                "LAZTTY_PANE_ID" => "17",
+                "LAZTTY_SESSION_SCOPE" => "ssh-share",
+                _ => return None,
+            }
+            .into(),
+        )
+    }
+
+    fn implicit() -> ControlTarget {
+        ControlTarget {
+            name: None,
+            remote: RemoteTargetArgs::default(),
+            session_id: None,
+        }
+    }
+
+    #[test]
+    fn current_target_uses_all_identity_fields_and_no_guessed_scope() {
+        for (scope, expected) in [("logon", Scope::Logon), ("ssh-share", Scope::SshShare)] {
+            let result = implicit()
+                .resolve_with(|key| {
+                    if key == "LAZTTY_SESSION_SCOPE" {
+                        Some(scope.into())
+                    } else {
+                        current(key)
+                    }
+                })
+                .unwrap();
+            assert_eq!(result.target, Target::Local(expected));
+            assert_eq!(result.name, "here");
+            assert_eq!(result.session_id.as_deref(), Some("instance-9"));
+            assert_eq!(result.pane(None).unwrap(), 17);
+            assert_eq!(result.pane(Some(23)).unwrap(), 23);
+        }
+        for missing in [
+            "LAZTTY_SESSION",
+            "LAZTTY_SESSION_ID",
+            "LAZTTY_PANE_ID",
+            "LAZTTY_SESSION_SCOPE",
+        ] {
+            assert!(
+                implicit()
+                    .resolve_with(|key| (key != missing).then(|| current(key)).flatten())
+                    .is_err()
+            );
+            assert!(
+                implicit()
+                    .resolve_with(|key| if key == missing {
+                        Some(String::new())
+                    } else {
+                        current(key)
+                    })
+                    .is_err()
+            );
+        }
+        for (key, invalid) in [
+            ("LAZTTY_PANE_ID", "-1"),
+            ("LAZTTY_PANE_ID", "18446744073709551616"),
+            ("LAZTTY_SESSION_SCOPE", "other"),
+        ] {
+            assert!(
+                implicit()
+                    .resolve_with(|name| if name == key {
+                        Some(invalid.into())
+                    } else {
+                        current(name)
+                    })
+                    .is_err()
+            );
+        }
+        let mut args = implicit();
+        args.session_id = Some("stale".into());
+        assert!(args.resolve_with(current).is_err());
+        let mut args = implicit();
+        args.remote.ssh_share = true;
+        assert!(args.resolve_with(current).is_err());
+    }
+
+    #[test]
+    fn explicitly_named_targets_do_not_inherit_an_unrelated_pane_context() {
+        let mut args = implicit();
+        args.name = Some("other".into());
+        args.session_id = Some("its-instance".into());
+        let result = args.resolve_with(current).unwrap();
+        assert_eq!(result.target, Target::Local(Scope::Logon));
+        assert_eq!(result.name, "other");
+        assert_eq!(result.session_id.as_deref(), Some("its-instance"));
+        assert!(result.pane(None).is_err());
+        assert_eq!(result.pane(Some(11)).unwrap(), 11);
+    }
 
     #[test]
     fn remote_cwd_is_interpreted_on_the_host() {

@@ -89,6 +89,7 @@ struct Live {
 }
 
 pub(super) struct Services {
+    pub scope: crate::session_pipe::Scope,
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
 }
@@ -125,6 +126,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.scope,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.

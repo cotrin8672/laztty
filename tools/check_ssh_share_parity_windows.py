@@ -79,7 +79,10 @@ def fixture_child(folder, label, *args):
         f"\x1b]8;;{LINK_URL}\x1b\\" + "W" * LINK_CELLS +
         "\x1b]8;;\x1b\\" "\x1b[0m"
     )
-    proof = {"cwd": os.getcwd(), "argv": list(args)}
+    proof = {"cwd": os.getcwd(), "argv": list(args),
+             "context": {key: os.environ[key] for key in (
+                 "LAZTTY_EXE", "LAZTTY_SESSION", "LAZTTY_SESSION_ID",
+                 "LAZTTY_PANE_ID", "LAZTTY_SESSION_SCOPE")}}
     marker = folder / f"{label}-{os.getpid()}.json"
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(json.dumps(proof), encoding="utf-8")
@@ -277,6 +280,20 @@ def cli_scenario(test, desktop, proof_dir):
     name = "ssh-parity-cli"
     try:
         pane = new_session(test, desktop, name, proof_dir)
+        proof = child_proof(proof_dir, "host")
+        context = proof["context"]
+        assert context["LAZTTY_SESSION_SCOPE"] == "ssh-share", context
+        assert context["LAZTTY_SESSION"] == name and context["LAZTTY_PANE_ID"] == str(pane), context
+        resolved = subprocess.run([context["LAZTTY_EXE"], "session", "panes"],
+                                  env=dict(test.env, **context), cwd=test.cwd,
+                                  capture_output=True, encoding="utf-8", timeout=15)
+        assert resolved.returncode == 0, resolved
+        assert json.loads(resolved.stdout) == cli_json(test, "panes", name, *SHARED)
+        stale = dict(context, LAZTTY_SESSION_ID="stale")
+        rejected = subprocess.run([context["LAZTTY_EXE"], "session", "panes"],
+                                  env=dict(test.env, **stale), cwd=test.cwd,
+                                  capture_output=True, encoding="utf-8", timeout=15)
+        assert rejected.returncode == 1 and "has been replaced" in rejected.stderr, rejected
         cwd = test.cwd / "relative directory"
         cwd.mkdir()
         for command, label, flags in (

@@ -357,6 +357,19 @@ def fixture(label: str, folder: Path):
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["cli-context"]:
+            result = subprocess.run([os.environ["LAZTTY_EXE"], "session", "panes"],
+                                    capture_output=True, encoding="utf-8", timeout=TIMEOUT)
+            proof = folder / f"context-{label}.json"
+            temporary = proof.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"scope": os.environ["LAZTTY_SESSION_SCOPE"],
+                                             "pane": os.environ["LAZTTY_PANE_ID"],
+                                             "session": os.environ["LAZTTY_SESSION"],
+                                             "id": os.environ["LAZTTY_SESSION_ID"],
+                                             "exit": result.returncode, "stdout": result.stdout,
+                                             "stderr": result.stderr}), encoding="utf-8")
+            temporary.rename(proof)
+            continue
         if parts == ["text-sizing"]:
             text_sizing_probe()
             continue
@@ -577,6 +590,17 @@ def check_control_cli(binary, working, submit, admin, stack):
     assert Path(initial["cwd"]).samefile(working), initial
     assert Path(initial["program"]).samefile(sys._base_executable), initial
 
+    write_line(first, a, "cli-context")
+    proof_path = working / "context-CLI.json"
+    proof = wait_until(lambda _: json.loads(proof_path.read_text(encoding="utf-8")) if proof_path.exists() else None,
+                       lambda value: value is not None, "current-pane CLI")
+    assert proof["scope"] == "logon" and proof["pane"] == str(a) and proof["session"] == name, proof
+    assert proof["exit"] == 0 and json.loads(proof["stdout"]) == [initial], proof
+    assert cli_json("panes", name, "--session-id", proof["id"]) == [initial]
+    assert cli("panes", name, "--session-id", "stale").returncode == 1
+    # No view is focused yet; a non-action reports false, not a guessed target.
+    assert cli_json("focus", name, "--pane-id", str(a), "--right") == {"result": "focused", "moved": False}
+
     split_cwd = caller_cwd / "pane 日本語"
     split_cwd.mkdir()
     split = cli_json("split", name, "--pane-id", str(a), "--right", "--cwd", split_cwd.name,
@@ -588,6 +612,13 @@ def check_control_cli(binary, working, submit, admin, stack):
     for attached in (first, second):
         require_focus(attached, a)
         assert attached.last["tab"] == 0 and attached.last["tabs"] == 2, snapshot_summary(attached.last)
+
+    assert cli_json("resize", name, "--pane-id", str(a), "--right", "--cells", "1") == {
+        "result": "resized", "resized": True,
+    }
+    assert cli_json("resize", name, "--pane-id", str(a), "--left", "--cells", "1") == {
+        "result": "resized", "resized": True,
+    }
 
     missing = (1 << 64) - 1
     rejected = cli("split", name, "--pane-id", str(missing), "--left")

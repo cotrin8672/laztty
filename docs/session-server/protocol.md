@@ -12,6 +12,19 @@
 
 `laztty session control NAME --stdio` は GUI を開かずにセッションを操作する常設クライアント。UTF-8 の JSON を一行送ると一行返る。同じ接続に次の要求を送るときは前の応答を受け取ってから送る。入力行の上限は 256 KiB。セッションの子が使う場合は `--session-id` に `LAZTTY_SESSION_ID` を指定すると、同名セッションの作り直しを検出できる。
 
+現在のペインからは名前とペイン ID を省略できます。サーバーが子プロセスへ渡した `LAZTTY_SESSION`、`LAZTTY_SESSION_ID`、`LAZTTY_PANE_ID`、`LAZTTY_SESSION_SCOPE`（`logon` / `ssh-share`）を使い、同じ名前の別セッションには接続しません。欠落や不正値、世代の不一致はエラーになります。通常の SSH で別のマシンへログインしただけでは、この情報は自動では共有されません。
+
+```powershell
+laztty session panes
+laztty session split --right
+laztty session new-tab
+laztty session resize --right --cells 3
+laztty session focus --right
+laztty session control --stdio
+```
+
+外部から指定する場合は、明示したセッション名・ペイン ID と、必要なら `--ssh-share` / `--via-ssh HOST` および `--session-id ID` を使用します。名前を明示した場合、呼び出し元の別セッションの情報は混ぜません。単発の focus/resize も JSON Lines と同じ操作・結果です。focus は対象ペインを選択中のフォーカス済み GUI が一意なときにだけ移動し、作成したタブや分割ペインには GUI を勝手に切り替えません。
+
 | 要求の `op` | フィールド | 成功時の `result` とデータ |
 | --- | --- | --- |
 | `panes` | なし | `panes` と全タブのペイン一覧 |

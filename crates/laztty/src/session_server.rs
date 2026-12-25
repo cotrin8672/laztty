@@ -520,6 +520,7 @@ impl Server {
                 id,
                 launch,
                 session::Services {
+                    scope: self.scope,
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
                 },

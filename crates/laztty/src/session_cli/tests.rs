@@ -244,8 +244,8 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
     let ParsedSession::Command {
         command:
             SessionCommand::Split {
-                pane_id: 4,
-                right: true,
+                pane_id: Some(4),
+                direction,
                 launch,
                 ..
             },
@@ -254,8 +254,44 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
     else {
         panic!("expected split");
     };
+    assert_eq!(direction.into_direction(), laztty_session::Direction::Right);
     assert_eq!(launch.argv, argv);
     assert!(window_args.is_empty());
+}
+
+#[test]
+fn control_commands_accept_current_target_and_reject_invalid_directions_or_resize() {
+    for args in [
+        &["panes"][..],
+        &["split", "--left"],
+        &["new-tab"],
+        &["control", "--stdio"],
+        &["focus", "--down"],
+        &["resize", "--up", "--cells", "1"],
+        &[
+            "resize",
+            "other",
+            "--pane-id",
+            "0",
+            "--session-id",
+            "id",
+            "--right",
+            "--cells",
+            "3",
+        ],
+    ] {
+        assert!(parse_args(args).is_ok(), "{args:?}");
+    }
+    for args in [
+        &["focus"][..],
+        &["focus", "--left", "--right"],
+        &["resize", "--left"],
+        &["resize", "--left", "--cells", "0"],
+        &["resize", "--left", "--cells=-1"],
+        &["resize", "--left", "--cells", "2147483648"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
 }
 
 #[test]
@@ -375,14 +411,18 @@ fn shared_control_commands_route_to_the_explicit_host_without_generation_forward
             };
             assert!(window_args.is_empty());
             let target = match command {
-                SessionCommand::Close { target, .. }
-                | SessionCommand::Panes { target, .. }
+                SessionCommand::Close { target, .. } => target.into_target(),
+                SessionCommand::Panes { target, .. }
                 | SessionCommand::Split { target, .. }
                 | SessionCommand::NewTab { target, .. }
-                | SessionCommand::Control { target, .. } => target,
+                | SessionCommand::Control { target, .. }
+                | SessionCommand::Focus { target, .. }
+                | SessionCommand::Resize { target, .. } => {
+                    target.resolve_with(|_| None).unwrap().target
+                }
                 _ => panic!("unexpected command for {args:?}"),
             };
-            assert_eq!(&target.into_target(), expected, "{args:?}");
+            assert_eq!(&target, expected, "{args:?}");
         }
         for bad in [
             &["--ssh-share", "--via-ssh", "host"][..],
@@ -568,6 +608,8 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
         &["close", "--help"],
         &["panes", "--help"],
         &["split", "--help"],
+        &["focus", "--help"],
+        &["resize", "--help"],
         &["new-tab", "--help"],
         &["control", "--help"],
     ] {
