@@ -459,8 +459,11 @@ impl AttachedWindow {
                     .options
                     .shell_handlers
                     .dispatch(&event)
-                    .and_then(|action| {
-                        action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
+                    .and_then(|actions| {
+                        for action in actions {
+                            self.perform(action, Some(event.pane_id))?;
+                        }
+                        Ok(())
                     });
                 if let Err(error) = result {
                     self.show_notice(format!("Shell event handler: {error:#}"));

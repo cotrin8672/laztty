@@ -26,10 +26,12 @@ const SUPER: u8 = 8;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
-    keys: Vec<(String, u8)>,
+    pub(super) keys: Vec<(String, u8)>,
     pub(super) lhs: String,
     pub(super) action: Action,
     pub(super) desc: Option<String>,
+    #[serde(default)]
+    pub(super) nowait: bool,
 }
 
 fn chord(key: &str, mask: u8) -> Result<Chord> {
@@ -166,11 +168,13 @@ impl KeyMap {
         let Some(table) = self.tables.get(mode) else {
             return (None, false);
         };
-        let exact = table.get(keys).map(|b| &b.action);
-        let longer = table
-            .range::<[Chord], _>((Excluded(keys), Unbounded))
-            .next()
-            .is_some_and(|(k, _)| k.starts_with(keys));
+        let exact_binding = table.get(keys);
+        let exact = exact_binding.map(|binding| &binding.action);
+        let longer = !exact_binding.is_some_and(|binding| binding.nowait)
+            && table
+                .range::<[Chord], _>((Excluded(keys), Unbounded))
+                .next()
+                .is_some_and(|(k, _)| k.starts_with(keys));
         (exact, longer)
     }
     pub fn lookup(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {

@@ -4,6 +4,11 @@ use crate::terminal_input::append_text;
 use laztty_terminal_api::{Key, KeyAction, PhysicalKey};
 use std::{ptr::null_mut, time::Instant};
 
+fn config(body: &str) -> crate::config::Config {
+    let source = format!("import {{ action, keymap }} from \"laztty\";\n{body}\n");
+    crate::config::evaluate(std::path::Path::new("keys.ts"), &source).unwrap()
+}
+
 fn native(keyboard: &mut Keyboard, message: u32, value: WPARAM, scan: u8, repeats: u16) {
     keyboard.push_native(
         NativeInput {
@@ -206,14 +211,12 @@ fn cancel_composition_clears_active_preedit_and_pane() {
 
 #[test]
 fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
-    let config = crate::config::evaluate(
-        std::path::Path::new("leader.lua"),
-        r#"local laztty = require 'laztty'
-            laztty.g.mapleader='<C-q>'
-            laztty.keymap.set('n','<leader>x', laztty.action.send_string('used'))
-            return {}"#,
-    )
-    .unwrap();
+    let config = config(
+        r#"
+        keymap.leader = "<C-q>";
+        keymap.set("n", "<leader>x", action.sendText("used"));
+    "#,
+    );
     let keys = config.keymap;
     let mut state = ShortcutState::new(keys);
     let start = Instant::now();
@@ -263,14 +266,12 @@ fn leader_reports_repaint_transitions_and_expires_at_its_deadline() {
 
 #[test]
 fn one_shot_webview_capture_expires_without_a_queued_action() {
-    let config = crate::config::evaluate(
-        std::path::Path::new("one-shot.lua"),
-        r#"local laztty = require 'laztty'
-            laztty.keymap.set('once','z','z')
-            laztty.keymap.set('n','<F8>g','g')
-            return {}"#,
-    )
-    .unwrap();
+    let config = config(
+        r#"
+        keymap.set("once", "z", "z");
+        keymap.set("n", "<F8>g", "g");
+    "#,
+    );
     let keys = config.keymap;
     let chord = PrintableShortcut {
         vk: u16::from(b'Z'),
@@ -296,15 +297,13 @@ fn one_shot_webview_capture_expires_without_a_queued_action() {
 
 #[test]
 fn key_functions_reach_the_terminal_but_not_a_focused_page() {
-    let config = crate::config::evaluate(
-        std::path::Path::new("functions.lua"),
-        r#"local laztty = require 'laztty'
-            laztty.g.mapleader='<F8>'
-            laztty.keymap.set('n','h', function() end)
-            laztty.keymap.set('n','<leader>h', function() end)
-            return {}"#,
-    )
-    .unwrap();
+    let config = config(
+        r#"
+        keymap.leader = "<F8>";
+        keymap.set("n", "h", () => {});
+        keymap.set("n", "<leader>h", () => {});
+    "#,
+    );
     let keys = config.keymap;
     let mut state = ShortcutState::new(keys);
     let h = u16::from(b'H');
@@ -331,17 +330,15 @@ fn key_functions_reach_the_terminal_but_not_a_focused_page() {
 
 #[test]
 fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
-    let config = crate::config::evaluate(
-        std::path::Path::new("prepare-step.lua"),
-        r#"local laztty = require 'laztty'
-            laztty.g.mapleader='<F8>'
-            laztty.keymap.set('n','h', function() end)
-            laztty.keymap.set('n','<leader>q','q')
-            laztty.keymap.set('n','j', laztty.action.copy_or_interrupt())
-            laztty.keymap.set('n','m', laztty.action.send_string('direct'))
-            return {}"#,
-    )
-    .unwrap();
+    let config = config(
+        r#"
+        keymap.leader = "<F8>";
+        keymap.set("n", "h", () => {});
+        keymap.set("n", "<leader>q", "q");
+        keymap.set("n", "j", action.copyOrInterrupt());
+        keymap.set("n", "m", action.sendText("direct"));
+    "#,
+    );
     let keys = config.keymap;
     let mut state = ShortcutState::new(keys);
     let none = KeyModifiers::default();
@@ -373,7 +370,7 @@ fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
         from_callback.decision,
         ShortcutDecision::Action {
             action: Action::SendString(_),
-            from_lua: true
+            from_handler: true
         }
     ));
 
@@ -385,7 +382,7 @@ fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
         direct.decision,
         ShortcutDecision::Action {
             action: Action::SendString(_),
-            from_lua: false
+            from_handler: false
         }
     ));
 
@@ -409,15 +406,15 @@ fn prepare_shortcut_step_tracks_leader_cancel_and_lua_origin() {
 
 #[test]
 fn ambiguous_prefix_times_out_to_shorter_binding_and_mismatch_replays_before_new_key() {
-    let cfg = crate::config::evaluate(
-        std::path::Path::new("sequences.lua"),
+    let cfg = config(
         r#"
-        local l=require'laztty'; local s=l.keymap.set
-        l.o.timeoutlen=30
-        s('n','a','one'); s('n','abc','three'); s('n','x','other'); s('n','jk','only')
-        return {}"#,
-    )
-    .unwrap();
+        keymap.timeout = 30;
+        keymap.set("n", "a", "one");
+        keymap.set("n", "abc", "three");
+        keymap.set("n", "x", "other");
+        keymap.set("n", "jk", "only");
+    "#,
+    );
     let plain = KeyModifiers::default();
     let start = Instant::now();
     let end = start + std::time::Duration::from_millis(30);
@@ -440,11 +437,7 @@ fn ambiguous_prefix_times_out_to_shorter_binding_and_mismatch_replays_before_new
 
 #[test]
 fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
-    let cfg = crate::config::evaluate(
-        std::path::Path::new("native.lua"),
-        "local l=require'laztty'; l.keymap.set('n','<S-F4>x','done'); return {}",
-    )
-    .unwrap();
+    let cfg = config(r#"keymap.set("n", "<S-F4>x", "done");"#);
     let start = Instant::now();
     let mods = KeyModifiers {
         shift: true,
@@ -513,16 +506,19 @@ fn timed_out_or_mismatched_native_prefix_keeps_press_and_release() {
 
 #[test]
 fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
-    let cfg = crate::config::evaluate(
-        std::path::Path::new("page.lua"),
+    let cfg = config(
         r#"
-        local l=require 'laztty'; local set=l.keymap.set
-        set('n','jk','mapped'); set('n','JZ','shifted'); set('n','<Tab>x','tab');
-        set('n','gg','long'); set('n','g','direct');
-        set('n','hh','long'); set('n','h',function() end);
-        set('n','<F8>r','resize'); set('n','<F8>rx','longer'); return {}"#,
-    )
-    .unwrap();
+        keymap.set("n", "jk", "mapped");
+        keymap.set("n", "JZ", "shifted");
+        keymap.set("n", "<Tab>x", "tab");
+        keymap.set("n", "gg", "long");
+        keymap.set("n", "g", "direct");
+        keymap.set("n", "hh", "long");
+        keymap.set("n", "h", () => {});
+        keymap.set("n", "<F8>r", "resize");
+        keymap.set("n", "<F8>rx", "longer");
+    "#,
+    );
     let mut state = ShortcutState::new(cfg.keymap);
     let none = KeyModifiers::default();
     let capture = state.printable_shortcuts();
@@ -565,4 +561,25 @@ fn focused_page_keeps_editing_keys_and_never_queues_a_terminal_action() {
         matches!(state.resolve(b'K'.into(),none,false,false,now,None).0,
         Shortcut::Action(Action::SendString(s)) if s=="mapped")
     );
+}
+
+#[test]
+fn nowait_binding_commits_without_waiting_for_a_longer_sequence() {
+    let config = config(
+        r#"
+        keymap.set("n", "a", action.newTab(), { nowait: true });
+        keymap.set("n", "ab", action.showLauncher());
+    "#,
+    );
+    let mut state = ShortcutState::new(config.keymap);
+    let (shortcut, _) = state.resolve(
+        u16::from(b'A'),
+        KeyModifiers::default(),
+        false,
+        false,
+        Instant::now(),
+        None,
+    );
+    assert!(matches!(shortcut, Shortcut::Action(Action::SpawnTab)));
+    assert_eq!(state.leader_deadline, None);
 }

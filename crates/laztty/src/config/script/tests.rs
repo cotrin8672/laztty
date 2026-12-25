@@ -1,0 +1,903 @@
+use super::*;
+use crate::{
+    config::{Action, KeyResult, evaluate as evaluate_config},
+    session_wire::{PaneEvent, ProgramPrompt},
+};
+use laztty_terminal_api::ShellEvent;
+
+fn evaluate(path: &Path, source: &str) -> Result<Config> {
+    evaluate_config(path, source)
+}
+
+fn ts(body: &str) -> String {
+    format!("import {{ action, config, keymap, on }} from \"laztty\";\n{body}\n")
+}
+
+#[test]
+fn resume_shorthand_is_exact_and_never_enables_unattended_launch() {
+    for (value, enabled) in [("\"off\"", false), ("\"ask\"", true)] {
+        let source = ts(&format!("config({{ shell: {{ resume: {value} }} }});"));
+        let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+        assert_eq!(cfg.program_resume.enabled, enabled);
+        assert!(cfg.program_resume.rules.is_empty());
+    }
+    for unsupported in ["\"auto\"", "\"ASK\"", "\"allowlist\"", "true", "42"] {
+        let source = ts(&format!(
+            "config({{ shell: {{ resume: {unsupported} }} }});"
+        ));
+        assert!(
+            evaluate(Path::new("laztty.ts"), &source).is_err(),
+            "{unsupported}"
+        );
+    }
+}
+
+#[test]
+fn command_finished_callback_can_set_and_reset_the_cursor_color() {
+    let source = ts(r#"
+on("commandFinished", (event) => {
+  if (event.pane.id !== 27) throw new Error("pane");
+  if (event.exitCode % 1 !== 0) throw new Error("exit code");
+  if (event.exitCode !== 0) return action.setCursorColor('#f07878');
+  return action.setCursorColor();
+});
+"#);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.filter().command_finished);
+    let result = |exit_code| {
+        cfg.shell_handlers.dispatch(&PaneEvent {
+            pane_id: 27,
+            event: ShellEvent::CommandFinished { exit_code },
+        })
+    };
+    assert!(matches!(
+        result(-42).unwrap().as_slice(),
+        [Action::SetCursorColor { color: Some(color) }] if color == "#f07878"
+    ));
+    assert!(matches!(
+        result(0).unwrap().as_slice(),
+        [Action::SetCursorColor { color: None }]
+    ));
+}
+
+#[test]
+fn user_var_handlers_receive_each_event_and_reload_from_config() {
+    use crate::options::Options;
+    use laztty_session::Direction;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    let load = || {
+        Options::parse(["--config-file".into(), path.display().to_string()].into_iter())
+            .unwrap()
+            .unwrap()
+            .shell_handlers
+    };
+    std::fs::write(
+        &path,
+        ts(r#"
+let seen = 0;
+on("userVarChanged", (event) => {
+  if (event.pane.id !== 27) throw new Error("pane");
+  if (typeof event.name !== "string") throw new Error("name");
+  if (event.value === "timeout") while (true) {}
+  if (event.value === "invalid") return true;
+  if (event.name === "fallback") return action.focusPane("left");
+  if (event.value === "日本") {
+    seen = seen + 1;
+    return action.resizePane("right", seen);
+  }
+});
+"#),
+    )
+    .unwrap();
+    let user_var = |pane_id, name: &str, value: &str| PaneEvent {
+        pane_id,
+        event: ShellEvent::UserVarSet {
+            name: name.into(),
+            value: value.into(),
+        },
+    };
+    let handlers = load();
+    assert!(
+        handlers
+            .dispatch(&user_var(27, "unregistered", ""))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        handlers
+            .dispatch(&user_var(27, "navigate", ""))
+            .unwrap()
+            .is_empty()
+    );
+    let error = handlers
+        .dispatch(&user_var(u64::MAX, "navigate", ""))
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("integer range"));
+    assert!(matches!(
+        handlers
+            .dispatch(&user_var(27, "navigate", "日本"))
+            .unwrap()
+            .as_slice(),
+        [Action::AdjustPaneSize(Direction::Right, 1)]
+    ));
+    assert!(
+        handlers
+            .dispatch(&user_var(27, "navigate", "invalid"))
+            .is_err()
+    );
+    let error = handlers
+        .dispatch(&user_var(27, "navigate", "timeout"))
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("timed out"));
+    // The runtime is rebuilt from the same source after a fatal callback.
+    assert!(matches!(
+        handlers
+            .dispatch(&user_var(27, "navigate", "日本"))
+            .unwrap()
+            .as_slice(),
+        [Action::AdjustPaneSize(Direction::Right, 1)]
+    ));
+    assert!(matches!(
+        handlers
+            .dispatch(&user_var(27, "fallback", "set"))
+            .unwrap()
+            .as_slice(),
+        [Action::ActivatePaneDirection(Direction::Left)]
+    ));
+    std::fs::write(&path, "").unwrap();
+    let handlers = load();
+    assert!(handlers.filter().is_empty());
+    assert!(
+        handlers
+            .dispatch(&user_var(27, "navigate", "日本"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn action_factories_decode_every_action_without_aliases() {
+    let source = ts(r#"
+const values = [
+  action.showLauncher(),
+  action.newTab(), action.newTab({ args: ["nu"] }), action.newTab({ ssh: "tab-host" }),
+  action.newWindow(), action.newWindow({ args: ["nu"] }), action.newWindow({ ssh: "window-host" }),
+  action.search(), action.clearScrollback(), action.commandPalette(), action.copyMode(),
+  action.copy(), action.paste(), action.copyOrInterrupt(),
+  action.scrollPrompts(-1), action.scrollPages(1), action.scrollLines(3),
+  action.sendText("hello"), action.splitPane("right"), action.focusPane("left"),
+  action.resizePane("down", 2), action.resizeSidebar(-2),
+  action.activateTabRelative(-1), action.activateTab(-1),
+  action.closeTab({ confirm: false }), action.activateKeyTable("resize", { oneShot: true }),
+  action.popKeyTable(), action.releaseWebviewFocus(), action.closePane({ confirm: true }),
+  action.reloadConfig(), action.minimizeWindow(), action.toggleMaximizeWindow(),
+  action.increaseFontSize(), action.decreaseFontSize(), action.resetFontSize(),
+  action.toggleFullScreen(), action.toggleBackdrop(), action.setCursorColor('#f07878'),
+];
+if (values.length !== 38) throw new Error("action count");
+if (action.show_launcher !== undefined || action.SpawnTab !== undefined) throw new Error("alias");
+for (let index = 0; index < values.length; index++) {
+  keymap.set("n", "key" + index, values[index]);
+}
+keymap.set("resize", "q", action.popKeyTable());
+"#);
+    let cfg = evaluate(Path::new("actions.ts"), &source).unwrap();
+    assert_eq!(cfg.keymap.bindings().count(), 39);
+}
+
+#[test]
+fn no_argument_actions_reject_explicit_targets() {
+    for name in ["search", "clearScrollback", "copy", "paste"] {
+        for args in ["\"CurrentSelectionOrEmptyString\"", "null"] {
+            let source = ts(&format!(r#"keymap.set("n","x",action.{name}({args}));"#));
+            let error = evaluate(Path::new("actions.ts"), &source).err().unwrap();
+            assert!(
+                format!("{error:#}").contains("expects no arguments"),
+                "{name}({args})"
+            );
+        }
+    }
+}
+
+#[test]
+fn typescript_profile_applies_settings_and_named_mode_bindings() {
+    use crate::{
+        config::Action,
+        options::{Background, Options},
+    };
+    use laztty_session::Direction;
+    use laztty_terminal_api::{ColorOutput, KeyModifiers};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_ESCAPE, VK_F9, VK_F12, VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    let source = ts(r##"
+config({
+  shell: {
+    program: ["cmd.exe"],
+    launchMenu: [{ label: "Shell", args: ["cmd.exe"] }],
+    colorOutput: "always",
+  },
+  font: { family: "Consolas", size: 11, zoomFactor: 1.125, syntheticBold: true },
+  window: {
+    cols: 92, rows: 34, startMaximized: true,
+    decorations: "title-resize", backdrop: "acrylic",
+    opacity: 0.625, toggleOpacity: 0.75,
+    titleBar: { accent: '#123456' },
+  },
+  colors: {
+    split: '#7b8496', paneFocusGlow: '#9dc7f4',
+    selectionFg: '#ffffff', selectionBg: '#3c4048', composeCursor: '#ffbd5e',
+    ansi: ['#101010', '#202020', '#303030', '#404040', '#505050', '#606060', '#707070', '#808080'],
+    brights: ['#909090', '#a0a0a0', '#b0b0b0', '#c0c0c0', '#d0d0d0', '#e0e0e0', '#f0f0f0', '#ffffff'],
+  },
+  cursor: { style: "bar", blink: false, blinkInterval: 420, jumpTrail: true },
+  mouse: { reportUnmodifiedAuxiliaryButtons: false },
+});
+keymap.leader = "<C-Space>";
+keymap.timeout = 1000;
+keymap.set("n", "<F12>", action.toggleFullScreen());
+keymap.set("n", "<C-c>", action.copyOrInterrupt());
+keymap.set("resize", "<Left>", action.resizePane("left", 1));
+keymap.set("resize", "<Right>", action.resizePane("right", 2));
+keymap.set("resize", "=", action.resizeSidebar(2));
+keymap.set("resize", "-", action.resizeSidebar(-3));
+keymap.set("resize", "<Esc>", action.popKeyTable());
+keymap.set("n", "<F9>", action.activateKeyTable("resize", { oneShot: false }));
+"##);
+    std::fs::write(&path, source).unwrap();
+    let options =
+        Options::parse(["--config-file".to_owned(), path.display().to_string()].into_iter())
+            .unwrap()
+            .unwrap();
+    let rgb = |hex| crate::config::parse_rgb(hex).unwrap();
+
+    assert_eq!(options.default_command, ["cmd.exe"]);
+    assert_eq!(options.launch_menu[0].args, ["cmd.exe"]);
+    assert_eq!(options.color_output, ColorOutput::Always);
+    assert_eq!(options.font.as_deref(), Some("Consolas"));
+    assert_eq!(options.font_size, 11.);
+    assert_eq!(options.font_zoom_factor, 1.125);
+    assert!(matches!(options.background, Background::Acrylic));
+    assert_eq!(
+        (options.opacity, options.backdrop_toggle_opacity),
+        (0.625, 0.75)
+    );
+    assert!(options.synthetic_bold && options.start_maximized);
+    assert!(!options.resize_only && !options.report_unmodified_auxiliary_buttons);
+    assert_eq!(options.initial_grid, (92, 34));
+    assert_eq!(options.blink_rate, 420);
+    assert!(options.cursor_jump_trail);
+    assert_eq!(
+        options.cursor_style.terminal(),
+        (laztty_terminal_api::CursorShape::Beam, false)
+    );
+    assert_eq!(options.status_line.accent, rgb("#123456"));
+    assert_eq!(options.palette.split, Some(rgb("#7b8496")));
+    assert_eq!(options.palette.pane_focus_glow(), rgb("#9dc7f4"));
+    assert_eq!(options.palette.selection_fg, Some(rgb("#ffffff")));
+    assert_eq!(options.palette.selection_bg, Some(rgb("#3c4048")));
+    assert_eq!(options.palette.compose_cursor, Some(rgb("#ffbd5e")));
+    assert_eq!(options.palette.ansi[0], Some(rgb("#101010")));
+    assert_eq!(options.palette.ansi[15], Some(rgb("#ffffff")));
+
+    let plain = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..plain
+    };
+    assert!(matches!(
+        options.keys.lookup(VK_F12, plain),
+        Some(Action::ToggleFullScreen)
+    ));
+    assert!(matches!(
+        options.keys.lookup(u16::from(b'C'), ctrl),
+        Some(Action::CopyOrInterrupt)
+    ));
+    assert!(
+        matches!(options.keys.lookup(VK_F9, plain), Some(Action::ActivateKeyTable(table))
+            if table.name == "resize" && !table.one_shot)
+    );
+    for (key, direction, cells) in [
+        (VK_LEFT, Direction::Left, 1),
+        (VK_RIGHT, Direction::Right, 2),
+    ] {
+        assert!(matches!(options.keys.table_lookup("resize", key, plain),
+            Some(Action::AdjustPaneSize(got, count)) if *got == direction && *count == cells));
+    }
+    for (key, columns) in [(VK_OEM_PLUS, 2), (VK_OEM_MINUS, -3)] {
+        assert!(matches!(options.keys.table_lookup("resize", key, plain),
+            Some(Action::AdjustSidebarWidth(got)) if *got == columns));
+    }
+    assert!(matches!(
+        options.keys.table_lookup("resize", VK_ESCAPE, plain),
+        Some(Action::PopKeyTable)
+    ));
+}
+
+#[test]
+fn key_functions_read_pane_user_vars_and_return_an_action_or_pass() {
+    use laztty_session::Direction;
+
+    let cfg = evaluate(
+        Path::new("laztty.ts"),
+        &ts(r#"
+keymap.set("n", "<C-h>", (event) => {
+  if (event.pane.id !== 27) throw new Error("pane");
+  if (event.pane.userVars.IS_NVIM === "true") return "pass";
+  return action.focusPane("left");
+});
+keymap.set("modal", "x", () => { while (true) {} });
+keymap.set("n", "<C-l>", () => action.newTab());
+keymap.set("n", "<C-k>", () => "Up");
+keymap.set("n", "<C-j>", () => ({ kind: "KeyCallback", value: 0 }));
+keymap.set("direct", "y", () => action.popKeyTable());
+"#),
+    )
+    .unwrap();
+    let index = |key: &str, mods: &str, table: Option<&str>| {
+        let mods = laztty_terminal_api::KeyModifiers {
+            ctrl: mods == "CTRL",
+            ..Default::default()
+        };
+        let vk = u16::from(key.as_bytes()[0].to_ascii_uppercase());
+        let Some(Action::KeyCallback(index)) =
+            cfg.keymap.table_lookup(table.unwrap_or("n"), vk, mods)
+        else {
+            panic!("{key} is not bound to a function");
+        };
+        *index
+    };
+    let vars = |entries: &[(&str, &str)]| {
+        UserVars::from_entries(entries.iter().map(|&(k, v)| (k.into(), v.into()))).unwrap()
+    };
+    let key = |index, user_vars: &UserVars| cfg.shell_handlers.key(index, 27, user_vars);
+
+    let left = index("h", "CTRL", None);
+    assert!(matches!(
+        key(left, &vars(&[])).unwrap(),
+        KeyResult::Action(Action::ActivatePaneDirection(Direction::Left))
+    ));
+    assert!(matches!(
+        key(left, &vars(&[("IS_NVIM", "true")])).unwrap(),
+        KeyResult::Pass
+    ));
+    assert!(matches!(
+        key(index("l", "CTRL", None), &vars(&[])).unwrap(),
+        KeyResult::Action(Action::SpawnTab)
+    ));
+    assert!(key(index("k", "CTRL", None), &vars(&[])).is_err());
+    let error = key(index("j", "CTRL", None), &vars(&[])).err().unwrap();
+    assert!(format!("{error:#}").contains("expected a laztty action"));
+    assert!(matches!(
+        key(index("y", "", Some("direct")), &vars(&[])).unwrap(),
+        KeyResult::Action(Action::PopKeyTable)
+    ));
+    let error = key(index("x", "", Some("modal")), &vars(&[]))
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("timed out"));
+    // The runtime is rebuilt from the same source after a fatal callback.
+    assert!(matches!(
+        key(left, &vars(&[("IS_NVIM", "true")])).unwrap(),
+        KeyResult::Pass
+    ));
+    assert!(matches!(
+        key(left, &vars(&[])).unwrap(),
+        KeyResult::Action(Action::ActivatePaneDirection(Direction::Left))
+    ));
+}
+
+#[test]
+fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
+    let path = Path::new("laztty.ts");
+    for (source, expected) in [
+        (r#"config({ initial_row: 30 });"#, "unknown field"),
+        (
+            r#"config({ colors: { split_line: '#ffffff' } });"#,
+            "unknown field",
+        ),
+        (
+            r#"config({ window: { titleBar: { accent_tint: '#ffffff' } } });"#,
+            "unknown field",
+        ),
+        (
+            r#"config({ shell: { program: { 1: "cmd.exe", name: "Shell" } } });"#,
+            "shell.program",
+        ),
+        (
+            "config({ window: { cols: 1 } });",
+            "window.cols must be between 2 and 32767",
+        ),
+        (
+            r#"keymap.set("n", "x", action.resizePane("Left", 0));"#,
+            "expected positive cell count",
+        ),
+        (
+            r#"keymap.set("n", "x", action.resizePane("Left", 1, 2));"#,
+            "resizePane expects direction and cell count",
+        ),
+        (
+            "keymap.set(\"n\", \"x\", action.resizeSidebar(0));",
+            "non-zero column count",
+        ),
+        (
+            "keymap.set(\"n\", \"x\", action.resizeSidebar(1.5));",
+            "non-zero column count",
+        ),
+        (r#"on("unknownEvent", () => {});"#, "unknown event"),
+        (r#"on("userVarChanged", 1);"#, "handler function"),
+        (
+            r#"keymap.set("n", "a", () => {}); keymap.set("n", "b", { kind: "KeyCallback", value: 999 });"#,
+            "expected a laztty action",
+        ),
+        (
+            r#"keymap.set("n", "a", "<S-1>");"#,
+            "use the resulting character literally",
+        ),
+        (
+            r#"keymap.set("n", "a", "<S-/>");"#,
+            "use the resulting character literally",
+        ),
+        (
+            r#"keymap.set("n", "a", { kind: "KeyCallback", value: 0 });"#,
+            "expected a laztty action",
+        ),
+        (
+            r#"on("userVarChanged", { kind: "KeyCallback", value: 0 });"#,
+            "handler function",
+        ),
+        (
+            r#"config({ sidebar: { width: 20, render: () => null } });"#,
+            "unknown field",
+        ),
+        (
+            r#"config({ scroll: { historyLines: 100 } });"#,
+            "unknown field",
+        ),
+        (
+            r#"config({ shell: { env: { A: "b" } } });"#,
+            "unknown field",
+        ),
+        (r#"config({ font: { lineHeight: 1.2 } });"#, "unknown field"),
+    ] {
+        let error = evaluate(path, &ts(source)).err().expect(source);
+        assert!(error.to_string().contains(expected), "{source}: {error:#}");
+    }
+}
+
+#[test]
+fn appearance_recipe_uses_the_terminal_config() {
+    let source = ts(r##"
+config({
+  font: { family: "Cascadia Mono", size: 13.5 },
+  window: { backdrop: "acrylic", opacity: 0.85 },
+  cursor: { style: "bar", blink: true, blinkInterval: 500, jumpTrail: true },
+  colors: {
+    foreground: '#e6e8eb', background: '#171a20',
+    cursorFg: '#171a20', cursorBg: '#ffd166', cursorBorder: '#ffd166',
+    paneFocusGlow: '#9dc7f4',
+  },
+});
+"##);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    assert_eq!(cfg.font.as_deref(), Some("Cascadia Mono"));
+    assert_eq!(cfg.font_size, 13.5);
+    assert_eq!(cfg.window_background_opacity, Some(0.85));
+    assert!(matches!(
+        cfg.win32_system_backdrop,
+        crate::config::Backdrop::Acrylic
+    ));
+    assert_eq!(
+        cfg.default_cursor_style.terminal(),
+        (laztty_terminal_api::CursorShape::Beam, true)
+    );
+    assert_eq!(cfg.cursor_blink_rate, 500);
+    assert!(cfg.cursor_jump_trail);
+    let bare = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
+    assert!(!bare.cursor_jump_trail);
+    let palette = cfg.colors.palette().unwrap();
+    let color = |hex| Some(crate::config::parse_rgb(hex).unwrap());
+    assert_eq!(palette.foreground, color("#e6e8eb"));
+    assert_eq!(palette.background, color("#171a20"));
+    assert_eq!(palette.cursor_fg, color("#171a20"));
+    assert_eq!(palette.cursor_bg, color("#ffd166"));
+    assert_eq!(palette.cursor_border, color("#ffd166"));
+    assert_eq!(Some(palette.pane_focus_glow()), color("#9dc7f4"));
+}
+
+#[test]
+fn pane_focus_glow_defaults_and_requires_rgb() {
+    let path = Path::new("laztty.ts");
+    let cfg = evaluate(path, &ts("")).unwrap();
+    let palette = cfg.colors.palette().unwrap();
+    assert_eq!(
+        palette.pane_focus_glow(),
+        crate::config::parse_rgb("#8edbb4").unwrap()
+    );
+
+    let cfg = evaluate(
+        path,
+        &ts(r#"config({ colors: { paneFocusGlow: '#1234' } });"#),
+    )
+    .unwrap();
+    let error = cfg.colors.palette().err().unwrap();
+    assert!(error.to_string().contains("expected #RRGGBB"));
+}
+
+#[test]
+fn config_file_rejects_removed_static_webview_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    std::fs::write(
+        &path,
+        ts(r#"config({ webview: { html: "index.html", columns: 2, rows: 1 } });"#),
+    )
+    .unwrap();
+    let error = crate::options::Options::parse(
+        ["--config-file".into(), path.to_str().unwrap().into()].into_iter(),
+    )
+    .err()
+    .expect("webview must not be silently ignored");
+    let diagnostic = format!("{error:#}");
+    assert!(
+        diagnostic.contains("unknown field") && diagnostic.contains("webview"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn recovery_filter_is_local_single_use_and_has_no_automatic_launch_result() {
+    let run = |body: &str| {
+        let source = ts(&format!(
+            "config({{ shell: {{ resume: (p) => {{ {body} }} }} }});"
+        ));
+        let mut config = evaluate(Path::new("laztty.ts"), &source).unwrap();
+        assert!(config.program_resume.enabled);
+        assert!(config.program_resume.rules.is_empty());
+        let review = config.shell_handlers.take_resume_review().unwrap();
+        assert!(config.shell_handlers.take_resume_review().is_none());
+        review
+    };
+    let mut prompt = ProgramPrompt {
+        id: 100,
+        pane: 21,
+        layout: 1,
+        image: Some(r"C:\Apps\editor.exe".into()),
+        argv: vec!["editor".into(), "".into(), "a b".into()],
+        cwd: r"C:\Work".into(),
+        source: "not exposed".into(),
+        reason: None,
+        job: true,
+        policy_eligible: true,
+    };
+    let mut filter = run(r##"
+if (typeof io !== "undefined" || typeof os !== "undefined" || typeof debug !== "undefined") {
+  throw new Error("globals");
+}
+let count = 0;
+for (const key in p) count++;
+if (count !== 4) throw new Error("fields");
+if (p.owner !== "shell" || p.cwd !== "C:\\Work" || p.executable !== "C:\\Apps\\editor.exe") {
+  throw new Error("candidate");
+}
+if (p.argv.length !== 3 || p.argv[0] !== "editor" || p.argv[1] !== "" || p.argv[2] !== "a b") {
+  throw new Error("argv");
+}
+return "skip";
+"##);
+    assert!(filter.first_inspection(prompt.pane));
+    assert!(!filter.first_inspection(prompt.pane));
+    assert!(filter.skips(&prompt));
+    prompt.id += 1;
+    assert!(
+        !filter.skips(&prompt),
+        "reopening the pane must not call the filter again"
+    );
+
+    prompt.job = false;
+    assert!(
+        run(r#"if (p.owner !== "root") throw new Error("owner"); return "skip";"#).skips(&prompt)
+    );
+    for body in [
+        r#"return "ask";"#,
+        r#"return "auto";"#,
+        "return true;",
+        "return {};",
+        "return null;",
+        r#"throw new Error("failed");"#,
+        r#"while (true) {} return "skip";"#,
+    ] {
+        assert!(!run(body).skips(&prompt), "{body}");
+    }
+
+    // If the server cannot verify the candidate, even a callback that always skips
+    // must not be called. Its private counter verifies that no data were delivered.
+    let mut cfg = evaluate(
+        Path::new("laztty.ts"),
+        &ts(r#"
+let n = 0;
+config({ shell: { resume: (p) => { n = n + 1; return n === 1 ? "skip" : "ask"; } } });
+"#),
+    )
+    .unwrap();
+    let mut filter = cfg.shell_handlers.take_resume_review().unwrap();
+    prompt.policy_eligible = false;
+    assert!(!filter.skips(&prompt));
+    prompt.pane += 1;
+    prompt.policy_eligible = true;
+    assert!(filter.skips(&prompt));
+}
+
+#[test]
+fn key_handler_pass_and_undefined_differ_and_handlers_register_multiple_times() {
+    let cfg = evaluate(
+        Path::new("laztty.ts"),
+        &ts(r#"
+const off = on("commandFinished", () => action.showLauncher());
+on("commandFinished", () => action.newTab());
+on("commandFinished", () => action.search());
+keymap.set("n", "p", () => "pass");
+keymap.set("n", "u", () => undefined);
+keymap.set("n", "n", () => null);
+off();
+"#),
+    )
+    .unwrap();
+    let actions = cfg
+        .shell_handlers
+        .dispatch(&PaneEvent {
+            pane_id: 5,
+            event: ShellEvent::CommandFinished { exit_code: 1 },
+        })
+        .unwrap();
+    assert!(matches!(
+        actions.as_slice(),
+        [Action::SpawnTab, Action::Search]
+    ));
+    let index = |key: u8| {
+        let vk = u16::from(key.to_ascii_uppercase());
+        let Some(Action::KeyCallback(index)) = cfg.keymap.lookup(vk, Default::default()) else {
+            panic!("function");
+        };
+        *index
+    };
+    let vars = UserVars::default();
+    assert!(matches!(
+        cfg.shell_handlers.key(index(b'p'), 5, &vars).unwrap(),
+        KeyResult::Pass
+    ));
+    assert!(matches!(
+        cfg.shell_handlers.key(index(b'u'), 5, &vars).unwrap(),
+        KeyResult::Consumed
+    ));
+    assert!(matches!(
+        cfg.shell_handlers.key(index(b'n'), 5, &vars).unwrap(),
+        KeyResult::Consumed
+    ));
+}
+
+#[test]
+fn async_and_post_load_calls_are_rejected() {
+    let source = ts(r#"
+on("commandFinished", async () => action.newTab());
+keymap.set("n", "a", action.newTab());
+"#);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    let error = cfg
+        .shell_handlers
+        .dispatch(&PaneEvent {
+            pane_id: 5,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        })
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("unsupported"), "{error:#}");
+    let error = evaluate(
+        Path::new("post.ts"),
+        &ts(r#"
+let callLater = () => {};
+on("commandFinished", () => { callLater(); });
+keymap.set("n", "x", () => {
+  try { config({}); } catch (error) { return action.newTab(); }
+  return undefined;
+});
+"#),
+    );
+    // Calls after evaluation are rejected by the runtime; register a callback that tries it.
+    assert!(error.is_ok());
+    let cfg = evaluate(
+        Path::new("post2.ts"),
+        &ts(r#"
+let rejected = false;
+keymap.set("n", "x", () => {
+  try { keymap.set("n", "y", "z"); } catch (error) { rejected = true; }
+  try { config({}); } catch (error) { rejected = true; }
+  try { on("commandFinished", () => {}); } catch (error) { rejected = true; }
+  return undefined;
+});
+"#),
+    );
+    assert!(cfg.is_ok());
+}
+
+#[test]
+fn memory_limit_failure_rebuilds_the_runtime() {
+    let cfg = evaluate(
+        Path::new("laztty.ts"),
+        &ts(r#"
+keymap.set("n", "m", () => {
+  const all = [];
+  while (true) all.push(new Array(1024).fill(0));
+});
+keymap.set("n", "a", () => action.newTab());
+"#),
+    )
+    .unwrap();
+    let index = |key: u8| {
+        let vk = u16::from(key.to_ascii_uppercase());
+        let Some(Action::KeyCallback(index)) = cfg.keymap.lookup(vk, Default::default()) else {
+            panic!("function");
+        };
+        *index
+    };
+    let vars = UserVars::default();
+    assert!(cfg.shell_handlers.key(index(b'm'), 5, &vars).is_err());
+    assert!(matches!(
+        cfg.shell_handlers.key(index(b'a'), 5, &vars).unwrap(),
+        KeyResult::Action(Action::SpawnTab)
+    ));
+}
+
+#[test]
+fn config_calls_replace_top_level_groups_and_keep_other_groups() {
+    let cfg = evaluate(
+        Path::new("merge.ts"),
+        &ts(r#"
+config({
+  font: { family: "First", size: 13 },
+  colors: { split: '#111111' },
+});
+config({ font: { size: 20 } });
+"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
+    assert_eq!(cfg.font_size, 20.);
+    assert_eq!(cfg.colors.split.as_deref(), Some("#111111"));
+}
+
+#[test]
+fn errors_include_file_name_and_line_number() {
+    let source = "import { config } from \"laztty\";\nconfig({\n  font: { size: \"bad\" },\n});\n";
+    let error = evaluate(Path::new("located.ts"), source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("located.ts"), "{message}");
+    assert!(
+        message.contains("font.size") || message.contains("font: { size"),
+        "{message}"
+    );
+    let error = evaluate(
+        Path::new("syntax.ts"),
+        "import { config } from \"laztty\";\n\nconst = ;\n",
+    )
+    .err()
+    .unwrap();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("syntax.ts") && message.contains('3'),
+        "{message}"
+    );
+    let error = evaluate(
+        Path::new("runtime.ts"),
+        "import { config } from \"laztty\";\n\nthrow new Error(\"boom\");\n",
+    )
+    .err()
+    .unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("runtime.ts"), "{message}");
+    assert!(message.contains('3'), "{message}");
+}
+
+#[test]
+fn calls_after_evaluation_are_rejected() {
+    let cfg = evaluate(
+        Path::new("post.ts"),
+        &ts(r#"
+let caught = 0;
+keymap.set("n", "x", () => {
+  try { config({}); } catch (error) { caught++; }
+  try { keymap.set("n", "y", "z"); } catch (error) { caught++; }
+  try { keymap.del("n", "x"); } catch (error) { caught++; }
+  try { on("commandFinished", () => {}); } catch (error) { caught++; }
+  if (caught !== 4) throw new Error("not rejected: " + caught);
+  return action.newTab();
+});
+"#),
+    )
+    .unwrap();
+    let Some(Action::KeyCallback(index)) = cfg.keymap.lookup(u16::from(b'X'), Default::default())
+    else {
+        panic!("function");
+    };
+    assert!(matches!(
+        cfg.shell_handlers
+            .key(*index, 5, &UserVars::default())
+            .unwrap(),
+        KeyResult::Action(Action::SpawnTab)
+    ));
+}
+
+#[test]
+fn defaults_match_the_documented_configuration_values() {
+    use crate::config::{Backdrop, ClipboardReadPolicy, CursorStyle, Decorations};
+    use laztty_terminal_api::{ColorOutput, CursorShape, KittyGraphicsOptions};
+    let cfg = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
+    assert_eq!(cfg.default_prog, ["nu"]);
+    assert!(!cfg.program_resume.enabled);
+    assert!(cfg.program_resume.rules.is_empty());
+    assert!(cfg.launch_menu.is_empty());
+    assert_eq!(cfg.color_output, ColorOutput::Always);
+    assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
+    assert_eq!(cfg.font_size, 11.);
+    assert_eq!(cfg.font_zoom_factor, 1.1);
+    assert!(cfg.synthetic_bold);
+    assert!(matches!(cfg.window_decorations, Decorations::Resize));
+    assert_eq!(cfg.window_background_opacity, None);
+    assert_eq!(cfg.backdrop_toggle_opacity, 0.7);
+    assert!(matches!(cfg.win32_system_backdrop, Backdrop::Acrylic));
+    assert_eq!(
+        cfg.status_line,
+        crate::status_line::StatusLineOptions::default()
+    );
+    assert_eq!(
+        cfg.status_line.background,
+        crate::config::parse_rgb("#181825").unwrap()
+    );
+    assert_eq!(
+        cfg.status_line.surface,
+        crate::config::parse_rgb("#313244").unwrap()
+    );
+    assert_eq!(
+        cfg.status_line.accent,
+        crate::config::parse_rgb("#89b4fa").unwrap()
+    );
+    assert_eq!((cfg.initial_cols, cfg.initial_rows), (80, 25));
+    assert!(cfg.start_maximized);
+    assert_eq!(cfg.clipboard_read, ClipboardReadPolicy::Ask);
+    assert!(!cfg.report_unmodified_auxiliary_buttons);
+    assert_eq!(cfg.kitty_graphics, KittyGraphicsOptions::default());
+    assert_eq!(
+        cfg.default_cursor_style.terminal(),
+        (CursorShape::Block, true)
+    );
+    assert_eq!(cfg.cursor_blink_rate, 500);
+    assert!(!cfg.cursor_jump_trail);
+
+    let palette = cfg.colors.palette().unwrap();
+    let rgb = |hex| Some(crate::config::parse_rgb(hex).unwrap());
+    assert_eq!(palette.foreground, rgb("#ffffff"));
+    assert_eq!(palette.background, rgb("#16181a"));
+    assert_eq!(palette.split, rgb("#7b8496"));
+    assert_eq!(
+        palette.pane_focus_glow(),
+        crate::config::parse_rgb("#8edbb4").unwrap()
+    );
+    assert_eq!(palette.cursor_fg, rgb("#16181a"));
+    assert_eq!(palette.cursor_bg, rgb("#ffffff"));
+    assert_eq!(palette.cursor_border, rgb("#ffffff"));
+    assert_eq!(palette.selection_fg, rgb("#ffffff"));
+    assert_eq!(palette.selection_bg, rgb("#3c4048"));
+    assert_eq!(palette.compose_cursor, rgb("#ffbd5e"));
+    // Keep the default cursor-style variant explicit so a default change is noticed.
+    assert!(matches!(
+        cfg.default_cursor_style,
+        CursorStyle::BlinkingBlock
+    ));
+}

@@ -1,10 +1,13 @@
 use anyhow::{Context, Result, ensure};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 pub struct PathWatcher {
     watcher: RecommendedWatcher,
-    path: PathBuf,
+    targets: Arc<Mutex<Vec<PathBuf>>>,
     watched: Vec<PathBuf>,
 }
 
@@ -37,24 +40,51 @@ fn watch_targets(path: &Path) -> Vec<&Path> {
 }
 
 impl PathWatcher {
+    #[cfg(test)]
     pub fn file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
-        let path = std::path::absolute(path)?;
-        let watched_path = path.clone();
+        Self::files([path.to_path_buf()], changed)
+    }
+
+    pub fn files(
+        paths: impl IntoIterator<Item = PathBuf>,
+        changed: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
+        let normalized: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|path| std::path::absolute(path).map_err(Into::into))
+            .collect::<Result<_>>()?;
+        let targets = Arc::new(Mutex::new(normalized));
+        let watched_targets = Arc::clone(&targets);
         let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            if event
-                .as_ref()
-                .map_or(true, |event| affects_path(&watched_path, event))
-            {
+            let affected = event.as_ref().map_or(true, |event| {
+                let targets = watched_targets
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                targets.iter().any(|path| affects_path(path, event))
+            });
+            if affected {
                 changed();
             }
         })?;
         let mut result = Self {
             watcher,
-            path,
+            targets,
             watched: Vec::new(),
         };
         result.refresh()?;
         Ok(result)
+    }
+
+    pub fn set_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> Result<()> {
+        let normalized: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|path| std::path::absolute(path).map_err(Into::into))
+            .collect::<Result<_>>()?;
+        *self
+            .targets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = normalized;
+        self.refresh()
     }
 
     /// Rearm before reading. Ancestors also catch replacement when the settings
@@ -63,12 +93,19 @@ impl PathWatcher {
         for path in self.watched.drain(..) {
             let _ = self.watcher.unwatch(&path);
         }
-        for dir in watch_targets(&self.path) {
-            if dir.is_dir() {
-                self.watcher
-                    .watch(dir, RecursiveMode::NonRecursive)
-                    .with_context(|| format!("watch {}", dir.display()))?;
-                self.watched.push(dir.to_owned());
+        let targets = self
+            .targets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        for target in &targets {
+            for dir in watch_targets(target) {
+                if dir.is_dir() && !self.watched.iter().any(|watched| watched.as_path() == dir) {
+                    self.watcher
+                        .watch(dir, RecursiveMode::NonRecursive)
+                        .with_context(|| format!("watch {}", dir.display()))?;
+                    self.watched.push(dir.to_owned());
+                }
             }
         }
         ensure!(!self.watched.is_empty(), "no existing directory to watch");
@@ -84,7 +121,7 @@ mod tests {
     #[test]
     fn ancestor_metadata_updates_do_not_reload_the_profile() {
         let parent = Path::new("settings");
-        let profile = parent.join("laztty.lua");
+        let profile = parent.join("laztty.ts");
         let modified = Event::new(EventKind::Modify(ModifyKind::Any));
         assert!(!affects_path(
             &profile,
@@ -100,7 +137,7 @@ mod tests {
         let root = Path::new("settings");
         let dir = root.join("profile");
         assert_eq!(
-            watch_targets(&dir.join("laztty.lua")),
+            watch_targets(&dir.join("laztty.ts")),
             [Path::new(""), root, &dir]
         );
     }
@@ -108,7 +145,7 @@ mod tests {
     #[test]
     fn rescan_always_reloads_the_config() {
         let event = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        assert!(affects_path(Path::new("laztty.lua"), &event));
+        assert!(affects_path(Path::new("laztty.ts"), &event));
     }
 
     fn changed(rx: &mpsc::Receiver<()>, watcher: &mut PathWatcher) {
@@ -125,7 +162,7 @@ mod tests {
     fn detects_saves_atomic_replacement_and_recreated_ancestors() {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().join("settings").join("nested");
-        let config = parent.join("laztty.lua");
+        let config = parent.join("laztty.ts");
         let (tx, rx) = mpsc::channel();
         let mut watcher = PathWatcher::file(&config, move || {
             let _ = tx.send(());
@@ -139,7 +176,7 @@ mod tests {
 
         fs::write(&config, "saved").unwrap();
         changed(&rx, &mut watcher);
-        let replacement = parent.join("replacement.lua");
+        let replacement = parent.join("replacement.ts");
         fs::write(&replacement, "replaced").unwrap();
         fs::rename(&replacement, &config).unwrap();
         changed(&rx, &mut watcher);
@@ -164,5 +201,25 @@ mod tests {
         changed(&rx, &mut watcher);
         fs::write(parent.join("unrelated.ts"), "unrelated").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn watches_imported_files_added_after_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = temp.path().join("laztty.ts");
+        let imported = temp.path().join("colors.ts");
+        fs::write(&entry, "first").unwrap();
+        fs::write(&imported, "color").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = PathWatcher::file(&entry, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        watcher
+            .set_paths([entry.clone(), imported.clone()])
+            .unwrap();
+        fs::write(&imported, "changed").unwrap();
+        changed(&rx, &mut watcher);
+        assert_eq!(fs::read_to_string(&imported).unwrap(), "changed");
     }
 }

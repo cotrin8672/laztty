@@ -148,12 +148,16 @@ mod tests {
         assert_eq!(select(vec![entry.clone()], "work").unwrap(), entry.target);
     }
 
+    fn ts(body: &str) -> String {
+        format!("import {{ config }} from \"laztty\";\n{body}\n")
+    }
+
     #[test]
     fn recovery_only_passes_the_current_default_command() {
-        let config = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+        let config = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
         std::fs::write(
             config.path(),
-            r#"return { default_prog = { "pwsh.exe", "-NoLogo" } }"#,
+            ts(r#"config({ shell: { program: ["pwsh.exe", "-NoLogo"] } });"#),
         )
         .unwrap();
         let path = config.path().to_str().unwrap();
@@ -177,14 +181,14 @@ mod tests {
         let request = recovery_launch(&options).unwrap();
         assert!(!request.program_resume);
         for (setting, enabled) in [
-            ("'off'", false),
-            ("'ask'", true),
-            ("{mode='off'}", false),
-            ("{mode='ask'}", true),
+            ("\"off\"", false),
+            ("\"ask\"", true),
+            ("{mode:\"off\"}", false),
+            ("{mode:\"ask\"}", true),
         ] {
             std::fs::write(
                 config.path(),
-                format!("return {{program_resume={setting}}}"),
+                ts(&format!("config({{ shell: {{ resume: {setting} }} }});")),
             )
             .unwrap();
             let recovery = recovery_launch(&parse_window().unwrap()).unwrap();
@@ -196,7 +200,7 @@ mod tests {
         }
         std::fs::write(
             config.path(),
-            "return {program_resume=function(p) return 'skip' end}",
+            ts(r#"config({ shell: { resume: (p) => "skip" } });"#),
         )
         .unwrap();
         let mut options_with_filter = parse_window().unwrap();
@@ -216,7 +220,7 @@ mod tests {
         assert!(request.argv.is_empty() && request.ssh_host.is_none());
         options.default_command.push("bad\0argument".into());
         assert!(recovery_launch(&options).is_err());
-        std::fs::write(config.path(), "return {").unwrap();
+        std::fs::write(config.path(), ts("config({")).unwrap();
         assert!(parse_window().is_err());
     }
 }

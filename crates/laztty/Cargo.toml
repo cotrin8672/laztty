@@ -14,7 +14,6 @@ client = [
     "dep:embed-manifest",
     "dep:embed-resource",
     "dep:clap",
-    "dep:mlua",
     "dep:hmac",
     "dep:notify",
     "dep:laztty-geometry",
@@ -25,6 +24,7 @@ client = [
     "dep:windows-core",
     "dep:windows-registry",
     "dep:nucleo-matcher",
+    "dep:rune-psychoscript",
 ]
 server = [
     "laztty-session/runtime",
@@ -70,10 +70,10 @@ clipboard-win = "5.4.3"
 constant_time_eq = { optional = true, version = "0.6", default-features = false }
 data-encoding.workspace = true
 getrandom = "0.4"
-mlua = { optional = true, version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true, features = ["serde"] }
 tempfile.workspace = true
 hmac = { version = "0.13", optional = true }
 sha2 = "0.11"

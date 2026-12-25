@@ -2,17 +2,20 @@ use super::*;
 use laztty_terminal_api::KeyModifiers;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F6, VK_F7, VK_F8, VK_F9};
 
-fn keymap(source: &str) -> KeyMap {
-    let source = format!(
-        "local l=require 'laztty'; local set=l.keymap.set; local del=l.keymap.del; {source}\nreturn {{}}"
-    );
-    evaluate(Path::new("keys.lua"), &source).unwrap().keymap
+fn ts(body: &str) -> String {
+    format!("import {{ action, config, keymap, on }} from \"laztty\";\n{body}\n")
+}
+
+fn keymap(body: &str) -> KeyMap {
+    evaluate(Path::new("keys.ts"), &ts(body)).unwrap().keymap
 }
 
 #[test]
 fn direct_clipboard_bindings_remain_terminal_only() {
     let map = keymap(
-        "set('n','<C-c>',l.action.copy_or_interrupt()); set('n','p',l.action.paste_from()); set('n','g','!')",
+        r#"keymap.set("n","<C-c>",action.copyOrInterrupt());
+        keymap.set("n","p",action.paste());
+        keymap.set("n","g","!");"#,
     );
     let plain = KeyModifiers::default();
     let ctrl = KeyModifiers {
@@ -37,11 +40,11 @@ fn direct_clipboard_bindings_remain_terminal_only() {
 #[test]
 fn notation_canonicalizes_modifiers_and_expands_each_leader_at_definition_time() {
     let map = keymap(
-        r#"l.g.mapleader='g'
-        set('n','<M-x>','alt'); set('n','<A-x>','replaced')
-        set('n','<D-x>','super'); set('n','<C-A-S-D-x>','all')
-        set('n','<Leader><d-x>','first'); l.g.mapleader='h'
-        set('n','<leader><D-x>','second')"#,
+        r#"keymap.leader = "g";
+        keymap.set("n","<M-x>","alt"); keymap.set("n","<A-x>","replaced");
+        keymap.set("n","<D-x>","super"); keymap.set("n","<C-A-S-D-x>","all");
+        keymap.set("n","<Leader><d-x>","first"); keymap.leader = "h";
+        keymap.set("n","<leader><D-x>","second");"#,
     );
     for (seq, s) in [
         (&[(88, 2)][..], "replaced"),
@@ -57,8 +60,8 @@ fn notation_canonicalizes_modifiers_and_expands_each_leader_at_definition_time()
 #[test]
 fn maps_replace_delete_and_describe_per_mode_and_decode_rhs() {
     let map = keymap(
-        r#"set({'','resize'},'<F8>','<CR><Esc><C-c>',{desc='send keys'})
-        set('n','<f8>','new'); del('','<F8>')"#,
+        r#"keymap.set(["","resize"],"<F8>","<CR><Esc><C-c>",{desc:"send keys"});
+        keymap.set("n","<f8>","new"); keymap.del("","<F8>");"#,
     );
     assert!(map.lookup(VK_F8, KeyModifiers::default()).is_none());
     assert!(
@@ -73,7 +76,7 @@ fn maps_replace_delete_and_describe_per_mode_and_decode_rhs() {
 
 #[test]
 fn rhs_uses_literal_symbols_without_assuming_a_keyboard_layout() {
-    let map = keymap("set('n','<S-1>','<S-a>!?<lt>あ<S-Tab><F1>')");
+    let map = keymap(r#"keymap.set("n","<S-1>","<S-a>!?<lt>あ<S-Tab><F1>");"#);
     assert!(
         matches!(map.matching("n", &[(0x31, 1)]).0, Some(Action::SendString(s)) if s == "A!?<あ\x1b[Z\x1bOP")
     );
@@ -104,21 +107,22 @@ fn all_named_keys_and_modifiers_reach_their_virtual_key() {
     .collect();
     names.extend((1..=24).map(|n| (format!("F{n}"), VK_F1 + n - 1)));
     for (name, vk) in names {
-        let map = keymap(&format!("set('n','<{name}>','ok')"));
+        let map = keymap(&format!(r#"keymap.set("n","<{name}>","ok");"#));
         assert!(
             matches!(map.lookup(vk,KeyModifiers::default()),Some(Action::SendString(s)) if s=="ok"),
             "{name}"
         );
     }
     for (notation, mask) in [("c", 4), ("s", 1), ("A", 2), ("M", 2), ("d", 8)] {
-        let map = keymap(&format!("set('n','<{notation}-x>','ok')"));
+        let map = keymap(&format!(r#"keymap.set("n","<{notation}-x>","ok");"#));
         assert!(
             matches!(map.matching("n",&[(88,mask)]).0,Some(Action::SendString(s)) if s=="ok"),
             "{notation}"
         );
     }
     let map = keymap(
-        r#"set('n','<F1>','<lt><Bslash><Bar>'); set('n','<F2>',l.action.send_string('<CR>'))"#,
+        r#"keymap.set("n","<F1>","<lt><Bslash><Bar>");
+        keymap.set("n","<F2>",action.sendText("<CR>"));"#,
     );
     assert!(
         matches!(map.lookup(VK_F1,Default::default()),Some(Action::SendString(s)) if s=="<\\|")
@@ -130,7 +134,7 @@ fn all_named_keys_and_modifiers_reach_their_virtual_key() {
 
 #[test]
 fn invalid_key_notation_and_removed_config_spellings_are_rejected() {
-    let path = Path::new("reject.lua");
+    let path = Path::new("reject.ts");
     for key in [
         "<Ctrl-x>",
         "<Control-x>",
@@ -146,51 +150,33 @@ fn invalid_key_notation_and_removed_config_spellings_are_rejected() {
         "<C-C-x>",
     ] {
         assert!(
-            evaluate(
-                path,
-                &format!("require('laztty').keymap.set('n','{key}','x');return {{}}")
-            )
-            .is_err(),
+            evaluate(path, &ts(&format!(r#"keymap.set("n","{key}","x");"#))).is_err(),
             "{key}"
         );
     }
     for mode in ["i", "v", "x", "s", "o", "t", "c"] {
         assert!(
-            evaluate(
-                path,
-                &format!("require('laztty').keymap.set('{mode}','a','x');return {{}}")
-            )
-            .is_err(),
+            evaluate(path, &ts(&format!(r#"keymap.set("{mode}","a","x");"#))).is_err(),
             "{mode}"
         );
     }
     for setup in [
-        "s('n','<CR>','x',{table='n'})",
-        "s('n','a','x',false)",
-        "s('n','a','x');s('n','a','y',{unique=true})",
-        "l.o.timeoutlen=-1",
-        "l.keymap.del('n','b')",
-        "s('n','a',l.action.SpawnTab)",
+        r#"keymap.set("n","<CR>","x",{table:"n"});"#,
+        r#"keymap.set("n","a","x",false);"#,
+        r#"keymap.set("n","a","x"); keymap.set("n","a","y",{unique:true});"#,
+        "keymap.timeout = -1;",
+        r#"keymap.del("n","b");"#,
+        r#"keymap.set("n","a",action.SpawnTab);"#,
     ] {
-        assert!(
-            evaluate(
-                path,
-                &format!("local l=require'laztty'; local s=l.keymap.set; {setup};return {{}}")
-            )
-            .is_err(),
-            "{setup}"
-        );
+        assert!(evaluate(path, &ts(setup)).is_err(), "{setup}");
     }
     for attr in [
-        "keys={}",
-        "key_tables={}",
-        "leader={}",
-        "window_decorations='FULL'",
+        "config({ keys: {} });",
+        "config({ key_tables: {} });",
+        "config({ leader: {} });",
+        r#"config({ window_decorations: "FULL" });"#,
     ] {
-        assert!(
-            evaluate(path, &format!("return {{{attr}}}")).is_err(),
-            "{attr}"
-        );
+        assert!(evaluate(path, &ts(attr)).is_err(), "{attr}");
     }
 }
 
@@ -199,15 +185,15 @@ fn shortcuts_are_opt_in() {
     let map = Config::default().keymap;
     assert!(map.bindings().next().is_none());
     assert_eq!(map.timeout, keymap("").timeout);
-    let guide = include_str!("../../../../guide/docs/config/keys.md");
-    let source = guide
-        .split_once("```lua")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0;
-    let cfg = evaluate(Path::new("keys.lua"), source).unwrap();
+    let cfg = evaluate(
+        Path::new("keys.ts"),
+        &ts(r#"
+keymap.set("n", "<C-S-t>", action.newTab());
+keymap.set("n", "<F8>", action.splitPane("right"));
+keymap.set("n", "<F9>", action.reloadConfig());
+"#),
+    )
+    .unwrap();
     let map = cfg.keymap;
     assert_eq!(map.bindings().count(), 3);
     assert!(matches!(
@@ -232,22 +218,24 @@ fn shortcuts_are_opt_in() {
 }
 
 #[test]
-fn lua_errors_identify_the_profile_and_bound_execution() {
-    let profile = Path::new("broken.lua");
-    let error = evaluate(profile, "return {").err().unwrap();
-    assert!(format!("{error:#}").contains("broken.lua"));
-    let error = evaluate(profile, "while true do end").err().unwrap();
+fn typescript_errors_identify_the_profile_and_bound_execution() {
+    let profile = Path::new("broken.ts");
+    let error = evaluate(profile, "import { config } from \"laztty\";\nconfig({")
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("broken.ts"));
+    let error = evaluate(profile, "while (true) {}").err().unwrap();
     assert!(format!("{error:#}").contains("timed out"));
 }
 
 #[test]
 fn ssh_profile_actions_keep_the_host_alias_in_keymaps() {
     let cfg = evaluate(
-        Path::new("ssh.lua"),
-        r#"local l = require 'laztty'
-            l.keymap.set('n','<F6>', l.action.spawn_ssh_in_new_tab { host = 'tab-host' })
-            l.keymap.set('n','<F7>', l.action.spawn_ssh_in_new_window { host = 'window-host' })
-            return {}"#,
+        Path::new("ssh.ts"),
+        &ts(r#"
+keymap.set("n","<F6>", action.newTab({ ssh: "tab-host" }));
+keymap.set("n","<F7>", action.newWindow({ ssh: "window-host" }));
+"#),
     )
     .unwrap();
     let keys = cfg.keymap;
@@ -263,18 +251,18 @@ fn ssh_profile_actions_keep_the_host_alias_in_keymaps() {
 
 #[test]
 fn clipboard_read_defaults_to_asking_and_accepts_explicit_policies() {
-    let policy = |source| {
-        evaluate(Path::new("test.lua"), source)
+    let policy = |source: &str| {
+        evaluate(Path::new("test.ts"), &ts(source))
             .unwrap()
             .clipboard_read
     };
-    assert_eq!(policy("return {}"), ClipboardReadPolicy::Ask);
+    assert_eq!(policy(""), ClipboardReadPolicy::Ask);
     assert_eq!(
-        policy("return {clipboard_read='allow'}"),
+        policy(r#"config({ clipboard: { read: "allow" } });"#),
         ClipboardReadPolicy::Allow
     );
     assert_eq!(
-        policy("return {clipboard_read='deny'}"),
+        policy(r#"config({ clipboard: { read: "deny" } });"#),
         ClipboardReadPolicy::Deny
     );
 }
@@ -282,8 +270,8 @@ fn clipboard_read_defaults_to_asking_and_accepts_explicit_policies() {
 #[test]
 fn removed_show_status_line_is_an_unknown_setting() {
     for value in ["true", "false"] {
-        let source = format!("return {{show_status_line={value}}}");
-        let error = evaluate(Path::new("removed.lua"), &source)
+        let source = ts(&format!("config({{ show_status_line: {value} }});"));
+        let error = evaluate(Path::new("removed.ts"), &source)
             .err()
             .expect("removed setting must fail");
         assert!(format!("{error:#}").contains("unknown field `show_status_line`"));
@@ -292,21 +280,24 @@ fn removed_show_status_line_is_an_unknown_setting() {
 
 #[test]
 fn background_settings_accept_inclusive_opacities_and_keep_validation_order() {
-    let path = Path::new("opacity.lua");
-    let absent = evaluate(path, "return {}").unwrap();
+    let path = Path::new("opacity.ts");
+    let absent = evaluate(path, &ts("")).unwrap();
     assert_eq!(absent.window_background_opacity, None);
     assert_eq!(absent.backdrop_toggle_opacity, 0.7);
     for (window, toggle) in [(0., 1.), (1., 0.)] {
-        let source = format!(
-            "return {{ window_background_opacity = {window}, backdrop_toggle_opacity = {toggle} }}"
-        );
+        let source = ts(&format!(
+            "config({{ window: {{ opacity: {window}, toggleOpacity: {toggle} }} }});"
+        ));
         let cfg = evaluate(path, &source).unwrap();
         assert_eq!(cfg.window_background_opacity, Some(window));
         assert_eq!(cfg.backdrop_toggle_opacity, toggle);
     }
-    for field in ["window_background_opacity", "backdrop_toggle_opacity"] {
-        for invalid in ["-0.1", "1.1", "0 / 0", "1 / 0", "-1 / 0"] {
-            let source = format!("return {{ {field} = {invalid} }}");
+    for (field, key) in [
+        ("window.opacity", "opacity"),
+        ("window.toggleOpacity", "toggleOpacity"),
+    ] {
+        for invalid in ["-0.1", "1.1", "NaN", "Infinity", "-Infinity"] {
+            let source = ts(&format!("config({{ window: {{ {key}: {invalid} }} }});"));
             let error = evaluate(path, &source).err().expect("invalid opacity");
             assert_eq!(
                 error.to_string(),
@@ -316,54 +307,47 @@ fn background_settings_accept_inclusive_opacities_and_keep_validation_order() {
     }
     let error = evaluate(
         path,
-        "return { window_background_opacity = 2, backdrop_toggle_opacity = 2 }",
+        &ts("config({ window: { opacity: 2, toggleOpacity: 2 } });"),
     )
     .err()
     .expect("both opacities invalid");
-    assert_eq!(
-        error.to_string(),
-        "window_background_opacity must be between 0 and 1"
-    );
+    assert_eq!(error.to_string(), "window.opacity must be between 0 and 1");
 }
 
 #[test]
 fn rejects_malformed_settings_and_unsupported_actions() {
     for source in [
-        "return { typo=true }",
-        "return {font_size=-1}",
-        "return {font_size=257}",
-        "return {window_background_opacity=1.1}",
-        "return {default_cursor_style='round'}",
-        "return {cursor_blink_rate=0}",
-        "return {colors={accent='#000000'}}",
-        "return 7",
-        "return { default_prog={} }",
-        "return { color_output='force' }",
-        "return { clipboard_read='always' }",
-        "return { clipboard_read=true }",
-        "local l=require 'laztty'; l.on('typo',function() end); return {}",
+        "config({ typo: true });",
+        "config({ font: { size: -1 } });",
+        "config({ font: { size: 257 } });",
+        "config({ window: { opacity: 1.1 } });",
+        "config({ cursor: { style: \"round\" } });",
+        "config({ cursor: { blinkInterval: 0 } });",
+        "config({ colors: { accent: \"#000000\" } });",
+        "config(7);",
+        "config({ shell: { program: [] } });",
+        "config({ shell: { colorOutput: \"force\" } });",
+        "config({ clipboard: { read: \"always\" } });",
+        "config({ clipboard: { read: true } });",
+        "on(\"typo\", () => {});",
     ] {
-        assert!(evaluate(Path::new("test.lua"), source).is_err(), "{source}");
+        assert!(
+            evaluate(Path::new("test.ts"), &ts(source)).is_err(),
+            "{source}"
+        );
     }
 }
 
 #[test]
 fn invalid_keymap_actions_fail_at_the_action_not_the_config_shape() {
     for (rhs, reason) in [
-        (
-            "l.action.split_pane {direction='Sideways'}",
-            "invalid pane direction",
-        ),
-        ("l.action.spawn_ssh_in_new_tab {host='-o'}", "SSH"),
-        (
-            "l.action.spawn_ssh_in_new_window {host='lab',args={}}",
-            "args",
-        ),
-        ("{kind='BadAction'}", "BadAction"),
+        (r#"action.splitPane("Sideways")"#, "invalid pane direction"),
+        (r#"action.newTab({ ssh: "-o" })"#, "SSH"),
+        (r#"action.newWindow({ ssh: "lab", args: [] })"#, "args"),
+        ("{ kind: 'BadAction' }", "laztty action"),
     ] {
-        let source =
-            format!("local l=require'laztty'; l.keymap.set('n','<F8>',{rhs}); return {{}}");
-        let error = evaluate(Path::new("bad-action.lua"), &source)
+        let source = ts(&format!(r#"keymap.set("n","<F8>",{rhs});"#));
+        let error = evaluate(Path::new("bad-action.ts"), &source)
             .err()
             .expect("rejected action");
         assert!(format!("{error:#}").contains(reason), "{rhs}: {error:#}");
@@ -401,4 +385,36 @@ fn direction_serde_preserves_wire_and_config_compatibility() {
         serde_json::to_string(&Direction::Below).unwrap(),
         "\"Down\""
     );
+}
+
+#[test]
+fn nowait_bindings_list_and_filter_registered_mappings() {
+    let map = keymap(
+        r#"
+keymap.set("n", "a", action.newTab(), { desc: "first", nowait: true });
+keymap.set("n", "ab", action.showLauncher(), { desc: "longer" });
+const all = keymap.list();
+if (all.length !== 2) throw new Error("list length");
+const short = all.find((entry) => entry.lhs === "a");
+if (!short || short.mode !== "n" || short.desc !== "first" || short.nowait !== true) {
+  throw new Error("binding fields");
+}
+const long = all.find((entry) => entry.lhs === "ab");
+if (long.nowait !== undefined || long.desc !== "longer") {
+  throw new Error("default fields");
+}
+if (keymap.list("resize").length !== 0) throw new Error("mode filter");
+keymap.set("resize", "q", "x");
+keymap.set(["n", "resize"], "z", "y");
+if (keymap.list("resize").length !== 2) throw new Error("resize list");
+if (keymap.list(["n"]).length !== 3) throw new Error("mode list");
+keymap.del("resize", "q");
+if (keymap.list("resize").length !== 1) throw new Error("deleted");
+"#,
+    );
+    assert!(matches!(
+        map.matching("n", &[(u16::from(b'A'), 0)]).0,
+        Some(Action::SpawnTab)
+    ));
+    assert!(!map.matching("n", &[(u16::from(b'A'), 0)]).1);
 }

@@ -19,13 +19,16 @@ pub(super) struct Config {
 
 impl Config {
     pub fn watch(options: &Options, proxy: &EventLoopProxy<Wake>) -> Self {
-        let Some(path) = &options.config_path else {
+        if options.config_path.is_none() {
             return Self::default();
-        };
+        }
         let notify = proxy.clone();
-        Self::with_watcher(PathWatcher::file(path, move || {
+        let paths = options.config_watch_paths();
+        let mut config = Self::with_watcher(PathWatcher::files(paths, move || {
             let _ = notify.send_event(Wake::ConfigChanged);
-        }))
+        }));
+        config.error = options.config_error.clone();
+        config
     }
 
     fn with_watcher(watcher: Result<PathWatcher>) -> Self {
@@ -51,11 +54,10 @@ impl Config {
         let new = if force {
             current.reload()?
         } else {
-            let text = current.read_config_source()?;
-            if self.error.is_none() && current.config_text == text {
+            if self.error.is_none() && current.config_is_unchanged() {
                 return Ok(None);
             }
-            current.reload_with_source(text)?
+            current.reload()?
         };
         ensure!(
             current.config_text.is_none() || new.config_text.is_some(),
@@ -79,16 +81,20 @@ impl AttachedWindow {
         if result.is_ok()
             && let Some(watcher) = &mut self.config.watcher
         {
-            if let Err(error) = watcher.refresh() {
+            let paths = self.options.config_watch_paths();
+            if let Err(error) = watcher.set_paths(paths) {
                 tracing::warn!("{error:#}");
             } else if !self.options.config_is_unchanged() {
                 self.config.arm();
             }
         }
-        self.config.error = result.err().map(|error| {
-            tracing::warn!("{error:#}");
-            format!("Config error: {}", error.root_cause()).replace(['\r', '\n'], " ")
-        });
+        self.config.error = match result {
+            Ok(()) => self.options.config_error.clone(),
+            Err(error) => {
+                tracing::warn!("{error:#}");
+                Some(format!("Config error: {}", error.root_cause()).replace(['\r', '\n'], " "))
+            }
+        };
         self.window.request_redraw();
     }
 
@@ -177,8 +183,12 @@ mod tests {
         assert!(config.error.is_none());
 
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("laztty.lua");
-        std::fs::write(&path, "return { font_size=17 }").unwrap();
+        let path = directory.path().join("laztty.ts");
+        std::fs::write(
+            &path,
+            "import { config } from \"laztty\";\nconfig({ font: { size: 17 } });",
+        )
+        .unwrap();
         let options =
             Options::parse(["--config-file".into(), path.to_str().unwrap().into()].into_iter())
                 .unwrap()
@@ -187,7 +197,34 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(config.read(&options, false).is_err());
         assert_eq!(options.font_size, 17.);
-        std::fs::write(&path, "return { font_size=18 }").unwrap();
+        std::fs::write(
+            &path,
+            "import { config } from \"laztty\";\nconfig({ font: { size: 18 } });",
+        )
+        .unwrap();
         assert_eq!(config.read(&options, true).unwrap().unwrap().font_size, 18.);
+    }
+
+    #[test]
+    fn read_reloads_when_an_imported_file_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("laztty.ts");
+        let colors = directory.path().join("colors.ts");
+        std::fs::write(&colors, "export const size = 14;").unwrap();
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nimport { size } from \"./colors\";\nconfig({ font: { size } });",
+        )
+        .unwrap();
+        let options =
+            Options::parse(["--config-file".into(), entry.to_str().unwrap().into()].into_iter())
+                .unwrap()
+                .unwrap();
+        let config = Config::default();
+        assert!(config.read(&options, false).unwrap().is_none());
+        std::fs::write(&colors, "export const size = 19;").unwrap();
+        let changed = config.read(&options, false).unwrap().unwrap();
+        assert_eq!(changed.font_size, 19.);
+        assert!(config.read(&changed, false).unwrap().is_none());
     }
 }

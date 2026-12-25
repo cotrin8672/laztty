@@ -44,6 +44,8 @@ pub struct Options {
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
+    config_files: Vec<(PathBuf, String)>,
+    pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
     pub status_line: crate::status_line::StatusLineOptions,
     pub initial_grid: (u16, u16),
@@ -92,6 +94,7 @@ impl Options {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn reload_with_source(&self, config_text: Option<String>) -> Result<Self> {
         Self::build(
             self.parsed.clone(),
@@ -100,6 +103,7 @@ impl Options {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn read_config_source(&self) -> Result<Option<String>> {
         let Some(path) = &self.config_path else {
             return Ok(None);
@@ -161,6 +165,35 @@ impl Options {
         } else if let Some(path) = config_file {
             config_path = Some(path);
         }
+        let mut legacy_lua = false;
+        if !explicit
+            && !no_config
+            && let Some(path) = &config_path
+        {
+            let is_ts = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"));
+            if is_ts && !path.exists() {
+                let tsx = path.with_extension("tsx");
+                if tsx.is_file() {
+                    config_path = Some(tsx);
+                }
+            }
+            if let Some(selected) = &config_path {
+                let is_ts = selected
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"));
+                let is_tsx = selected
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
+                if (is_ts || is_tsx)
+                    && !selected.exists()
+                    && selected.with_extension("lua").is_file()
+                {
+                    legacy_lua = true;
+                }
+            }
+        }
         let config_text = match preloaded_text {
             Some(text) => text,
             None => match &config_path {
@@ -168,12 +201,17 @@ impl Options {
                 None => None,
             },
         };
-        let cfg = match (&config_path, &config_text) {
+        let (cfg, config_files) = match (&config_path, &config_text) {
             (Some(path), Some(text)) => {
-                config::evaluate(path, text).with_context(|| format!("load {}", path.display()))?
+                let (cfg, files) = config::evaluate_with_files(path, text)
+                    .with_context(|| format!("load {}", path.display()))?;
+                (cfg, files)
             }
-            _ => config::Config::default(),
+            _ => (config::Config::default(), Vec::new()),
         };
+        let config_error = legacy_lua.then(|| {
+            "laztty.lua is no longer supported; move your settings to laztty.ts".to_owned()
+        });
         let tint = opacity.or(cfg.window_background_opacity);
         let background = background.unwrap_or_else(|| match cfg.win32_system_backdrop {
             config::Backdrop::Acrylic => Background::Acrylic,
@@ -202,7 +240,7 @@ impl Options {
                 "load {}",
                 config_path
                     .as_deref()
-                    .unwrap_or(std::path::Path::new("laztty.lua"))
+                    .unwrap_or(std::path::Path::new("laztty.ts"))
                     .display()
             )
         };
@@ -234,6 +272,8 @@ impl Options {
             palette: cfg.colors.palette().with_context(location)?,
             config_path,
             config_text,
+            config_files,
+            config_error,
             start_maximized: cfg.start_maximized,
             status_line: cfg.status_line,
             initial_grid: (cfg.initial_cols, cfg.initial_rows),
@@ -266,12 +306,28 @@ impl Options {
         let Some(path) = &self.config_path else {
             return true;
         };
+        if !self.config_files.is_empty() {
+            return self.config_files.iter().all(|(file, expected)| {
+                std::fs::read_to_string(file).is_ok_and(|actual| &actual == expected)
+            });
+        }
         match std::fs::read_to_string(path) {
             Ok(source) => self.config_text.as_ref() == Some(&source),
             Err(error) => {
                 error.kind() == std::io::ErrorKind::NotFound && self.config_text.is_none()
             }
         }
+    }
+
+    pub(crate) fn config_watch_paths(&self) -> Vec<PathBuf> {
+        if !self.config_files.is_empty() {
+            return self
+                .config_files
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect();
+        }
+        self.config_path.iter().cloned().collect()
     }
 
     /// Resolve the effective material before configuring the renderer so that

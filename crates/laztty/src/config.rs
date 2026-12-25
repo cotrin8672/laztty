@@ -8,7 +8,7 @@ use std::{
 
 mod colors;
 mod keymap;
-mod lua;
+mod script;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +17,7 @@ pub use self::colors::{Colors, Palette};
 pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
 pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
-pub(crate) use self::lua::{ResumeReview, ShellHandlers};
+pub(crate) use self::script::{KeyResult, ResumeReview, ShellHandlers};
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
@@ -313,42 +313,70 @@ pub fn default_path() -> Option<PathBuf> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".config")))?;
-    Some(base.join("laztty").join("laztty.lua"))
+    let folder = base.join("laztty");
+    let ts = folder.join("laztty.ts");
+    if ts.is_file() {
+        return Some(ts);
+    }
+    let tsx = folder.join("laztty.tsx");
+    if tsx.is_file() {
+        return Some(tsx);
+    }
+    Some(ts)
 }
 
+#[cfg(test)]
 pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
+    evaluate_with_files(path, source).map(|(config, _)| config)
+}
+
+pub(crate) fn evaluate_with_files(
+    path: &Path,
+    source: &str,
+) -> Result<(Config, Vec<(PathBuf, String)>)> {
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    if extension.eq_ignore_ascii_case("lua") {
+        anyhow::bail!("laztty.lua is no longer supported; move your settings to laztty.ts");
+    }
     ensure!(
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("lua")),
-        "expected a .lua configuration file"
+        extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("tsx"),
+        "expected a .ts or .tsx configuration file"
     );
+    let raw_source = source.to_owned();
     let source = source.trim_start_matches('\u{feff}');
     if source.trim().is_empty() {
-        return Ok(Config::default());
+        let file = std::path::absolute(path)?;
+        return Ok((Config::default(), vec![(file, raw_source)]));
     }
-    let cfg = lua::evaluate(path, source)?;
+    let (cfg, mut files) = script::evaluate(path, source)?;
+    if let Some(entry) = files.first_mut() {
+        entry.1 = raw_source;
+    }
     ensure!(
         (2..=32767).contains(&cfg.initial_cols),
-        "initial_cols must be between 2 and 32767"
+        "window.cols must be between 2 and 32767"
     );
     ensure!(
         (1..=32767).contains(&cfg.initial_rows),
-        "initial_rows must be between 1 and 32767"
+        "window.rows must be between 1 and 32767"
     );
     if let Some(font) = &cfg.font {
-        ensure!(!font.trim().is_empty(), "font must have a family name");
+        ensure!(
+            !font.trim().is_empty(),
+            "font.family must have a family name"
+        );
     }
     ensure!(
         cfg.font_size > 0. && cfg.font_size <= 256.,
-        "font_size must be positive and at most 256"
+        "font.size must be positive and at most 256"
     );
     ensure!(
         (1.01..=2.).contains(&cfg.font_zoom_factor),
-        "font_zoom_factor must be between 1.01 and 2"
+        "font.zoomFactor must be between 1.01 and 2"
     );
     for (name, opacity) in [
-        ("window_background_opacity", cfg.window_background_opacity),
-        ("backdrop_toggle_opacity", Some(cfg.backdrop_toggle_opacity)),
+        ("window.opacity", cfg.window_background_opacity),
+        ("window.toggleOpacity", Some(cfg.backdrop_toggle_opacity)),
     ] {
         ensure!(
             opacity.is_none_or(|value| (0. ..=1.).contains(&value)),
@@ -357,7 +385,15 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
     }
     ensure!(
         cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
-        "default_prog must include an executable"
+        "shell.program must include an executable"
+    );
+    ensure!(
+        cfg.cursor_blink_rate != 0,
+        "cursor.blinkInterval must be positive"
+    );
+    ensure!(
+        (1..=256).contains(&cfg.kitty_graphics.image_storage_mib),
+        "images.storageMiB must be between 1 and 256"
     );
     for entry in cfg
         .launch_menu
@@ -377,5 +413,5 @@ pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
             "launch command must include an executable"
         );
     }
-    Ok(cfg)
+    Ok((cfg, files))
 }
