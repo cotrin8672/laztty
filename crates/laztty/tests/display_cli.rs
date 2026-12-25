@@ -42,7 +42,7 @@ fn display_html_emits_only_chunked_apc_from_stdin() {
     let html = "<p>日本語</p>".repeat(1024);
     let output = stdin(
         &[
-            "display", "html", "-", "--cols", "8", "--rows", "2", "--emit",
+            "display", "html", "-", "--cols", "400", "--rows", "200", "--emit",
         ],
         html.as_bytes(),
     );
@@ -62,7 +62,7 @@ fn display_html_emits_only_chunked_apc_from_stdin() {
             let id = header
                 .strip_prefix("a=T,i=")
                 .unwrap()
-                .strip_suffix(",c=8,r=2,q=2,m=1")
+                .strip_suffix(",c=400,r=200,q=2,m=1")
                 .unwrap();
             assert_ne!(id.parse::<u32>().unwrap(), 0);
         } else {
@@ -92,21 +92,27 @@ fn display_png_accepts_a_file_without_adding_text_or_line_breaks() {
         .unwrap();
     let mut file = tempfile::NamedTempFile::new().unwrap();
     file.write_all(&png).unwrap();
-    let output = command()
-        .args(["display", "image"])
-        .arg(file.path())
-        .args(["--cols", "3", "--rows", "2", "--emit"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{:?}", output.stderr);
-    assert_eq!(
-        output.stdout,
-        format!(
-            "\x1b_Ga=T,f=100,t=d,q=2,c=3,r=2,m=0;{}\x1b\\",
-            STANDARD.encode(png)
-        )
-        .into_bytes()
-    );
+    let encoded = STANDARD.encode(png);
+    for (dimensions, header) in [
+        (&[][..], ""),
+        (&["--cols", "3"][..], ",c=3"),
+        (&["--rows", "2"][..], ",r=2"),
+        (&["--cols", "3", "--rows", "2"][..], ",c=3,r=2"),
+        (&["--cols", "401", "--rows", "201"][..], ",c=401,r=201"),
+    ] {
+        let output = command()
+            .args(["display", "image"])
+            .arg(file.path())
+            .args(dimensions)
+            .arg("--emit")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(
+            output.stdout,
+            format!("\x1b_Ga=T,f=100,t=d,q=2{header},m=0;{encoded}\x1b\\").into_bytes()
+        );
+    }
 }
 
 #[test]
@@ -134,6 +140,12 @@ fn display_rejects_invalid_media_and_dimensions_before_emitting() {
             ],
             b"",
         ),
+        (
+            vec![
+                "display", "html", "-", "--cols", "1", "--rows", "201", "--emit",
+            ],
+            b"",
+        ),
         (vec!["display", "html", "-", "--cols", "1", "--emit"], b""),
         (vec!["display", "image", "-", "--rows", "0", "--emit"], b""),
     ] {
@@ -141,5 +153,61 @@ fn display_rejects_invalid_media_and_dimensions_before_emitting() {
         assert!(!output.status.success(), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn display_rejects_unreadable_file_before_emitting() {
+    let directory = tempfile::tempdir().unwrap();
+    for input in [
+        directory.path().join("missing.png"),
+        directory.path().to_path_buf(),
+    ] {
+        let output = command()
+            .args(["display", "image"])
+            .arg(input)
+            .arg("--emit")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn display_rejects_one_byte_above_each_input_limit_without_a_partial_transfer() {
+    for (kind, args, limit, prefix) in [
+        (
+            "image",
+            &[][..],
+            16_u64 << 20,
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+        ),
+        (
+            "html",
+            &["--cols", "1", "--rows", "1"][..],
+            4_u64 << 20,
+            b"<p>",
+        ),
+    ] {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(prefix).unwrap();
+        file.as_file().set_len(limit + 1).unwrap();
+        let output = command()
+            .args(["display", kind])
+            .arg(file.path())
+            .args(args)
+            .arg("--emit")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{kind}");
+        assert!(output.stdout.is_empty(), "{kind}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("input exceeds {limit} bytes")),
+            "{kind}: {:?}",
+            output.stderr
+        );
     }
 }

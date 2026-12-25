@@ -45,10 +45,10 @@ enum Media {
     Html {
         /// HTML file, or '-' to read stdin.
         file: PathBuf,
-        /// Width in terminal cells.
+        /// Width in terminal cells (Orzma cursor placement: 1-400).
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=400))]
         cols: u16,
-        /// Height in terminal cells.
+        /// Height in terminal cells (Orzma cursor placement: 1-200).
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=200))]
         rows: u16,
     },
@@ -139,6 +139,8 @@ fn prepare(media: Media) -> Result<(char, String, Vec<u8>)> {
             let data = read_input(&file, HTML_LIMIT)?;
             std::str::from_utf8(&data).context("HTML must be UTF-8")?;
             ensure!(!data.contains(&0), "HTML cannot contain NUL");
+            // Orzma requires i or I, but I requires a reply. Use a nonzero id
+            // to keep q=2 quiet and reduce collisions across invocations.
             let id = getrandom::u32()
                 .map_err(|error| anyhow::anyhow!("select document id: {error}"))?
                 .max(1);

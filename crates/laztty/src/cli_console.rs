@@ -82,7 +82,7 @@ pub(crate) fn write_console_vt(
     let restore = if mode == original {
         Ok(())
     } else {
-        set_console_mode(console, original).context("restore the pane's console output mode")
+        set_console_mode(console, original)
     };
     write?;
     restore.context("restore the pane's console output mode")
