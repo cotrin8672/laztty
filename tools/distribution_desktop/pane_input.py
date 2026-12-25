@@ -281,7 +281,7 @@ def run(case, entry, binaries, output, report):
         right = direct.split(first)
         require_children(owner, (left, right))
         direct.report.update(children=[left, right], server_pid=owner, original_gui=first.pid,
-                             loaded_runtime=loaded_runtime(owner, binaries, localappdata=direct.case))
+                             loaded_runtime=loaded_runtime(owner, binaries))
         direct.switch_and_press(first)
         direct.click_and_press(first)
     print("Direct launch: keys reached only the selected pane", flush=True)
@@ -296,7 +296,7 @@ def run(case, entry, binaries, output, report):
             right = attached.split(original)
             require_children(owner, (left, right))
             attached.report.update(children=[left, right], original_gui=original.pid, server_pid=owner,
-                                   loaded_runtime=loaded_runtime(owner, binaries, localappdata=attached.case))
+                                   loaded_runtime=loaded_runtime(owner, binaries))
         with gui(binary, attached.case, output, desktop, "session-attach", "session", "attach", name) as reopened:
             attached.report["reattached_gui"] = reopened.pid
             if reopened.pid == original.pid:

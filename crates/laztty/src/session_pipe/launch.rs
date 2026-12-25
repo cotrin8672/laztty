@@ -1,6 +1,5 @@
 use super::{
-    SERVER_DETACHED_FLAG, SERVER_SSH_SHARE_FLAG, SERVER_SUBCOMMAND, Scope, VerifiedImage, checked,
-    win_error,
+    SERVER_DETACHED_FLAG, SERVER_SSH_SHARE_FLAG, SERVER_SUBCOMMAND, Scope, checked, win_error,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -65,11 +64,8 @@ fn server_command(exe: &OsStr, scope: Scope) -> Vec<u16> {
     command
 }
 
-pub(super) fn start(
-    scope: Scope,
-    image: Option<&VerifiedImage>,
-) -> Result<(OwnedHandle, super::generations::Launch)> {
-    let generation = super::generations::server_binary(scope, image)?;
+pub(super) fn start(scope: Scope) -> Result<(OwnedHandle, super::generations::Launch)> {
+    let generation = super::generations::server_binary(scope)?;
     let exe = &generation.exe;
     let cwd = exe
         .parent()
