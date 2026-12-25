@@ -200,6 +200,19 @@ def run(kind, binary, directory, server, routes):
         click(2, 1)
         wait_until((directory / "clicked").exists, 5, "Neovim mouse mapping on a URL")
         assert (directory / "clicked").read_text().splitlines() == ["2", "3"]
+        if kind == "laztty":
+            # A reporting TUI owns the ordinary click. Holding Shift at the same
+            # pixel should reveal the link, and only the modified click opens it.
+            user.keybd_event(0x10, 0, 0, 0)
+            try:
+                wait_until(pointer_is_hand, 5, "Shift reveals a link in mouse-reporting Neovim")
+                time.sleep(user.GetDoubleClickTime() / 1000 + 0.05)
+                click(2, 1)
+            finally:
+                user.keybd_event(0x10, 0, 2, 0)
+            wait_until(lambda: routes.count(prefix + "/label") == count + 1, 12,
+                       "Shift-click opens the URL in a reporting TUI")
+            count += 1
         subprocess.run(
             [
                 executable("nvim"),

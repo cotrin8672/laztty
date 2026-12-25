@@ -3,7 +3,7 @@ use crate::{
     session_window::scene::Pane,
     session_wire::{LinkPoint, LinkResult},
 };
-use laztty_terminal_api::{Frame, SelectionGesture};
+use laztty_terminal_api::{Frame, Modifiers, SelectionGesture};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -28,6 +28,15 @@ impl Links {
             .as_ref()
             .is_some_and(|hover| hover.link.is_some())
     }
+    fn may_query(&self, mouse_reporting: bool, mods: Modifiers) -> bool {
+        // Shift already routes a left click to the terminal instead of the application.
+        // Let a click started that way finish even if Shift is released before the reply.
+        !mouse_reporting
+            || (mods.shift && !mods.ctrl && !mods.alt)
+            || self.pressed.is_some()
+            || self.clicked.is_some()
+    }
+
     fn ready(&mut self, current: Option<LinkPoint>) -> Option<&str> {
         let (click, when) = self.clicked?;
         let result = self.shown.as_ref()?;
@@ -75,7 +84,11 @@ impl AttachedWindow {
             return None;
         }
         let hit = self.hit(None)?;
-        if hit.modes.mouse_reporting {
+        if !self
+            .pointer
+            .links
+            .may_query(hit.modes.mouse_reporting, self.keys.mods)
+        {
             return None;
         }
         let point = self.pointer.selection_hit(hit, SelectionGesture::Start)?;
@@ -226,6 +239,41 @@ mod tests {
         pointer.links.pressed = Some(point());
         pointer.finish_link_selection(None); // released outside the original cell
         assert_eq!(pointer.links.ready(Some(point())), None);
+    }
+
+    #[test]
+    fn application_mouse_mode_only_allows_the_terminal_override_or_an_existing_click() {
+        let mut links = Links::default();
+        let plain = Modifiers::default();
+        assert!(links.may_query(false, plain));
+        assert!(!links.may_query(true, plain));
+        assert!(links.may_query(
+            true,
+            Modifiers {
+                shift: true,
+                ..plain
+            }
+        ));
+        assert!(!links.may_query(
+            true,
+            Modifiers {
+                shift: true,
+                alt: true,
+                ..plain
+            }
+        ));
+        assert!(!links.may_query(
+            true,
+            Modifiers {
+                shift: true,
+                ctrl: true,
+                ..plain
+            }
+        ));
+        links.clicked = Some((point(), Instant::now()));
+        assert!(links.may_query(true, plain));
+        links.cancel_click();
+        assert!(!links.may_query(true, plain));
     }
 
     #[test]

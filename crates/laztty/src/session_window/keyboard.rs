@@ -45,6 +45,7 @@ impl AttachedWindow {
             alt: state.alt_key(),
             ctrl: state.control_key(),
         };
+        self.update_link();
     }
 
     pub(super) fn native_key_message(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
