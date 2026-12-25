@@ -1,4 +1,5 @@
 mod clipboard;
+mod color_scheme;
 mod events;
 mod graphics;
 mod input;
@@ -126,7 +127,8 @@ impl NativeTerminal {
             .with_on_semantic_prompt()?
             .with_on_reset()?
             .with_on_bell()?
-            .with_on_size()?;
+            .with_on_size()?
+            .with_on_color_scheme()?;
         #[cfg(test)]
         if matches!(fail, Some(FailInstallCallbacks::AfterRegister)) {
             anyhow::bail!("injected install_callbacks failure after register");

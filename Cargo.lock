@@ -1159,6 +1159,7 @@ dependencies = [
  "laztty-display",
  "laztty-terminal-api",
  "libghostty-vt",
+ "proptest",
  "tempfile",
  "thiserror 2.0.21",
 ]
