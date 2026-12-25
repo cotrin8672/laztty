@@ -283,16 +283,23 @@ impl UiLayer {
             .draw_range(pass, self.format, 0..self.instance_count);
     }
 
-    pub(crate) fn deadline(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        const FRAME_INTERVAL_SECS: f64 = 1.0 / 60.0;
         if !self.animating || !self.runtime.animating() {
             return None;
         }
-        let remaining = self
-            .runtime
-            .wake_deadline()
-            .map(|deadline| (deadline - self.runtime.clock()).max(0.0))
-            .unwrap_or(0.0);
-        Some(now + Duration::from_secs_f64(remaining))
+        let remaining = match self.runtime.wake_deadline() {
+            Some(deadline) => {
+                let remaining = deadline - self.runtime.clock();
+                if !remaining.is_finite() {
+                    return None;
+                }
+                remaining.max(0.0)
+            }
+            None => 0.0,
+        };
+        let wait = Duration::try_from_secs_f64(remaining.max(FRAME_INTERVAL_SECS)).ok()?;
+        self.last_frame.checked_add(wait)
     }
 
     fn contains(placement: UiPlacement, x: f32, y: f32) -> bool {
@@ -508,9 +515,7 @@ impl Renderer {
     /// Deadline of the next UI repaint while it animates; `None` at rest.
     pub fn ui_deadline(&self) -> Option<Instant> {
         self.ui_placement?;
-        self.ui_layer
-            .as_deref()
-            .and_then(|layer| layer.deadline(Instant::now()))
+        self.ui_layer.as_deref().and_then(|layer| layer.deadline())
     }
 
     fn ensure_ui_layer(&mut self) {
@@ -564,7 +569,7 @@ mod tests {
         test_support::{cell_with_colors, fixture_frame},
     };
     use laztty_display::Frame;
-    use rune::{Color, TextStyle, col, el, row, text};
+    use rune::{Color, Spring, TextStyle, col, el, row, text};
     use std::{cell::Cell, sync::Arc};
     use windows::core::Result;
 
@@ -1037,6 +1042,62 @@ mod tests {
             before,
             "a window without UI state must not create a Rune UI runtime"
         );
+        Ok(())
+    }
+    fn hover_view(_: &UiState, _: &mut Cx<UiState>) -> El {
+        let motion = Spring::new(0.2, 0.0);
+        el().w(100.0)
+            .h(60.0)
+            .fill(Color::srgb_u8(20, 30, 40))
+            .hover(Color::srgb_u8(120, 160, 220))
+            .hover_motion(motion, motion)
+    }
+
+    fn animated_renderer(start: Instant) -> Result<Renderer> {
+        let mut renderer = new_renderer(200, 120)?;
+        renderer.set_ui(Some(UiState::new((), hover_view)));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [0, 0, 200, 120],
+            scale: 1.0,
+        }));
+        renderer.prepare_ui_layer(start);
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Move { x: 10.0, y: 10.0 })
+                .consumed
+        );
+        renderer.prepare_ui_layer(start + Duration::from_millis(16));
+        Ok(renderer)
+    }
+
+    #[test]
+    fn ui_deadline_is_stable_while_the_frame_clock_does_not_advance() -> Result<()> {
+        let start = Instant::now();
+        let renderer = animated_renderer(start)?;
+        let first = renderer.ui_deadline().expect("hover transition animating");
+        let second = renderer.ui_deadline().expect("hover transition animating");
+        assert_eq!(first, second, "deadline must be anchored to the last frame");
+        Ok(())
+    }
+
+    #[test]
+    fn hover_transition_settles_in_finite_frames_and_clears_deadline() -> Result<()> {
+        let start = Instant::now();
+        let mut renderer = animated_renderer(start)?;
+        assert!(renderer.ui_deadline().is_some());
+        let mut now = start;
+        let mut frames = 0;
+        loop {
+            now += Duration::from_millis(16);
+            renderer.prepare_ui_layer(now);
+            frames += 1;
+            if renderer.ui_deadline().is_none() {
+                break;
+            }
+            assert!(frames < 240, "hover transition did not settle");
+        }
+        assert!(frames > 0, "hover transition actually advanced");
+        assert!(renderer.ui_deadline().is_none());
         Ok(())
     }
 }

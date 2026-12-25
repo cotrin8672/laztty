@@ -13,7 +13,7 @@ use std::{
     ptr::{from_ref, null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE, SetHandleInformation, WAIT_OBJECT_0},
+    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -279,10 +279,16 @@ impl JobChild {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
+        // SAFETY: `process` is a live process handle and a zero timeout only polls its state.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Ok(None),
+            _ => return Err(io::Error::last_os_error()),
+        }
         let mut code = 0;
         // SAFETY: `process` is a live process handle and `code` is a valid out-pointer.
         checked(unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) })?;
-        Ok((code != STILL_ACTIVE as u32).then_some(code))
+        Ok(Some(code))
     }
 
     pub fn wait(&mut self) -> io::Result<u32> {
@@ -347,6 +353,35 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         false
+    }
+
+    #[test]
+    fn exit_code_259_is_reported_as_exited() {
+        let job = JobObject::kill_on_close().unwrap();
+        let program = OsString::from("cmd.exe");
+        let args = vec![
+            program.clone(),
+            OsString::from("/d"),
+            OsString::from("/c"),
+            OsString::from("exit 259"),
+        ];
+        let mut child = JobChild::spawn(
+            &job,
+            SpawnOptions {
+                program: &program,
+                args: &args,
+                cwd: None,
+                env: &[],
+                stdin: false,
+                creation_flags: CREATE_NO_WINDOW,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            child.wait().unwrap(),
+            259,
+            "a child whose exit code equals STILL_ACTIVE must not stay running"
+        );
     }
 
     #[test]

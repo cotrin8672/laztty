@@ -17,7 +17,8 @@ pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
 pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
 pub(crate) use self::script::{
-    KeyResult, ResumeReview, ScriptPane, ScriptProgress, ScriptTab, ScriptView, ShellHandlers,
+    KeyResult, PollOutcome, ResumeReview, ScriptPane, ScriptProgress, ScriptTab, ScriptView,
+    ShellHandlers,
 };
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;

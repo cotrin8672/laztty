@@ -71,6 +71,7 @@ pub(super) struct State {
     pub exec: ExecManager,
     pending_exec: Vec<(ExecRequest, Completer)>,
     call: Option<CallBudget>,
+    call_depth: usize,
     pending_scroll: Option<String>,
     callback_errors: Vec<String>,
 }
@@ -93,6 +94,7 @@ impl State {
             exec: ExecManager::new(),
             pending_exec: Vec::new(),
             call: None,
+            call_depth: 0,
             pending_scroll: None,
             callback_errors: Vec::new(),
         }
@@ -137,16 +139,23 @@ impl State {
     }
 
     pub(super) fn begin_callback(&mut self) {
-        self.call_actions.clear();
-        self.call_base = self.next_call_base.max(self.actions.len());
-        self.call = Some(CallBudget {
-            actions: 0,
-            string_bytes: 0,
-        });
+        if self.call_depth == 0 {
+            self.call_actions.clear();
+            self.call_base = self.next_call_base.max(self.actions.len());
+            self.call = Some(CallBudget {
+                actions: 0,
+                string_bytes: 0,
+            });
+        }
+        self.call_depth += 1;
     }
 
     pub(super) fn end_callback(&mut self) {
-        if self.call.take().is_some() {
+        let Some(depth) = self.call_depth.checked_sub(1) else {
+            return;
+        };
+        self.call_depth = depth;
+        if depth == 0 && self.call.take().is_some() {
             self.next_call_base = self.call_base + self.call_actions.len();
             self.call_actions.clear();
         }

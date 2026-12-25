@@ -108,16 +108,16 @@ pub(crate) fn tick_common_timers(
     let ui_due = renderer
         .ui_deadline()
         .is_some_and(|deadline| now >= deadline);
-    ui_due
-        || tick_state_timers(
-            now,
-            chrome,
-            blink,
-            leader_deadline,
-            split_transition.as_mut().map(|motion| &mut motion.deadline),
-            |at| renderer.cursor_animation_due(at),
-            cursor_in_client,
-        )
+    let state_due = tick_state_timers(
+        now,
+        chrome,
+        blink,
+        leader_deadline,
+        split_transition.as_mut().map(|motion| &mut motion.deadline),
+        |at| renderer.cursor_animation_due(at),
+        cursor_in_client,
+    );
+    ui_due || state_due
 }
 
 fn tick_state_timers(
@@ -251,5 +251,88 @@ mod tests {
         assert!(!blink.visible);
         assert_eq!(leader_deadline, None);
         assert_eq!(split_deadline, None);
+    }
+
+    fn animated_renderer() -> Renderer {
+        use laztty_render::{Color, Spring, UiPlacement, UiPointer, UiState};
+        let mut renderer = Renderer::new_offscreen(200, 120, 96, 0.0, 12.0).unwrap();
+        renderer.set_ui(Some(UiState::new((), |_, _| {
+            let motion = Spring::new(0.2, 0.0);
+            laztty_render::col()
+                .w(100.0)
+                .h(60.0)
+                .fill(Color::srgb_u8(20, 30, 40))
+                .hover(Color::srgb_u8(120, 160, 220))
+                .hover_motion(motion, motion)
+        })));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [0, 0, 200, 120],
+            scale: 1.0,
+        }));
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Move { x: 10.0, y: 10.0 })
+                .consumed
+        );
+        renderer
+    }
+
+    #[test]
+    fn ui_deadline_is_due_at_its_reported_time() {
+        let mut renderer = animated_renderer();
+        let deadline = renderer.ui_deadline().expect("hover transition animating");
+        let mut chrome = WindowChrome::default();
+        let mut blink = Blink::default();
+        let mut leader_deadline = None;
+        let mut split_transition = None;
+        assert!(!tick_common_timers(
+            deadline - Duration::from_nanos(1),
+            &mut chrome,
+            &mut blink,
+            &mut leader_deadline,
+            &mut split_transition,
+            &mut renderer,
+            || None,
+        ));
+        assert!(tick_common_timers(
+            deadline,
+            &mut chrome,
+            &mut blink,
+            &mut leader_deadline,
+            &mut split_transition,
+            &mut renderer,
+            || None,
+        ));
+    }
+
+    #[test]
+    fn ui_due_still_advances_blink_and_leader_deadlines() {
+        let mut renderer = animated_renderer();
+        let deadline = renderer.ui_deadline().expect("hover transition animating");
+        let start = deadline
+            .checked_sub(Duration::from_millis(20))
+            .expect("deadline has room before it");
+        let mut chrome = WindowChrome::default();
+        let mut blink = Blink::default();
+        blink.sync(start, Some((1, 2)), 10);
+        let mut leader_deadline = Some(start + Duration::from_millis(5));
+        let mut split_transition = None;
+        assert!(tick_common_timers(
+            deadline + Duration::from_millis(1),
+            &mut chrome,
+            &mut blink,
+            &mut leader_deadline,
+            &mut split_transition,
+            &mut renderer,
+            || None,
+        ));
+        assert!(
+            !blink.visible,
+            "blink must advance even while the UI deadline is due"
+        );
+        assert_eq!(
+            leader_deadline, None,
+            "leader deadline must advance even while the UI deadline is due"
+        );
     }
 }

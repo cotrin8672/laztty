@@ -528,6 +528,9 @@ impl ShellHandlers {
         let Ok(mut runtime) = runtime.try_borrow_mut() else {
             return false;
         };
+        if runtime.needs_rebuild {
+            return false;
+        }
         let fatal = runtime
             .loaded
             .script
@@ -1216,7 +1219,36 @@ fn finish_timed_out_attempt(
 ) -> Result<(Loaded, Config)> {
     let original = script_error(error);
     let retry_ms = limit_ms.max(LOADING_RETRY_TIME_LIMIT_MS);
-    let retry = evaluate_attempt(sources, Duration::from_millis(u64::from(retry_ms)));
+    let retry = evaluate_attempt(sources.clone(), Duration::from_millis(u64::from(retry_ms)));
+    let configured = retry
+        .time_limit
+        .filter(|&limit| limit > DEFAULT_TIME_LIMIT_MS && limit != retry_ms);
+    if let Some(configured) = configured
+        && retry
+            .error
+            .as_ref()
+            .is_none_or(|error| error.kind == ErrorKind::Timeout)
+    {
+        let attempt = evaluate_attempt(sources, Duration::from_millis(u64::from(configured)));
+        match attempt.error.clone() {
+            None => return finish_loaded(attempt, waker),
+            Some(error) if error.kind == ErrorKind::Timeout => {
+                if retry.error.is_none() {
+                    if retry_ms > configured {
+                        tracing::warn!(
+                            "configuration loading exceeded script.timeLimit ({configured} ms); loaded with {retry_ms} ms"
+                        );
+                    }
+                    return finish_loaded(retry, waker);
+                }
+                return Err(timeout_hint(script_error(error)));
+            }
+            Some(error) => {
+                attempt.log_sink.borrow_mut().activate();
+                return Err(script_error(error));
+            }
+        }
+    }
     if let Some(retry_error) = retry.error.clone() {
         if retry_error.kind != ErrorKind::Timeout {
             retry.log_sink.borrow_mut().activate();
@@ -1224,9 +1256,12 @@ fn finish_timed_out_attempt(
         }
         return Err(timeout_hint(original));
     }
-    tracing::warn!(
-        "configuration loading exceeded script.timeLimit ({limit_ms} ms); loaded with {retry_ms} ms"
-    );
+    let effective_limit = retry.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
+    if retry_ms > effective_limit {
+        tracing::warn!(
+            "configuration loading exceeded script.timeLimit ({limit_ms} ms); loaded with {retry_ms} ms"
+        );
+    }
     finish_loaded(retry, waker)
 }
 
@@ -1248,7 +1283,11 @@ fn build_loaded(
             match second.error.clone() {
                 None => finish_loaded(second, waker),
                 Some(error) if error.kind == ErrorKind::Timeout => {
-                    finish_timed_out_attempt(sources, error, limit, waker)
+                    if limit >= LOADING_RETRY_TIME_LIMIT_MS {
+                        Err(timeout_hint(script_error(error)))
+                    } else {
+                        finish_timed_out_attempt(sources, error, limit, waker)
+                    }
                 }
                 Some(error) => {
                     second.log_sink.borrow_mut().activate();
@@ -1257,8 +1296,32 @@ fn build_loaded(
             }
         }
         Some(error) if error.kind == ErrorKind::Timeout => {
-            let limit = first.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
-            finish_timed_out_attempt(sources, error, limit, waker)
+            let configured = first.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
+            if first
+                .time_limit
+                .is_some_and(|limit| limit > DEFAULT_TIME_LIMIT_MS)
+            {
+                let attempt = evaluate_attempt(
+                    sources.clone(),
+                    Duration::from_millis(u64::from(configured)),
+                );
+                match attempt.error.clone() {
+                    None => finish_loaded(attempt, waker),
+                    Some(error) if error.kind == ErrorKind::Timeout => {
+                        if configured >= LOADING_RETRY_TIME_LIMIT_MS {
+                            Err(timeout_hint(script_error(error)))
+                        } else {
+                            finish_timed_out_attempt(sources, error, configured, waker)
+                        }
+                    }
+                    Some(error) => {
+                        attempt.log_sink.borrow_mut().activate();
+                        Err(script_error(error))
+                    }
+                }
+            } else {
+                finish_timed_out_attempt(sources, error, configured, waker)
+            }
         }
         Some(error) => {
             first.log_sink.borrow_mut().activate();

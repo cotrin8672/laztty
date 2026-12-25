@@ -104,6 +104,10 @@ impl AttachedWindow {
 
     pub(super) fn poll_script(&mut self, now: Instant) {
         let outcome = self.options.shell_handlers.poll(now);
+        self.apply_script_poll(outcome);
+    }
+
+    pub(super) fn apply_script_poll(&mut self, outcome: crate::config::PollOutcome) {
         if let Some(error) = outcome.error {
             self.show_notice(format!("TypeScript: {error:#}"));
         }

@@ -2077,6 +2077,86 @@ config({{ font: {{ size: 15 }} }});
     );
 }
 
+fn capture_logs(f: impl FnOnce()) -> String {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || SharedWriter(Arc::clone(&writer_logs)))
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    String::from_utf8(logs.lock().unwrap().clone()).unwrap()
+}
+
+#[test]
+fn configured_time_limit_loads_without_retry_warning() {
+    let count = busy_loop_count(Duration::from_millis(60));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+{body}
+"#
+    ));
+    let logs = capture_logs(|| {
+        let cfg = evaluate(Path::new("limit-configured.ts"), &source).unwrap();
+        assert_eq!(cfg.font_size, 11.0);
+    });
+    assert!(
+        !logs.contains("exceeded script.timeLimit"),
+        "a configured larger limit must load normally without a warning: {logs:?}"
+    );
+}
+
+#[test]
+fn larger_time_limit_read_during_retry_rebuilds_with_that_limit() {
+    let preamble = busy_loop_body(busy_loop_count(Duration::from_millis(30)));
+    let heavy = busy_loop_body(busy_loop_count(Duration::from_millis(550)));
+    let source = ts(&format!(
+        r#"
+{{ {preamble} }}
+config({{ script: {{ timeLimit: 1000 }} }});
+{{ {heavy} }}
+"#
+    ));
+    let logs = capture_logs(|| {
+        let cfg = evaluate(Path::new("limit-retry-read.ts"), &source).unwrap();
+        assert_eq!(cfg.font_size, 11.0);
+    });
+    assert!(
+        !logs.contains("loaded with 500 ms"),
+        "the configured limit must be applied after it is first read in the 500 ms retry: {logs:?}"
+    );
+}
+
+#[test]
+fn take_ui_fatal_does_not_repeat_after_poll_requests_a_rebuild() {
+    let source = ts("setTimeout(() => { while (true) {} }, 5);");
+    let cfg = evaluate(Path::new("ui-fatal-poll.ts"), &source).unwrap();
+    std::thread::sleep(Duration::from_millis(15));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_some());
+    assert!(
+        !cfg.shell_handlers.take_ui_fatal(),
+        "a poll-reported fatal must not be reported again as a UI fatal"
+    );
+}
+
 #[test]
 fn script_time_limit_timeout_suggests_raising_it() {
     let source = ts("while (true) {}");
@@ -2214,6 +2294,152 @@ keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
         .key(key_index(&options), 5, &UserVars::default())
         .unwrap();
     assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+fn default_sidebar_el(view: ScriptView) -> laztty_render::El {
+    let cfg = evaluate(
+        Path::new("default-sidebar-content.tsx"),
+        &ts(r#"
+import { DefaultSidebar } from "laztty/defaults";
+config({ sidebar: { width: 24, render: DefaultSidebar } });
+"#),
+    )
+    .unwrap();
+    cfg.shell_handlers.set_view(view);
+    cfg.shell_handlers
+        .render_sidebar()
+        .el
+        .expect("DefaultSidebar renders")
+}
+
+fn el_texts(el: &laztty_render::El, out: &mut Vec<String>) {
+    if let Some(text) = &el.text {
+        out.push(text.content.as_str().to_owned());
+    }
+    for child in &el.children {
+        el_texts(child, out);
+    }
+}
+
+fn el_fill_count(el: &laztty_render::El, fill: laztty_render::Color) -> usize {
+    usize::from(el.vis.fill == fill)
+        + el.children
+            .iter()
+            .map(|child| el_fill_count(child, fill))
+            .sum::<usize>()
+}
+
+fn default_sidebar_tab(
+    id: u64,
+    index: usize,
+    program: &str,
+    cwd: &str,
+    ssh_host: Option<&str>,
+    status: Option<&str>,
+    progress: Option<(&'static str, Option<u8>)>,
+) -> ScriptTab {
+    ScriptTab {
+        id,
+        index,
+        active: index == 0,
+        title: program.into(),
+        cwd: cwd.into(),
+        program: program.into(),
+        ssh_host: ssh_host.map(str::to_owned),
+        status: status.map(str::to_owned),
+        progress: progress.map(|(state, percent)| ScriptProgress { state, percent }),
+    }
+}
+
+fn default_sidebar_view(tabs: Vec<ScriptTab>) -> ScriptView {
+    ScriptView {
+        session_name: "work".into(),
+        tabs,
+        active_tab: Some(0),
+        active_pane: None,
+        focused: true,
+        cols: 80,
+        rows: 25,
+    }
+}
+
+#[test]
+fn default_sidebar_numbers_duplicate_tabs_and_shows_ssh_targets() {
+    let duplicates = default_sidebar_el(default_sidebar_view(vec![
+        default_sidebar_tab(1, 0, "nu", "C:/work/laztty", None, None, None),
+        default_sidebar_tab(2, 1, "nu", "C:/work/laztty", None, None, None),
+        default_sidebar_tab(3, 4, "nvim", "C:/work/guide", None, None, None),
+    ]));
+    let mut texts = Vec::new();
+    el_texts(&duplicates, &mut texts);
+    assert_eq!(
+        texts,
+        ["1 · nu · laztty", "2 · nu · laztty", "nvim · guide",]
+    );
+
+    let ssh = default_sidebar_el(default_sidebar_view(vec![
+        default_sidebar_tab(
+            1,
+            0,
+            "ssh",
+            "C:/work/remote",
+            Some("lab.example"),
+            Some("Working 41%"),
+            None,
+        ),
+        default_sidebar_tab(
+            2,
+            1,
+            "ssh",
+            "C:/work/build",
+            Some("build.example"),
+            None,
+            None,
+        ),
+        default_sidebar_tab(3, 2, "nu", "C:/work/laztty", None, Some("Paused"), None),
+        default_sidebar_tab(4, 3, "cargo", "C:/work/demo/", None, None, None),
+    ]));
+    let mut texts = Vec::new();
+    el_texts(&ssh, &mut texts);
+    assert_eq!(
+        texts,
+        [
+            "lab.example · Working 41%",
+            "build.example",
+            "Paused",
+            "cargo · demo",
+        ]
+    );
+}
+
+#[test]
+fn default_sidebar_status_colors_follow_progress_and_status() {
+    let el = default_sidebar_el(default_sidebar_view(vec![
+        default_sidebar_tab(
+            1,
+            0,
+            "nu",
+            "C:/work",
+            None,
+            Some("Failed"),
+            Some(("normal", Some(10))),
+        ),
+        default_sidebar_tab(2, 1, "nu", "C:/work", None, None, Some(("paused", None))),
+        default_sidebar_tab(3, 2, "nu", "C:/work", None, None, Some(("error", None))),
+        default_sidebar_tab(4, 3, "nu", "C:/work", None, Some("build failed"), None),
+        default_sidebar_tab(5, 4, "nu", "C:/work", None, Some("Blocked"), None),
+        default_sidebar_tab(6, 5, "nu", "C:/work", None, Some("Running"), None),
+        default_sidebar_tab(7, 6, "nu", "C:/work", None, None, None),
+    ]));
+    let ok = laztty_render::Color::srgb_u8(0x8e, 0xdb, 0xb4);
+    let paused = laztty_render::Color::srgb_u8(0xf9, 0xe2, 0xaf);
+    let error = laztty_render::Color::srgb_u8(0xf3, 0x8b, 0xa8);
+    assert_eq!(el_fill_count(&el, ok), 2, "ok status dots");
+    assert_eq!(el_fill_count(&el, paused), 2, "paused status dots");
+    assert_eq!(el_fill_count(&el, error), 2, "error status dots");
+    let mut texts = Vec::new();
+    el_texts(&el, &mut texts);
+    assert_eq!(texts.len(), 7, "one title per tab");
 }
 
 #[test]

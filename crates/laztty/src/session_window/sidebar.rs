@@ -1,5 +1,5 @@
 use super::AttachedWindow;
-use crate::config::ShellHandlers;
+use crate::config::{PollOutcome, ShellHandlers};
 use laztty_render::{
     Color, TextStyle, UiPlacement, UiPointer, UiPointerResult, UiState, col, text,
 };
@@ -109,6 +109,17 @@ fn retry_delay(failures: u8) -> Option<Duration> {
     }
 }
 
+fn poll_ui_callback(
+    handlers: &ShellHandlers,
+    before_calls: u64,
+    before_renders: u64,
+    after_calls: u64,
+    after_renders: u64,
+) -> Option<PollOutcome> {
+    let rendered = after_renders.saturating_sub(before_renders);
+    (after_calls > before_calls.saturating_add(rendered)).then(|| handlers.poll(Instant::now()))
+}
+
 impl AttachedWindow {
     pub(super) fn sync_sidebar_config(&mut self, reset: bool) {
         {
@@ -209,8 +220,14 @@ impl AttachedWindow {
             self.run_script_pending(None);
             let after_calls = self.options.shell_handlers.vm_calls();
             let after_renders = self.sidebar_shared.borrow().renders;
-            let rendered = after_renders.saturating_sub(before_renders);
-            if after_calls > before_calls.saturating_add(rendered) {
+            if let Some(outcome) = poll_ui_callback(
+                &self.options.shell_handlers,
+                before_calls,
+                before_renders,
+                after_calls,
+                after_renders,
+            ) {
+                self.apply_script_poll(outcome);
                 self.mark_sidebar_dirty();
             }
             self.window.request_redraw();
@@ -685,6 +702,144 @@ config({
         assert!(renderer.update_ui(|_, _| true));
         let _ = renderer.render_rgba(&frame).unwrap();
         assert!(shared.borrow().renders > 1);
+    }
+
+    #[test]
+    fn sidebar_press_before_first_render_keeps_its_action() {
+        let source = r#"
+import { action, config } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="press" w="full" h={30} onPress={() => action.newTab()}>
+          <text>press</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let cfg =
+            crate::config::evaluate(Path::new("/tmp/unrendered-sidebar.tsx"), source).unwrap();
+        let shared = Rc::new(RefCell::new(SidebarShared {
+            handlers: cfg.shell_handlers.clone(),
+            failures: 0,
+            disabled: false,
+            error: None,
+            renders: 0,
+            config_path: None,
+            retry: None,
+        }));
+        cfg.shell_handlers.set_view(demo_view());
+        let mut renderer =
+            laztty_render::Renderer::new_offscreen(640, 480, 144, 1.0, 11.0).unwrap();
+        renderer.set_sidebar_columns(24);
+        let width = renderer.sidebar_width_for(640);
+        renderer.set_ui(Some(SidebarHost::ui_state(Rc::clone(&shared))));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [0, 0, width, 480],
+            scale: 1.5,
+        }));
+        let x = 20.0 * 1.5;
+        let y = 20.0 * 1.5;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(renderer.ui_pointer(UiPointer::Down { x, y }).consumed);
+        assert!(renderer.ui_pointer(UiPointer::Up { x, y }).consumed);
+        drop(guard);
+        let actions = cfg.shell_handlers.take_pending_actions();
+        assert!(
+            matches!(actions.as_slice(), [crate::config::Action::SpawnTab]),
+            "press before the first render must still run its action: {}",
+            actions.len()
+        );
+    }
+
+    #[test]
+    fn sidebar_async_handlers_settle_immediately_resolved_promises() {
+        let source = r#"
+import { action, config, run } from "laztty";
+config({
+  script: { timeLimit: 1000 },
+  sidebar: {
+    width: 24,
+    render: () => (
+      <col w="full" h="full" pad={8}>
+        <row key="press" w="full" h={30} onPress={async () => {
+          await Promise.resolve();
+          run(action.newTab());
+        }}>
+          <text>press</text>
+        </row>
+        <row key="hover" w="full" h={30} onHover={async () => {
+          await Promise.resolve();
+          run(action.search());
+        }}>
+          <text>hover</text>
+        </row>
+      </col>
+    ),
+  },
+});
+"#;
+        let (cfg, shared, mut renderer, _frame) = render_sidebar_renderer(source, demo_view());
+        let x = 20.0 * 1.5;
+        let press_y = 20.0 * 1.5;
+        let before_calls = cfg.shell_handlers.vm_calls();
+        let before_renders = shared.borrow().renders;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Down { x, y: press_y })
+                .consumed
+        );
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Up { x, y: press_y })
+                .consumed
+        );
+        drop(guard);
+        let outcome = poll_ui_callback(
+            &cfg.shell_handlers,
+            before_calls,
+            before_renders,
+            cfg.shell_handlers.vm_calls(),
+            shared.borrow().renders,
+        )
+        .expect("press JS callback ran");
+        assert!(
+            matches!(
+                outcome.actions.as_slice(),
+                [crate::config::Action::SpawnTab]
+            ),
+            "immediate async press continuation must settle in place: {}",
+            outcome.actions.len()
+        );
+        let hover_y = 50.0 * 1.5;
+        let before_calls = cfg.shell_handlers.vm_calls();
+        let before_renders = shared.borrow().renders;
+        let guard = cfg.shell_handlers.callback_guard();
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Move { x, y: hover_y })
+                .consumed
+        );
+        drop(guard);
+        let outcome = poll_ui_callback(
+            &cfg.shell_handlers,
+            before_calls,
+            before_renders,
+            cfg.shell_handlers.vm_calls(),
+            shared.borrow().renders,
+        )
+        .expect("hover JS callback ran");
+        assert!(
+            matches!(outcome.actions.as_slice(), [crate::config::Action::Search]),
+            "immediate async hover continuation must settle in place: {}",
+            outcome.actions.len()
+        );
     }
 
     #[test]
