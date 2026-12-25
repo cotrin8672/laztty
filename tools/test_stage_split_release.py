@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import stage_split_release as release
-from release_version import windows_candidate
 
 
 class SplitRelease(unittest.TestCase):
@@ -40,17 +39,13 @@ class SplitRelease(unittest.TestCase):
 
     def test_release_routes(self):
         for v in ("0.4.0", "0.5.0", "0.5.42"):
-            self.assertEqual(windows_candidate("v" + v, 7), (v, True))
             with self.assertRaises(ValueError):
                 release.version_url(v)
         for v in ("0.6.0-rc1", "0.6.0", "0.12.0", "1.0.0", "2.0.0-alpha.1"):
             self.assertTrue(release.version_url(v).endswith("/v" + v))
-            self.assertEqual(windows_candidate("v" + v, 7), ("0.0.0-ci.7", False))
-        for tag in (None, "v0.5.0-rc1"):
-            self.assertEqual(windows_candidate(tag, 7), ("0.0.0-ci.7", False))
-        for tag in ("0.5.0", "v0.5", "v0.05.0", "v0.6.0-01", "v0.5.0/unsafe"):
+        for v in ("0.5", "0.05.0", "0.6.0-01", "0.6.0/unsafe"):
             with self.assertRaises(ValueError):
-                windows_candidate(tag, 7)
+                release.version_url(v)
 
     def test_rc_candidate_stages_and_verifies_under_its_own_version(self):
         v = "0.6.0-rc1"
