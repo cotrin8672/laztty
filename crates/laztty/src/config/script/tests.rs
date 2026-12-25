@@ -1487,6 +1487,7 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         resume_taken: false,
         started: Instant::now(),
         waker: None,
+        clock: budget::thread_cpu,
     };
     let handlers = ShellHandlers::new(runtime);
     for _ in 0..3 {
@@ -2709,4 +2710,49 @@ exec({command}).catch(() => {{}});
         !finished.exists(),
         "dropping the configuration must terminate the running child"
     );
+}
+
+#[test]
+fn handlers_for_one_event_share_one_time_limit() {
+    let cfg = evaluate(
+        Path::new("budget.ts"),
+        &ts(r#"
+for (let i = 0; i < 5; i++) on("commandFinished", () => action.newTab());
+"#),
+    )
+    .unwrap();
+    // Each read of the clock moves 4 ms: the first two handlers fit in the
+    // default 10 ms limit, the third would start after it is used up.
+    budget::test_clock::set_step(Duration::from_millis(4));
+    cfg.shell_handlers.set_clock(budget::test_clock::stepping);
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 1,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    assert!(
+        matches!(
+            outcome.actions.as_slice(),
+            [Action::SpawnTab, Action::SpawnTab]
+        ),
+        "{} actions",
+        outcome.actions.len()
+    );
+    let error = outcome.error.expect("skipped handlers are reported");
+    assert!(format!("{error:#}").contains("10 ms"), "{error:#}");
+
+    // Running out of the shared budget is not a VM timeout: the runtime stays
+    // and the next event starts with a full budget.
+    budget::test_clock::set_step(Duration::ZERO);
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 1,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    assert_eq!(outcome.actions.len(), 5);
+    assert!(outcome.error.is_none());
 }

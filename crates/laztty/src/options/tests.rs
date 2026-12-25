@@ -998,3 +998,67 @@ fn failed_reload_reports_watch_targets_and_recovers_when_files_are_fixed() {
     std::fs::write(&broken, "export const size = 23;").unwrap();
     assert_eq!(options.reload_observed().0.unwrap().font_size, 23.);
 }
+
+#[test]
+fn pointing_an_imported_link_at_another_file_is_a_change() {
+    use std::os::windows::fs::symlink_file;
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let small = dir.path().join("small.ts");
+    let large = dir.path().join("large.ts");
+    let colors = dir.path().join("colors.ts");
+    std::fs::write(&small, "export const size = 14;").unwrap();
+    std::fs::write(&large, "export const size = 18;").unwrap();
+    match symlink_file(&small, &colors) {
+        // Creating symbolic links needs Developer Mode or elevation.
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: cannot create a file symbolic link here");
+            return;
+        }
+        result => result.unwrap(),
+    }
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 14.);
+    assert!(options.config_is_unchanged());
+    let link = std::path::absolute(&colors).unwrap();
+    assert!(
+        options
+            .config_watch_paths()
+            .iter()
+            .any(|watched| crate::watch::paths_equal(watched, &link)),
+        "the link itself must be watched: {:?}",
+        options.config_watch_paths()
+    );
+
+    // Neither file changes; only the link moves to the other one.
+    std::fs::remove_file(&colors).unwrap();
+    symlink_file(&large, &colors).unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 18.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn an_unused_tsx_beside_the_profile_is_not_a_link_change() {
+    // Both laztty.ts and laztty.tsx are watched; a plain file that was not
+    // read must not keep the profile "changed", or every save would loop.
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    std::fs::write(&entry, ts("config({ font: { size: 14 } });")).unwrap();
+    std::fs::write(
+        dir.path().join("laztty.tsx"),
+        ts("config({ font: { size: 15 } });"),
+    )
+    .unwrap();
+    let options = Options::load_with_default_path(std::iter::empty(), Some(entry))
+        .unwrap()
+        .unwrap();
+    assert_eq!(options.font_size, 14.);
+    assert!(options.config_is_unchanged());
+}

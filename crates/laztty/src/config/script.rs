@@ -15,6 +15,7 @@ use super::{Action, Config, KeyMap, keymap::Binding, script::api::State};
 use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
+mod budget;
 mod exec;
 mod keys;
 pub(super) mod load;
@@ -47,11 +48,14 @@ struct Runtime {
     resume_taken: bool,
     started: Instant,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    clock: budget::Clock,
 }
 
 struct Loaded {
     state: Rc<RefCell<State>>,
     script: Script,
+    /// `script.timeLimit` or its default: the limit each call is meant to have.
+    time_limit: Duration,
     resume_callback: Option<JsFn>,
     sidebar_render: Option<JsFn>,
 }
@@ -347,9 +351,13 @@ impl Runtime {
     ) -> std::result::Result<(Vec<Action>, bool), (Vec<Action>, ScriptError)> {
         let mut actions = Vec::new();
         let mut async_pending = false;
+        let budget = budget::EventBudget::start(self.loaded.time_limit, self.clock);
         for (id, func) in registrations {
             if !self.registration_active(id) {
                 continue;
+            }
+            if let Err(error) = budget.check() {
+                return Err((actions, error));
             }
             let guard = CallGuard::new(&self.loaded.state);
             let (value, promise) = match call_js(&self.loaded.script, &func, data, true) {
@@ -388,9 +396,13 @@ impl Runtime {
         let tabs = self.loaded.state.borrow().view.tabs.clone();
         let mut actions = Vec::new();
         let mut async_pending = false;
+        let budget = budget::EventBudget::start(self.loaded.time_limit, self.clock);
         for (id, func) in registrations {
             if !self.registration_active(id) {
                 continue;
+            }
+            if let Err(error) = budget.check() {
+                return Err((actions, error));
             }
             let guard = CallGuard::new(&self.loaded.state);
             let state_ref = Rc::clone(&self.loaded.state);
@@ -772,6 +784,13 @@ impl ShellHandlers {
             result,
             "TypeScript handler for focus changes".into(),
         )
+    }
+
+    #[cfg(test)]
+    fn set_clock(&self, clock: budget::Clock) {
+        if let Some(runtime) = &self.0 {
+            runtime.borrow_mut().clock = clock;
+        }
     }
 
     /// Runs the function bound to a key.
@@ -1174,8 +1193,9 @@ fn finish_loaded(
         script,
         log_sink,
         error,
-        ..
+        time_limit,
     } = attempt;
+    let time_limit = Duration::from_millis(u64::from(time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS)));
     if let Some(error) = error {
         log_sink.borrow_mut().activate();
         return Err(script_error(error));
@@ -1204,6 +1224,7 @@ fn finish_loaded(
             Loaded {
                 state,
                 script,
+                time_limit,
                 resume_callback: callbacks.resume,
                 sidebar_render: callbacks.sidebar_render,
             },
@@ -1355,6 +1376,7 @@ pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<
             resume_taken: false,
             started: Instant::now(),
             waker: None,
+            clock: budget::thread_cpu,
         });
         Ok((config, files))
     });

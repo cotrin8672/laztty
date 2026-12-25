@@ -24,7 +24,7 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     simplified.to_owned()
 }
 
-fn paths_equal(left: &Path, right: &Path) -> bool {
+pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
     let left = normalize_path(left);
     let right = normalize_path(right);
     #[cfg(windows)]

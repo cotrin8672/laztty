@@ -184,6 +184,10 @@ impl<'a> ScanState<'a> {
             ));
             return;
         }
+        // Watch the import as written too: replacing a symbolic link changes
+        // which file it reads without touching the file read before.
+        let written = std::path::absolute(&file_path).unwrap_or_else(|_| file_path.clone());
+        self.add_watch(written);
         self.add_watch(real.clone());
         let key = path_key(&real);
         if let Some(imported) = self.seen.get(&key).cloned() {
@@ -272,6 +276,8 @@ fn scan(path: &Path, source: &str) -> Scan {
         roots.push(parent.to_owned());
     }
     let mut state = ScanState::new(folder, roots, entry_path.clone());
+    // The entry may be a symbolic link too; see `import_found`.
+    state.add_watch(std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
     let Some(entry_name) = path.file_name().and_then(|name| name.to_str()) else {
         state.record_error(anyhow!("configuration file name is not valid UTF-8"));
         return state.into_scan();
