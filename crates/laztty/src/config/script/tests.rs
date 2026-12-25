@@ -2954,6 +2954,7 @@ fn link_click_defaults_and_configured_handling() {
             if (link.paneId !== 17) throw new Error("pane");
             if (link.url === "file:///C:/test%20file.png") {
                 if (link.path !== "C:\\test file.png") throw new Error("path");
+                run(action.sendText(link.path));
                 return "handled";
             }
             if ("path" in link) throw new Error("web path");
@@ -2964,6 +2965,10 @@ fn link_click_defaults_and_configured_handling() {
     )
     .unwrap();
     assert!(!cfg.shell_handlers.open_link(url, Some(path), 17).unwrap());
+    assert!(matches!(
+        cfg.shell_handlers.take_pending_actions().as_slice(),
+        [Action::SendString(value)] if value == path
+    ));
     assert!(
         cfg.shell_handlers
             .open_link("https://example.org/default", None, 17)

@@ -72,8 +72,9 @@ def child(case):
 
 
 @contextmanager
-def gui(binary, case, output, desktop, label, *arguments):
-    window = PrivateWindow(binary, case, output / f"{label}.log", None, arguments=arguments, desktop_name=desktop)
+def gui(binary, case, output, desktop, label, *arguments, input_trace=None):
+    window = PrivateWindow(binary, case, output / f"{label}.log", None, arguments=arguments,
+                           desktop_name=desktop, input_trace=input_trace)
     try:
         yield window
     finally:

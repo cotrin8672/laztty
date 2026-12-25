@@ -7,7 +7,7 @@
 import argparse
 import io
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -18,7 +18,8 @@ import time
 from unittest.mock import patch
 
 from check_kitty_keyboard_windows import post, private_desktop
-from session_wire_probe import RESYNC, VERSION, encode_request, receive, window_view, with_fixture_bridge
+from session_wire_probe import RESYNC, VERSION, encode_request, frame_lines, receive, window_view, with_fixture_bridge
+from check_session_protocol_windows import Wire, endpoint
 from check_session_server_windows import USER, for_json, isolated_check, show_color
 from distribution_desktop import link_trace
 from distribution_desktop.fixture import Console
@@ -35,6 +36,9 @@ DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
 LINK_URL = "https://example.invalid/laztty-fixture"
 LINK_ROW, LINK_COL, LINK_CELLS = 5, 6, 6
+FILE_LINK_URL = "file:///C:/laztty-file-link-fixture.txt"
+FILE_LINK_ROW = LINK_ROW + 2
+PANE_WEB_URL = "https://example.invalid/laztty-ssh-pane"
 ARGS = ["日本語 with spaces", "--a-child-flag"]
 GUI_SESSION = "ssh-parity-gui"
 PANE_HOST = "pane-fixture.invalid"
@@ -51,6 +55,8 @@ fn main() {
         std::fs::write(&pending, &args[0]).unwrap();
         std::fs::rename(pending, marker).unwrap();
         println!("SSH pane fixture");
+        println!("file:///C:/laztty-file-link-fixture.txt");
+        println!("https://example.invalid/laztty-ssh-pane");
         let _ = std::io::stdin().read_line(&mut String::new());
         return;
     }
@@ -78,6 +84,8 @@ def fixture_child(folder, label, *args):
         f"\x1b[?25l\x1b[2J\x1b[{LINK_ROW + 1};{LINK_COL + 1}H\x1b[38;2;230;251;103m"
         f"\x1b]8;;{LINK_URL}\x1b\\" + "W" * LINK_CELLS +
         "\x1b]8;;\x1b\\" "\x1b[0m"
+        f"\x1b[{FILE_LINK_ROW + 1};{LINK_COL + 1}H\x1b]8;;{FILE_LINK_URL}\x1b\\"
+        "FILE\x1b]8;;\x1b\\"
     )
     proof = {"cwd": os.getcwd(), "argv": list(args)}
     marker = folder / f"{label}-{os.getpid()}.json"
@@ -131,9 +139,15 @@ def host_link(test, server_pid, name, pane):
     def probe(send, exchange, read):
         assert exchange({"Attach": {"name": name}}) == "Ok"
         assert exchange("StartWindow") == "Ok"
-        send(RESYNC)
-        snapshot = window_view(read)["view"]["Snapshot"]
-        frame = next(item for item in snapshot["panes"] if item["id"] == pane)
+        def fixture_frame():
+            send(RESYNC)
+            snapshot = window_view(read)["view"]["Snapshot"]
+            frame = next(item for item in snapshot["panes"] if item["id"] == pane)
+            lines = frame_lines(frame)
+            if (lines[LINK_ROW][LINK_COL:LINK_COL + LINK_CELLS] == "W" * LINK_CELLS
+                    and lines[FILE_LINK_ROW][LINK_COL:LINK_COL + 4] == "FILE"):
+                return frame
+        frame = wait_until(fixture_frame, 12, "both OSC 8 labels in the bridge frame")
         point = {"pane": pane, "col": LINK_COL + 2, "row": LINK_ROW, "offset": 0,
                  "revision": frame["screen_revision"], "preceding": False}
         send({"LinkAt": point})
@@ -142,7 +156,14 @@ def host_link(test, server_pid, name, pane):
         extent = {"start": first, "end": first + LINK_CELLS - 1}
         result = window_view(read).get("link")
         assert result == {"point": point, "link": [LINK_URL, extent]}, result
-        return result
+        # The real bridge must refuse even a syntactically valid file link.
+        # Ensure we actually queried the labelled cell rather than an empty row.
+        file_point = dict(point, row=FILE_LINK_ROW, col=LINK_COL + 1)
+        send({"LinkAt": file_point})
+        send(RESYNC)
+        denied = window_view(read).get("link")
+        assert denied == {"point": file_point, "link": None}, denied
+        return result, denied
 
     with (test.output / "host-link-bridge-stderr.txt").open("wb") as errors:
         build = test.report["sha256"]
@@ -156,8 +177,9 @@ def host_link(test, server_pid, name, pane):
             assert error.get("Error") and not data.read(1), error
         result = with_fixture_bridge(test.binary, test.root, test.env, errors,
                                      build, server_pid, probe)
-    test.record("verified SSH bridge returned the exact OSC 8 URL and six-cell extent",
-                link=result)
+    link, denied = result
+    test.record("verified SSH bridge returned the exact OSC 8 URL and denied file link",
+                link=link, denied=denied)
 
 
 def hover_link(test, client, trace):
@@ -371,6 +393,35 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         raise hover_failure
 
 
+def managed_ssh_pane_file_link(test, server_pid, name, pane):
+    build = test.report["sha256"]
+    with closing(Wire(endpoint(build), {server_pid})) as wire:
+        wire.handshake(build)
+        wire.ok({"Attach": {"name": name}})
+        def points():
+            snap = wire.snapshot()
+            frame = next(item for item in snap["panes"] if item["id"] == pane)
+            found = {}
+            for row, line in enumerate(frame_lines(frame)):
+                for url in (FILE_LINK_URL, PANE_WEB_URL):
+                    col = line.find(url)
+                    if col >= 0:
+                        found[url] = {"pane": pane, "col": col + 1, "row": row, "offset": 0,
+                                      "revision": frame["screen_revision"], "preceding": False}
+            return found if len(found) == 2 else None
+        targets = wait_until(points, 12, "file and web URI printed by managed SSH pane")
+        # The same screen revision resolves HTTP(S), so the negative file
+        # result cannot merely be an empty or obsolete screen.
+        wire.send({"LinkAt": targets[PANE_WEB_URL]})
+        web = wire.view_reply().get("link")
+        assert web and web["point"] == targets[PANE_WEB_URL] and web["link"][0] == PANE_WEB_URL, web
+        target = targets[FILE_LINK_URL]
+        wire.send({"LinkAt": target})
+        reply = wire.view_reply().get("link")
+        assert reply == {"point": target, "link": None}, reply
+    test.record("local attachment also refuses file URI from managed SSH pane", point=target)
+
+
 def check_ssh_flag_entrypoints(test):
     for arguments in (("attach", "unused"), ("list",)):
         result = test.cli(*arguments, "--ssh", PANE_HOST, required=False)
@@ -400,7 +451,9 @@ def check_ssh_flag_entrypoints(test):
                 require_children(server_pid, [{"pid": int(marker.name.removeprefix("ssh-pane-"))}])
                 sessions = cli_json(test, "list")
                 assert len(sessions) == 1 and (name is None or sessions == [name]), sessions
-                assert len(cli_json(test, "panes", sessions[0])) == 1
+                panes = cli_json(test, "panes", sessions[0])
+                assert len(panes) == 1
+                managed_ssh_pane_file_link(test, server_pid, sessions[0], panes[0]["pane_id"])
                 test.record(f"{label} opened a real hosted SSH pane", host=PANE_HOST)
 
 

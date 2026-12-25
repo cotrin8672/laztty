@@ -22,7 +22,7 @@ from uuid import uuid4
 from PIL import ImageChops
 from websocket import create_connection
 
-from distribution_desktop import fixture, pane_input
+from distribution_desktop import file_links, fixture, pane_input
 from distribution_desktop.captured_release import verify_capture
 from distribution_desktop.bundle import (
     RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
@@ -439,6 +439,14 @@ def run(args, report, output):
             run_motion(args, case, binaries, port, report, output, cols)
         report["pane_input"] = {}
         pane_input.run(case / "pane-input", ENTRY, binaries, output, report["pane_input"])
+        report["file_links"] = {}
+        # Hover and delayed click replies need a real cursor. The guard is
+        # intentionally hosted-only so a manual run never switches a user's
+        # active Windows desktop merely to test a hyperlink.
+        if use_hosted_cursor_alignment(args.configure_hosted_runner):
+            file_links.run(case / "file-links", ENTRY, binaries, output, report["file_links"])
+        else:
+            report["file_links"]["skipped"] = "requires the isolated hosted runner's real cursor"
         verify_archive(args.archive, args.manifest, report)
 
 
@@ -448,6 +456,9 @@ def main():
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--pane-input-fixture":
         pane_input.child(Path(sys.argv[2]))
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--file-link-fixture":
+        file_links.fixture_child(Path(sys.argv[2]))
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="laztty-windows-x64.zip from the Windows artifact")

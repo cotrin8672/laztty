@@ -341,6 +341,16 @@ pub(super) unsafe extern "system" fn window_proc(
     }
 }
 
+// Query the drive type only for a direct local volume mapping. A SUBST
+// target or redirector may otherwise make a native query traverse the network.
+fn fixed_disk_mapping(target: &str, drive_type: impl FnOnce() -> u32) -> bool {
+    target
+        .to_ascii_lowercase()
+        .strip_prefix(r"\device\harddiskvolume")
+        .is_some_and(|volume| !volume.is_empty() && volume.bytes().all(|b| b.is_ascii_digit()))
+        && drive_type() == 3 // DRIVE_FIXED
+}
+
 /// Called only for a verified user click. Open each component without
 /// following a reparse point, reject network/removable drives and deny
 /// replacement for the duration of dispatch.
@@ -369,18 +379,16 @@ pub(crate) fn pin_link_document(path: &str) -> Result<Vec<std::fs::File>> {
     let length =
         unsafe { QueryDosDeviceW(disk.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
     let end = target.iter().position(|&u| u == 0).unwrap_or(target.len());
-    ensure!(
-        length != 0
-            && String::from_utf16_lossy(&target[..end])
-                .to_ascii_lowercase()
-                .starts_with(r"\device\harddiskvolume"),
-        "file links cannot use substituted or network drives"
-    );
     let mut chain: Vec<_> = path.ancestors().collect();
     let root = chain.pop().context("missing drive root")?;
-    // SAFETY: the lexical validator supplied an absolute drive path.
-    let drive_type = unsafe { GetDriveTypeW(wide(&root.to_string_lossy()).as_ptr()) };
-    ensure!(drive_type == 3, "file link is not on a fixed local drive");
+    ensure!(
+        length != 0
+            && fixed_disk_mapping(&String::from_utf16_lossy(&target[..end]), || {
+                // SAFETY: root is a direct, nul-terminated drive root.
+                unsafe { GetDriveTypeW(wide(&root.to_string_lossy()).as_ptr()) }
+            }),
+        "file link is not on a fixed local drive (SUBST or network drives are not supported)"
+    );
     let mut files = Vec::with_capacity(chain.len());
     for component in chain.into_iter().rev() {
         let file = File::options()
@@ -414,6 +422,29 @@ pub(crate) fn pin_link_document(path: &str) -> Result<Vec<std::fs::File>> {
 #[cfg(test)]
 mod file_link_tests {
     use super::*;
+
+    #[test]
+    fn only_direct_fixed_disk_mappings_allow_a_local_file_query() {
+        for mapping in [
+            r"\??\C:\folder", // SUBST
+            r"\Device\Mup\server\share",
+            r"\Device\LanmanRedirector\server\share",
+            r"\Device\HarddiskVolume",
+            r"\Device\HarddiskVolume2\folder",
+            "",
+        ] {
+            assert!(!fixed_disk_mapping(mapping, || panic!(
+                "must not query {mapping}"
+            )));
+        }
+        // Unknown, no root, removable, fixed, network, CD-ROM and RAM disk.
+        for kind in 0..=6 {
+            assert_eq!(
+                fixed_disk_mapping(r"\Device\HarddiskVolume42", || kind),
+                kind == 3
+            );
+        }
+    }
 
     #[test]
     fn document_open_checks_every_path_component_without_following_links() {
