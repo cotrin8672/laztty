@@ -24,6 +24,9 @@ client = [
     "dep:windows-core",
     "dep:windows-registry",
     "dep:nucleo-matcher",
+    "dep:oxc_allocator",
+    "dep:oxc_parser",
+    "dep:oxc_span",
     "dep:rune-psychoscript",
 ]
 server = [
@@ -74,6 +77,9 @@ percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true, features = ["serde"] }
+oxc_allocator = { version = "0.159", optional = true }
+oxc_parser = { version = "0.159", default-features = false, optional = true }
+oxc_span = { version = "0.159", optional = true }
 tempfile.workspace = true
 hmac = { version = "0.13", optional = true }
 sha2 = "0.11"

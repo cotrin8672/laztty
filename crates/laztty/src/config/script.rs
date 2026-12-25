@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow};
 use laztty_terminal_api::{ShellEvent, UserVars};
 use rune_psychoscript::{Data, ErrorKind, JsFn, Script, ScriptError, ScriptOptions, Sources, Val};
 
@@ -15,6 +15,7 @@ use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
 mod keys;
+pub(super) mod load;
 mod options;
 
 const TIME_LIMIT: Duration = Duration::from_millis(100);
@@ -482,7 +483,7 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
 }
 
 pub(super) fn evaluate(path: &Path, source: &str) -> Result<(Config, Vec<(PathBuf, String)>)> {
-    let (sources, files) = load_sources(path, source)?;
+    let (sources, files) = load::load_sources(path, source)?;
     let rebuild_sources = sources.clone();
     let (loaded, mut config) = build_loaded(sources)?;
     if loaded.state.borrow().has_handlers() || loaded.resume_callback.is_some() {
@@ -494,251 +495,6 @@ pub(super) fn evaluate(path: &Path, source: &str) -> Result<(Config, Vec<(PathBu
         });
     }
     Ok((config, files))
-}
-
-fn load_sources(path: &Path, source: &str) -> Result<(Sources, Vec<(PathBuf, String)>)> {
-    let folder = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let entry_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("configuration file name is not valid UTF-8")?
-        .to_owned();
-    if source.len() > MAX_FILE_BYTES {
-        bail!("configuration file exceeds 1 MiB: {}", path.display());
-    }
-    let entry_path = std::path::absolute(path)?;
-    let mut sources = Sources::new().with(&entry_name, source).entry(&entry_name);
-    let mut files = vec![(entry_path, source.to_owned())];
-    let mut queue = vec![(entry_name, source.to_owned())];
-    let mut index = 0;
-    while index < queue.len() {
-        let (from_file, text) = queue[index].clone();
-        index += 1;
-        for spec in import_specs(&text) {
-            if !(spec.starts_with("./") || spec.starts_with("../")) {
-                continue;
-            }
-            let from_dir = parent_dir(&from_file);
-            let Some(resolved) = resolve_confined(from_dir, &spec) else {
-                bail!("{from_file}: import escapes configuration folder: {spec:?}");
-            };
-            let Some(found) = find_file(folder, &resolved) else {
-                bail!("{from_file}: module not found: {spec:?}");
-            };
-            if sources.get(&found).is_some() {
-                continue;
-            }
-            ensure!(
-                files.len() < MAX_FILES,
-                "configuration imports exceed {MAX_FILES} files"
-            );
-            let file_path = folder.join(&found);
-            let metadata = std::fs::metadata(&file_path)
-                .with_context(|| format!("read {}", file_path.display()))?;
-            if metadata.len() > MAX_FILE_BYTES as u64 {
-                bail!("configuration file exceeds 1 MiB: {}", file_path.display());
-            }
-            let imported = std::fs::read_to_string(&file_path)
-                .with_context(|| format!("read {}", file_path.display()))?;
-            if imported.len() > MAX_FILE_BYTES {
-                bail!("configuration file exceeds 1 MiB: {}", file_path.display());
-            }
-            sources.insert(&found, imported.clone());
-            let absolute = std::path::absolute(&file_path)?;
-            files.push((absolute, imported.clone()));
-            queue.push((found, imported));
-        }
-    }
-    Ok((sources, files))
-}
-
-fn parent_dir(path: &str) -> &str {
-    match path.rfind('/') {
-        Some(index) => &path[..index],
-        None => "",
-    }
-}
-
-fn resolve_confined(base_dir: &str, spec: &str) -> Option<String> {
-    let mut parts: Vec<&str> = base_dir
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    for segment in spec.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
-        }
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(parts.join("/"))
-}
-
-fn is_script_path(path: &str) -> bool {
-    path.ends_with(".js")
-        || path.ends_with(".jsx")
-        || path.ends_with(".tsx")
-        || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
-        || path.ends_with(".json")
-}
-
-fn file_exists(folder: &Path, rel: &str) -> bool {
-    is_script_path(rel) && folder.join(rel).is_file()
-}
-
-fn find_file(folder: &Path, base: &str) -> Option<String> {
-    if file_exists(folder, base) {
-        return Some(base.to_owned());
-    }
-    if let Some(stem) = base.strip_suffix(".js") {
-        for ext in [".ts", ".tsx", ".jsx"] {
-            let candidate = format!("{stem}{ext}");
-            if file_exists(folder, &candidate) {
-                return Some(candidate);
-            }
-        }
-        return None;
-    }
-    if let Some(stem) = base.strip_suffix(".jsx") {
-        let candidate = format!("{stem}.tsx");
-        return file_exists(folder, &candidate).then_some(candidate);
-    }
-    if base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".json") {
-        return None;
-    }
-    const SUFFIXES: [&str; 13] = [
-        ".js",
-        ".ts",
-        ".tsx",
-        ".jsx",
-        "/index.js",
-        "/index.ts",
-        "/index.tsx",
-        "/index.jsx",
-        "/init.js",
-        "/init.ts",
-        "/init.tsx",
-        "/init.jsx",
-        ".json",
-    ];
-    for suffix in SUFFIXES {
-        let candidate = format!("{base}{suffix}");
-        if file_exists(folder, &candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-enum ImportToken {
-    Ident(String),
-    Str(String),
-    Punct(char),
-}
-
-fn tokenize_imports(source: &str) -> Vec<ImportToken> {
-    let bytes = source.as_bytes();
-    let mut tokens = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte.is_ascii_whitespace() {
-            index += 1;
-        } else if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-        } else if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
-            index += 2;
-            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
-                index += 1;
-            }
-            index = (index + 2).min(bytes.len());
-        } else if byte == b'\'' || byte == b'"' {
-            let quote = byte;
-            index += 1;
-            let mut text = String::new();
-            while index < bytes.len() && bytes[index] != quote {
-                if bytes[index] == b'\\' && index + 1 < bytes.len() {
-                    index += 1;
-                    text.push(bytes[index] as char);
-                } else {
-                    let ch = source[index..].chars().next().expect("char boundary");
-                    text.push(ch);
-                    index += ch.len_utf8();
-                    continue;
-                }
-                index += 1;
-            }
-            index = (index + 1).min(bytes.len());
-            tokens.push(ImportToken::Str(text));
-        } else if byte == b'`' {
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'\\' {
-                    index += 2;
-                    continue;
-                }
-                if bytes[index] == b'`' {
-                    index += 1;
-                    break;
-                }
-                let ch = source[index..].chars().next().expect("char boundary");
-                index += ch.len_utf8();
-            }
-        } else if byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$' {
-            let start = index;
-            index += 1;
-            while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric()
-                    || bytes[index] == b'_'
-                    || bytes[index] == b'$')
-            {
-                index += 1;
-            }
-            tokens.push(ImportToken::Ident(source[start..index].to_owned()));
-        } else {
-            tokens.push(ImportToken::Punct(byte as char));
-            index += 1;
-        }
-    }
-    tokens
-}
-
-fn import_specs(source: &str) -> Vec<String> {
-    let tokens = tokenize_imports(source);
-    let mut specs = Vec::new();
-    for window in tokens.windows(2) {
-        if let [ImportToken::Ident(keyword), ImportToken::Str(spec)] = window
-            && (keyword == "from" || keyword == "import")
-        {
-            specs.push(spec.clone());
-        }
-    }
-    for window in tokens.windows(4) {
-        let [
-            ImportToken::Ident(keyword),
-            ImportToken::Punct('('),
-            ImportToken::Str(spec),
-            ImportToken::Punct(')'),
-        ] = window
-        else {
-            continue;
-        };
-        if keyword == "require" || keyword == "import" {
-            specs.push(spec.clone());
-        }
-    }
-    specs
 }
 
 #[cfg(test)]

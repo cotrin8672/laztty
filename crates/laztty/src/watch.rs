@@ -11,6 +11,49 @@ pub struct PathWatcher {
     watched: Vec<PathBuf>,
 }
 
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut left_parts = left.components();
+        let mut right_parts = right.components();
+        loop {
+            match (left_parts.next(), right_parts.next()) {
+                (None, None) => return true,
+                (Some(left), Some(right))
+                    if left.as_os_str().to_string_lossy().to_lowercase()
+                        == right.as_os_str().to_string_lossy().to_lowercase() => {}
+                _ => return false,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut path_parts = path.components();
+        for base_part in base.components() {
+            let Some(path_part) = path_parts.next() else {
+                return false;
+            };
+            if path_part.as_os_str().to_string_lossy().to_lowercase()
+                != base_part.as_os_str().to_string_lossy().to_lowercase()
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(base)
+    }
+}
+
 fn affects_path(path: &Path, event: &Event) -> bool {
     if event.need_rescan() {
         return true;
@@ -22,10 +65,9 @@ fn affects_path(path: &Path, event: &Event) -> bool {
         EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
     );
     !event.kind.is_access()
-        && event
-            .paths
-            .iter()
-            .any(|changed| changed == path || (structural && path.starts_with(changed)))
+        && event.paths.iter().any(|changed| {
+            paths_equal(changed, path) || (structural && path_starts_with(path, changed))
+        })
 }
 
 fn watch_targets(path: &Path) -> Vec<&Path> {
@@ -100,7 +142,7 @@ impl PathWatcher {
             .clone();
         for target in &targets {
             for dir in watch_targets(target) {
-                if dir.is_dir() && !self.watched.iter().any(|watched| watched.as_path() == dir) {
+                if dir.is_dir() && !self.watched.iter().any(|watched| paths_equal(watched, dir)) {
                     self.watcher
                         .watch(dir, RecursiveMode::NonRecursive)
                         .with_context(|| format!("watch {}", dir.display()))?;
@@ -201,6 +243,35 @@ mod tests {
         changed(&rx, &mut watcher);
         fs::write(parent.join("unrelated.ts"), "unrelated").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_path_comparisons_ignore_case_for_targets_and_ancestors() {
+        let target = Path::new(r"C:\Settings\Laztty\Colors.ts");
+        let modified = Event::new(EventKind::Modify(ModifyKind::Any))
+            .add_path(PathBuf::from(r"c:\settings\laztty\colors.ts"));
+        assert!(affects_path(target, &modified));
+        let ancestor = Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+            .add_path(PathBuf::from(r"C:\SETTINGS\laztty"));
+        assert!(affects_path(target, &ancestor));
+    }
+
+    #[test]
+    fn watches_a_missing_import_candidate_created_later() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = temp.path().join("laztty.ts");
+        fs::write(&entry, "first").unwrap();
+        let missing = temp.path().join("parts").join("colors.ts");
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = PathWatcher::files([entry, missing.clone()], move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        fs::create_dir_all(missing.parent().unwrap()).unwrap();
+        fs::write(&missing, "color").unwrap();
+        changed(&rx, &mut watcher);
+        assert_eq!(fs::read_to_string(&missing).unwrap(), "color");
     }
 
     #[test]

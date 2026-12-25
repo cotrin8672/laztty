@@ -45,6 +45,8 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
     config_files: Vec<(PathBuf, String)>,
+    config_watch: Vec<PathBuf>,
+    default_config_path: Option<PathBuf>,
     pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
     pub status_line: crate::status_line::StatusLineOptions,
@@ -86,21 +88,26 @@ impl Options {
         Self::from_window_and_child(window, ChildArgs::default(), Vec::new(), window_args)
     }
 
+    #[cfg(test)]
     pub(crate) fn reload(&self) -> Result<Self> {
-        Self::build(
-            self.parsed.clone(),
-            self.config_path.clone().or_else(config::default_path),
-            None,
-        )
+        self.reload_observed().0
+    }
+
+    pub(crate) fn reload_observed(&self) -> (Result<Self>, Vec<PathBuf>) {
+        Self::build_observed(self.parsed.clone(), self.reload_base(), None)
+    }
+
+    fn reload_base(&self) -> Option<PathBuf> {
+        if self.default_config_path.is_some() {
+            self.default_config_path.clone()
+        } else {
+            self.config_path.clone().or_else(config::default_path)
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn reload_with_source(&self, config_text: Option<String>) -> Result<Self> {
-        Self::build(
-            self.parsed.clone(),
-            self.config_path.clone().or_else(config::default_path),
-            Some(config_text),
-        )
+        Self::build(self.parsed.clone(), self.reload_base(), Some(config_text))
     }
 
     #[cfg(test)]
@@ -112,7 +119,7 @@ impl Options {
         read_config_file(path, explicit)
     }
 
-    fn load_with_default_path(
+    pub(crate) fn load_with_default_path(
         args: impl Iterator<Item = String>,
         config_path: Option<PathBuf>,
     ) -> Result<Option<Self>> {
@@ -143,8 +150,27 @@ impl Options {
 
     fn build(
         parsed: ParsedArgs,
+        config_path: Option<PathBuf>,
+        preloaded_text: Option<Option<String>>,
+    ) -> Result<Self> {
+        Self::build_observed(parsed, config_path, preloaded_text).0
+    }
+
+    fn build_observed(
+        parsed: ParsedArgs,
+        config_path: Option<PathBuf>,
+        preloaded_text: Option<Option<String>>,
+    ) -> (Result<Self>, Vec<PathBuf>) {
+        let mut watch_paths = Vec::new();
+        let result = Self::try_build(parsed, config_path, preloaded_text, &mut watch_paths);
+        (result, watch_paths)
+    }
+
+    fn try_build(
+        parsed: ParsedArgs,
         mut config_path: Option<PathBuf>,
         preloaded_text: Option<Option<String>>,
+        watch_paths: &mut Vec<PathBuf>,
     ) -> Result<Self> {
         let WindowArgs {
             background,
@@ -160,38 +186,56 @@ impl Options {
         let window_args = parsed.window_args.clone();
         let cwd = cwd.unwrap_or(std::env::current_dir()?);
         let explicit = config_file.is_some();
+        let mut default_config_path = None;
         if no_config {
             config_path = None;
         } else if let Some(path) = config_file {
             config_path = Some(path);
+            if let Some(path) = &config_path {
+                push_unique_watch(
+                    watch_paths,
+                    std::path::absolute(path).unwrap_or_else(|_| path.clone()),
+                );
+            }
+        } else if let Some(path) = config_path {
+            let is_tsx = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
+            let ts = if is_tsx {
+                path.with_extension("ts")
+            } else {
+                path.clone()
+            };
+            let tsx = if is_tsx {
+                path.clone()
+            } else {
+                path.with_extension("tsx")
+            };
+            push_unique_watch(watch_paths, ts.clone());
+            push_unique_watch(watch_paths, tsx.clone());
+            let selected = if ts.is_file() {
+                ts.clone()
+            } else if tsx.is_file() {
+                tsx
+            } else {
+                ts.clone()
+            };
+            default_config_path = Some(ts);
+            config_path = Some(selected);
         }
         let mut legacy_lua = false;
         if !explicit
             && !no_config
-            && let Some(path) = &config_path
+            && let Some(selected) = &config_path
         {
-            let is_ts = path
+            let is_ts = selected
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"));
-            if is_ts && !path.exists() {
-                let tsx = path.with_extension("tsx");
-                if tsx.is_file() {
-                    config_path = Some(tsx);
-                }
-            }
-            if let Some(selected) = &config_path {
-                let is_ts = selected
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"));
-                let is_tsx = selected
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
-                if (is_ts || is_tsx)
-                    && !selected.exists()
-                    && selected.with_extension("lua").is_file()
-                {
-                    legacy_lua = true;
-                }
+            let is_tsx = selected
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx"));
+            if (is_ts || is_tsx) && !selected.exists() && selected.with_extension("lua").is_file() {
+                legacy_lua = true;
             }
         }
         let config_text = match preloaded_text {
@@ -203,9 +247,17 @@ impl Options {
         };
         let (cfg, config_files) = match (&config_path, &config_text) {
             (Some(path), Some(text)) => {
-                let (cfg, files) = config::evaluate_with_files(path, text)
-                    .with_context(|| format!("load {}", path.display()))?;
-                (cfg, files)
+                let evaluation = config::evaluate_with_files(path, text);
+                let eval_watch = evaluation.watch_paths;
+                if explicit {
+                    watch_paths.clear();
+                }
+                for path in eval_watch {
+                    push_unique_watch(watch_paths, path);
+                }
+                evaluation
+                    .result
+                    .with_context(|| format!("load {}", path.display()))?
             }
             _ => (config::Config::default(), Vec::new()),
         };
@@ -273,6 +325,8 @@ impl Options {
             config_path,
             config_text,
             config_files,
+            config_watch: watch_paths.clone(),
+            default_config_path,
             config_error,
             start_maximized: cfg.start_maximized,
             status_line: cfg.status_line,
@@ -303,6 +357,19 @@ impl Options {
     }
 
     pub fn config_is_unchanged(&self) -> bool {
+        if let Some(default_ts) = &self.default_config_path {
+            let tsx = default_ts.with_extension("tsx");
+            let desired = if default_ts.is_file() {
+                default_ts.clone()
+            } else if tsx.is_file() {
+                tsx
+            } else {
+                default_ts.clone()
+            };
+            if self.config_path.as_ref() != Some(&desired) {
+                return false;
+            }
+        }
         let Some(path) = &self.config_path else {
             return true;
         };
@@ -320,14 +387,11 @@ impl Options {
     }
 
     pub(crate) fn config_watch_paths(&self) -> Vec<PathBuf> {
-        if !self.config_files.is_empty() {
-            return self
-                .config_files
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect();
+        if self.config_watch.is_empty() {
+            self.config_path.iter().cloned().collect()
+        } else {
+            self.config_watch.clone()
         }
-        self.config_path.iter().cloned().collect()
     }
 
     /// Resolve the effective material before configuring the renderer so that
@@ -355,10 +419,27 @@ impl Options {
 }
 
 fn read_config_file(path: &Path, explicit: bool) -> Result<Option<String>> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => ensure!(
+            metadata.len() <= config::MAX_CONFIG_BYTES as u64,
+            "configuration file exceeds 1 MiB: {}",
+            path.display()
+        ),
+        Err(error) if !explicit && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    }
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+fn push_unique_watch(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.contains(&path) {
+        paths.push(path);
     }
 }
 

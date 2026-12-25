@@ -325,93 +325,138 @@ pub fn default_path() -> Option<PathBuf> {
     Some(ts)
 }
 
-#[cfg(test)]
-pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
-    evaluate_with_files(path, source).map(|(config, _)| config)
+pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+
+pub(crate) struct ConfigEvaluation {
+    pub(crate) result: Result<(Config, Vec<(PathBuf, String)>)>,
+    pub(crate) watch_paths: Vec<PathBuf>,
 }
 
-pub(crate) fn evaluate_with_files(
-    path: &Path,
-    source: &str,
-) -> Result<(Config, Vec<(PathBuf, String)>)> {
-    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    if extension.eq_ignore_ascii_case("lua") {
-        anyhow::bail!("laztty.lua is no longer supported; move your settings to laztty.ts");
-    }
-    ensure!(
-        extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("tsx"),
-        "expected a .ts or .tsx configuration file"
-    );
+#[cfg(test)]
+pub fn evaluate(path: &Path, source: &str) -> Result<Config> {
+    evaluate_with_files(path, source)
+        .result
+        .map(|(config, _)| config)
+}
+
+pub(crate) fn evaluate_with_files(path: &Path, source: &str) -> ConfigEvaluation {
     let raw_source = source.to_owned();
     let source = source.trim_start_matches('\u{feff}');
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    if extension.eq_ignore_ascii_case("lua") {
+        return ConfigEvaluation {
+            result: Err(anyhow::anyhow!(
+                "laztty.lua is no longer supported; move your settings to laztty.ts"
+            )),
+            watch_paths: vec![script::load::entry_watch_path(path)],
+        };
+    }
+    if !(extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("tsx")) {
+        return ConfigEvaluation {
+            result: Err(anyhow::anyhow!("expected a .ts or .tsx configuration file")),
+            watch_paths: vec![script::load::entry_watch_path(path)],
+        };
+    }
+    if source.len() > MAX_CONFIG_BYTES {
+        return ConfigEvaluation {
+            result: Err(anyhow::anyhow!(
+                "configuration file exceeds 1 MiB: {}",
+                path.display()
+            )),
+            watch_paths: vec![script::load::entry_watch_path(path)],
+        };
+    }
     if source.trim().is_empty() {
-        let file = std::path::absolute(path)?;
-        return Ok((Config::default(), vec![(file, raw_source)]));
+        let file = script::load::entry_watch_path(path);
+        return ConfigEvaluation {
+            result: Ok((Config::default(), vec![(file.clone(), raw_source)])),
+            watch_paths: vec![file],
+        };
     }
-    let (cfg, mut files) = script::evaluate(path, source)?;
-    if let Some(entry) = files.first_mut() {
-        entry.1 = raw_source;
+    let (mut result, mut watch_paths) = match script::evaluate(path, source) {
+        Ok((cfg, mut files)) => {
+            if let Some(entry) = files.first_mut() {
+                entry.1 = raw_source;
+            }
+            let watch_paths = files.iter().map(|(file, _)| file.clone()).collect();
+            (Ok((cfg, files)), watch_paths)
+        }
+        Err(error) => (Err(error), script::load::recovery_watch_paths(path, source)),
+    };
+    if let Ok((cfg, _)) = &mut result {
+        let validation = (|| -> Result<()> {
+            ensure!(
+                (2..=32767).contains(&cfg.initial_cols),
+                "window.cols must be between 2 and 32767"
+            );
+            ensure!(
+                (1..=32767).contains(&cfg.initial_rows),
+                "window.rows must be between 1 and 32767"
+            );
+            if let Some(font) = &cfg.font {
+                ensure!(
+                    !font.trim().is_empty(),
+                    "font.family must have a family name"
+                );
+            }
+            ensure!(
+                cfg.font_size > 0. && cfg.font_size <= 256.,
+                "font.size must be positive and at most 256"
+            );
+            ensure!(
+                (1.01..=2.).contains(&cfg.font_zoom_factor),
+                "font.zoomFactor must be between 1.01 and 2"
+            );
+            for (name, opacity) in [
+                ("window.opacity", cfg.window_background_opacity),
+                ("window.toggleOpacity", Some(cfg.backdrop_toggle_opacity)),
+            ] {
+                ensure!(
+                    opacity.is_none_or(|value| (0. ..=1.).contains(&value)),
+                    "{name} must be between 0 and 1"
+                );
+            }
+            ensure!(
+                cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
+                "shell.program must include an executable"
+            );
+            ensure!(
+                cfg.cursor_blink_rate != 0,
+                "cursor.blinkInterval must be positive"
+            );
+            ensure!(
+                (1..=256).contains(&cfg.kitty_graphics.image_storage_mib),
+                "images.storageMiB must be between 1 and 256"
+            );
+            for entry in cfg
+                .launch_menu
+                .iter()
+                .chain(
+                    cfg.keymap
+                        .bindings()
+                        .filter_map(|binding| match &binding.action {
+                            Action::SpawnCommandInNewWindow(command)
+                            | Action::SpawnCommandInNewTab(command) => Some(command),
+                            _ => None,
+                        }),
+                )
+            {
+                ensure!(
+                    entry.args.first().is_some_and(|s| !s.trim().is_empty()),
+                    "launch command must include an executable"
+                );
+            }
+            Ok(())
+        })();
+        if let Err(error) = validation {
+            result = Err(error);
+        }
     }
-    ensure!(
-        (2..=32767).contains(&cfg.initial_cols),
-        "window.cols must be between 2 and 32767"
-    );
-    ensure!(
-        (1..=32767).contains(&cfg.initial_rows),
-        "window.rows must be between 1 and 32767"
-    );
-    if let Some(font) = &cfg.font {
-        ensure!(
-            !font.trim().is_empty(),
-            "font.family must have a family name"
-        );
+    if result.is_err() && watch_paths.is_empty() {
+        watch_paths = script::load::recovery_watch_paths(path, source);
     }
-    ensure!(
-        cfg.font_size > 0. && cfg.font_size <= 256.,
-        "font.size must be positive and at most 256"
-    );
-    ensure!(
-        (1.01..=2.).contains(&cfg.font_zoom_factor),
-        "font.zoomFactor must be between 1.01 and 2"
-    );
-    for (name, opacity) in [
-        ("window.opacity", cfg.window_background_opacity),
-        ("window.toggleOpacity", Some(cfg.backdrop_toggle_opacity)),
-    ] {
-        ensure!(
-            opacity.is_none_or(|value| (0. ..=1.).contains(&value)),
-            "{name} must be between 0 and 1"
-        );
+    ConfigEvaluation {
+        result,
+        watch_paths,
     }
-    ensure!(
-        cfg.default_prog.first().is_some_and(|s| !s.is_empty()),
-        "shell.program must include an executable"
-    );
-    ensure!(
-        cfg.cursor_blink_rate != 0,
-        "cursor.blinkInterval must be positive"
-    );
-    ensure!(
-        (1..=256).contains(&cfg.kitty_graphics.image_storage_mib),
-        "images.storageMiB must be between 1 and 256"
-    );
-    for entry in cfg
-        .launch_menu
-        .iter()
-        .chain(
-            cfg.keymap
-                .bindings()
-                .filter_map(|binding| match &binding.action {
-                    Action::SpawnCommandInNewWindow(command)
-                    | Action::SpawnCommandInNewTab(command) => Some(command),
-                    _ => None,
-                }),
-        )
-    {
-        ensure!(
-            entry.args.first().is_some_and(|s| !s.trim().is_empty()),
-            "launch command must include an executable"
-        );
-    }
-    Ok((cfg, files))
 }

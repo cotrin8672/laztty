@@ -7,7 +7,10 @@ use crate::{
     watch::PathWatcher,
 };
 use anyhow::{Result, ensure};
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use winit::event_loop::EventLoopProxy;
 
 #[derive(Default)]
@@ -50,20 +53,23 @@ impl Config {
         self.deadline = Some(Instant::now() + Duration::from_millis(150));
     }
 
-    fn read(&self, current: &Options, force: bool) -> Result<Option<Options>> {
-        let new = if force {
-            current.reload()?
-        } else {
-            if self.error.is_none() && current.config_is_unchanged() {
-                return Ok(None);
-            }
-            current.reload()?
-        };
-        ensure!(
-            current.config_text.is_none() || new.config_text.is_some(),
-            "configuration file disappeared"
-        );
-        Ok(Some(new))
+    fn read(&self, current: &Options, force: bool) -> (Result<Option<Options>>, Vec<PathBuf>) {
+        if !force
+            && (self.error.is_none() || self.error == current.config_error)
+            && current.config_is_unchanged()
+        {
+            return (Ok(None), Vec::new());
+        }
+        let (result, watch_paths) = current.reload_observed();
+        let result = result.map(Some).and_then(|new| {
+            ensure!(
+                current.config_text.is_none()
+                    || new.as_ref().is_some_and(|new| new.config_text.is_some()),
+                "configuration file disappeared"
+            );
+            Ok(new)
+        });
+        (result, watch_paths)
     }
 }
 
@@ -99,7 +105,15 @@ impl AttachedWindow {
     }
 
     fn apply_config(&mut self, force: bool) -> Result<()> {
-        let Some(mut new) = self.config.read(&self.options, force)? else {
+        let (read, watch_paths) = self.config.read(&self.options, force);
+        if read.is_err()
+            && !watch_paths.is_empty()
+            && let Some(watcher) = &mut self.config.watcher
+            && let Err(error) = watcher.set_paths(watch_paths)
+        {
+            tracing::warn!("{error:#}");
+        }
+        let Some(mut new) = read? else {
             return Ok(());
         };
         let hwnd = hwnd(&self.window)?;
@@ -176,6 +190,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_lua_notice_does_not_force_an_unchanged_reload() {
+        let directory = tempfile::tempdir().unwrap();
+        let canonical = directory.path().join("laztty.ts");
+        std::fs::write(
+            directory.path().join("laztty.lua"),
+            "return { font_size = 99 }",
+        )
+        .unwrap();
+        let options = Options::load_with_default_path(std::iter::empty(), Some(canonical))
+            .unwrap()
+            .unwrap();
+        assert!(options.config_error.is_some());
+        let config = Config {
+            watcher: None,
+            deadline: None,
+            error: options.config_error.clone(),
+        };
+        assert!(config.read(&options, false).0.unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_read_returns_watch_targets_for_missing_imports() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("laztty.ts");
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nconfig({ font: { size: 14 } });",
+        )
+        .unwrap();
+        let options = Options::load_with_default_path(std::iter::empty(), Some(entry.clone()))
+            .unwrap()
+            .unwrap();
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nimport { size } from \"./parts/colors\";\nconfig({ font: { size } });",
+        )
+        .unwrap();
+        let config = Config::default();
+        let (result, watch) = config.read(&options, false);
+        assert!(result.is_err());
+        let candidate =
+            std::path::absolute(directory.path().join("parts").join("colors.ts")).unwrap();
+        assert!(watch.contains(&candidate), "{watch:?}");
+    }
+
+    #[test]
     fn failed_directory_watch_keeps_the_window_and_initial_reload() {
         let config = Config::with_watcher(Err(anyhow::anyhow!("directory unavailable")));
         assert!(config.watcher.is_none());
@@ -193,16 +253,19 @@ mod tests {
             Options::parse(["--config-file".into(), path.to_str().unwrap().into()].into_iter())
                 .unwrap()
                 .unwrap();
-        assert!(config.read(&options, false).unwrap().is_none());
+        assert!(config.read(&options, false).0.unwrap().is_none());
         std::fs::remove_file(&path).unwrap();
-        assert!(config.read(&options, false).is_err());
+        assert!(config.read(&options, false).0.is_err());
         assert_eq!(options.font_size, 17.);
         std::fs::write(
             &path,
             "import { config } from \"laztty\";\nconfig({ font: { size: 18 } });",
         )
         .unwrap();
-        assert_eq!(config.read(&options, true).unwrap().unwrap().font_size, 18.);
+        assert_eq!(
+            config.read(&options, true).0.unwrap().unwrap().font_size,
+            18.
+        );
     }
 
     #[test]
@@ -221,10 +284,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
         let config = Config::default();
-        assert!(config.read(&options, false).unwrap().is_none());
+        assert!(config.read(&options, false).0.unwrap().is_none());
         std::fs::write(&colors, "export const size = 19;").unwrap();
-        let changed = config.read(&options, false).unwrap().unwrap();
+        let changed = config.read(&options, false).0.unwrap().unwrap();
         assert_eq!(changed.font_size, 19.);
-        assert!(config.read(&changed, false).unwrap().is_none());
+        assert!(config.read(&changed, false).0.unwrap().is_none());
     }
 }
