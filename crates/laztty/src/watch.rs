@@ -87,6 +87,14 @@ fn affects_path(path: &Path, event: &Event) -> bool {
         })
 }
 
+fn same_watch_targets(left: &[PathBuf], right: &[PathBuf]) -> bool {
+    left.iter()
+        .all(|path| right.iter().any(|other| paths_equal(path, other)))
+        && right
+            .iter()
+            .all(|path| left.iter().any(|other| paths_equal(path, other)))
+}
+
 fn watch_targets(path: &Path) -> Vec<&Path> {
     let mut dirs: Vec<_> = path
         .parent()
@@ -138,7 +146,7 @@ impl PathWatcher {
         Ok(result)
     }
 
-    pub fn set_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> Result<()> {
+    pub fn set_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> Result<bool> {
         let normalized: Vec<PathBuf> = paths
             .into_iter()
             .map(|path| {
@@ -147,11 +155,18 @@ impl PathWatcher {
                     .map_err(Into::into)
             })
             .collect::<Result<_>>()?;
-        *self
-            .targets
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = normalized;
-        self.refresh()
+        {
+            let mut targets = self
+                .targets
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if same_watch_targets(&targets, &normalized) {
+                return Ok(false);
+            }
+            *targets = normalized;
+        }
+        self.refresh()?;
+        Ok(true)
     }
 
     /// Rearm before reading. Ancestors also catch replacement when the settings

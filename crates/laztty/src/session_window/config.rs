@@ -57,12 +57,15 @@ impl Config {
         if watch_paths.is_empty() {
             return;
         }
-        if let Some(watcher) = &mut self.watcher
-            && let Err(error) = watcher.set_paths(watch_paths)
-        {
-            tracing::warn!("{error:#}");
+        let result = match &mut self.watcher {
+            Some(watcher) => watcher.set_paths(watch_paths),
+            None => return,
+        };
+        match result {
+            Ok(true) => self.arm(),
+            Ok(false) => {}
+            Err(error) => tracing::warn!("{error:#}"),
         }
-        self.arm();
     }
 
     fn read(&self, current: &Options, force: bool) -> (Result<Option<Options>>, Vec<PathBuf>) {
@@ -100,10 +103,13 @@ impl AttachedWindow {
             && let Some(watcher) = &mut self.config.watcher
         {
             let paths = self.options.config_watch_paths();
-            if let Err(error) = watcher.set_paths(paths) {
-                tracing::warn!("{error:#}");
-            } else if !self.options.config_is_unchanged() {
-                self.config.arm();
+            match watcher.set_paths(paths) {
+                Ok(_) => {
+                    if !self.options.config_is_unchanged() {
+                        self.config.arm();
+                    }
+                }
+                Err(error) => tracing::warn!("{error:#}"),
             }
         }
         self.config.error = match result {
@@ -307,6 +313,47 @@ mod tests {
         assert!(result.is_err());
         config.set_failed_watch_paths(watch);
         assert!(config.deadline.is_some());
+    }
+
+    #[test]
+    fn repeated_failed_reads_do_not_rearm_unchanged_watch_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("laztty.ts");
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nconfig({ font: { size: 14 } });",
+        )
+        .unwrap();
+        let options = Options::load_with_default_path(std::iter::empty(), Some(entry.clone()))
+            .unwrap()
+            .unwrap();
+        let watcher = PathWatcher::files([entry.clone()], || {}).unwrap();
+        let mut config = Config {
+            watcher: Some(watcher),
+            deadline: None,
+            error: None,
+        };
+        std::fs::write(
+            &entry,
+            "import { config } from \"laztty\";\nimport { size } from \"./parts/colors\";\nconfig({ font: { size } });",
+        )
+        .unwrap();
+        let (result, watch) = config.read(&options, false);
+        assert!(result.is_err());
+        config.set_failed_watch_paths(watch);
+        assert!(config.deadline.is_some());
+        config.deadline = None;
+        let (result, watch) = config.read(&options, false);
+        assert!(result.is_err());
+        config.set_failed_watch_paths(watch);
+        assert!(config.deadline.is_none());
+    }
+
+    #[test]
+    fn failed_read_without_a_watcher_does_not_arm() {
+        let mut config = Config::default();
+        config.set_failed_watch_paths(vec![PathBuf::from("laztty.ts")]);
+        assert!(config.deadline.is_none());
     }
 
     #[test]
