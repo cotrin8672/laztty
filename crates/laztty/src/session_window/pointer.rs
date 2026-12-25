@@ -495,9 +495,24 @@ impl AttachedWindow {
         let Some(button) = terminal_button(button) else {
             return;
         };
+        if self.intercept_button(state, button) {
+            return;
+        }
+        let target = self.pointer_target();
+        if target == Target::Sidebar {
+            self.sidebar_button(state, button);
+            return;
+        }
+        if self.release_ui_capture(state) {
+            return;
+        }
+        self.target_button(target, state, button);
+    }
+
+    fn intercept_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         if self.pointer.divider_button(state, button) {
             self.chrome_cursor();
-            return;
+            return true;
         }
         if state == ElementState::Pressed
             && !self.pointer.terminal_gesture()
@@ -511,57 +526,61 @@ impl AttachedWindow {
             if let Err(error) = self.window.drag_window() {
                 self.show_notice(format!("drag terminal window: {error}"));
             }
-            return;
+            return true;
         }
         if self.modal.has_palette() {
             if button == MouseButton::Left {
                 self.palette_click(state);
             }
+            return true;
+        }
+        self.modal.is_active()
+    }
+
+    fn sidebar_button(&mut self, state: ElementState, button: MouseButton) {
+        if button != MouseButton::Left {
             return;
         }
-        if self.modal.is_active() {
-            return;
+        if state == ElementState::Pressed {
+            self.blur_surface();
         }
-        let target = self.pointer_target();
-        if target == Target::Sidebar {
-            if button != MouseButton::Left {
-                return;
-            }
-            if state == ElementState::Pressed {
-                self.blur_surface();
-            }
-            let event = match (state, self.pointer.position) {
-                (ElementState::Pressed, Some(point)) => UiPointer::Down {
-                    x: point.x as f32,
-                    y: point.y as f32,
-                },
-                (ElementState::Released, Some(point)) => UiPointer::Up {
-                    x: point.x as f32,
-                    y: point.y as f32,
-                },
-                (ElementState::Released, None) if self.pointer.ui_captured => UiPointer::Cancel,
-                _ => return,
-            };
-            let result = self.dispatch_ui_pointer(event);
-            self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
-            if state == ElementState::Pressed {
-                self.pointer.ui_captured = result.consumed;
-                self.pointer.ui_hovering = result.consumed;
-            } else {
-                self.pointer.ui_captured = false;
-                self.pointer.ui_hovering = result.consumed;
-            }
-            self.chrome_cursor();
-            return;
-        }
-        if self.pointer.ui_captured && state == ElementState::Released {
-            let _ = self.dispatch_ui_pointer(UiPointer::Cancel);
+        let event = match (state, self.pointer.position) {
+            (ElementState::Pressed, Some(point)) => UiPointer::Down {
+                x: point.x as f32,
+                y: point.y as f32,
+            },
+            (ElementState::Released, Some(point)) => UiPointer::Up {
+                x: point.x as f32,
+                y: point.y as f32,
+            },
+            (ElementState::Released, None) if self.pointer.ui_captured => UiPointer::Cancel,
+            _ => return,
+        };
+        let result = self.dispatch_ui_pointer(event);
+        self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
+        if state == ElementState::Pressed {
+            self.pointer.ui_captured = result.consumed;
+            self.pointer.ui_hovering = result.consumed;
+        } else {
             self.pointer.ui_captured = false;
-            self.pointer.ui_hovering = false;
-            self.pointer.ui_cursor = None;
-            self.chrome_cursor();
-            return;
+            self.pointer.ui_hovering = result.consumed;
         }
+        self.chrome_cursor();
+    }
+
+    fn release_ui_capture(&mut self, state: ElementState) -> bool {
+        if !(self.pointer.ui_captured && state == ElementState::Released) {
+            return false;
+        }
+        let _ = self.dispatch_ui_pointer(UiPointer::Cancel);
+        self.pointer.ui_captured = false;
+        self.pointer.ui_hovering = false;
+        self.pointer.ui_cursor = None;
+        self.chrome_cursor();
+        true
+    }
+
+    fn target_button(&mut self, target: Target, state: ElementState, button: MouseButton) {
         if target == Target::Chrome {
             // A real button wins. A masked area without a hit still
             // allows a captured WebView to receive its release.

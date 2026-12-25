@@ -228,7 +228,7 @@ impl AttachedWindow {
             let empty = Default::default();
             let vars = scene
                 .active_frame()
-                .map_or_else(|| empty, |frame| frame.user_vars.clone());
+                .map_or(empty, |frame| frame.user_vars.clone());
             (scene.active, vars)
         }) else {
             return Ok(KeyResult::Pass);
