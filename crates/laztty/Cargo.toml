@@ -76,7 +76,7 @@ getrandom = "0.4"
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true, features = ["serde"] }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true }
 oxc_allocator = { version = "0.159", optional = true }
 oxc_parser = { version = "0.159", default-features = false, optional = true }
 oxc_span = { version = "0.159", optional = true }

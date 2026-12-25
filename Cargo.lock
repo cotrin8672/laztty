@@ -2316,11 +2316,9 @@ dependencies = [
  "libc",
  "procwatch",
  "raw-window-handle",
- "rune-a11y",
  "rune-codecs",
  "rune-core",
  "rune-devtools",
- "rune-edit",
  "rune-el",
  "rune-gpu",
  "rune-host",
@@ -2352,14 +2350,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-a11y"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
-dependencies = [
- "rune-core",
-]
-
-[[package]]
 name = "rune-alloc"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
@@ -2380,7 +2370,6 @@ dependencies = [
  "js-sys",
  "libc",
  "rune-alloc",
- "rune-json",
  "rune-motion",
  "rune-time",
  "rune-win32",
@@ -2429,25 +2418,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-edit"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
-dependencies = [
- "js-sys",
- "rune-core",
- "rune-json",
- "rune-text-types",
-]
-
-[[package]]
 name = "rune-el"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
 dependencies = [
  "procwatch",
- "rune-a11y",
  "rune-core",
- "rune-edit",
  "rune-image",
  "rune-json",
  "rune-layout",
@@ -2500,7 +2476,6 @@ dependencies = [
  "libc",
  "procwatch",
  "raw-window-handle",
- "rune-a11y",
  "rune-codecs",
  "rune-core",
  "rune-el",
@@ -2634,8 +2609,6 @@ dependencies = [
  "psychoscript",
  "rune",
  "rune-core",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2685,9 +2658,7 @@ source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b
 dependencies = [
  "bytemuck",
  "procwatch",
- "rune-a11y",
  "rune-core",
- "rune-edit",
  "rune-el",
  "rune-image",
  "rune-json",
@@ -2706,7 +2677,6 @@ version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
 dependencies = [
  "procwatch",
- "rune-a11y",
  "rune-core",
  "rune-el",
  "rune-json",
@@ -2724,7 +2694,6 @@ dependencies = [
  "bytemuck",
  "procwatch",
  "rune-core",
- "rune-edit",
  "rune-el",
  "rune-image",
  "rune-layout",
@@ -2899,7 +2868,6 @@ source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b
 dependencies = [
  "rune-core",
  "rune-deflate",
- "rune-json",
  "rune-motion",
  "rune-shape",
 ]

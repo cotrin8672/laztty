@@ -1,9 +1,6 @@
 use anyhow::{Result, ensure};
 use laztty_terminal_api::Rgb;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct Colors {
     pub(super) foreground: Option<String>,
     pub(super) background: Option<String>,

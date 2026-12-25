@@ -1,17 +1,12 @@
 use laztty_terminal_api::{Rgb, TerminalProgress};
-use serde::{Deserialize, Deserializer, de};
 use std::{borrow::Cow, num::NonZeroU16};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusLineOptions {
-    #[serde(deserialize_with = "deserialize_color")]
     pub background: Rgb,
-    #[serde(deserialize_with = "deserialize_color")]
     pub surface: Rgb,
-    #[serde(deserialize_with = "deserialize_color")]
     pub accent: Rgb,
     pub tab_max_width: NonZeroU16,
     pub directory_max_width: NonZeroU16,
@@ -39,10 +34,6 @@ impl Default for StatusLineOptions {
             directory_max_width: NonZeroU16::new(10).unwrap(),
         }
     }
-}
-
-fn deserialize_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Rgb, D::Error> {
-    crate::config::parse_rgb(&String::deserialize(deserializer)?).map_err(de::Error::custom)
 }
 
 #[derive(Clone, PartialEq, Eq)]

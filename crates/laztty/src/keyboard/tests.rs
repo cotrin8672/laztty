@@ -1,7 +1,7 @@
 use super::*;
-use crate::config::{Action, KeyTableActivation, PrintableShortcut, Shortcut};
+use crate::config::{Action, KeyResult, KeyTableActivation, PrintableShortcut, Shortcut};
 use crate::terminal_input::append_text;
-use laztty_terminal_api::{Key, KeyAction, PhysicalKey};
+use laztty_terminal_api::{Key, KeyAction, PhysicalKey, UserVars};
 use std::{ptr::null_mut, time::Instant};
 
 fn config(body: &str) -> crate::config::Config {
@@ -582,4 +582,126 @@ fn nowait_binding_commits_without_waiting_for_a_longer_sequence() {
     );
     assert!(matches!(shortcut, Shortcut::Action(Action::SpawnTab)));
     assert_eq!(state.leader_deadline, None);
+}
+
+fn callback_shortcut(
+    cfg: &crate::config::Config,
+    index: usize,
+    error: &mut Option<anyhow::Error>,
+) -> Shortcut {
+    match cfg.shell_handlers.key(index, 5, &UserVars::default()) {
+        Ok(KeyResult::Action(action)) => Shortcut::Action(action),
+        Ok(KeyResult::Pass) => Shortcut::Pass,
+        Ok(KeyResult::Consumed) => Shortcut::Consumed,
+        Err(callback_error) => {
+            *error = Some(callback_error);
+            Shortcut::Pass
+        }
+    }
+}
+
+#[test]
+fn key_function_results_differ_while_waiting_for_a_leader() {
+    let cfg = config(
+        r#"
+        keymap.leader = "<F8>";
+        keymap.set("n", "<leader>p", () => "pass");
+        keymap.set("n", "<leader>c", () => undefined);
+        keymap.set("n", "<leader>e", () => { throw new Error("callback failed"); });
+        keymap.set("n", "<leader>a", () => action.newTab());
+    "#,
+    );
+    let mut state = ShortcutState::new(cfg.keymap.clone());
+    let now = Instant::now();
+    let none = KeyModifiers::default();
+    for (key, expect_error) in [(b'P', false), (b'C', false), (b'E', true)] {
+        assert!(matches!(
+            state.resolve(VK_F8, none, false, false, now, None).0,
+            Shortcut::Leader
+        ));
+        let resolved = state.resolve_step(u16::from(key), none, false, false, now, None);
+        let mut error = None;
+        let step =
+            finish_shortcut_step(resolved, |index| callback_shortcut(&cfg, index, &mut error));
+        assert_eq!(error.is_some(), expect_error, "{}", key as char);
+        if let Some(error) = error {
+            assert!(format!("{error:#}").contains("callback failed"));
+        }
+        if key == b'C' {
+            assert!(matches!(
+                step.decision,
+                ShortcutDecision::Route(KeyRoute::Consumed)
+            ));
+        } else {
+            assert!(matches!(
+                step.decision,
+                ShortcutDecision::Route(KeyRoute::Forward)
+            ));
+        }
+        assert!(step.leader_changed);
+        assert!(state.leader_deadline.is_none());
+    }
+
+    assert!(matches!(
+        state.resolve(VK_F8, none, false, false, now, None).0,
+        Shortcut::Leader
+    ));
+    let resolved = state.resolve_step(u16::from(b'A'), none, false, false, now, None);
+    let mut error = None;
+    let step = finish_shortcut_step(resolved, |index| callback_shortcut(&cfg, index, &mut error));
+    assert!(error.is_none());
+    assert!(matches!(
+        step.decision,
+        ShortcutDecision::Action {
+            action: Action::SpawnTab,
+            from_handler: true
+        }
+    ));
+}
+
+#[test]
+fn key_function_results_differ_after_an_ambiguous_prefix_times_out() {
+    let cfg = config(
+        r#"
+        keymap.timeout = 10;
+        keymap.set("n", "a", () => "pass");
+        keymap.set("n", "aa", "longer");
+        keymap.set("n", "b", () => undefined);
+        keymap.set("n", "bb", "longer");
+        keymap.set("n", "c", () => { throw new Error("timed out callback"); });
+        keymap.set("n", "cc", "longer");
+    "#,
+    );
+    let mut state = ShortcutState::new(cfg.keymap.clone());
+    let now = Instant::now();
+    let end = now + std::time::Duration::from_millis(10);
+    let none = KeyModifiers::default();
+    for (key, expected_consumed, expect_error) in
+        [(b'A', 0, false), (b'B', 1, false), (b'C', 0, true)]
+    {
+        assert!(matches!(
+            state
+                .resolve(u16::from(key), none, false, false, now, None)
+                .0,
+            Shortcut::Leader
+        ));
+        assert!(state.expire_leader(end));
+        let mut batch = state.deferred.pop().expect("deferred timed out binding");
+        let mut error = None;
+        let consumed = batch.consume_exact(|action| match action {
+            Action::KeyCallback(index) => {
+                match cfg.shell_handlers.key(index, 5, &UserVars::default()) {
+                    Ok(KeyResult::Action(_)) | Ok(KeyResult::Consumed) => true,
+                    Ok(KeyResult::Pass) => false,
+                    Err(callback_error) => {
+                        error = Some(callback_error);
+                        false
+                    }
+                }
+            }
+            _ => true,
+        });
+        assert_eq!(consumed, expected_consumed, "{}", key as char);
+        assert_eq!(error.is_some(), expect_error, "{}", key as char);
+    }
 }
