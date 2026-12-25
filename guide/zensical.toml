@@ -7,7 +7,26 @@ site_dir = "site"
 extra_css = ["stylesheets/extra.css"]
 nav = [
   { "ホーム" = "index.md" },
-  { "設定ガイド" = [
+  { "はじめに" = [
+    { "インストール" = "start/install.md" },
+    { "はじめの 5 分" = "start/quickstart.md" },
+  ] },
+  { "使う" = [
+    { "コピーモードと検索" = "use/copy-mode.md" },
+    { "シェル統合" = "use/shell-integration.md" },
+    { "SSH で使う" = "use/ssh.md" },
+    { "セッションに戻る・復旧する" = "use/sessions.md" },
+  ] },
+  { "カスタマイズ" = [
+    { "設定の基本" = "customize/config.md" },
+    { "キーを割り当てる" = "customize/keymap.md" },
+    { "サイドバーを作る" = "customize/sidebar.md" },
+  ] },
+  { "リファレンス" = [
+    { "状態とイベント" = "reference/api.md" },
+    { "Orzma v2" = "protocol/orzma-v2.md" },
+  ] },
+  { "旧 Lua 設定" = [
     { "はじめての設定" = "config/index.md" },
     { "設定項目リファレンス" = "config/reference.md" },
     { "フォント・背景・カーソル" = "config/appearance.md" },
@@ -15,9 +34,10 @@ nav = [
     { "アクション・イベント一覧" = "config/actions.md" },
     { "エディター補完" = "config/editor.md" },
   ] },
-  { "Orzma v2" = "protocol/orzma-v2.md" },
-  { "テストの読み方" = "quality-methods.md" },
-  { "品質レポート" = "https://cotrin8672.github.io/laztty/quality/" },
+  { "開発者向け" = [
+    { "テストの読み方" = "quality-methods.md" },
+    { "品質レポート" = "https://cotrin8672.github.io/laztty/quality/" },
+  ] },
 ]
 
 [project.theme]

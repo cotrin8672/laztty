@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "lib": ["ES2021"],
+    "strict": true,
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "preserve",
+    "types": [],
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": false
+  },
+  "include": ["**/*.ts", "**/*.tsx"]
+}
