@@ -417,6 +417,14 @@ fn only_typescript_is_discovered_and_reloaded() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.ts");
     let tsx = path.with_extension("tsx");
+    let js = path.with_extension("js");
+    std::fs::write(&js, ts("config({ font: { size: 77 } });")).unwrap();
+    let js_default = Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(js_default.font_size, 11.);
+    assert!(js_default.config_text.is_none());
+    assert!(parse(&["--config-file", js.to_str().unwrap()]).is_err());
     std::fs::write(&tsx, ts("config({ font: { size: 99 } });")).unwrap();
     let load = || {
         Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
@@ -835,4 +843,158 @@ fn legacy_lua_only_defaults_with_notice_and_explicit_lua_fails() {
         format!("{error:#}").contains("no longer supported"),
         "{error:#}"
     );
+}
+
+#[test]
+fn case_insensitive_import_paths_read_once_watch_real_path_and_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("Colors.ts");
+    std::fs::write(&colors, "export const size = 14;").unwrap();
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nimport { size as cached } from \"./Colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 14.);
+    let real_colors = std::fs::canonicalize(&colors).unwrap();
+    assert_eq!(options.config_files.len(), 2);
+    assert!(
+        options
+            .config_files
+            .iter()
+            .any(|(path, _)| path == &real_colors)
+    );
+    assert!(options.config_watch_paths().contains(&real_colors));
+    std::fs::write(&colors, "export const size = 19;").unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 19.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn default_config_watches_ts_and_tsx_and_prefers_ts_when_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts_path = dir.path().join("laztty.ts");
+    let tsx = ts_path.with_extension("tsx");
+    std::fs::write(&tsx, ts("config({ font: { size: 91 } });")).unwrap();
+    let first = Options::load_with_default_path(std::iter::empty(), Some(ts_path.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.font_size, 91.);
+    let watched = first.config_watch_paths();
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.ts")),
+        "{watched:?}"
+    );
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.tsx")),
+        "{watched:?}"
+    );
+    std::fs::write(&ts_path, ts("config({ font: { size: 19 } });")).unwrap();
+    assert!(!first.config_is_unchanged());
+    let second = first.reload().unwrap();
+    assert_eq!(second.font_size, 19.);
+    assert_eq!(second.config_path.as_deref(), Some(ts_path.as_path()));
+}
+
+#[test]
+fn missing_default_config_watches_both_extensions_and_loads_a_later_tsx() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts_path = dir.path().join("laztty.ts");
+    let tsx = ts_path.with_extension("tsx");
+    let missing = Options::load_with_default_path(std::iter::empty(), Some(ts_path.clone()))
+        .unwrap()
+        .unwrap();
+    assert!(missing.config_text.is_none());
+    let watched = missing.config_watch_paths();
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.ts")),
+        "{watched:?}"
+    );
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.tsx")),
+        "{watched:?}"
+    );
+    std::fs::write(&tsx, ts("config({ font: { size: 31 } });")).unwrap();
+    assert!(!missing.config_is_unchanged());
+    let loaded = missing.reload().unwrap();
+    assert_eq!(loaded.font_size, 31.);
+    assert_eq!(loaded.config_path.as_deref(), Some(tsx.as_path()));
+}
+
+#[test]
+fn oversized_entry_is_rejected_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    std::fs::write(&path, vec![0xff; 1024 * 1024 + 1]).unwrap();
+    let error = parse(&["--config-file", path.to_str().unwrap()])
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("exceeds 1 MiB"), "{error:#}");
+}
+
+#[test]
+fn imported_files_may_start_with_a_bom_and_stay_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("colors.ts");
+    std::fs::write(&colors, "\u{feff}export const size = 17;").unwrap();
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 17.);
+    assert!(options.config_is_unchanged());
+    std::fs::write(&colors, "\u{feff}export const size = 18;").unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 18.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn failed_reload_reports_watch_targets_and_recovers_when_files_are_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    std::fs::write(&entry, ts("config({ font: { size: 14 } });")).unwrap();
+    let options = Options::load_with_default_path(std::iter::empty(), Some(entry.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(options.font_size, 14.);
+
+    let missing = dir.path().join("parts").join("colors.ts");
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./parts/colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let (result, watch) = options.reload_observed();
+    assert!(result.is_err());
+    let candidate = std::path::absolute(&missing).unwrap();
+    assert!(watch.contains(&candidate), "{watch:?}");
+
+    std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
+    std::fs::write(&missing, "export const size = 21;").unwrap();
+    assert_eq!(options.reload_observed().0.unwrap().font_size, 21.);
+
+    let broken = dir.path().join("broken.ts");
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./broken\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    std::fs::write(&broken, "export const = ;").unwrap();
+    let (result, watch) = options.reload_observed();
+    assert!(result.is_err());
+    assert!(
+        watch.contains(&std::fs::canonicalize(&broken).unwrap()),
+        "{watch:?}"
+    );
+    std::fs::write(&broken, "export const size = 23;").unwrap();
+    assert_eq!(options.reload_observed().0.unwrap().font_size, 23.);
 }
