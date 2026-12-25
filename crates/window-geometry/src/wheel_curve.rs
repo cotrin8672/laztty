@@ -1,25 +1,58 @@
+//! Frame-rate independent gliding of discrete wheel notches.
+//!
+//! A critically damped spring pulls the presented position toward the
+//! wheel's target. Each notch only moves the target, so the speed stays
+//! continuous while notches keep coming: a wheel turned at a steady rate
+//! scrolls at a steady speed instead of stopping between notches, as easing
+//! each notch to rest within a fixed duration does. The approach follows
+//! Tern's `WheelScroll` (stencil-hq/tern, MIT, `lib/ui/src/wheel_scroll.rs`);
+//! this is an independent implementation in rows rather than pixels.
+
 use std::time::{Duration, Instant};
 
-const NOTCH_ROWS: f64 = 3.;
-const NOTCH_DURATION: Duration = Duration::from_millis(78);
-const MIN_DURATION: Duration = Duration::from_millis(45);
-const MAX_DURATION: Duration = Duration::from_millis(85);
+/// The spring's time constant (ms): its natural frequency is `1 / TAU_MS`.
+pub(crate) const TAU_MS: f64 = 25.;
+/// Share of the exponential closing speed (`gap / TAU_MS`) that a glide from
+/// rest starts at. From 0.5 up the speed only falls after the first frame.
+const LAUNCH: f64 = 0.5;
+/// Travel (rows) left at which a glide lands on its target: under half a
+/// physical pixel for cells up to 50 px tall.
+const DONE_ROWS: f64 = 0.01;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WheelCurve {
-    distance: f64,
-    duration: Duration,
-    carried_velocity: Option<f64>,
-    elapsed: Duration,
-    started: Option<Instant>,
+    /// Rows from the last sampled position to the target.
+    left: f64,
+    /// Rows per millisecond toward the target at `sampled_at`.
+    speed: f64,
     sampled_at: Option<Instant>,
+    /// The first sample was presented and fixed the time base.
+    started: bool,
     pub deadline: Option<Instant>,
+}
+
+/// The speed a glide toward `distance` starts at. A same-direction glide under
+/// way keeps its `carried` speed, capped at the exponential closing speed so a
+/// target shortened by the history's end is approached without overshoot.
+/// Otherwise the glide launches at [`LAUNCH`] of the closing speed.
+pub(crate) fn launch_speed(distance: f64, carried: Option<f64>) -> f64 {
+    let closing = distance / TAU_MS;
+    match carried {
+        Some(speed) if speed * distance > 0. => {
+            if speed.abs() > closing.abs() {
+                closing
+            } else {
+                speed
+            }
+        }
+        _ => LAUNCH * closing,
+    }
 }
 
 impl WheelCurve {
     pub fn requested_distance(rows: f64, previous: Option<&Self>) -> f64 {
         previous
-            .filter(|old| old.distance * rows > 0.)
+            .filter(|old| old.left * rows > 0.)
             .map_or(rows, |old| rows + old.remaining())
     }
 
@@ -28,104 +61,94 @@ impl WheelCurve {
     pub fn new(distance: f64, previous: Option<&Self>) -> Self {
         if !distance.is_finite() || distance == 0. {
             return Self {
-                distance: 0.,
-                duration: NOTCH_DURATION,
-                elapsed: NOTCH_DURATION,
-                started: None,
+                left: 0.,
+                speed: 0.,
                 sampled_at: None,
-                carried_velocity: None,
+                started: false,
                 deadline: None,
             };
         }
-        let (carried_velocity, deadline) = match previous {
-            Some(old) if old.distance * distance > 0. => (
-                old.started.map(|_| old.velocity()).or(old.carried_velocity),
-                old.deadline,
-            ),
-            // Start moving in the new direction without a large first-frame jump.
-            _ => (None, None),
-        };
-        let preferred = (NOTCH_DURATION.as_secs_f64() * (distance.abs() / NOTCH_ROWS).sqrt())
-            .clamp(MIN_DURATION.as_secs_f64(), MAX_DURATION.as_secs_f64());
-        // In a monotone cubic with zero end velocity, the starting speed
-        // cannot exceed three times the average speed. Decelerate sooner near an edge.
-        let duration = carried_velocity
-            .filter(|velocity| *velocity != 0.)
-            .map_or(preferred, |velocity| {
-                preferred.min(3. * distance.abs() / velocity.abs())
-            });
-        Self {
-            distance,
-            duration: Duration::from_secs_f64(duration).max(Duration::from_nanos(1)),
-            carried_velocity,
-            elapsed: Duration::ZERO,
-            started: None,
-            sampled_at: None,
-            deadline,
+        // Join a same-direction glide that has already been sampled: keep its
+        // time base, speed and next frame. Anything else (rest, a reversal, or
+        // notches that arrive before the first frame) launches afresh.
+        match previous.filter(|old| old.left * distance > 0. && old.sampled_at.is_some()) {
+            Some(old) => Self {
+                left: distance,
+                speed: launch_speed(distance, Some(old.speed)),
+                sampled_at: old.sampled_at,
+                started: old.started,
+                deadline: old.deadline,
+            },
+            None => Self {
+                left: distance,
+                speed: launch_speed(distance, None),
+                sampled_at: None,
+                started: false,
+                deadline: None,
+            },
         }
-    }
-
-    fn fraction(&self) -> f64 {
-        self.elapsed.as_secs_f64() / self.duration.as_secs_f64()
     }
 
     pub fn remaining(&self) -> f64 {
-        self.distance - self.position()
+        self.left
     }
 
-    fn slope(&self) -> f64 {
-        self.carried_velocity.map_or(1., |velocity| {
-            (velocity.abs() * self.duration.as_secs_f64() / self.distance.abs()).min(3.)
-        })
+    /// Whether another frame is needed.
+    pub fn active(&self) -> bool {
+        self.left != 0.
     }
 
-    fn position(&self) -> f64 {
-        if self.elapsed == self.duration {
-            return self.distance;
-        }
-        let t = self.fraction();
-        let remaining = 1. - t;
-        let leftover = remaining * remaining * (remaining + (3. - self.slope()) * t);
-        self.distance * (1. - leftover.clamp(0., 1.))
-    }
-
-    fn velocity(&self) -> f64 {
-        let t = self.fraction();
-        let slope = self.slope();
-        let remaining = 1. - t;
-        let derivative = remaining * (slope * remaining + (6. - 2. * slope) * t);
-        self.distance * derivative / self.duration.as_secs_f64()
-    }
-
+    /// Advance to `now` and return the travel since the previous sample.
+    /// The spring is solved exactly over the elapsed time, so the position at
+    /// a given time does not depend on how often it is sampled.
     pub fn step(&mut self, now: Instant, interval: Duration) -> f64 {
-        let before = self.position();
+        if !self.active() {
+            return 0.;
+        }
         // Even a delayed initial redraw begins with an intermediate frame.
-        let elapsed = self.started.map_or_else(
-            || interval.min(self.duration / 2),
-            |start| now.saturating_duration_since(start),
-        );
-        self.elapsed = self.elapsed.max(elapsed).min(self.duration);
+        let elapsed = self
+            .sampled_at
+            .map_or(interval, |at| now.saturating_duration_since(at));
         self.sampled_at = Some(now);
-        self.position() - before
+        let t = elapsed.as_secs_f64() * 1000.;
+        if t <= 0. {
+            return 0.;
+        }
+        // Critically damped: gap(t) = (g0 - c t) e^(-t/tau) with c = v0 - g0/tau,
+        // speed(t) = (v0 - c t / tau) e^(-t/tau).
+        let decay = (-t / TAU_MS).exp();
+        let c = self.speed - self.left / TAU_MS;
+        let gap = c.mul_add(-t, self.left) * decay;
+        // `launch_speed` keeps the speed at or below the closing speed, so c
+        // never pulls the gap past zero: the glide approaches without overshoot
+        // and lands once the remainder is below a pixel.
+        if !gap.is_finite() || gap.abs() < DONE_ROWS {
+            let rest = self.left;
+            self.left = 0.;
+            self.speed = 0.;
+            return rest;
+        }
+        self.speed = (c * t).mul_add(-1. / TAU_MS, self.speed) * decay;
+        let travel = self.left - gap;
+        self.left = gap;
+        travel
     }
 
     pub fn presented(&mut self, now: Instant, interval: Duration) -> bool {
-        if self.elapsed == self.duration {
+        if !self.active() {
             self.deadline = None;
             return false;
         }
         // Drawing (or fetching an attached frame) already consumed part of
         // this refresh period. Only wait for the part that remains.
         let sample = self.sampled_at.unwrap_or(now);
-        let started = *self.started.get_or_insert_with(|| {
-            let first = if now.saturating_duration_since(sample) > interval {
-                now
-            } else {
-                sample
-            };
-            first.checked_sub(self.elapsed).unwrap_or(first)
-        });
-        self.deadline = Some((sample + interval).min(started + self.duration).max(now));
+        if !std::mem::replace(&mut self.started, true)
+            && now.saturating_duration_since(sample) > interval
+        {
+            // A first frame presented late does not spend the stall as motion.
+            self.sampled_at = Some(now);
+        }
+        self.deadline = Some((sample + interval).max(now));
         true
     }
 }
@@ -167,6 +190,7 @@ mod tests {
     use super::*;
 
     const INTERVAL: Duration = Duration::from_millis(16);
+    const CELL_PX: f64 = 22.;
 
     fn finish(curve: &mut WheelCurve, direction: f64) -> (f64, usize) {
         let mut total = 0.;
@@ -176,7 +200,7 @@ mod tests {
             assert!(step * direction >= 0., "curve changed direction");
             total += step;
             count += 1;
-            assert!(count < 16, "curve did not settle on time");
+            assert!(count < 20, "curve did not settle on time");
             curve.presented(now, INTERVAL);
         }
         (total, count)
@@ -187,10 +211,12 @@ mod tests {
         let delayed = Instant::now() + Duration::from_secs(5);
         for direction in [1., -1.] {
             let mut curve = WheelCurve::new(3. * direction, None);
-            assert_eq!(curve.duration, NOTCH_DURATION);
             let first = curve.step(delayed, INTERVAL);
             assert!(first * direction > 0. && first.abs() < 3.);
             let presented_at = delayed + Duration::from_secs(5);
+            assert!(curve.presented(presented_at, INTERVAL));
+            // The stall before the first present is not spent as motion.
+            assert_eq!(curve.deadline, Some(presented_at));
             assert_eq!(curve.step(presented_at, INTERVAL), 0.);
             assert!(curve.presented(presented_at, INTERVAL));
             let (rest, frames) = finish(&mut curve, direction);
@@ -201,29 +227,75 @@ mod tests {
     }
 
     #[test]
-    fn same_direction_input_preserves_the_last_presented_speed_and_deadline() {
+    fn one_notch_starts_fastest_and_eases_out_in_both_directions() {
+        let start = Instant::now();
+        for sign in [-1., 1.] {
+            let mut curve = WheelCurve::new(3. * sign, None);
+            let mut frame = start;
+            let mut steps = Vec::new();
+            loop {
+                steps.push(curve.step(frame, INTERVAL) * sign * CELL_PX);
+                if !curve.presented(frame, INTERVAL) {
+                    break;
+                }
+                frame = curve.deadline.take().unwrap();
+            }
+            // The first frame responds with a visible part of the notch, and
+            // every later frame moves less than the one before it. The landing
+            // frame only takes the sub-pixel remainder.
+            let (landing, gliding) = steps.split_last().unwrap();
+            assert!((15.0..25.).contains(&steps[0]), "{steps:?}");
+            assert!(
+                gliding
+                    .windows(2)
+                    .all(|pair| pair[1] < pair[0] && pair[1] > 0.),
+                "{steps:?}"
+            );
+            assert!(
+                *landing > 0. && *landing < 2. * DONE_ROWS * CELL_PX,
+                "{steps:?}"
+            );
+            assert!((steps.iter().sum::<f64>() - 3. * CELL_PX).abs() < 1e-9);
+            // The tail lands within 200 ms at 60 Hz.
+            assert!((8..=13).contains(&steps.len()), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn same_direction_input_keeps_the_speed_time_base_and_deadline() {
         let now = Instant::now();
         let mut original = WheelCurve::new(3., None);
         let visible = original.step(now, INTERVAL);
         assert!(original.presented(now, INTERVAL));
-        let velocity = original.velocity();
-        assert!(velocity > 0.);
+        let speed = original.speed;
+        assert!(speed > 0.);
 
         let distance = WheelCurve::requested_distance(3., Some(&original));
+        assert!((distance - (6. - visible)).abs() < 1e-12);
         let pending = WheelCurve::new(distance, Some(&original));
         assert_eq!(pending.deadline, Some(now + INTERVAL));
-        assert!(pending.duration > original.duration);
-        assert!((pending.velocity() - velocity).abs() < 1e-12);
+        assert_eq!(pending.sampled_at, Some(now));
+        assert_eq!(pending.speed, speed);
 
         // A third notch arrives before the retargeted frame. It keeps the
-        // velocity from the same presented position and adds all three rows.
+        // speed from the same sampled position and adds all three rows.
         let distance = WheelCurve::requested_distance(3., Some(&pending));
         let mut newest = WheelCurve::new(distance, Some(&pending));
         assert_eq!(newest.deadline, pending.deadline);
-        assert_eq!(newest.duration, MAX_DURATION);
-        assert!((newest.velocity() - velocity).abs() < 1e-12);
+        assert_eq!(newest.speed, speed);
         let (rest, _) = finish(&mut newest, 1.);
         assert!((visible + rest - 9.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn notches_before_the_first_frame_launch_as_one_glide() {
+        let first = WheelCurve::new(3., None);
+        let distance = WheelCurve::requested_distance(3., Some(&first));
+        assert_eq!(distance, 6.);
+        let joined = WheelCurve::new(distance, Some(&first));
+        let fresh = WheelCurve::new(6., None);
+        assert_eq!(joined.speed, fresh.speed);
+        assert_eq!(joined.sampled_at, None);
     }
 
     #[test]
@@ -251,65 +323,68 @@ mod tests {
     }
 
     #[test]
-    fn a_clamped_retarget_shortens_its_duration_and_stops_at_the_bound() {
+    fn a_clamped_retarget_caps_the_speed_and_stops_at_the_bound() {
         let now = Instant::now();
-        let mut original = WheelCurve::new(3., None);
+        let mut original = WheelCurve::new(30., None);
         original.step(now, INTERVAL);
         assert!(original.presented(now, INTERVAL));
+        assert!(original.speed > 0.05 / TAU_MS);
         let mut edge = WheelCurve::new(0.05, Some(&original));
-        assert!(edge.duration < INTERVAL);
-        assert!((edge.velocity() - original.velocity()).abs() < 1e-4);
-        let (rest, _) = finish(&mut edge, 1.);
-        assert!((rest - 0.05).abs() < 1e-12);
+        assert_eq!(edge.speed, 0.05 / TAU_MS);
+        let mut total = 0.;
+        while let Some(frame) = edge.deadline.take() {
+            total += edge.step(frame, INTERVAL);
+            assert!(total <= 0.05 + 1e-12, "passed the bound: {total}");
+            edge.presented(frame, INTERVAL);
+        }
+        assert!((total - 0.05).abs() < 1e-12);
         assert_eq!(edge.remaining(), 0.);
     }
 
-    #[test]
-    fn duration_stays_short_for_small_and_large_movements() {
-        assert_eq!(
-            WheelCurve::new(0.5, None).duration,
-            Duration::from_millis(45),
-        );
-        assert_eq!(
-            WheelCurve::new(60., None).duration,
-            Duration::from_millis(85),
-        );
-    }
-
-    #[test]
-    fn a_sixty_hertz_notch_moves_in_subrow_steps_without_a_long_tail() {
-        let mut curve = WheelCurve::new(3., None);
-        let mut frame = Instant::now();
-        let mut visible = vec![0];
-        loop {
-            curve.step(frame, INTERVAL);
-            visible.push((curve.position() * 22.).round() as i32);
-            if !curve.presented(frame, INTERVAL) {
-                break;
-            }
-            frame = curve.deadline.take().unwrap();
-        }
-        assert_eq!(visible.last(), Some(&66));
-        assert!(visible.len() >= 6);
-        assert!(
-            visible
-                .windows(2)
-                .all(|pair| (1..=22).contains(&(pair[1] - pair[0])))
-        );
-    }
-
-    #[test]
-    fn one_notch_presents_intermediate_pixels_in_both_directions() {
+    /// Drive notches every `gap` through the same retarget path as the window,
+    /// presenting each sample at its deadline, and return the travel per frame
+    /// from the first notch until the curve lands.
+    fn spin(notches: u32, gap: Duration) -> Vec<f64> {
         let start = Instant::now();
-        for sign in [-1, 1] {
-            let mut curve = WheelCurve::new(3. * f64::from(sign), None);
-            let mut position = 0.;
-            for (index, expected) in [16, 34, 50, 62, 66].into_iter().enumerate() {
-                let sample = start + INTERVAL * index as u32;
-                position += curve.step(sample, INTERVAL);
-                assert_eq!((22. * position).round() as i32, sign * expected);
-                assert_eq!(curve.presented(sample, INTERVAL), expected != 66);
+        let mut curve: Option<WheelCurve> = None;
+        let mut frame = start;
+        let mut sent = 0;
+        let mut steps = Vec::new();
+        loop {
+            while sent < notches && start + gap * sent <= frame {
+                curve = retarget_wheel_curve(curve.as_ref(), 3., true, |rows| rows);
+                sent += 1;
             }
+            let Some(active) = curve.as_mut() else { break };
+            steps.push(active.step(frame, INTERVAL));
+            if !active.presented(frame, INTERVAL) {
+                curve = None;
+                if sent == notches {
+                    break;
+                }
+            }
+            frame += INTERVAL;
+        }
+        steps
+    }
+
+    #[test]
+    fn a_wheel_turned_at_a_steady_rate_never_stops_between_notches() {
+        // Easing each notch to rest within 85 ms stopped for several frames
+        // between notches at 6 and 10 per second. The spring keeps moving: from
+        // 10 per second every frame moves visibly, and even at 6 per second
+        // the glide does not land before the next notch arrives.
+        for (per_second, least_px) in [(6, 0.), (10, 1.), (15, 3.), (25, 8.)] {
+            let gap = Duration::from_secs(1) / per_second;
+            let steps = spin(8, gap);
+            let last_notch = usize::try_from((gap * 7).as_millis() / INTERVAL.as_millis()).unwrap();
+            assert!(
+                steps[..=last_notch]
+                    .iter()
+                    .all(|step| step * CELL_PX > least_px),
+                "{per_second}/s stalled: {steps:?}"
+            );
+            assert!((steps.iter().sum::<f64>() - 24.).abs() < 1e-9);
         }
     }
 
@@ -351,6 +426,36 @@ mod tests {
         assert_eq!(same_dir_unaccumulated.remaining(), 3.);
     }
 
+    #[test]
+    fn launch_speed_keeps_caps_or_launches() {
+        assert_eq!(launch_speed(5., None), LAUNCH * 5. / TAU_MS);
+        assert_eq!(launch_speed(5., Some(0.1)), 0.1);
+        assert_eq!(launch_speed(5., Some(1.)), 5. / TAU_MS);
+        assert_eq!(launch_speed(5., Some(-0.1)), LAUNCH * 5. / TAU_MS);
+        assert_eq!(launch_speed(-5., Some(-1.)), -5. / TAU_MS);
+        assert_eq!(launch_speed(5., Some(f64::NAN)), LAUNCH * 5. / TAU_MS);
+        // A glide that has come to rest launches again.
+        assert_eq!(launch_speed(5., Some(0.)), LAUNCH * 5. / TAU_MS);
+    }
+
+    #[test]
+    fn only_the_first_present_of_a_glide_restarts_its_clock() {
+        let start = Instant::now();
+        let mut first = WheelCurve::new(3., None);
+        first.step(start, INTERVAL);
+        assert!(first.presented(start, INTERVAL));
+        let distance = WheelCurve::requested_distance(3., Some(&first));
+        let mut joined = WheelCurve::new(distance, Some(&first));
+        let sample = start + INTERVAL;
+        assert!(joined.step(sample, INTERVAL) > 0.);
+        // A slow present while the glide is under way keeps the elapsed
+        // time as motion; only a glide's first frame drops a stall.
+        let late = sample + INTERVAL * 3;
+        assert!(joined.presented(late, INTERVAL));
+        assert_eq!(joined.deadline, Some(late));
+        assert!(joined.step(late, INTERVAL) * CELL_PX > 1.);
+    }
+
     // The oracle keeps only a viewport position and a physical destination.
     // It never uses a production curve to choose the expected destination.
     proptest::proptest! {
@@ -385,11 +490,86 @@ mod tests {
                     }
                 }
             }
-            for _ in 0..32 {
+            for _ in 0..64 {
                 paint_toward(&mut curve, &mut pos, target, &mut now, INTERVAL);
             }
             proptest::prop_assert!(curve.is_none());
             proptest::prop_assert!((pos - target).abs() < 1e-9);
+        }
+
+        #[test]
+        fn the_position_at_a_time_does_not_depend_on_the_sampling_cadence(
+            tenths in -600i32..=600,
+            gaps in proptest::collection::vec(1u8..=40, 1..24),
+        ) {
+            proptest::prop_assume!(tenths != 0);
+            let distance = f64::from(tenths) / 10.;
+            let start = Instant::now();
+            let mut sparse = WheelCurve::new(distance, None);
+            let mut dense = sparse;
+            let mut sparse_pos = sparse.step(start, INTERVAL);
+            let mut dense_pos = dense.step(start, INTERVAL);
+            proptest::prop_assert_eq!(sparse_pos, dense_pos);
+            let mut at = start;
+            for gap in gaps {
+                at += Duration::from_millis(gap.into());
+                dense_pos += dense.step(at, INTERVAL);
+            }
+            sparse_pos += sparse.step(at, INTERVAL);
+            if sparse.active() && dense.active() {
+                proptest::prop_assert!(
+                    (sparse_pos - dense_pos).abs() <= 1e-9 * distance.abs(),
+                    "{} vs {}", sparse_pos, dense_pos
+                );
+            } else {
+                // One of them landed: the other is within the landing threshold.
+                proptest::prop_assert!((sparse_pos - dense_pos).abs() < DONE_ROWS);
+            }
+        }
+
+        #[test]
+        fn same_direction_retargets_never_pass_the_target_or_turn_back(
+            first in 1u16..=400,
+            inputs in proptest::collection::vec((0u16..=400, 1u8..=100, 0u8..=6, 4u8..=32), 1..24),
+            negative in proptest::bool::ANY,
+        ) {
+            let sign = if negative { -1. } else { 1. };
+            let mut now = Instant::now();
+            let mut moved = 0.;
+            let mut curve = WheelCurve::new(sign * f64::from(first) / 4., None);
+            let mut target = curve.remaining();
+            for (extra, keep, frames, millis) in inputs {
+                let interval = Duration::from_millis(millis.into());
+                for _ in 0..frames {
+                    if let Some(at) = curve.deadline.take() {
+                        now = now.max(at);
+                    } else {
+                        now += interval;
+                    }
+                    let step = curve.step(now, interval);
+                    proptest::prop_assert!(step * sign >= 0., "turned back by {}", step);
+                    moved += step;
+                    proptest::prop_assert!((target - moved) * sign >= -1e-9, "passed {} at {}", target, moved);
+                    curve.presented(now, interval);
+                }
+                // Same-direction notch, optionally shortened by the history's
+                // end to `keep` percent of the requested distance.
+                let requested = WheelCurve::requested_distance(sign * f64::from(extra) / 4., Some(&curve));
+                let bounded = requested * f64::from(keep) / 100.;
+                if bounded * sign <= 0. {
+                    continue;
+                }
+                let before = curve.speed;
+                let next = WheelCurve::new(bounded, Some(&curve));
+                if curve.sampled_at.is_some() && curve.active() && keep == 100 && extra > 0 {
+                    // Lengthening the glide keeps its speed exactly.
+                    proptest::prop_assert_eq!(next.speed, before);
+                }
+                proptest::prop_assert!(next.speed * sign > 0.);
+                proptest::prop_assert!(next.speed.abs() <= bounded.abs() / TAU_MS);
+                curve = next;
+                target = moved + bounded;
+            }
         }
     }
 
