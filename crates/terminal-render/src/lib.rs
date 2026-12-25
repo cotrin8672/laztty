@@ -26,6 +26,7 @@ mod rune_grid;
 pub(crate) mod test_support;
 #[cfg(all(test, feature = "gpu-audit"))]
 mod trial;
+mod ui_layer;
 
 pub use chrome_shapes::ChromeShape;
 pub use cursor_animation::CursorAnimation;
@@ -37,6 +38,7 @@ pub use layers::{
 };
 pub use laztty_geometry::GridPlacement;
 pub use paint::PaintRequest;
+pub use ui_layer::{UiPlacement, UiPointer, UiPointerResult, UiState};
 
 use background::WindowBackground;
 use chrome_shapes::ShapePipeline;
@@ -79,6 +81,9 @@ pub struct Renderer {
     chrome_shapes: Option<ShapePipeline>,
     pane_focus: Option<PaneFocus>,
     cursor_motion: Motion,
+    ui: Option<UiState>,
+    ui_layer: Option<Box<ui_layer::UiLayer>>,
+    ui_placement: Option<UiPlacement>,
     #[cfg(all(test, feature = "gpu-audit"))]
     last_texture: Option<rune_gpu::Texture>,
 }
@@ -86,6 +91,107 @@ pub struct Renderer {
 impl Renderer {
     pub fn adapter_info(&self) -> Result<String> {
         self.surface.adapter_info()
+    }
+
+    /// Create a windowless WARP renderer for offscreen captures and examples.
+    pub fn new_offscreen(
+        width: u32,
+        height: u32,
+        dpi: u32,
+        opacity: f32,
+        font_points: f32,
+    ) -> Result<Self> {
+        let surface = GpuSurface::headless_warp(width, height)?;
+        Self::from_surface(surface, (width, height), dpi, opacity, None, font_points)
+    }
+
+    /// Render one frame to RGBA pixels without presenting to a window.
+    pub fn render_rgba(&mut self, frame: &laztty_display::Frame) -> Result<Vec<u8>> {
+        let (width, height) = self.size;
+        let texture = self
+            .surface
+            .device
+            .create_texture(&rune_gpu::TextureDescriptor {
+                label: Some("laztty offscreen frame"),
+                size: rune_gpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: rune_gpu::TextureDimension::D2,
+                format: self.surface.format,
+                usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT
+                    | rune_gpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+        let view = texture.create_view(&Default::default());
+        self.render_with_cursors(frame, true, &view, None, FrameOverlays::default())?;
+        self.read_bgra(&texture, width, height)
+    }
+
+    fn read_bgra(&self, texture: &rune_gpu::Texture, width: u32, height: u32) -> Result<Vec<u8>> {
+        use windows::Win32::Foundation::E_FAIL;
+        use windows::core::Error;
+        let padded = (width * 4).next_multiple_of(rune_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self
+            .surface
+            .device
+            .create_buffer(&rune_gpu::BufferDescriptor {
+                label: Some("laztty offscreen readback"),
+                size: u64::from(padded) * u64::from(height),
+                usage: rune_gpu::BufferUsages::COPY_DST | rune_gpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+        let mut encoder = self
+            .surface
+            .device
+            .create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            rune_gpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: rune_gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.surface.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(rune_gpu::MapMode::Read, move |mapped| {
+                let _ = tx.send(mapped);
+            });
+        self.surface
+            .device
+            .poll(rune_gpu::PollType::wait_indefinitely())
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
+        rx.recv()
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
+        let swap = self.surface.format == rune_gpu::TextureFormat::Bgra8Unorm;
+        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        for row in mapped.chunks_exact(padded as usize) {
+            for pixel in row[..width as usize * 4].as_chunks::<4>().0 {
+                if swap {
+                    out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+                } else {
+                    out.extend_from_slice(pixel);
+                }
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(out)
     }
 
     /// Attach a visual on the window thread. Drop it before the renderer.
@@ -126,6 +232,17 @@ impl Renderer {
             u32::try_from(client.bottom.max(1)).unwrap_or(u32::MAX),
         );
         let surface = GpuSurface::new(hwnd, size.0, size.1)?;
+        Self::from_surface(surface, size, dpi, opacity, font_family, font_points)
+    }
+
+    pub(crate) fn from_surface(
+        surface: GpuSurface,
+        size: (u32, u32),
+        dpi: u32,
+        opacity: f32,
+        font_family: Option<&str>,
+        font_points: f32,
+    ) -> Result<Self> {
         let glyphs = RuneFont::new(dpi, font_family, font_points, false)?;
         let body = Box::new(RuneGrid::new(
             &surface.device,
@@ -154,6 +271,9 @@ impl Renderer {
             chrome_shapes: None,
             pane_focus: None,
             cursor_motion: Motion::default(),
+            ui: None,
+            ui_layer: None,
+            ui_placement: None,
             #[cfg(all(test, feature = "gpu-audit"))]
             last_texture: None,
         })
