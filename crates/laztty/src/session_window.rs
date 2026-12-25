@@ -10,6 +10,7 @@ mod palette;
 mod pointer;
 mod program;
 mod scene;
+mod script;
 mod surfaces;
 mod wheel;
 
@@ -107,6 +108,8 @@ pub(crate) struct AttachedWindow {
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
     resume_review: Option<crate::config::ResumeReview>,
+    script_view: crate::config::ScriptView,
+    session_name: Option<String>,
 }
 
 impl AttachedWindow {
@@ -169,6 +172,7 @@ impl AttachedWindow {
         if focused {
             client.focus(true)?;
         }
+        let session_name = client.session_name().map(str::to_owned);
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let mut state = Self {
@@ -217,11 +221,16 @@ impl AttachedWindow {
             clipboard_reads: Default::default(),
             program_prompt: None,
             review_focus: program::ReviewFocus::default(),
+            script_view: Default::default(),
+            session_name,
         };
+        let waker = Self::script_waker(proxy);
+        state.options.shell_handlers.set_waker(Some(waker));
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
         }
         state.resize()?;
+        state.sync_script_state();
         Ok(state)
     }
 
@@ -291,9 +300,14 @@ impl AttachedWindow {
                     self.receive_surfaces();
                     self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
+                    self.poll_script(Instant::now());
                     self.poll_shell_events();
                 }
                 ended
+            }
+            GuiEvent::Wake(Wake::Script) => {
+                self.poll_script(Instant::now());
+                false
             }
             GuiEvent::NonClientMove(point) => {
                 self.chrome_pointer(Some(point));
@@ -440,6 +454,7 @@ impl AttachedWindow {
                 self.input(Input::Focus(true));
             }
         }
+        self.sync_script_state();
         self.window.request_redraw();
         Ok(false)
     }
@@ -464,18 +479,16 @@ impl AttachedWindow {
                         .map_or(&empty, |frame| &frame.user_vars);
                     self.options.shell_handlers.dispatch(&event, vars)
                 };
-                let mut error = outcome.error;
-                for action in outcome.actions {
-                    if let Err(action_error) = self.perform(action, Some(event.pane_id)) {
-                        if error.is_none() {
-                            error = Some(action_error);
-                        }
-                        break;
-                    }
-                }
+                let error = outcome.error;
+                self.run_script_actions(
+                    outcome.actions,
+                    Some(event.pane_id),
+                    "Shell event handler",
+                );
                 if let Some(error) = error {
                     self.show_notice(format!("Shell event handler: {error:#}"));
                 }
+                self.script_state_changed();
             }
             if Instant::now() >= deadline {
                 break;
@@ -526,6 +539,7 @@ impl AttachedWindow {
                     self.blink.stop();
                 }
                 self.input(input);
+                self.sync_script_state();
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -581,6 +595,7 @@ impl AttachedWindow {
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
         }
+        self.sync_script_state();
         self.window.request_redraw();
         Ok(())
     }
@@ -695,6 +710,14 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         self.run_deferred_keys();
+        if self
+            .options
+            .shell_handlers
+            .deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.poll_script(now);
+        }
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,
@@ -722,6 +745,7 @@ impl AttachedWindow {
             self.software_retry,
             self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
+            self.options.shell_handlers.deadline(),
         ]
         .into_iter()
         .flatten()

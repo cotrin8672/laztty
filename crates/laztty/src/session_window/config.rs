@@ -165,6 +165,9 @@ impl AttachedWindow {
             self.window.set_decorations(!new.resize_only);
         }
         apply_render_options(&mut self.visual.renderer, &new);
+        new.shell_handlers
+            .set_waker(Some(Self::script_waker(&self.output_proxy)));
+        new.shell_handlers.set_view(self.script_view.clone());
         self.zoom = zoom;
         if palette_changed && let Some(scene) = &mut self.scene {
             scene.clear_waiting();

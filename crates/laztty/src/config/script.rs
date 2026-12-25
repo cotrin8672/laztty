@@ -3,7 +3,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -14,9 +15,13 @@ use super::{Action, Config, KeyMap, keymap::Binding, script::api::State};
 use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
+mod exec;
 mod keys;
 pub(super) mod load;
 mod options;
+mod state;
+
+pub(crate) use state::{ScriptPane, ScriptProgress, ScriptTab, ScriptView};
 
 const TIME_LIMIT: Duration = Duration::from_millis(100);
 const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
@@ -37,12 +42,21 @@ struct Runtime {
     loaded: Loaded,
     needs_rebuild: bool,
     resume_taken: bool,
+    started: Instant,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Loaded {
     state: Rc<RefCell<State>>,
     script: Script,
     resume_callback: Option<JsFn>,
+    sidebar_render: Option<JsFn>,
+}
+
+pub(crate) struct PollOutcome {
+    pub actions: Vec<Action>,
+    pub entered: bool,
+    pub error: Option<anyhow::Error>,
 }
 
 /// Lives only in the window opened by `session recover`, not in a session or its wire format.
@@ -94,14 +108,110 @@ impl Runtime {
         if !self.needs_rebuild {
             return Ok(());
         }
+        let view = self.loaded.state.borrow().view.clone();
         let (loaded, _) = build_loaded(self.sources.clone())?;
+        loaded.state.borrow_mut().view = view;
+        if let Some(waker) = &self.waker {
+            loaded.script.set_waker(waker.clone());
+        }
         self.loaded = loaded;
+        self.started = Instant::now();
         self.needs_rebuild = false;
         Ok(())
     }
 
     fn recover_after_failure(&mut self) {
         self.needs_rebuild = true;
+    }
+
+    fn set_view(&mut self, view: ScriptView) {
+        self.loaded.state.borrow_mut().view = view;
+    }
+
+    fn set_waker(&mut self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Some(waker) = &waker {
+            self.loaded.script.set_waker(waker.clone());
+        }
+        self.waker = waker;
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let deadline = self.loaded.script.next_deadline()?;
+        self.started
+            .checked_add(Duration::from_secs_f64(deadline.max(0.0)))
+    }
+
+    fn poll(&mut self, now: Instant) -> PollOutcome {
+        if let Err(error) = self.rebuild() {
+            return PollOutcome {
+                actions: Vec::new(),
+                entered: false,
+                error: Some(error.context("rebuild TypeScript configuration")),
+            };
+        }
+        let now_secs = now.saturating_duration_since(self.started).as_secs_f64();
+        let mut tx = Default::default();
+        let entered = self.loaded.script.poll(now_secs, &mut tx);
+        let actions = self.loaded.state.borrow_mut().take_pending_actions();
+        let fatal = self
+            .loaded
+            .script
+            .with_ctx(|ctx| ctx.is_fatal())
+            .unwrap_or(false);
+        if fatal {
+            self.needs_rebuild = true;
+            self.loaded.state.borrow_mut().exec.close();
+            return PollOutcome {
+                actions,
+                entered: true,
+                error: Some(anyhow!(
+                    "TypeScript timer callback stopped by the time or memory limit"
+                )),
+            };
+        }
+        let entered = entered || !actions.is_empty();
+        PollOutcome {
+            actions,
+            entered,
+            error: None,
+        }
+    }
+
+    fn sidebar_render(&self) -> Option<JsFn> {
+        self.loaded.sidebar_render.clone()
+    }
+
+    fn pane_data(&self, pane_id: u64, user_vars: &UserVars) -> Data {
+        let state = self.loaded.state.borrow();
+        let mut pane = state
+            .view
+            .active_pane()
+            .filter(|pane| pane.id == pane_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                ScriptPane::fallback(
+                    pane_id,
+                    user_vars.iter().map(|(k, v)| (k.clone(), v.clone())),
+                )
+            });
+        pane.user_vars = user_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        state::pane_data(&pane)
+    }
+
+    fn pending_actions(&self) -> Vec<Action> {
+        self.loaded.state.borrow_mut().take_pending_actions()
+    }
+
+    fn registration_active(&self, id: u64) -> bool {
+        let state = self.loaded.state.borrow();
+        state
+            .events
+            .user_var_changed
+            .iter()
+            .chain(state.events.command_finished.iter())
+            .chain(state.events.tabs_changed.iter())
+            .chain(state.events.focus_changed.iter())
+            .any(|registration| registration.id == id)
     }
 
     fn key(
@@ -116,14 +226,20 @@ impl Runtime {
                 ScriptError::new(ErrorKind::Missing, "unknown TypeScript key function")
             })?
         };
-        let pane = i64::try_from(pane_id).map_err(|_| {
+        i64::try_from(pane_id).map_err(|_| {
             ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range")
         })?;
         let mut event = BTreeMap::new();
-        event.insert("pane".into(), pane_data(pane, Some(user_vars)));
+        event.insert("pane".into(), self.pane_data(pane_id, user_vars));
         let data = Data::Map(event);
         let guard = CallGuard::new(&self.loaded.state);
-        let value = call_js(&self.loaded.script, &func, &data)?;
+        let value = match call_js(&self.loaded.script, &func, &data, false) {
+            Ok(value) => value,
+            Err(error) => {
+                drop(guard);
+                return Err(error);
+            }
+        };
         let result = decode_key_result(&self.loaded.state, value);
         drop(guard);
         result
@@ -134,13 +250,13 @@ impl Runtime {
         event: &PaneEvent,
         user_vars: &UserVars,
     ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
-        let pane = i64::try_from(event.pane_id).map_err(|_| {
+        i64::try_from(event.pane_id).map_err(|_| {
             (
                 Vec::new(),
                 ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range"),
             )
         })?;
-        let pane = pane_data(pane, Some(user_vars));
+        let pane = self.pane_data(event.pane_id, user_vars);
         let (registrations, data) = match &event.event {
             ShellEvent::UserVarSet { name, value } => {
                 let state = self.loaded.state.borrow();
@@ -170,28 +286,88 @@ impl Runtime {
                 (registrations, Data::Map(event_map))
             }
         };
+        self.dispatch_registrations(registrations, &data)
+    }
+
+    fn dispatch_registrations(
+        &self,
+        registrations: Vec<(u64, JsFn)>,
+        data: &Data,
+    ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
         let mut actions = Vec::new();
         for (id, func) in registrations {
-            let active = {
-                let state = self.loaded.state.borrow();
-                state
-                    .events
-                    .user_var_changed
-                    .iter()
-                    .chain(state.events.command_finished.iter())
-                    .any(|registration| registration.id == id)
-            };
-            if !active {
+            if !self.registration_active(id) {
                 continue;
             }
             let guard = CallGuard::new(&self.loaded.state);
-            let value = match call_js(&self.loaded.script, &func, &data) {
+            let value = match call_js(&self.loaded.script, &func, data, true) {
                 Ok(value) => value,
                 Err(error) => {
                     drop(guard);
+                    actions.extend(self.pending_actions());
                     return Err((actions, error));
                 }
             };
+            actions.extend(self.pending_actions());
+            let decoded = decode_event_result(&self.loaded.state, value);
+            drop(guard);
+            match decoded {
+                Ok(Some(action)) => actions.push(action),
+                Ok(None) => {}
+                Err(error) => return Err((actions, error)),
+            }
+        }
+        Ok(actions)
+    }
+
+    fn dispatch_tabs_changed(
+        &self,
+    ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
+        let registrations = {
+            let state = self.loaded.state.borrow();
+            state
+                .events
+                .tabs_changed
+                .iter()
+                .map(|registration| (registration.id, registration.func.clone()))
+                .collect::<Vec<_>>()
+        };
+        let tabs = self.loaded.state.borrow().view.tabs.clone();
+        let mut actions = Vec::new();
+        for (id, func) in registrations {
+            if !self.registration_active(id) {
+                continue;
+            }
+            let guard = CallGuard::new(&self.loaded.state);
+            let state_ref = Rc::clone(&self.loaded.state);
+            let value = self.loaded.script.eval_fn_with(
+                &func,
+                |ctx| {
+                    let event = ctx.new_object(1);
+                    let array = ctx.new_array(tabs.len());
+                    for tab in &tabs {
+                        let object = api::tab_object(ctx, &state_ref, tab);
+                        ctx.array_push(array, object);
+                    }
+                    ctx.obj_set_str(event, "tabs", array);
+                    [event]
+                },
+                |ctx, value| read_callback_result(ctx, value, true),
+            );
+            let value = match value {
+                Ok(Ok(value)) => value,
+                Ok(Err(message)) => {
+                    drop(guard);
+                    actions.extend(self.pending_actions());
+                    return Err((actions, ScriptError::new(ErrorKind::Runtime, message)));
+                }
+                Err(error) => {
+                    drop(guard);
+                    actions.extend(self.pending_actions());
+                    return Err((actions, error));
+                }
+            };
+            actions.extend(self.pending_actions());
             let decoded = decode_event_result(&self.loaded.state, value);
             drop(guard);
             match decoded {
@@ -208,7 +384,7 @@ impl Runtime {
             return Ok(false);
         };
         let guard = CallGuard::new(&self.loaded.state);
-        let value = call_js(&self.loaded.script, &func, data)?;
+        let value = call_js(&self.loaded.script, &func, data, false)?;
         drop(guard);
         Ok(matches!(value, Data::String(text) if text == "skip"))
     }
@@ -251,6 +427,77 @@ impl ShellHandlers {
         }
     }
 
+    pub(crate) fn set_view(&self, view: ScriptView) {
+        if let Some(runtime) = &self.0 {
+            if let Ok(mut runtime) = runtime.try_borrow_mut() {
+                runtime.set_view(view);
+            }
+        }
+    }
+
+    pub(crate) fn set_waker(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Some(runtime) = &self.0 {
+            if let Ok(mut runtime) = runtime.try_borrow_mut() {
+                runtime.set_waker(waker);
+            }
+        }
+    }
+
+    pub(crate) fn sidebar_render(&self) -> Option<JsFn> {
+        let runtime = self.0.as_ref()?;
+        let render = runtime.borrow().sidebar_render();
+        render
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        let runtime = self.0.as_ref()?;
+        let deadline = runtime.borrow().deadline();
+        deadline
+    }
+
+    pub(crate) fn poll(&self, now: Instant) -> PollOutcome {
+        let Some(runtime) = &self.0 else {
+            return PollOutcome {
+                actions: Vec::new(),
+                entered: false,
+                error: None,
+            };
+        };
+        let outcome = runtime.borrow_mut().poll(now);
+        outcome
+    }
+
+    pub(crate) fn take_pending_actions(&self) -> Vec<Action> {
+        let Some(runtime) = &self.0 else {
+            return Vec::new();
+        };
+        let actions = runtime.borrow().pending_actions();
+        actions
+    }
+
+    fn dispatch_error_outcome(
+        &self,
+        runtime: &Rc<RefCell<Runtime>>,
+        result: std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)>,
+        context: String,
+    ) -> DispatchOutcome {
+        match result {
+            Ok(actions) => DispatchOutcome {
+                actions,
+                error: None,
+            },
+            Err((actions, error)) => {
+                if is_fatal(&error) {
+                    runtime.borrow_mut().recover_after_failure();
+                }
+                DispatchOutcome {
+                    actions,
+                    error: Some(script_error(error).context(context)),
+                }
+            }
+        }
+    }
+
     pub(crate) fn dispatch(&self, event: &PaneEvent, user_vars: &UserVars) -> DispatchOutcome {
         let Some(runtime) = &self.0 else {
             return DispatchOutcome {
@@ -268,29 +515,64 @@ impl ShellHandlers {
             let runtime = runtime.borrow();
             runtime.dispatch(event, user_vars)
         };
-        match result {
-            Ok(actions) => DispatchOutcome {
-                actions,
-                error: None,
-            },
-            Err((actions, error)) => {
-                if is_fatal(&error) {
-                    runtime.borrow_mut().recover_after_failure();
-                }
-                let context = match &event.event {
-                    ShellEvent::UserVarSet { name, .. } => {
-                        format!("TypeScript handler for user variable {name:?}")
-                    }
-                    ShellEvent::CommandFinished { .. } => {
-                        "TypeScript handler for command completion".to_owned()
-                    }
-                };
-                DispatchOutcome {
-                    actions,
-                    error: Some(script_error(error).context(context)),
-                }
+        let context = match &event.event {
+            ShellEvent::UserVarSet { name, .. } => {
+                format!("TypeScript handler for user variable {name:?}")
             }
+            ShellEvent::CommandFinished { .. } => {
+                "TypeScript handler for command completion".to_owned()
+            }
+        };
+        self.dispatch_error_outcome(runtime, result, context)
+    }
+
+    pub(crate) fn dispatch_tabs_changed(&self) -> DispatchOutcome {
+        let Some(runtime) = &self.0 else {
+            return DispatchOutcome {
+                actions: Vec::new(),
+                error: None,
+            };
+        };
+        if let Err(error) = runtime.borrow_mut().rebuild() {
+            return DispatchOutcome {
+                actions: Vec::new(),
+                error: Some(error.context("rebuild TypeScript configuration")),
+            };
         }
+        let result = runtime.borrow().dispatch_tabs_changed();
+        self.dispatch_error_outcome(runtime, result, "TypeScript handler for tab changes".into())
+    }
+
+    pub(crate) fn dispatch_focus_changed(&self, focused: bool) -> DispatchOutcome {
+        let Some(runtime) = &self.0 else {
+            return DispatchOutcome {
+                actions: Vec::new(),
+                error: None,
+            };
+        };
+        if let Err(error) = runtime.borrow_mut().rebuild() {
+            return DispatchOutcome {
+                actions: Vec::new(),
+                error: Some(error.context("rebuild TypeScript configuration")),
+            };
+        }
+        let registrations = {
+            let runtime_ref = runtime.borrow();
+            let state = runtime_ref.loaded.state.borrow();
+            state
+                .events
+                .focus_changed
+                .iter()
+                .map(|registration| (registration.id, registration.func.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mut event = BTreeMap::new();
+        event.insert("focused".into(), Data::Bool(focused));
+        let result = {
+            let runtime_ref = runtime.borrow();
+            runtime_ref.dispatch_registrations(registrations, &Data::Map(event))
+        };
+        self.dispatch_error_outcome(runtime, result, "TypeScript handler for focus changes".into())
     }
 
     /// Runs the function bound to a key.
@@ -308,8 +590,8 @@ impl ShellHandlers {
             return Err(error.context("TypeScript key function"));
         }
         let result = {
-            let runtime = runtime.borrow();
-            runtime.key(index, pane_id, user_vars)
+            let runtime_ref = runtime.borrow();
+            runtime_ref.key(index, pane_id, user_vars)
         };
         match result {
             Ok(result) => Ok(result),
@@ -381,25 +663,6 @@ impl ResumeReview {
     }
 }
 
-fn user_vars_data(user_vars: &UserVars) -> Data {
-    Data::Map(
-        user_vars
-            .iter()
-            .map(|(name, value)| (name.clone(), Data::String(value.clone())))
-            .collect(),
-    )
-}
-
-fn pane_data(id: i64, user_vars: Option<&UserVars>) -> Data {
-    let mut pane = BTreeMap::new();
-    pane.insert("id".into(), Data::Integer(id));
-    let vars = user_vars
-        .map(user_vars_data)
-        .unwrap_or_else(|| Data::Map(BTreeMap::new()));
-    pane.insert("userVars".into(), vars);
-    Data::Map(pane)
-}
-
 fn is_promise(ctx: &rune_psychoscript::HostCtx<'_>, value: Val) -> bool {
     ctx.is_object(value)
         && ctx
@@ -410,12 +673,17 @@ fn is_promise(ctx: &rune_psychoscript::HostCtx<'_>, value: Val) -> bool {
 fn read_callback_result(
     ctx: &rune_psychoscript::HostCtx<'_>,
     value: Val,
+    allow_promise: bool,
 ) -> std::result::Result<Data, String> {
     if value.is_null() {
         return Err("null is not a valid callback result".to_owned());
     }
     if is_promise(ctx, value) {
-        return Err("async handlers are unsupported".to_owned());
+        return if allow_promise {
+            Ok(Data::Nil)
+        } else {
+            Err("async handlers are unsupported".to_owned())
+        };
     }
     if value.is_undefined() {
         return Ok(Data::Nil);
@@ -436,11 +704,16 @@ fn read_callback_result(
     Err("expected a laztty action, \"pass\", or undefined".to_owned())
 }
 
-fn call_js(script: &Script, func: &JsFn, data: &Data) -> std::result::Result<Data, ScriptError> {
+fn call_js(
+    script: &Script,
+    func: &JsFn,
+    data: &Data,
+    allow_promise: bool,
+) -> std::result::Result<Data, ScriptError> {
     let result = script.eval_fn_with(
         func,
         |ctx| [data.to_val(ctx)],
-        |ctx, value| read_callback_result(ctx, value),
+        |ctx, value| read_callback_result(ctx, value, allow_promise),
     );
     match result {
         Ok(Ok(data)) => Ok(data),
@@ -502,11 +775,54 @@ fn build_tables(state: &State) -> HashMap<String, Vec<Binding>> {
     tables
 }
 
+fn start_wrap_actions(
+    ctx: &mut rune_psychoscript::HostCtx<'_>,
+) -> std::result::Result<(), rune_psychoscript::JsError> {
+    let wrap = ctx
+        .eval_module(
+            r#"
+return (orig, runResult) => {
+  if (typeof orig !== "function") return orig;
+  const wrapPress = (fn) => function(...args) {
+    const result = fn.apply(this, args);
+    if (result && typeof result === "object" && typeof result.then === "function") return result;
+    if (result !== undefined && result !== null) runResult(result);
+    return result;
+  };
+  const wrapProps = (obj) => {
+    if (!obj || typeof obj !== "object" || typeof obj.onPress !== "function") return obj;
+    const copy = {};
+    for (const k in obj) copy[k] = obj[k];
+    copy.onPress = wrapPress(obj.onPress);
+    return copy;
+  };
+  return function(tag, style, props, ...children) {
+    return orig(tag, wrapProps(style), wrapProps(props), ...children);
+  };
+};
+"#,
+            "laztty_jsx_wrap",
+        )
+        .map_err(|error| rune_psychoscript::JsError::runtime(ctx.format_val(error)))?;
+    let run_result = ctx.get_global("__laztty_run_result").unwrap_or(Val::UNDEFINED);
+    for name in ["__rune_jsx_s", "__rune_jsx"] {
+        let Some(original) = ctx.get_global(name) else {
+            continue;
+        };
+        let wrapped = ctx
+            .call_fn_val(wrap, Val::UNDEFINED, &[original, run_result])
+            .map_err(|error| rune_psychoscript::JsError::runtime(ctx.format_val(error)))?;
+        ctx.set_global(name, wrapped);
+    }
+    Ok(())
+}
+
 fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
     let state = Rc::new(RefCell::new(State::new()));
     let setup_state = Rc::clone(&state);
     let options = ScriptOptions::new()
         .with_ui(false)
+        .strict_props(true)
         .time_limit(TIME_LIMIT)
         .memory_limit(MEMORY_LIMIT)
         .on_log(|level, message| match level {
@@ -520,7 +836,8 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
                 tracing::error!(target: "laztty::config", "{message}")
             }
         })
-        .setup(move |host| api::install_module(host, Rc::clone(&setup_state)));
+        .setup(move |host| api::install_module(host, Rc::clone(&setup_state)))
+        .start(|ctx, _, _| start_wrap_actions(ctx));
     let script = Script::with_options("laztty-config", sources, options);
     if let Some(error) = script.error() {
         return Err(script_error(error));
@@ -531,7 +848,7 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
         .keymap_handle
         .context("keymap module is missing")?;
     let timeout = api::read_keymap_options(&script, handle).map_err(|message| anyhow!(message))?;
-    let (mut config, resume_callback) = {
+    let (mut config, callbacks) = {
         let mut state = state.borrow_mut();
         std::mem::take(&mut state.config).finish()
     };
@@ -544,7 +861,8 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
         Loaded {
             state,
             script,
-            resume_callback,
+            resume_callback: callbacks.resume,
+            sidebar_render: callbacks.sidebar_render,
         },
         config,
     ))
@@ -557,14 +875,14 @@ pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<
     let result = loaded_sources.and_then(|(sources, files)| {
         let rebuild_sources = sources.clone();
         let (loaded, mut config) = build_loaded(sources)?;
-        if loaded.state.borrow().has_handlers() || loaded.resume_callback.is_some() {
-            config.shell_handlers = ShellHandlers::new(Runtime {
-                sources: rebuild_sources,
-                loaded,
-                needs_rebuild: false,
-                resume_taken: false,
-            });
-        }
+        config.shell_handlers = ShellHandlers::new(Runtime {
+            sources: rebuild_sources,
+            loaded,
+            needs_rebuild: false,
+            resume_taken: false,
+            started: Instant::now(),
+            waker: None,
+        });
         Ok((config, files))
     });
     (result, watch)

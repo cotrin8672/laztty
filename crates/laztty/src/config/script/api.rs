@@ -1,12 +1,14 @@
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, time::Duration};
 
 use laztty_session::{Direction, SshHost};
 use rune_psychoscript::{DirectArgs, Host, HostCtx, JsError, JsFn, Val, ValHandle};
 use serde::Deserialize;
 
 use super::{
+    exec::{ExecManager, ExecRequest},
     keys::{self, Chord},
     options::{self, ConfigBuilder},
+    state::{ScriptPane, ScriptTab, ScriptView},
 };
 use crate::config::{Action, KeyTableActivation, LaunchCommand, SshLaunch};
 
@@ -38,6 +40,8 @@ pub(super) struct Registration {
 pub(super) struct Events {
     pub command_finished: Vec<Registration>,
     pub user_var_changed: Vec<Registration>,
+    pub tabs_changed: Vec<Registration>,
+    pub focus_changed: Vec<Registration>,
     pub next_id: u64,
 }
 
@@ -60,6 +64,9 @@ pub(super) struct State {
     pub key_callbacks: Vec<JsFn>,
     pub events: Events,
     pub keymap_handle: Option<ValHandle>,
+    pub view: ScriptView,
+    pub pending_actions: Vec<Action>,
+    pub exec: ExecManager,
     call: Option<CallBudget>,
 }
 
@@ -76,8 +83,23 @@ impl State {
             key_callbacks: Vec::new(),
             events: Events::default(),
             keymap_handle: None,
+            view: ScriptView::default(),
+            pending_actions: Vec::new(),
+            exec: ExecManager::new(),
             call: None,
         }
+    }
+
+    pub(super) fn queue_action(&mut self, action: Action) -> Result<(), String> {
+        if self.pending_actions.len() >= MAX_CALL_ACTIONS {
+            return Err("too many run actions (limit 1024)".into());
+        }
+        self.pending_actions.push(action);
+        Ok(())
+    }
+
+    pub(super) fn take_pending_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.pending_actions)
     }
 
     pub(super) fn begin_callback(&mut self) {
@@ -96,23 +118,21 @@ impl State {
         }
     }
 
-    pub(super) fn has_handlers(&self) -> bool {
-        !self.events.command_finished.is_empty()
-            || !self.events.user_var_changed.is_empty()
-            || self
-                .mappings
-                .values()
-                .flat_map(BTreeMap::values)
-                .any(|binding| matches!(binding.action, Action::KeyCallback(_)))
-    }
-
     fn remove_registration(&mut self, id: u64) {
-        self.events
-            .command_finished
-            .retain(|registration| registration.id != id);
-        self.events
-            .user_var_changed
-            .retain(|registration| registration.id != id);
+        for list in [
+            &mut self.events.command_finished,
+            &mut self.events.user_var_changed,
+            &mut self.events.tabs_changed,
+            &mut self.events.focus_changed,
+        ] {
+            list.retain(|registration| registration.id != id);
+        }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.exec.close();
     }
 }
 
@@ -457,6 +477,21 @@ struct CloseOptions {
     confirm: Option<bool>,
 }
 
+fn parse_close_confirm(
+    ctx: &mut HostCtx<'_>,
+    value: Val,
+    name: &str,
+) -> Result<bool, String> {
+    if value.is_undefined() {
+        return Ok(true);
+    }
+    if !ctx.is_plain_object(value) {
+        return Err(format!("{name}: expected close options"));
+    }
+    let options: CloseOptions = options::decode_action_arg(ctx, value, name)?;
+    Ok(options.confirm.unwrap_or(true))
+}
+
 fn close_action(
     ctx: &mut HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -464,15 +499,7 @@ fn close_action(
     tab: bool,
 ) -> Result<Action, String> {
     let value = optional_arg(args, name)?;
-    let confirm = if value.is_undefined() {
-        true
-    } else {
-        if !ctx.is_plain_object(value) {
-            return Err(format!("{name}: expected close options"));
-        }
-        let options: CloseOptions = options::decode_action_arg(ctx, value, name)?;
-        options.confirm.unwrap_or(true)
-    };
+    let confirm = parse_close_confirm(ctx, value, name)?;
     Ok(if tab {
         Action::CloseCurrentTab(confirm)
     } else {
@@ -627,11 +654,11 @@ fn native_config(
     if args.len() != 1 {
         return Err("config expects an options object".into());
     }
-    let (data, resume) = options::read_config_arg(ctx, args.get(0))?;
+    let (data, callbacks) = options::read_config_arg(ctx, args.get(0))?;
     state
         .borrow_mut()
         .config
-        .apply(&data, "config", resume)
+        .apply(&data, "config", callbacks)
         .map_err(|error| format!("{error:#}"))?;
     Ok(Val::UNDEFINED)
 }
@@ -911,6 +938,296 @@ fn native_keymap_list(
     Ok(array)
 }
 
+fn set_integer(ctx: &mut HostCtx<'_>, object: Val, name: &str, value: i64) {
+    ctx.obj_set_str(object, name, Val::from(value));
+}
+
+pub(super) fn tab_object(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<State>>, tab: &ScriptTab) -> Val {
+    let object = ctx.new_object(12);
+    set_integer(ctx, object, "id", tab.id as i64);
+    set_integer(ctx, object, "index", tab.index as i64);
+    ctx.obj_set_str(object, "active", Val::bool(tab.active));
+    let title = ctx.new_str(&tab.title);
+    ctx.obj_set_str(object, "title", title);
+    let cwd = ctx.new_str(&tab.cwd);
+    ctx.obj_set_str(object, "cwd", cwd);
+    let program = ctx.new_str(&tab.program);
+    ctx.obj_set_str(object, "program", program);
+    if let Some(host) = &tab.ssh_host {
+        let value = ctx.new_str(host);
+        ctx.obj_set_str(object, "sshHost", value);
+    }
+    if let Some(status) = &tab.status {
+        let value = ctx.new_str(status);
+        ctx.obj_set_str(object, "status", value);
+    }
+    if let Some(progress) = &tab.progress {
+        let value = ctx.new_object(2);
+        let state_value = ctx.new_str(progress.state);
+        ctx.obj_set_str(value, "state", state_value);
+        if let Some(percent) = progress.percent {
+            set_integer(ctx, value, "percent", i64::from(percent));
+        }
+        ctx.obj_set_str(object, "progress", value);
+    }
+    let tab_id = tab.id;
+    let activate_state = Rc::clone(state);
+    let activate = ctx.new_local_fn("activate", move |ctx, args| {
+        if !args.is_empty() {
+            return Err(ctx.type_error("activate expects no arguments"));
+        }
+        let mut state = activate_state.borrow_mut();
+        state
+            .queue_action(Action::ActivateTabById(tab_id))
+            .map_err(|message| ctx.error(&message))?;
+        Ok(Val::UNDEFINED)
+    });
+    ctx.obj_set_str(object, "activate", activate);
+    let close_state = Rc::clone(state);
+    let close = ctx.new_local_fn("close", move |ctx, args| {
+        let confirm = match parse_close_confirm(ctx, args.get(0), "close") {
+            Ok(confirm) => confirm,
+            Err(message) => return Err(ctx.error(&message)),
+        };
+        let mut state = close_state.borrow_mut();
+        state
+            .queue_action(Action::CloseTabById { id: tab_id, confirm })
+            .map_err(|message| ctx.error(&message))?;
+        Ok(Val::UNDEFINED)
+    });
+    ctx.obj_set_str(object, "close", close);
+    object
+}
+
+fn pane_object(ctx: &mut HostCtx<'_>, pane: &ScriptPane) -> Val {
+    let object = ctx.new_object(6);
+    set_integer(ctx, object, "id", pane.id as i64);
+    let title = ctx.new_str(&pane.title);
+    ctx.obj_set_str(object, "title", title);
+    let cwd = ctx.new_str(&pane.cwd);
+    ctx.obj_set_str(object, "cwd", cwd);
+    let program = ctx.new_str(&pane.program);
+    ctx.obj_set_str(object, "program", program);
+    if let Some(host) = &pane.ssh_host {
+        let value = ctx.new_str(host);
+        ctx.obj_set_str(object, "sshHost", value);
+    }
+    let vars = ctx.new_object(pane.user_vars.len());
+    for (name, value) in &pane.user_vars {
+        let text = ctx.new_str(value);
+        ctx.obj_set_str(vars, name, text);
+    }
+    ctx.obj_set_str(object, "userVars", vars);
+    object
+}
+
+fn native_tabs_list(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    args: DirectArgs<'_>,
+) -> Result<Val, String> {
+    if !args.is_empty() {
+        return Err("tabs.list expects no arguments".into());
+    }
+    let tabs = state.borrow().view.tabs.clone();
+    let array = ctx.new_array(tabs.len());
+    for tab in &tabs {
+        let object = tab_object(ctx, state, tab);
+        ctx.array_push(array, object);
+    }
+    Ok(array)
+}
+
+fn native_tabs_active(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    args: DirectArgs<'_>,
+) -> Result<Val, String> {
+    if !args.is_empty() {
+        return Err("tabs.active expects no arguments".into());
+    }
+    let active = {
+        let state_ref = state.borrow();
+        state_ref
+            .view
+            .active_tab
+            .and_then(|index| state_ref.view.tabs.get(index).cloned())
+    };
+    Ok(match active {
+        Some(tab) => tab_object(ctx, state, &tab),
+        None => Val::UNDEFINED,
+    })
+}
+
+fn native_panes_active(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    args: DirectArgs<'_>,
+) -> Result<Val, String> {
+    if !args.is_empty() {
+        return Err("panes.active expects no arguments".into());
+    }
+    let pane = state.borrow().view.active_pane.clone();
+    Ok(match pane {
+        Some(pane) => pane_object(ctx, &pane),
+        None => Val::UNDEFINED,
+    })
+}
+
+fn native_session_name(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    _: DirectArgs<'_>,
+) -> Result<Val, String> {
+    let name = state.borrow().view.session_name.clone();
+    Ok(ctx.new_str(&name))
+}
+
+fn native_window_focused(
+    _: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    _: DirectArgs<'_>,
+) -> Result<Val, String> {
+    Ok(Val::bool(state.borrow().view.focused))
+}
+
+fn native_window_cols(
+    _: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    _: DirectArgs<'_>,
+) -> Result<Val, String> {
+    Ok(Val::num(f64::from(state.borrow().view.cols)))
+}
+
+fn native_window_rows(
+    _: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    _: DirectArgs<'_>,
+) -> Result<Val, String> {
+    Ok(Val::num(f64::from(state.borrow().view.rows)))
+}
+
+fn native_run(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<State>>,
+    args: DirectArgs<'_>,
+) -> Result<Val, String> {
+    if args.len() != 1 {
+        return Err("run expects one laztty action".into());
+    }
+    if state.borrow().loading {
+        return Err("run cannot be called while loading the configuration".into());
+    }
+    let (_id, action) = decode_action_val(ctx, state, args.get(0))?;
+    state.borrow_mut().queue_action(action)?;
+    Ok(Val::UNDEFINED)
+}
+
+fn parse_exec_command(ctx: &HostCtx<'_>, value: Val) -> Result<Vec<String>, String> {
+    if !ctx.is_array(value) {
+        return Err("exec expects an array of command arguments".into());
+    }
+    let len = ctx.array_len(value).unwrap_or(0);
+    if len == 0 || len > 1024 {
+        return Err("exec command must contain between 1 and 1024 arguments".into());
+    }
+    let mut command = Vec::with_capacity(len);
+    let mut bytes = 0usize;
+    for index in 0..len {
+        let item = ctx.array_get(value, index).unwrap_or(Val::UNDEFINED);
+        let Some(text) = ctx.as_str(item) else {
+            return Err("exec command arguments must be strings".into());
+        };
+        bytes = bytes.saturating_add(text.len());
+        if bytes > 1024 * 1024 {
+            return Err("exec command is too long".into());
+        }
+        command.push(text);
+    }
+    if command[0].trim().is_empty() {
+        return Err("exec command must include an executable".into());
+    }
+    Ok(command)
+}
+
+fn parse_exec_options(
+    ctx: &HostCtx<'_>,
+    value: Val,
+) -> Result<(Option<String>, Vec<(String, String)>, Option<String>, Duration), String> {
+    if value.is_undefined() {
+        return Ok((None, Vec::new(), None, Duration::from_millis(10_000)));
+    }
+    if !ctx.is_plain_object(value) {
+        return Err("exec options must be an object".into());
+    }
+    let mut cwd = None;
+    let mut env = Vec::new();
+    let mut stdin = None;
+    let mut timeout = 10_000i64;
+    let mut error = None;
+    ctx.obj_for_each(value, |name, item| {
+        if error.is_some() {
+            return;
+        }
+        let result = match name {
+            "cwd" => ctx
+                .as_str(item)
+                .map(|text| cwd = Some(text))
+                .ok_or_else(|| "exec cwd must be a string".to_owned()),
+            "stdin" => ctx
+                .as_str(item)
+                .map(|text| stdin = Some(text))
+                .ok_or_else(|| "exec stdin must be a string".to_owned()),
+            "timeout" => item
+                .as_i64()
+                .filter(|value| *value >= 1)
+                .map(|value| timeout = value)
+                .ok_or_else(|| "exec timeout must be a positive integer".to_owned()),
+            "env" => {
+                if !ctx.is_plain_object(item) {
+                    Err("exec env must be an object of strings".to_owned())
+                } else {
+                    let mut bad = None;
+                    ctx.obj_for_each(item, |key, val| {
+                        if bad.is_some() {
+                            return;
+                        }
+                        match ctx.as_str(val) {
+                            Some(text) => env.push((key.to_owned(), text)),
+                            None => bad = Some("exec env values must be strings".to_owned()),
+                        }
+                    });
+                    bad.map_or(Ok(()), Err)
+                }
+            }
+            _ => Err(format!("unknown exec option: {name}")),
+        };
+        if let Err(message) = result {
+            error = Some(message);
+        }
+    });
+    if let Some(message) = error {
+        return Err(message);
+    }
+    let timeout = u64::try_from(timeout).map_err(|_| "exec timeout is out of range".to_owned())?;
+    Ok((cwd, env, stdin, Duration::from_millis(timeout)))
+}
+
+fn parse_exec(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>) -> Result<ExecRequest, String> {
+    if args.len() < 1 || args.len() > 2 {
+        return Err("exec expects a command and optional options".into());
+    }
+    let command = parse_exec_command(ctx, args.get(0))?;
+    let (cwd, env, stdin, timeout) = parse_exec_options(ctx, args.get(1))?;
+    Ok(ExecRequest {
+        command,
+        cwd,
+        env,
+        stdin,
+        timeout,
+    })
+}
+
 fn native_on(
     ctx: &mut HostCtx<'_>,
     state: &Rc<RefCell<State>>,
@@ -929,12 +1246,17 @@ fn native_on(
     if !ctx.is_fn(handler) {
         return Err("on expects a handler function".into());
     }
-    let command_finished = match name.as_str() {
-        "commandFinished" => true,
-        "userVarChanged" => false,
-        "tabsChanged" | "focusChanged" => {
-            return Err(format!("unsupported event: {name}"));
-        }
+    enum Which {
+        CommandFinished,
+        UserVarChanged,
+        TabsChanged,
+        FocusChanged,
+    }
+    let which = match name.as_str() {
+        "commandFinished" => Which::CommandFinished,
+        "userVarChanged" => Which::UserVarChanged,
+        "tabsChanged" => Which::TabsChanged,
+        "focusChanged" => Which::FocusChanged,
         _ => return Err(format!("unknown event: {name}")),
     };
     let Some(func) = JsFn::pin(ctx, handler) else {
@@ -945,10 +1267,11 @@ fn native_on(
         state_mut.events.next_id += 1;
         let id = state_mut.events.next_id;
         let registration = Registration { id, func };
-        if command_finished {
-            state_mut.events.command_finished.push(registration);
-        } else {
-            state_mut.events.user_var_changed.push(registration);
+        match which {
+            Which::CommandFinished => state_mut.events.command_finished.push(registration),
+            Which::UserVarChanged => state_mut.events.user_var_changed.push(registration),
+            Which::TabsChanged => state_mut.events.tabs_changed.push(registration),
+            Which::FocusChanged => state_mut.events.focus_changed.push(registration),
         }
         id
     };
@@ -962,12 +1285,61 @@ fn native_on(
     Ok(unsubscribe)
 }
 
+fn install_getters(
+    ctx: &mut HostCtx<'_>,
+    installer: Val,
+    state: &Rc<RefCell<State>>,
+    target: Val,
+    fields: &[(&str, NativeFn)],
+) -> Result<(), JsError> {
+    let getters = ctx.new_object(fields.len());
+    for &(name, function) in fields {
+        let state = Rc::clone(state);
+        let getter = ctx.new_local_fn(name, move |ctx, args| {
+            if !args.is_empty() {
+                return Err(ctx.type_error("property getter expects no arguments"));
+            }
+            function(ctx, &state, args).map_err(|message| ctx.error(&message))
+        });
+        ctx.obj_set_str(getters, name, getter);
+    }
+    ctx.call_fn_val(installer, Val::UNDEFINED, &[target, getters])
+        .map_err(|error| JsError::runtime(ctx.format_val(error)))?;
+    Ok(())
+}
+
 fn install(host: &mut Host<'_>, state: Rc<RefCell<State>>) -> Result<(), JsError> {
     let module = {
         let ctx = host.ctx();
-        let module = ctx.new_object(4);
+        let module = ctx.new_object(12);
         add_native(ctx, module, "config", &state, native_config);
         add_native(ctx, module, "on", &state, native_on);
+        add_native(ctx, module, "run", &state, native_run);
+        let run_result_state = Rc::clone(&state);
+        let run_result = ctx.new_local_fn("__laztty_run_result", move |ctx, args| {
+            if args.len() != 1 {
+                return Err(ctx.type_error("action result expects one argument"));
+            }
+            if run_result_state.borrow().loading {
+                return Err(ctx.error("run cannot be called while loading the configuration"));
+            }
+            let (_id, action) = decode_action_val(ctx, &run_result_state, args.get(0))
+                .map_err(|message| ctx.error(&message))?;
+            run_result_state
+                .borrow_mut()
+                .queue_action(action)
+                .map_err(|message| ctx.error(&message))?;
+            Ok(Val::UNDEFINED)
+        });
+        ctx.set_global("__laztty_run_result", run_result);
+        let exec_state = Rc::clone(&state);
+        let exec = ctx.async_fn("exec", move |ctx, args, done| {
+            let request = parse_exec(ctx, args).map_err(|message| ctx.error(&message))?;
+            let manager = exec_state.borrow().exec.clone();
+            manager.submit(request, done);
+            Ok(())
+        });
+        ctx.obj_set_str(module, "exec", exec);
         let action = ctx.new_object(40);
         register_actions(ctx, action, &state);
         ctx.obj_set_str(module, "action", action);
@@ -981,6 +1353,41 @@ fn install(host: &mut Host<'_>, state: Rc<RefCell<State>>) -> Result<(), JsError
         let handle = ctx.pin_val(keymap);
         state.borrow_mut().keymap_handle = Some(handle);
         ctx.obj_set_str(module, "keymap", keymap);
+        let tabs = ctx.new_object(2);
+        add_native(ctx, tabs, "list", &state, native_tabs_list);
+        add_native(ctx, tabs, "active", &state, native_tabs_active);
+        ctx.obj_set_str(module, "tabs", tabs);
+        let panes = ctx.new_object(1);
+        add_native(ctx, panes, "active", &state, native_panes_active);
+        ctx.obj_set_str(module, "panes", panes);
+        let session = ctx.new_object(1);
+        let window = ctx.new_object(3);
+        let installer = ctx
+            .eval_module(
+                "return (target, getters) => { for (const k in getters) Object.defineProperty(target, k, { enumerable: true, configurable: true, get: getters[k] }); return target; };",
+                "laztty_getters",
+            )
+            .map_err(|error| JsError::runtime(ctx.format_val(error)))?;
+        install_getters(
+            ctx,
+            installer,
+            &state,
+            session,
+            &[("name", native_session_name)],
+        )?;
+        install_getters(
+            ctx,
+            installer,
+            &state,
+            window,
+            &[
+                ("focused", native_window_focused),
+                ("cols", native_window_cols),
+                ("rows", native_window_rows),
+            ],
+        )?;
+        ctx.obj_set_str(module, "session", session);
+        ctx.obj_set_str(module, "window", window);
         module
     };
     host.register_module("laztty", module);

@@ -446,10 +446,6 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
             "handler function",
         ),
         (
-            r#"config({ sidebar: { width: 20, render: () => null } });"#,
-            "unknown field",
-        ),
-        (
             r#"config({ scroll: { historyLines: 100 } });"#,
             "unknown field",
         ),
@@ -695,10 +691,13 @@ off();
 }
 
 #[test]
-fn async_event_handler_is_rejected() {
+fn async_event_handler_is_accepted_and_uses_poll() {
     let source = ts(r#"
-on("commandFinished", async () => action.newTab());
-keymap.set("n", "a", action.newTab());
+let finished = false;
+on("commandFinished", async () => {
+  await Promise.resolve();
+  finished = true;
+});
 "#);
     let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
     let outcome = cfg.shell_handlers.dispatch(
@@ -708,9 +707,7 @@ keymap.set("n", "a", action.newTab());
         },
         &UserVars::default(),
     );
-    let error = outcome.error.unwrap();
-    assert!(outcome.actions.is_empty());
-    assert!(format!("{error:#}").contains("unsupported"), "{error:#}");
+    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
 }
 
 #[test]
@@ -1383,6 +1380,8 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         loaded,
         needs_rebuild: true,
         resume_taken: false,
+        started: Instant::now(),
+        waker: None,
     };
     let handlers = ShellHandlers::new(runtime);
     let error = handlers
@@ -1394,4 +1393,203 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         message.contains("TypeScript key function") && message.contains("laztty.ts"),
         "{message}"
     );
+}
+
+#[test]
+fn script_state_events_and_run_use_the_live_view_and_ordered_actions() {
+    use std::collections::BTreeMap;
+    let source = ts(r#"
+import { tabs, panes, session, window, run } from "laztty";
+import { DefaultSidebar, TabList } from "laztty/defaults";
+let checks = 0;
+config({ sidebar: { width: 18, render: DefaultSidebar } });
+if (typeof TabList !== "function") throw new Error("TabList");
+if (typeof DefaultSidebar !== "function") throw new Error("DefaultSidebar");
+if (typeof setTimeout !== "function" || typeof setInterval !== "function") throw new Error("timers");
+if (tabs.list().length !== 0) throw new Error("initially empty");
+on("focusChanged", (event) => {
+  checks += 1;
+  if (event.focused !== true) throw new Error("focused");
+  if (session.name !== "work") throw new Error("session " + session.name);
+  if (window.focused !== true || window.cols !== 100 || window.rows !== 30) throw new Error("window");
+  const list = tabs.list();
+  if (list.length !== 2) throw new Error("tabs");
+  if (list[0].id !== 7 || list[0].index !== 0 || !list[0].active || list[0].title !== "shell") throw new Error("tab0");
+  if (list[1].status !== "Working 41%") throw new Error("status");
+  if (!list[1].progress || list[1].progress.state !== "normal" || list[1].progress.percent !== 41) throw new Error("progress");
+  if (list[1].sshHost !== "lab") throw new Error("ssh");
+  const pane = panes.active();
+  if (!pane || pane.id !== 3 || pane.title !== "shell" || pane.cwd !== "C:/work" || pane.program !== "nu" || pane.userVars.IS_NVIM !== "true") throw new Error("pane");
+  list[0].activate();
+  run(action.search());
+  list[1].close({ confirm: false });
+  return action.newTab();
+});
+on("tabsChanged", (event) => {
+  if (event.tabs.length !== 2 || event.tabs[0].activate === undefined) throw new Error("tabs event");
+  return action.showLauncher();
+});
+"#);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    assert_eq!(cfg.sidebar_width, Some(18));
+    assert!(cfg.shell_handlers.sidebar_render().is_some());
+    let mut view = ScriptView {
+        session_name: "work".into(),
+        tabs: vec![
+            ScriptTab {
+                id: 7,
+                index: 0,
+                active: true,
+                title: "shell".into(),
+                cwd: "C:/work".into(),
+                program: "nu".into(),
+                ssh_host: None,
+                status: None,
+                progress: None,
+            },
+            ScriptTab {
+                id: 8,
+                index: 1,
+                active: false,
+                title: "lab".into(),
+                cwd: "C:/other".into(),
+                program: "ssh".into(),
+                ssh_host: Some("lab".into()),
+                status: Some("Working 41%".into()),
+                progress: Some(ScriptProgress {
+                    state: "normal",
+                    percent: Some(41),
+                }),
+            },
+        ],
+        active_tab: Some(0),
+        active_pane: Some(ScriptPane {
+            id: 3,
+            title: "shell".into(),
+            cwd: "C:/work".into(),
+            program: "nu".into(),
+            ssh_host: None,
+            user_vars: BTreeMap::from([("IS_NVIM".into(), "true".into())]),
+        }),
+        focused: true,
+        cols: 100,
+        rows: 30,
+    };
+    // First sync fakes the focus change from the default focused=false.
+    cfg.shell_handlers.set_view(view.clone());
+    let outcome = cfg.shell_handlers.dispatch_focus_changed(true);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(matches!(
+        outcome.actions.as_slice(),
+        [
+            Action::ActivateTabById(7),
+            Action::Search,
+            Action::CloseTabById { id: 8, confirm: false },
+            Action::SpawnTab
+        ]
+    ));
+    let outcome = cfg.shell_handlers.dispatch_tabs_changed();
+    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(matches!(outcome.actions.as_slice(), [Action::ShowLauncher]));
+    view.focused = false;
+    cfg.shell_handlers.set_view(view);
+}
+
+#[test]
+fn run_is_rejected_while_loading_the_configuration() {
+    let source = ts("run(action.newTab());");
+    let error = evaluate(Path::new("loading.ts"), &source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("loading"), "{message}");
+}
+
+#[test]
+fn exec_resolves_output_code_rejects_missing_and_times_out() {
+    use std::time::Instant;
+    let source = ts(r#"
+import { exec } from "laztty";
+let output = "pending";
+export function result() { return output; }
+exec(["cmd.exe", "/d", "/c", "echo hello & echo err 1>&2 & exit /b 3"]).then(
+  (r) => { output = r.code + "|" + r.stdout.trim() + "|" + r.stderr.trim(); },
+  (e) => { output = "rejected:" + e; },
+);
+"#);
+    let cfg = evaluate(Path::new("exec.ts"), &source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cfg.shell_handlers.poll(Instant::now());
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        let value = runtime.loaded.script.query("result", []).unwrap();
+        if let Some(text) = value.as_str() {
+            if text != "pending" {
+                assert!(text.starts_with("3|hello|err"), "{text}");
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "exec timed out in test");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    for (source, expected) in [
+        (
+            ts(r#"
+import { exec } from "laztty";
+let output = "pending";
+export function result() { return output; }
+exec(["definitely-missing-laztty-command.exe"]).catch((e) => { output = "missing:" + e; });
+"#),
+            "missing:",
+        ),
+        (
+            ts(r#"
+import { exec } from "laztty";
+let output = "pending";
+export function result() { return output; }
+exec(["cmd.exe", "/d", "/c", "ping -n 6 127.0.0.1 >nul"], { timeout: 100 }).catch((e) => { output = "timeout:" + e; });
+"#),
+            "timeout:",
+        ),
+    ] {
+        let cfg = evaluate(Path::new("exec-fail.ts"), &source).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cfg.shell_handlers.poll(Instant::now());
+            let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+            let runtime = runtime.borrow();
+            let value = runtime.loaded.script.query("result", []).unwrap();
+            if let Some(text) = value.as_str() {
+                if text != "pending" {
+                    assert!(text.contains(expected), "{text}");
+                    assert!(text.contains("timed out") || text.contains("missing"), "{text}");
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "loop timed out in test");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn timers_advance_from_poll_and_clear_their_deadline() {
+    let source = ts(r#"
+let output = "";
+export function result() { return output; }
+setTimeout(() => { output = "timeout"; }, 20);
+const id = setInterval(() => { clearInterval(id); }, 10000);
+"#);
+    let cfg = evaluate(Path::new("timers.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.deadline().is_some());
+    std::thread::sleep(Duration::from_millis(35));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_none(), "{:?}", outcome.error.map(|e| format!("{e:#}")));
+    assert!(outcome.entered);
+    let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+    let value = runtime.borrow().loaded.script.query("result", []).unwrap();
+    assert_eq!(value.as_str(), Some("timeout"));
+    assert!(cfg.shell_handlers.deadline().is_some());
+    cfg.shell_handlers.poll(Instant::now() + Duration::from_secs(20));
+    assert!(cfg.shell_handlers.deadline().is_none());
 }
