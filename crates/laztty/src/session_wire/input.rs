@@ -60,6 +60,8 @@ pub enum Command {
     CloseTab {
         pane: u64,
     },
+    /// Close a tab by its stable ID, including tabs other than the visible one.
+    CloseTabById(u64),
     TakeSize,
     History {
         pane: u64,
@@ -130,6 +132,7 @@ impl Command {
                     | Self::RelativeTab(_)
                     | Self::FocusDirection(_)
                     | Self::CloseTab { .. }
+                    | Self::CloseTabById(_)
                     | Self::ClosePane(_)
             )
     }
@@ -150,6 +153,7 @@ impl Command {
                     | Self::Open { .. }
                     | Self::ClosePane(_)
                     | Self::CloseTab { .. }
+                    | Self::CloseTabById(_)
             )
     }
 }

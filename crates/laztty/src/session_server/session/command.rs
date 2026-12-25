@@ -92,6 +92,15 @@ impl Live {
                     return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
                 }
             }
+            Command::CloseTabById(id) => {
+                if let Some(index) = self.mux.tab_index_for_id(id)
+                    && let Some(tab) = self.mux.tab_at(index)
+                {
+                    let previous_tabs = tab_order(&self.mux);
+                    let outcome = self.mux.close_tab(tab);
+                    return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
+                }
+            }
         }
         Ok((Reply::Ok, false))
     }

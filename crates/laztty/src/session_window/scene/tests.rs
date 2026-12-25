@@ -35,6 +35,8 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
             program_status: None,
             progress: None,
             ssh_host: None,
+            id: None,
+            title: None,
         }],
         panes,
         surfaces: Vec::new(),

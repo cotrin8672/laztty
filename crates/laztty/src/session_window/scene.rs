@@ -109,6 +109,8 @@ impl Scene {
                     program_status: label.program_status,
                     progress: label.progress,
                     ssh_host: label.ssh_host,
+                    id: label.id,
+                    title: label.title,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

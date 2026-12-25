@@ -749,6 +749,44 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
     harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
+
+#[test]
+fn tab_labels_report_ids_and_titles_and_close_by_id_closes_a_hidden_tab() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    let first = harness.snapshot(&mut view);
+    assert_eq!(first.labels.len(), 1);
+    assert!(first.labels[0].id.is_some());
+    assert!(first.labels[0].title.is_some());
+    let first_id = first.labels[0].id.unwrap();
+    harness.command(&mut view, Some(first.layout_revision), Command::NewTab);
+    harness.wait(&mut view, ready_pid);
+    let second = harness.snapshot(&mut view);
+    assert_eq!(second.labels.len(), 2);
+    assert_eq!(second.labels[0].id, Some(first_id));
+    assert_ne!(second.labels[1].id, Some(first_id));
+    assert!(second.labels[1].title.is_some());
+    // Tab 0 is hidden now; closing it by ID must still close that tab.
+    harness.command(
+        &mut view,
+        Some(second.layout_revision),
+        Command::CloseTabById(first_id),
+    );
+    let after = harness.snapshot(&mut view);
+    assert_eq!(after.tabs, 1);
+    assert_eq!(after.labels.len(), 1);
+    assert_ne!(after.labels[0].id, Some(first_id));
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
 #[test]
 fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let harness = Harness::new();

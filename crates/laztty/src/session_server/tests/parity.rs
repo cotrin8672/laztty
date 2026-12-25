@@ -363,6 +363,7 @@ fn command_policy(command: &Command) -> Outcome {
         | Command::AdjustPane { .. }
         | Command::ClosePane(_)
         | Command::CloseTab { .. }
+        | Command::CloseTabById(_)
         | Command::TakeSize
         | Command::History { .. }
         | Command::CopyOutput { .. }

@@ -45,6 +45,8 @@ pub struct TabLabel {
     pub program_status: Option<String>,
     pub progress: Option<TerminalProgress>,
     pub ssh_host: Option<String>,
+    pub id: Option<u64>,
+    pub title: Option<String>,
 }
 
 #[derive(Default)]

@@ -79,6 +79,8 @@ fn tab(index: usize, active: bool, directory: &str) -> TabLabel {
         program_status: None,
         progress: None,
         ssh_host: None,
+        id: None,
+        title: None,
     }
 }
 

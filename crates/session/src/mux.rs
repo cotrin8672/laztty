@@ -241,6 +241,10 @@ impl<S> Multiplexer<S> {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
+    pub fn tab_index_for_id(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id.get() == id)
+    }
+
     pub fn tab_for_pane(&self, id: PaneId) -> Option<TabId> {
         self.tabs
             .iter()
