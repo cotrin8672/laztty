@@ -1,6 +1,7 @@
 use super::{Effects, NativeTerminal};
 use crate::{ProgramStatusReport, ProgressState, TerminalProgress};
 use libghostty_vt::{Terminal, effect, report::SizeReportSize};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticPrompt {
@@ -122,33 +123,41 @@ impl effect::OnReset for Effects {
     }
 }
 
+fn notification_text(bytes: &[u8], limit: usize) -> String {
+    // Read at most three extra bytes to distinguish a valid UTF-8 character
+    // across the limit from malformed input. Keep the result within the limit.
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(limit.saturating_add(3))]);
+    text[..text.floor_char_boundary(limit)]
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+impl Effects {
+    fn desktop_notification_at(&mut self, title: &[u8], body: &[u8], now: Instant) {
+        if self
+            .last_notification
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return;
+        }
+        let title = notification_text(title, 256);
+        let body = notification_text(body, 1024);
+        if !title.is_empty() || !body.is_empty() {
+            self.last_notification = Some(now);
+            self.events
+                .push(NativeEvent::DesktopNotification { title, body });
+        }
+    }
+}
+
 impl effect::OnDesktopNotification for Effects {
     fn on_desktop_notification<'t>(
         &mut self,
         _: &'t Terminal<'_>,
         note: effect::DesktopNotification<'t>,
     ) {
-        use std::time::{Duration, Instant};
-        if self
-            .last_notification
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
-        {
-            return;
-        }
-        // Bound both allocations before a notification leaves its PTY worker.
-        let text = |bytes: &[u8], limit| {
-            String::from_utf8_lossy(&bytes[..bytes.len().min(limit)])
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect::<String>()
-        };
-        let title = text(note.title(), 256);
-        let body = text(note.body(), 1024);
-        if !title.is_empty() || !body.is_empty() {
-            self.last_notification = Some(Instant::now());
-            self.events
-                .push(NativeEvent::DesktopNotification { title, body });
-        }
+        self.desktop_notification_at(note.title(), note.body(), Instant::now());
     }
 }
 
@@ -264,6 +273,63 @@ mod tests {
         assert_eq!(
             terminal.take_events(),
             [NativeEvent::PtyWrite(b"\x1b[48;5;16;80;128t".to_vec())]
+        );
+    }
+
+    #[test]
+    fn notification_text_preserves_utf8_boundaries() {
+        for limit in [256, 1024] {
+            for suffix in ['é', '日', '😀'] {
+                for extra in 0..suffix.len_utf8() {
+                    let prefix = "a".repeat(limit - suffix.len_utf8() + extra);
+                    let source = format!("{prefix}{suffix}after");
+                    let expected = if extra == 0 {
+                        format!("{prefix}{suffix}")
+                    } else {
+                        prefix
+                    };
+                    assert_eq!(notification_text(source.as_bytes(), limit), expected);
+                }
+            }
+            let malformed = vec![0xff; limit];
+            assert_eq!(
+                notification_text(&malformed, limit),
+                "\u{fffd}".repeat(limit / 3)
+            );
+        }
+        assert_eq!(notification_text("a\n\u{0085}b\t".as_bytes(), 16), "ab");
+        assert_eq!(notification_text(b"\0\x7f", 16), "");
+        assert_eq!(notification_text(b"\xf0\x9f", 16), "\u{fffd}");
+    }
+
+    #[test]
+    fn notification_limit_recovers_and_empty_events_do_not_consume_it() {
+        let mut effects = Effects::default();
+        let now = Instant::now();
+        // Control-only content is empty after sanitization.
+        effects.desktop_notification_at(b"", b"\0\n", now);
+        assert!(effects.events.is_empty());
+        // Exercise the production title/body byte budgets, not only the helper.
+        let title = format!("{}😀", "a".repeat(253));
+        let body = format!("{}日", "b".repeat(1021));
+        effects.desktop_notification_at(title.as_bytes(), body.as_bytes(), now);
+        effects.desktop_notification_at(b"flood", b"drop", now + Duration::from_millis(999));
+        assert_eq!(
+            effects.events,
+            [NativeEvent::DesktopNotification {
+                title: "a".repeat(253),
+                body,
+            }]
+        );
+        effects.events.clear();
+        effects.desktop_notification_at(b"", b"", now + Duration::from_secs(1));
+        effects.desktop_notification_at(b"", b"next", now + Duration::from_secs(1));
+        assert_eq!(
+            effects.events,
+            [NativeEvent::DesktopNotification {
+                title: String::new(),
+                body: "next".into(),
+            }]
         );
     }
 }
