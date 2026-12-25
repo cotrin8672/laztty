@@ -2756,3 +2756,85 @@ for (let i = 0; i < 5; i++) on("commandFinished", () => action.newTab());
     assert_eq!(outcome.actions.len(), 5);
     assert!(outcome.error.is_none());
 }
+
+fn runtime_with_vm_limit(source: &str, vm_limit: Duration) -> ShellHandlers {
+    let sources = Sources::new().with("laztty.ts", source).entry("laztty.ts");
+    let attempt = evaluate_attempt(sources.clone(), vm_limit);
+    let (loaded, _) = finish_loaded(attempt, None).unwrap();
+    loaded
+        .state
+        .borrow_mut()
+        .set_overrun_clock(budget::test_clock::stepping);
+    ShellHandlers::new(Runtime {
+        sources,
+        loaded,
+        needs_rebuild: false,
+        rebuild_failures: 0,
+        resume_taken: false,
+        started: Instant::now(),
+        waker: None,
+        clock: budget::thread_cpu,
+    })
+}
+
+fn loaded_state(handlers: &ShellHandlers) -> Rc<RefCell<State>> {
+    Rc::clone(&handlers.0.as_ref().unwrap().borrow().loaded.state)
+}
+
+#[test]
+fn a_vm_kept_from_the_500ms_retry_still_holds_callbacks_to_the_time_limit() {
+    // Loading needed the 500 ms retry, so the VM stops calls only at 500 ms.
+    // A 40 ms callback must still count as past the default 10 ms limit.
+    let handlers = runtime_with_vm_limit(
+        &ts(r#"keymap.set("n", "a", () => action.newTab());"#),
+        Duration::from_millis(u64::from(LOADING_RETRY_TIME_LIMIT_MS)),
+    );
+    budget::test_clock::set_step(Duration::from_millis(40));
+    let before = loaded_state(&handlers);
+    let result = handlers.key(0, 5, &UserVars::default()).unwrap();
+    // The call already ran; it cannot be taken back, only stopped from recurring.
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+    let errors = handlers.take_callback_errors();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("script.timeLimit (10 ms)")),
+        "{errors:?}"
+    );
+    // The next entry reloads the configuration instead of reusing that VM.
+    handlers.rebuild().unwrap();
+    assert!(!Rc::ptr_eq(&before, &loaded_state(&handlers)));
+}
+
+#[test]
+fn a_vm_built_with_the_time_limit_needs_no_second_watch() {
+    let handlers = runtime_with_vm_limit(
+        &ts(r#"keymap.set("n", "a", () => action.newTab());"#),
+        Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)),
+    );
+    budget::test_clock::set_step(Duration::from_millis(40));
+    let before = loaded_state(&handlers);
+    assert!(before.borrow().overrun_limit().is_none());
+    handlers.key(0, 5, &UserVars::default()).unwrap();
+    assert!(handlers.take_callback_errors().is_empty());
+    handlers.rebuild().unwrap();
+    assert!(Rc::ptr_eq(&before, &loaded_state(&handlers)));
+}
+
+#[test]
+fn loading_through_the_500ms_retry_measures_callbacks_against_the_time_limit() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+keymap.set("n", "a", () => action.newTab());
+{body}
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-retry-watch.ts"), &source).unwrap();
+    let limit = loaded_state(&cfg.shell_handlers).borrow().overrun_limit();
+    assert_eq!(
+        limit,
+        Some(Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)))
+    );
+}

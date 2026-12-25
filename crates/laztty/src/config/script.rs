@@ -136,6 +136,14 @@ fn deadline_from(started: Instant, seconds: f64) -> Option<Instant> {
 
 impl Runtime {
     fn rebuild(&mut self) -> Result<()> {
+        if self
+            .loaded
+            .state
+            .try_borrow_mut()
+            .is_ok_and(|mut state| state.take_overran())
+        {
+            self.needs_rebuild = true;
+        }
         if !self.needs_rebuild {
             return Ok(());
         }
@@ -1157,9 +1165,11 @@ struct Attempt {
     log_sink: Rc<RefCell<LogSink>>,
     error: Option<ScriptError>,
     time_limit: Option<u32>,
+    /// The limit the VM was built with, which it keeps for every later call.
+    slice: Duration,
 }
 
-fn evaluate_attempt(sources: Sources, time_limit: Duration) -> Attempt {
+fn evaluate_attempt(sources: Sources, slice: Duration) -> Attempt {
     let state = Rc::new(RefCell::new(State::new()));
     let setup_state = Rc::clone(&state);
     let log_sink = LogSink::new();
@@ -1167,7 +1177,7 @@ fn evaluate_attempt(sources: Sources, time_limit: Duration) -> Attempt {
     let options = ScriptOptions::new()
         .with_ui(true)
         .strict_props(true)
-        .time_limit(time_limit)
+        .time_limit(slice)
         .memory_limit(MEMORY_LIMIT)
         .on_log(move |level, message| option_log.borrow_mut().emit(level, message))
         .setup(move |host| api::install_module(host, Rc::clone(&setup_state)))
@@ -1181,6 +1191,7 @@ fn evaluate_attempt(sources: Sources, time_limit: Duration) -> Attempt {
         log_sink,
         error,
         time_limit,
+        slice,
     }
 }
 
@@ -1194,8 +1205,12 @@ fn finish_loaded(
         log_sink,
         error,
         time_limit,
+        slice,
     } = attempt;
     let time_limit = Duration::from_millis(u64::from(time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS)));
+    state
+        .borrow_mut()
+        .set_overrun_limit((slice > time_limit).then_some(time_limit));
     if let Some(error) = error {
         log_sink.borrow_mut().activate();
         return Err(script_error(error));

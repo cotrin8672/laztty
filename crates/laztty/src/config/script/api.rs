@@ -74,6 +74,47 @@ pub(super) struct State {
     call_depth: usize,
     pending_scroll: Option<String>,
     callback_errors: Vec<String>,
+    overrun: OverrunWatch,
+}
+
+/// The VM stops a call only at the time limit it was built with. A
+/// configuration that loaded only with a longer limit keeps that VM, so its
+/// callbacks are measured here against `script.timeLimit` instead.
+pub(super) struct OverrunWatch {
+    pub clock: super::budget::Clock,
+    /// Set only when the VM's own limit is longer than `script.timeLimit`.
+    pub limit: Option<Duration>,
+    started: Option<Duration>,
+    overran: bool,
+}
+
+impl OverrunWatch {
+    fn new() -> Self {
+        Self {
+            clock: super::budget::thread_cpu,
+            limit: None,
+            started: None,
+            overran: false,
+        }
+    }
+
+    fn begin(&mut self) {
+        if self.limit.is_some() {
+            self.started = (self.clock)();
+        }
+    }
+
+    /// Whether the call that just ended is the first to run past the limit.
+    fn end(&mut self) -> Option<Duration> {
+        let limit = self.limit?;
+        let started = self.started.take()?;
+        let elapsed = (self.clock)()?.saturating_sub(started);
+        if elapsed <= limit || self.overran {
+            return None;
+        }
+        self.overran = true;
+        Some(limit)
+    }
 }
 
 impl State {
@@ -97,7 +138,27 @@ impl State {
             call_depth: 0,
             pending_scroll: None,
             callback_errors: Vec::new(),
+            overrun: OverrunWatch::new(),
         }
+    }
+
+    pub(super) fn set_overrun_limit(&mut self, limit: Option<Duration>) {
+        self.overrun.limit = limit;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_overrun_clock(&mut self, clock: super::budget::Clock) {
+        self.overrun.clock = clock;
+    }
+
+    #[cfg(test)]
+    pub(super) fn overrun_limit(&self) -> Option<Duration> {
+        self.overrun.limit
+    }
+
+    /// Whether a callback ran past `script.timeLimit` since the last check.
+    pub(super) fn take_overran(&mut self) -> bool {
+        std::mem::take(&mut self.overrun.overran)
     }
 
     pub(super) fn finish_loading(&mut self) {
@@ -140,6 +201,7 @@ impl State {
 
     pub(super) fn begin_callback(&mut self) {
         if self.call_depth == 0 {
+            self.overrun.begin();
             self.call_actions.clear();
             self.call_base = self.next_call_base.max(self.actions.len());
             self.call = Some(CallBudget {
@@ -158,6 +220,14 @@ impl State {
         if depth == 0 && self.call.take().is_some() {
             self.next_call_base = self.call_base + self.call_actions.len();
             self.call_actions.clear();
+        }
+        if depth == 0
+            && let Some(limit) = self.overrun.end()
+        {
+            self.record_callback_error(format!(
+                "a callback ran longer than script.timeLimit ({} ms); the configuration is reloaded",
+                limit.as_millis()
+            ));
         }
     }
 
