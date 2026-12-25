@@ -242,7 +242,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 return forward_button(dispatch, hwnd, id, wp, lp);
             }
             super::notification::CALLBACK => {
-                super::notification::callback(hwnd, lp as u32);
+                super::notification::callback(hwnd, u32::try_from(lp).unwrap_or_default());
                 return 0;
             }
             id if dispatch.taskbar.is_button_created(id) => {
