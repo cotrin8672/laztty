@@ -20,7 +20,7 @@ laztty -- powershell.exe
 
 | やりたいこと | 最初の一手 |
 | --- | --- |
-| WebView や画像を表示する | `laztty test webview` または `laztty test kgp`。[WebView のデモ](#ペイン内-webview-を試す) |
+| WebView や画像を表示する | `laztty display html` / `laztty display image`。[WebView のデモと表示方法](#ペイン内-webview-を試す) |
 | 作業中の端末に戻る | `laztty session list` で名前を調べ、[実行中のセッションに再接続](#gui-を閉じても端末を残す) |
 | フォントや分割キーを変える | [小さな Lua 設定で試す](https://cotrin8672.github.io/laztty/config/#first-config)。[設定項目](guide/docs/config/reference.md)と[アクション](guide/docs/config/actions.md)から引くこともできます。 |
 | アプリから WebView を使う | [Orzma v2 の APC と仮想配置](guide/docs/protocol/orzma-v2.md) |
@@ -37,6 +37,25 @@ laztty test kgp
 ```
 
 WebView のデモは HTML を APC で端末に送り、ページ内の操作を確認します。使用中のローカルペインで試すなら `laztty test --here` を使います。ページの入力やクリックはシェルへ送信されません。[アプリからページを表示する方法](docs/protocol.md)
+
+### 自分の PNG や HTML を表示する
+
+対応する端末に直接出力して、現在のカーソル位置に表示します。
+
+```powershell
+laztty display image graph.png --cols 40 --rows 10
+laztty display html plot.html --cols 40 --rows 10
+```
+
+`image` は Kitty Graphics の PNG（入力上限 16 MiB）で、列・行を省略すると端末に大きさを任せます。`html` は Orzma v2 の UTF-8 HTML（入力上限 4 MiB）で、列・行が必須です。ファイル名の代わりに `-` を指定すると標準入力を読み込みます。HTML の JavaScript・CSS はページ内に含めてください。ネットワーク、外部ファイルやアプリへのイベント返却は従来通り許可しません。
+
+標準出力がリダイレクト・捕捉されている場合はエラーになります。`--emit` を明示すると生の APC バイト列を出力できますが、これだけでは表示されません。TUI が内側で使う場合は、その TUI が端末へバイト列を転送し、描画する領域を管理してください。コマンドの成功は書き込み成功を示し、端末の描画成功は保証しません。
+
+TUI の描画とは独立したプレビューペインが必要なら、既存のセッション操作を使い、シェルを起動したまま表示コマンドを実行します（ペイン ID は `laztty session panes work` で確認）:
+
+```powershell
+laztty session split work --pane-id 0 --right --cwd C:\plots -- cmd.exe /d /k laztty display html plot.html --cols 30 --rows 10
+```
 
 ## 端末の操作と設定
 

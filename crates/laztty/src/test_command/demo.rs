@@ -1,8 +1,10 @@
-use super::console::{open_console, write_console_vt};
 use super::{Args, DemoMode};
+use crate::{
+    cli_console::{open_console, write_console_vt},
+    display_command::apc_frames,
+};
 use anyhow::{Context, Result};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::{fmt::Write as _, io};
+use std::io;
 
 const HTML: &str = include_str!("demo.html");
 // Six RGB pixels arranged as equal red, green, and blue bands.
@@ -13,7 +15,7 @@ pub(super) fn run(Args { mode, here, .. }: Args) -> Result<()> {
     let id = getrandom::u32()
         .map_err(|error| anyhow::anyhow!("select demo document id: {error}"))?
         .max(1);
-    write_console_vt(&console, &layout(mode, here, id))?;
+    write_console_vt(&console, [layout(mode, here, id)])?;
     if !here {
         io::stdin()
             .read_line(&mut String::new())
@@ -32,9 +34,9 @@ fn layout(mode: DemoMode, here: bool, id: u32) -> String {
     }
     if mode != DemoMode::Kgp {
         text.push_str("WebView2\r\n  ");
-        let document = STANDARD.encode(HTML);
         // This demo never opens any connection other than its output stream.
-        write!(text, "\x1b_Oa=T,i={id},r=8,c=48,C=1,q=2;{document}\x1b\\").unwrap();
+        let header = format!("a=T,i={id},r=8,c=48,C=1,q=2");
+        text.extend(apc_frames('O', &header, HTML.as_bytes()));
         text.push_str("\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n");
     }
     if !here {
@@ -46,6 +48,7 @@ fn layout(mode: DemoMode, here: bool, id: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     #[test]
     fn demo_is_a_quiet_v2_document_and_keeps_its_output_anchor() {
@@ -56,7 +59,9 @@ mod tests {
             here.split("\r\n").position(|row| row.contains(STRIPES)),
             Some(4)
         );
-        let (before, payload) = here.split_once("\x1b_Oa=T,i=9,r=8,c=48,C=1,q=2;").unwrap();
+        let (before, payload) = here
+            .split_once("\x1b_Oa=T,i=9,r=8,c=48,C=1,q=2,m=0;")
+            .unwrap();
         assert_eq!(before.split("\r\n").count(), 10);
         let payload = payload.split_once("\x1b\\").unwrap().0;
         assert!(payload.len() <= 4096);

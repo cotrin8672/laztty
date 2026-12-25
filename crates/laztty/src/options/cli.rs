@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
 Run laztty test [all|webview|kgp] to try the graphics features.
+Use laztty display --help to send PNG images and HTML to the current terminal.
 Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.
 
