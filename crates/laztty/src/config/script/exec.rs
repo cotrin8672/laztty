@@ -1,10 +1,12 @@
 //! Asynchronous `exec` command runner for configuration scripts.
 
+use laztty_win_ipc::job::{JobChild, JobObject, SpawnOptions};
 use rune_psychoscript::{Completer, Data};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
+    ffi::{OsStr, OsString},
     io::{Read, Write},
-    process::{Child, Command, Stdio},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
@@ -13,6 +15,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const MAX_CONCURRENT: usize = 8;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -38,7 +41,7 @@ struct Job {
 struct Inner {
     closed: bool,
     next_id: u64,
-    active: HashMap<u64, Option<u32>>,
+    active: HashMap<u64, Option<Arc<JobObject>>>,
     queue: VecDeque<Job>,
 }
 
@@ -98,16 +101,16 @@ impl ExecManager {
     }
 
     pub(crate) fn close(&self) {
-        let (queued, pids) = {
+        let (queued, jobs) = {
             let mut inner = lock(&self.inner);
             inner.closed = true;
             let queued: Vec<_> = inner.queue.drain(..).collect();
-            let pids: Vec<u32> = inner.active.values().flatten().copied().collect();
-            (queued, pids)
+            let jobs: Vec<Arc<JobObject>> = inner.active.values().flatten().cloned().collect();
+            (queued, jobs)
         };
         drop(queued);
-        for pid in pids {
-            terminate_tree(pid);
+        for job in jobs {
+            let _ = job.terminate(1);
         }
     }
 
@@ -118,12 +121,12 @@ impl ExecManager {
             .spawn(move || manager.run(job));
     }
 
-    fn register_pid(&self, id: u64, pid: u32) -> bool {
+    fn register_job(&self, id: u64, job: Arc<JobObject>) -> bool {
         let mut inner = lock(&self.inner);
         if inner.closed {
             return false;
         }
-        inner.active.insert(id, Some(pid));
+        inner.active.insert(id, Some(job));
         true
     }
 
@@ -165,35 +168,32 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
     let Some(program) = request.command.first().filter(|arg| !arg.trim().is_empty()) else {
         return Err("exec command must include an executable".into());
     };
-    let mut command = Command::new(program);
-    command.args(&request.command[1..]);
-    if let Some(cwd) = &request.cwd {
-        command.current_dir(cwd);
-    }
-    for (key, value) in &request.env {
-        command.env(key, value);
-    }
-    if request.stdin.is_some() {
-        command.stdin(Stdio::piped());
-    } else {
-        command.stdin(Stdio::null());
-    }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("exec {program}: {error}"))?;
-    let pid = child.id();
-    if !manager.register_pid(id, pid) {
-        terminate_child(&mut child, pid);
+    let job =
+        Arc::new(JobObject::kill_on_close().map_err(|error| format!("exec {program}: {error}"))?);
+    let args: Vec<OsString> = request.command.iter().map(OsString::from).collect();
+    let env: Vec<(OsString, OsString)> = request
+        .env
+        .iter()
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+        .collect();
+    let mut child = JobChild::spawn(
+        &job,
+        SpawnOptions {
+            program: OsStr::new(program),
+            args: &args,
+            cwd: request.cwd.as_deref().map(Path::new),
+            env: &env,
+            stdin: request.stdin.is_some(),
+            creation_flags: CREATE_NO_WINDOW,
+        },
+    )
+    .map_err(|error| format!("exec {program}: {error}"))?;
+    if !manager.register_job(id, Arc::clone(&job)) {
+        let _ = job.terminate(1);
+        let _ = child.kill();
         return Err("configuration is reloading".into());
     }
-    let stdin = request.stdin.as_ref().and_then(|_| child.stdin.take());
+    let stdin = request.stdin.as_ref().and_then(|_| child.take_stdin());
     if let Some(mut stdin) = stdin {
         let bytes = request
             .stdin
@@ -211,31 +211,32 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
     let (stdout_tx, stdout_rx) = mpsc::channel();
     let (stderr_tx, stderr_rx) = mpsc::channel();
     spawn_reader(
-        child.stdout.take(),
-        pid,
+        child.take_stdout(),
+        Arc::clone(&job),
         Arc::clone(&over),
         OVER_LIMIT_STDOUT,
         stdout_tx,
     );
     spawn_reader(
-        child.stderr.take(),
-        pid,
+        child.take_stderr(),
+        Arc::clone(&job),
         Arc::clone(&over),
         OVER_LIMIT_STDERR,
         stderr_tx,
     );
     let deadline = Instant::now() + request.timeout;
-    let status = match wait_with_deadline(&mut child, pid, &over, deadline) {
+    let status = match wait_with_deadline(&mut child, &job, &over, deadline) {
         Ok(status) => status,
         Err(error) => {
-            terminate_child(&mut child, pid);
+            terminate_child(&mut child, &job);
             let _ = child.wait();
             return Err(error);
         }
     };
-    let stdout = read_output(&stdout_rx, &over, pid, deadline)?;
-    let stderr = read_output(&stderr_rx, &over, pid, deadline)?;
-    let code = status.code().map_or(-1, i64::from);
+    let _ = job.terminate(0);
+    let stdout = read_output(&stdout_rx, &over, &job, deadline)?;
+    let stderr = read_output(&stderr_rx, &over, &job, deadline)?;
+    let code = i64::from(status);
     let mut map = BTreeMap::new();
     map.insert("code".into(), Data::Integer(code));
     map.insert(
@@ -250,11 +251,11 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
 }
 
 fn wait_with_deadline(
-    child: &mut Child,
-    pid: u32,
+    child: &mut JobChild,
+    job: &JobObject,
     over: &AtomicU8,
     deadline: Instant,
-) -> Result<std::process::ExitStatus, String> {
+) -> Result<u32, String> {
     loop {
         if let Some(status) = child
             .try_wait()
@@ -263,12 +264,12 @@ fn wait_with_deadline(
             return Ok(status);
         }
         if over.load(Ordering::Acquire) != 0 {
-            terminate_child(child, pid);
+            terminate_child(child, job);
             let _ = child.wait();
             return Err(output_limit_message(over));
         }
         if Instant::now() >= deadline {
-            terminate_child(child, pid);
+            terminate_child(child, job);
             let _ = child.wait();
             return Err("exec timed out".into());
         }
@@ -287,12 +288,12 @@ fn output_limit_message(over: &AtomicU8) -> String {
 fn read_output(
     rx: &mpsc::Receiver<Result<Vec<u8>, ()>>,
     over: &AtomicU8,
-    pid: u32,
+    job: &JobObject,
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
     loop {
         if over.load(Ordering::Acquire) != 0 {
-            terminate_tree(pid);
+            let _ = job.terminate(1);
             return Err(output_limit_message(over));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -300,7 +301,7 @@ fn read_output(
             Ok(Ok(bytes)) => return Ok(bytes),
             Ok(Err(())) => return Err(output_limit_message(over)),
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                terminate_tree(pid);
+                let _ = job.terminate(1);
                 return Err("exec timed out".into());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -317,7 +318,7 @@ fn read_output(
 
 fn spawn_reader(
     stream: Option<impl Read + Send + 'static>,
-    pid: u32,
+    job: Arc<JobObject>,
     over: Arc<AtomicU8>,
     flag: u8,
     tx: mpsc::Sender<Result<Vec<u8>, ()>>,
@@ -340,7 +341,7 @@ fn spawn_reader(
                     Ok(read) => {
                         if bytes.len().saturating_add(read) > MAX_OUTPUT_BYTES {
                             over.fetch_or(flag, Ordering::AcqRel);
-                            terminate_tree(pid);
+                            let _ = job.terminate(1);
                             let _ = tx.send(Err(()));
                             return;
                         }
@@ -355,26 +356,7 @@ fn spawn_reader(
         });
 }
 
-fn terminate_child(child: &mut Child, pid: u32) {
-    terminate_tree(pid);
+fn terminate_child(child: &mut JobChild, job: &JobObject) {
+    let _ = job.terminate(1);
     let _ = child.kill();
-}
-
-fn terminate_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        let mut kill = Command::new("taskkill.exe");
-        kill.args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
-        if let Ok(mut child) = kill.spawn() {
-            let _ = child.wait();
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = pid;
 }
