@@ -407,3 +407,17 @@ fn color_scheme_change_reaches_only_programs_that_enabled_mode_2031() {
     assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[?997;1n");
     assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
 }
+
+#[test]
+fn a_terminal_without_config_uses_the_built_in_colors() {
+    use laztty_terminal_api::default_colors as d;
+    let mut screen = Screen::new(Size::new(4, 1).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    controls.advance(&mut screen, b"\x1b[31mA\x1b[90mB\x1b[0mC");
+    let frame = screen.frame();
+    assert_eq!(frame.default_fg, d::FOREGROUND);
+    assert_eq!(frame.default_bg, d::BACKGROUND);
+    assert_eq!(frame.cells[0].fg, d::ANSI[1]);
+    assert_eq!(frame.cells[1].fg, d::ANSI[8]);
+    assert_eq!(frame.cells[2].fg, d::FOREGROUND);
+}

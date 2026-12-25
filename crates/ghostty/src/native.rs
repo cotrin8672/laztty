@@ -6,6 +6,8 @@ mod input;
 mod snapshot;
 
 #[cfg(test)]
+mod color_reports;
+#[cfg(test)]
 mod graphics_conformance;
 
 use crate::{CursorShape, Rgb, Scroll, render_state::RenderState, style::native_rgb};
