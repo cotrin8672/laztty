@@ -18,6 +18,7 @@ use std::{
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const MAX_CONCURRENT: usize = 8;
+const MAX_QUEUE: usize = 256;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const OVER_LIMIT_STDOUT: u8 = 1;
@@ -73,7 +74,9 @@ impl ExecManager {
         let rejected = {
             let mut inner = lock(&self.inner);
             if inner.closed {
-                Some(completer)
+                Some((completer, "configuration is reloading".to_owned()))
+            } else if inner.queue.len() >= MAX_QUEUE {
+                Some((completer, format!("exec queue is full (limit {MAX_QUEUE})")))
             } else {
                 inner.next_id = inner.next_id.wrapping_add(1);
                 let id = inner.next_id;
@@ -92,8 +95,8 @@ impl ExecManager {
                 None
             }
         };
-        if let Some(completer) = rejected {
-            completer.reject("configuration is reloading");
+        if let Some((completer, message)) = rejected {
+            completer.reject(message);
         }
         for job in launch {
             self.launch(job);
@@ -115,10 +118,41 @@ impl ExecManager {
     }
 
     fn launch(&self, job: Job) {
+        let id = job.id;
         let manager = self.clone();
-        let _ = thread::Builder::new()
+        let holder = Arc::new(Mutex::new(Some(job)));
+        let runner = Arc::clone(&holder);
+        let spawned = thread::Builder::new()
             .name("laztty script exec".into())
-            .spawn(move || manager.run(job));
+            .spawn(move || {
+                if let Some(job) = lock(&runner).take() {
+                    manager.run(job);
+                }
+            });
+        if let Err(error) = spawned {
+            let job = lock(&holder).take();
+            let launch = self.release_slot(id);
+            if let Some(job) = job {
+                job.completer.reject(format!("exec thread: {error}"));
+            }
+            for job in launch {
+                self.launch(job);
+            }
+        }
+    }
+
+    fn release_slot(&self, id: u64) -> Vec<Job> {
+        let mut launch = Vec::new();
+        let mut inner = lock(&self.inner);
+        inner.active.remove(&id);
+        while !inner.closed && inner.active.len() < MAX_CONCURRENT {
+            let Some(next) = inner.queue.pop_front() else {
+                break;
+            };
+            inner.active.insert(next.id, None);
+            launch.push(next);
+        }
+        launch
     }
 
     fn register_job(&self, id: u64, job: Arc<JobObject>) -> bool {
@@ -131,24 +165,31 @@ impl ExecManager {
     }
 
     fn finish_job(&self, id: u64, completer: Completer, outcome: Result<Data, String>) {
-        match outcome {
-            Ok(data) => completer.complete(data),
-            Err(message) => completer.reject(message),
-        }
-        let mut launch = Vec::new();
-        {
+        let closed = {
             let mut inner = lock(&self.inner);
+            let closed = inner.closed;
             inner.active.remove(&id);
-            while !inner.closed && inner.active.len() < MAX_CONCURRENT {
+            let mut launch = Vec::new();
+            while !closed && inner.active.len() < MAX_CONCURRENT {
                 let Some(next) = inner.queue.pop_front() else {
                     break;
                 };
                 inner.active.insert(next.id, None);
                 launch.push(next);
             }
+            drop(inner);
+            for job in launch {
+                self.launch(job);
+            }
+            closed
+        };
+        if closed {
+            drop(completer);
+            return;
         }
-        for job in launch {
-            self.launch(job);
+        match outcome {
+            Ok(data) => completer.complete(data),
+            Err(message) => completer.reject(message),
         }
     }
 
@@ -201,29 +242,44 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
             .unwrap_or_default()
             .as_bytes()
             .to_vec();
-        let _ = thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("laztty script exec stdin".into())
             .spawn(move || {
                 let _ = stdin.write_all(&bytes);
-            });
+            })
+        {
+            terminate_child(&mut child, &job);
+            let _ = child.wait();
+            return Err(format!("exec stdin thread: {error}"));
+        }
     }
     let over = Arc::new(AtomicU8::new(0));
     let (stdout_tx, stdout_rx) = mpsc::channel();
     let (stderr_tx, stderr_rx) = mpsc::channel();
-    spawn_reader(
-        child.take_stdout(),
-        Arc::clone(&job),
-        Arc::clone(&over),
-        OVER_LIMIT_STDOUT,
-        stdout_tx,
-    );
-    spawn_reader(
-        child.take_stderr(),
-        Arc::clone(&job),
-        Arc::clone(&over),
-        OVER_LIMIT_STDERR,
-        stderr_tx,
-    );
+    for (stream, flag, tx, name) in [
+        (
+            child
+                .take_stdout()
+                .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+            OVER_LIMIT_STDOUT,
+            stdout_tx,
+            "stdout",
+        ),
+        (
+            child
+                .take_stderr()
+                .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+            OVER_LIMIT_STDERR,
+            stderr_tx,
+            "stderr",
+        ),
+    ] {
+        if let Err(error) = spawn_reader(stream, Arc::clone(&job), Arc::clone(&over), flag, tx) {
+            terminate_child(&mut child, &job);
+            let _ = child.wait();
+            return Err(format!("exec {name} reader: {error}"));
+        }
+    }
     let deadline = Instant::now() + request.timeout;
     let status = match wait_with_deadline(&mut child, &job, &over, deadline) {
         Ok(status) => status,
@@ -286,7 +342,7 @@ fn output_limit_message(over: &AtomicU8) -> String {
 }
 
 fn read_output(
-    rx: &mpsc::Receiver<Result<Vec<u8>, ()>>,
+    rx: &mpsc::Receiver<Result<Vec<u8>, String>>,
     over: &AtomicU8,
     job: &JobObject,
     deadline: Instant,
@@ -299,7 +355,7 @@ fn read_output(
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining.min(POLL_INTERVAL)) {
             Ok(Ok(bytes)) => return Ok(bytes),
-            Ok(Err(())) => return Err(output_limit_message(over)),
+            Ok(Err(message)) => return Err(message),
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
                 let _ = job.terminate(1);
                 return Err("exec timed out".into());
@@ -309,7 +365,7 @@ fn read_output(
                 return if over.load(Ordering::Acquire) != 0 {
                     Err(output_limit_message(over))
                 } else {
-                    Ok(Vec::new())
+                    Err("exec output reader stopped".into())
                 };
             }
         }
@@ -317,13 +373,13 @@ fn read_output(
 }
 
 fn spawn_reader(
-    stream: Option<impl Read + Send + 'static>,
+    stream: Option<Box<dyn Read + Send>>,
     job: Arc<JobObject>,
     over: Arc<AtomicU8>,
     flag: u8,
-    tx: mpsc::Sender<Result<Vec<u8>, ()>>,
-) {
-    let _ = thread::Builder::new()
+    tx: mpsc::Sender<Result<Vec<u8>, String>>,
+) -> std::io::Result<()> {
+    thread::Builder::new()
         .name("laztty script exec output".into())
         .spawn(move || {
             let Some(mut stream) = stream else {
@@ -342,18 +398,20 @@ fn spawn_reader(
                         if bytes.len().saturating_add(read) > MAX_OUTPUT_BYTES {
                             over.fetch_or(flag, Ordering::AcqRel);
                             let _ = job.terminate(1);
-                            let _ = tx.send(Err(()));
+                            let _ = tx.send(Err(output_limit_message(&over)));
                             return;
                         }
                         bytes.extend_from_slice(&chunk[..read]);
                     }
-                    Err(_) => {
-                        let _ = tx.send(Ok(bytes));
+                    Err(error) => {
+                        let _ = job.terminate(1);
+                        let _ = tx.send(Err(format!("exec read output: {error}")));
                         return;
                     }
                 }
             }
-        });
+        })
+        .map(|_| ())
 }
 
 fn terminate_child(child: &mut JobChild, job: &JobObject) {

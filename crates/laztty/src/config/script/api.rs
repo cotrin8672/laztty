@@ -47,6 +47,8 @@ pub(super) struct Events {
 
 const MAX_CALL_ACTIONS: usize = 1024;
 const MAX_CALL_STRING_BYTES: usize = 1024 * 1024;
+const MAX_PERSISTENT_ACTIONS: usize = 4096;
+const MAX_CALLBACK_ERRORS: usize = 4;
 
 struct CallBudget {
     actions: usize,
@@ -69,6 +71,8 @@ pub(super) struct State {
     pub exec: ExecManager,
     pending_exec: Vec<(ExecRequest, Completer)>,
     call: Option<CallBudget>,
+    pending_scroll: Option<String>,
+    callback_errors: Vec<String>,
 }
 
 impl State {
@@ -89,6 +93,8 @@ impl State {
             exec: ExecManager::new(),
             pending_exec: Vec::new(),
             call: None,
+            pending_scroll: None,
+            callback_errors: Vec::new(),
         }
     }
 
@@ -110,6 +116,24 @@ impl State {
 
     pub(super) fn take_pending_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.pending_actions)
+    }
+
+    pub(super) fn take_pending_scroll(&mut self) -> Option<String> {
+        self.pending_scroll.take()
+    }
+
+    pub(super) fn clear_pending_scroll(&mut self) {
+        self.pending_scroll = None;
+    }
+
+    pub(super) fn take_callback_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.callback_errors)
+    }
+
+    pub(super) fn record_callback_error(&mut self, message: String) {
+        if self.callback_errors.len() < MAX_CALLBACK_ERRORS {
+            self.callback_errors.push(message);
+        }
     }
 
     pub(super) fn begin_callback(&mut self) {
@@ -240,6 +264,14 @@ fn push_action(state: &Rc<RefCell<State>>, action: Action) -> Result<usize, Stri
         let id = state.call_base + state.call_actions.len();
         state.call_actions.push(action);
         return Ok(id);
+    }
+    if !state.loading {
+        return Err("actions can only be created during a configuration callback".to_owned());
+    }
+    if state.actions.len() >= MAX_PERSISTENT_ACTIONS {
+        return Err(format!(
+            "too many configuration actions (limit {MAX_PERSISTENT_ACTIONS})"
+        ));
     }
     let id = state.actions.len();
     state.actions.push(action);
@@ -987,6 +1019,9 @@ pub(super) fn tab_object(
             return Err(ctx.type_error("activate expects no arguments"));
         }
         let mut state = activate_state.borrow_mut();
+        if state.loading {
+            return Err(ctx.error("tab.activate cannot be called while loading the configuration"));
+        }
         state
             .queue_action(Action::ActivateTabById(tab_id))
             .map_err(|message| ctx.error(&message))?;
@@ -1000,6 +1035,9 @@ pub(super) fn tab_object(
             Err(message) => return Err(ctx.error(&message)),
         };
         let mut state = close_state.borrow_mut();
+        if state.loading {
+            return Err(ctx.error("tab.close cannot be called while loading the configuration"));
+        }
         state
             .queue_action(Action::CloseTabById {
                 id: tab_id,
@@ -1198,8 +1236,14 @@ fn parse_exec_options(ctx: &HostCtx<'_>, value: Val) -> Result<ExecOptionsParsed
                 .ok_or_else(|| "exec cwd must be a string".to_owned()),
             "stdin" => ctx
                 .as_str(item)
-                .map(|text| stdin = Some(text))
-                .ok_or_else(|| "exec stdin must be a string".to_owned()),
+                .map(|text| {
+                    if text.len() > 1024 * 1024 {
+                        return Err("exec stdin exceeds 1 MiB".to_owned());
+                    }
+                    stdin = Some(text);
+                    Ok(())
+                })
+                .unwrap_or_else(|| Err("exec stdin must be a string".to_owned())),
             "timeout" => item
                 .as_i64()
                 .filter(|value| *value >= 1)
@@ -1219,7 +1263,11 @@ fn parse_exec_options(ctx: &HostCtx<'_>, value: Val) -> Result<ExecOptionsParsed
                             None => bad = Some("exec env values must be strings".to_owned()),
                         }
                     });
-                    bad.map_or(Ok(()), Err)
+                    if env.len() > 256 {
+                        Err("exec env exceeds 256 variables".to_owned())
+                    } else {
+                        bad.map_or(Ok(()), Err)
+                    }
                 }
             }
             _ => Err(format!("unknown exec option: {name}")),
@@ -1359,6 +1407,24 @@ fn install(host: &mut Host<'_>, state: Rc<RefCell<State>>) -> Result<(), JsError
             Ok(Val::UNDEFINED)
         });
         ctx.set_global("__laztty_run_result", run_result);
+        let scroll_state = Rc::clone(&state);
+        let scroll_into_view = ctx.new_local_fn("__laztty_scroll_into_view", move |ctx, args| {
+            let Some(key) = ctx.as_str(args.get(0)) else {
+                return Err(ctx.error("scroll target must be a key string"));
+            };
+            scroll_state.borrow_mut().pending_scroll = Some(key);
+            Ok(Val::UNDEFINED)
+        });
+        ctx.set_global("__laztty_scroll_into_view", scroll_into_view);
+        let error_state = Rc::clone(&state);
+        let callback_error = ctx.new_local_fn("__laztty_callback_error", move |ctx, args| {
+            let message = ctx
+                .as_str(args.get(0))
+                .unwrap_or_else(|| "callback failed".into());
+            error_state.borrow_mut().record_callback_error(message);
+            Ok(Val::UNDEFINED)
+        });
+        ctx.set_global("__laztty_callback_error", callback_error);
         let exec_state = Rc::clone(&state);
         let exec = ctx.async_fn("exec", move |ctx, args, done| {
             let request = parse_exec(ctx, args).map_err(|message| ctx.error(&message))?;

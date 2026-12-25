@@ -1036,10 +1036,10 @@ impl ConfigBuilder {
                 Some(value) => {
                     let value = u32::try_from(value)
                         .ok()
-                        .filter(|value| (20..=1000).contains(value))
+                        .filter(|value| (5..=1000).contains(value))
                         .ok_or_else(|| {
                             anyhow::anyhow!(
-                                "script.timeLimit must be an integer between 20 and 1000"
+                                "script.timeLimit must be an integer between 5 and 1000"
                             )
                         })?;
                     Some(value)
@@ -1051,9 +1051,9 @@ impl ConfigBuilder {
                 None => 24,
                 Some(value) => u16::try_from(value)
                     .ok()
-                    .filter(|value| *value >= 1)
+                    .filter(|value| *value >= 8)
                     .ok_or_else(|| {
-                        anyhow::anyhow!("sidebar.width must be an integer between 1 and 65535")
+                        anyhow::anyhow!("sidebar.width must be an integer between 8 and 65535")
                     })?,
             };
             let Some(render) = callbacks.sidebar_render.take() else {

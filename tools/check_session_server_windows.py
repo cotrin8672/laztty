@@ -234,6 +234,7 @@ keymap.set("n", "<F6>", action.activateTab(1));
 keymap.set("n", "<F7>", action.scrollLines(-30));
 keymap.set("n", "<F8>", action.scrollLines(30));
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{argv}] }},
   font: {{ family: "Cascadia Mono", size: 12 }},
   sidebar: {{ render: DefaultSidebar }},

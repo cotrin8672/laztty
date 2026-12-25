@@ -52,7 +52,7 @@ def get_screen(binary, child, check, destination):
         return json.dumps([f"#{value:06x}" for value in values])
     palette.write_text(
         'import { config } from "laztty";\n'
-        f"config({{ colors: {{ ansi: {array(ANSI[:8])}, brights: {array(ANSI[8:])} }} }});\n",
+        f"config({{ script: {{ timeLimit: 1000 }}, colors: {{ ansi: {array(ANSI[:8])}, brights: {array(ANSI[8:])} }} }});\n",
         encoding="utf-8",
     )
     process = subprocess.Popen([str(binary), "--config-file", str(palette), "--background", "opaque",

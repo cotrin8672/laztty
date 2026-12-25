@@ -23,8 +23,9 @@ mod state;
 
 pub(crate) use state::{ScriptPane, ScriptProgress, ScriptTab, ScriptView};
 
-const DEFAULT_TIME_LIMIT_MS: u32 = 100;
-const PROBE_TIME_LIMIT: Duration = Duration::from_millis(1000);
+const DEFAULT_TIME_LIMIT_MS: u32 = 10;
+const LOADING_RETRY_TIME_LIMIT_MS: u32 = 500;
+const MAX_REBUILD_FAILURES: u8 = 3;
 const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 256;
@@ -42,6 +43,7 @@ struct Runtime {
     sources: Sources,
     loaded: Loaded,
     needs_rebuild: bool,
+    rebuild_failures: u8,
     resume_taken: bool,
     started: Instant,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -72,6 +74,7 @@ pub(crate) struct SidebarRenderOutcome {
     pub el: Option<laztty_render::El>,
     pub error: Option<String>,
     pub fatal: bool,
+    pub scroll: Option<String>,
 }
 
 /// Lives only in the window opened by `session recover`, not in a session or its wire format.
@@ -83,9 +86,10 @@ pub(crate) struct ResumeReview {
 pub(crate) struct DispatchOutcome {
     pub actions: Vec<Action>,
     pub error: Option<anyhow::Error>,
+    pub async_pending: bool,
 }
 
-struct CallGuard {
+pub(crate) struct CallGuard {
     state: Rc<RefCell<State>>,
 }
 
@@ -118,28 +122,49 @@ fn is_fatal(error: &ScriptError) -> bool {
     matches!(error.kind, ErrorKind::Timeout | ErrorKind::Memory)
 }
 
+fn deadline_from(started: Instant, seconds: f64) -> Option<Instant> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    let duration = Duration::try_from_secs_f64(seconds.max(0.0)).ok()?;
+    started.checked_add(duration)
+}
+
 impl Runtime {
     fn rebuild(&mut self) -> Result<()> {
         if !self.needs_rebuild {
             return Ok(());
         }
+        if self.rebuild_failures >= MAX_REBUILD_FAILURES {
+            anyhow::bail!(
+                "TypeScript configuration rebuild failed {MAX_REBUILD_FAILURES} times; save the configuration to retry"
+            );
+        }
         if let Ok(state) = self.loaded.state.try_borrow() {
             state.exec.close();
         }
         let view = self.loaded.state.borrow().view.clone();
-        let (loaded, _) = build_loaded(self.sources.clone())?;
+        let (loaded, _) =
+            build_loaded(self.sources.clone(), self.waker.clone()).inspect_err(|_| {
+                self.rebuild_failures = self.rebuild_failures.saturating_add(1);
+            })?;
         loaded.state.borrow_mut().view = view;
-        if let Some(waker) = &self.waker {
-            loaded.script.set_waker(waker.clone());
-        }
         self.loaded = loaded;
         self.started = Instant::now();
         self.needs_rebuild = false;
+        self.rebuild_failures = 0;
         Ok(())
     }
 
     fn recover_after_failure(&mut self) {
         self.needs_rebuild = true;
+        self.rebuild_failures = 0;
+    }
+
+    pub(crate) fn close_exec(&self) {
+        if let Ok(state) = self.loaded.state.try_borrow() {
+            state.exec.close();
+        }
     }
 
     fn set_view(&mut self, view: ScriptView) {
@@ -154,9 +179,11 @@ impl Runtime {
     }
 
     fn deadline(&self) -> Option<Instant> {
+        if self.needs_rebuild {
+            return None;
+        }
         let deadline = self.loaded.script.next_deadline()?;
-        self.started
-            .checked_add(Duration::from_secs_f64(deadline.max(0.0)))
+        deadline_from(self.started, deadline)
     }
 
     fn poll(&mut self, now: Instant) -> PollOutcome {
@@ -169,12 +196,15 @@ impl Runtime {
         }
         let now_secs = now.saturating_duration_since(self.started).as_secs_f64();
         let mut tx = Default::default();
-        let entered = self.loaded.script.poll(now_secs, &mut tx);
+        let entered = {
+            let _guard = CallGuard::new(&self.loaded.state);
+            self.loaded.script.poll(now_secs, &mut tx)
+        };
         let actions = self.loaded.state.borrow_mut().take_pending_actions();
         let fatal = self
             .loaded
             .script
-            .with_ctx(|ctx| ctx.is_fatal())
+            .with_session(|session| session.is_fatal())
             .unwrap_or(false);
         if fatal {
             self.needs_rebuild = true;
@@ -255,7 +285,7 @@ impl Runtime {
         let data = Data::Map(event);
         let guard = CallGuard::new(&self.loaded.state);
         let value = match call_js(&self.loaded.script, &func, &data, false) {
-            Ok(value) => value,
+            Ok((value, _)) => value,
             Err(error) => {
                 drop(guard);
                 return Err(error);
@@ -270,7 +300,7 @@ impl Runtime {
         &self,
         event: &PaneEvent,
         user_vars: &UserVars,
-    ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
+    ) -> std::result::Result<(Vec<Action>, bool), (Vec<Action>, ScriptError)> {
         i64::try_from(event.pane_id).map_err(|_| {
             (
                 Vec::new(),
@@ -314,21 +344,23 @@ impl Runtime {
         &self,
         registrations: Vec<(u64, JsFn)>,
         data: &Data,
-    ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
+    ) -> std::result::Result<(Vec<Action>, bool), (Vec<Action>, ScriptError)> {
         let mut actions = Vec::new();
+        let mut async_pending = false;
         for (id, func) in registrations {
             if !self.registration_active(id) {
                 continue;
             }
             let guard = CallGuard::new(&self.loaded.state);
-            let value = match call_js(&self.loaded.script, &func, data, true) {
-                Ok(value) => value,
+            let (value, promise) = match call_js(&self.loaded.script, &func, data, true) {
+                Ok(result) => result,
                 Err(error) => {
                     drop(guard);
                     actions.extend(self.pending_actions());
                     return Err((actions, error));
                 }
             };
+            async_pending |= promise;
             actions.extend(self.pending_actions());
             let decoded = decode_event_result(&self.loaded.state, value);
             drop(guard);
@@ -338,12 +370,12 @@ impl Runtime {
                 Err(error) => return Err((actions, error)),
             }
         }
-        Ok(actions)
+        Ok((actions, async_pending))
     }
 
     fn dispatch_tabs_changed(
         &self,
-    ) -> std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)> {
+    ) -> std::result::Result<(Vec<Action>, bool), (Vec<Action>, ScriptError)> {
         let registrations = {
             let state = self.loaded.state.borrow();
             state
@@ -355,6 +387,7 @@ impl Runtime {
         };
         let tabs = self.loaded.state.borrow().view.tabs.clone();
         let mut actions = Vec::new();
+        let mut async_pending = false;
         for (id, func) in registrations {
             if !self.registration_active(id) {
                 continue;
@@ -375,8 +408,8 @@ impl Runtime {
                 },
                 |ctx, value| read_callback_result(ctx, value, true),
             );
-            let value = match value {
-                Ok(Ok(value)) => value,
+            let (value, promise) = match value {
+                Ok(Ok(result)) => result,
                 Ok(Err(message)) => {
                     drop(guard);
                     actions.extend(self.pending_actions());
@@ -388,6 +421,7 @@ impl Runtime {
                     return Err((actions, error));
                 }
             };
+            async_pending |= promise;
             actions.extend(self.pending_actions());
             let decoded = decode_event_result(&self.loaded.state, value);
             drop(guard);
@@ -397,7 +431,7 @@ impl Runtime {
                 Err(error) => return Err((actions, error)),
             }
         }
-        Ok(actions)
+        Ok((actions, async_pending))
     }
 
     fn resume(&self, data: &Data) -> std::result::Result<bool, ScriptError> {
@@ -405,7 +439,7 @@ impl Runtime {
             return Ok(false);
         };
         let guard = CallGuard::new(&self.loaded.state);
-        let value = call_js(&self.loaded.script, &func, data, false)?;
+        let (value, _) = call_js(&self.loaded.script, &func, data, false)?;
         drop(guard);
         Ok(matches!(value, Data::String(text) if text == "skip"))
     }
@@ -448,12 +482,70 @@ impl ShellHandlers {
         }
     }
 
+    pub(crate) fn callback_guard(&self) -> Option<CallGuard> {
+        let runtime = self.0.as_ref()?;
+        let runtime = runtime.borrow();
+        Some(CallGuard::new(&runtime.loaded.state))
+    }
+
+    pub(crate) fn close_exec(&self) {
+        if let Some(runtime) = &self.0
+            && let Ok(runtime) = runtime.try_borrow()
+        {
+            runtime.close_exec();
+        }
+    }
+
+    pub(crate) fn take_callback_errors(&self) -> Vec<String> {
+        let Some(runtime) = &self.0 else {
+            return Vec::new();
+        };
+        let Ok(runtime) = runtime.try_borrow() else {
+            return Vec::new();
+        };
+        runtime.loaded.state.borrow_mut().take_callback_errors()
+    }
+
+    pub(crate) fn script_fatal(&self) -> bool {
+        let Some(runtime) = &self.0 else {
+            return false;
+        };
+        let Ok(runtime) = runtime.try_borrow() else {
+            return false;
+        };
+        !runtime.needs_rebuild
+            && runtime
+                .loaded
+                .script
+                .with_session(|session| session.is_fatal())
+                .unwrap_or(false)
+    }
+
+    pub(crate) fn take_ui_fatal(&self) -> bool {
+        let Some(runtime) = &self.0 else {
+            return false;
+        };
+        let Ok(mut runtime) = runtime.try_borrow_mut() else {
+            return false;
+        };
+        let fatal = runtime
+            .loaded
+            .script
+            .with_session(|session| session.is_fatal())
+            .unwrap_or(false);
+        if fatal {
+            runtime.recover_after_failure();
+        }
+        fatal
+    }
+
     pub(crate) fn render_sidebar(&self) -> SidebarRenderOutcome {
         let Some(runtime) = &self.0 else {
             return SidebarRenderOutcome {
                 el: None,
                 error: Some("sidebar rendering is unavailable".into()),
                 fatal: false,
+                scroll: None,
             };
         };
         if let Err(error) = runtime.borrow_mut().rebuild() {
@@ -461,6 +553,7 @@ impl ShellHandlers {
                 el: None,
                 error: Some(format!("rebuild TypeScript configuration: {error:#}")),
                 fatal: false,
+                scroll: None,
             };
         }
         let result = {
@@ -470,18 +563,28 @@ impl ShellHandlers {
                     el: None,
                     error: Some("sidebar.render is not configured".into()),
                     fatal: false,
+                    scroll: None,
                 };
             };
+            runtime_ref.loaded.state.borrow_mut().clear_pending_scroll();
+            let _guard = CallGuard::new(&runtime_ref.loaded.state);
             runtime_ref
                 .loaded
                 .script
                 .try_render_fn::<laztty_render::UiState>(true, &func, &[])
         };
+        let scroll = runtime
+            .borrow()
+            .loaded
+            .state
+            .borrow_mut()
+            .take_pending_scroll();
         match result {
             Ok(el) => SidebarRenderOutcome {
                 el: Some(el.unwrap_or_else(laztty_render::col)),
                 error: None,
                 fatal: false,
+                scroll,
             },
             Err(error) => {
                 let fatal = is_fatal(&error);
@@ -492,6 +595,7 @@ impl ShellHandlers {
                     el: None,
                     error: Some(script_error(error).to_string()),
                     fatal,
+                    scroll: None,
                 }
             }
         }
@@ -551,13 +655,14 @@ impl ShellHandlers {
     fn dispatch_error_outcome(
         &self,
         runtime: &Rc<RefCell<Runtime>>,
-        result: std::result::Result<Vec<Action>, (Vec<Action>, ScriptError)>,
+        result: std::result::Result<(Vec<Action>, bool), (Vec<Action>, ScriptError)>,
         context: String,
     ) -> DispatchOutcome {
         match result {
-            Ok(actions) => DispatchOutcome {
+            Ok((actions, async_pending)) => DispatchOutcome {
                 actions,
                 error: None,
+                async_pending,
             },
             Err((actions, error)) => {
                 if is_fatal(&error) {
@@ -566,6 +671,7 @@ impl ShellHandlers {
                 DispatchOutcome {
                     actions,
                     error: Some(script_error(error).context(context)),
+                    async_pending: false,
                 }
             }
         }
@@ -576,12 +682,14 @@ impl ShellHandlers {
             return DispatchOutcome {
                 actions: Vec::new(),
                 error: None,
+                async_pending: false,
             };
         };
         if let Err(error) = runtime.borrow_mut().rebuild() {
             return DispatchOutcome {
                 actions: Vec::new(),
                 error: Some(error.context("rebuild TypeScript configuration")),
+                async_pending: false,
             };
         }
         let result = {
@@ -604,12 +712,14 @@ impl ShellHandlers {
             return DispatchOutcome {
                 actions: Vec::new(),
                 error: None,
+                async_pending: false,
             };
         };
         if let Err(error) = runtime.borrow_mut().rebuild() {
             return DispatchOutcome {
                 actions: Vec::new(),
                 error: Some(error.context("rebuild TypeScript configuration")),
+                async_pending: false,
             };
         }
         let result = runtime.borrow().dispatch_tabs_changed();
@@ -621,12 +731,14 @@ impl ShellHandlers {
             return DispatchOutcome {
                 actions: Vec::new(),
                 error: None,
+                async_pending: false,
             };
         };
         if let Err(error) = runtime.borrow_mut().rebuild() {
             return DispatchOutcome {
                 actions: Vec::new(),
                 error: Some(error.context("rebuild TypeScript configuration")),
+                async_pending: false,
             };
         }
         let registrations = {
@@ -751,22 +863,22 @@ fn read_callback_result(
     ctx: &rune_psychoscript::HostCtx<'_>,
     value: Val,
     allow_promise: bool,
-) -> std::result::Result<Data, String> {
+) -> std::result::Result<(Data, bool), String> {
     if value.is_null() {
         return Err("null is not a valid callback result".to_owned());
     }
     if is_promise(ctx, value) {
         return if allow_promise {
-            Ok(Data::Nil)
+            Ok((Data::Nil, true))
         } else {
             Err("async handlers are unsupported".to_owned())
         };
     }
     if value.is_undefined() {
-        return Ok(Data::Nil);
+        return Ok((Data::Nil, false));
     }
     if let Some(text) = ctx.as_str(value) {
-        return Ok(Data::String(text));
+        return Ok((Data::String(text), false));
     }
     if ctx.is_plain_object(value)
         && let Some(id) = ctx
@@ -776,7 +888,7 @@ fn read_callback_result(
     {
         let mut map = BTreeMap::new();
         map.insert(api::ACTION_KEY.to_owned(), Data::Integer(id as i64));
-        return Ok(Data::Map(map));
+        return Ok((Data::Map(map), false));
     }
     Err("expected a laztty action, \"pass\", or undefined".to_owned())
 }
@@ -786,7 +898,7 @@ fn call_js(
     func: &JsFn,
     data: &Data,
     allow_promise: bool,
-) -> std::result::Result<Data, ScriptError> {
+) -> std::result::Result<(Data, bool), ScriptError> {
     let result = script.eval_fn_with(
         func,
         |ctx| [data.to_val(ctx)],
@@ -860,30 +972,86 @@ fn start_wrap_actions(
             r#"
 return (orig, runResult) => {
   if (typeof orig !== "function") return orig;
+  let requested = null;
+  const targets = new Map();
+  const report = (err) => {
+    if (typeof __laztty_callback_error !== "function") return;
+    try {
+      const message = err && err.message !== undefined ? String(err.message) : String(err);
+      __laztty_callback_error(message);
+    } catch (_) {}
+  };
+  const run = (value) => {
+    if (value === undefined || value === null) return value;
+    try { runResult(value); } catch (err) { report(err); }
+    return value;
+  };
+  const wrapPromise = (promise) => promise.then(
+    (value) => run(value),
+    (err) => { report(err); return undefined; }
+  );
   const wrapPress = (fn) => function(...args) {
-    const result = fn.apply(this, args);
-    if (result && typeof result === "object" && typeof result.then === "function") {
-      return result.then((value) => {
-        if (value !== undefined && value !== null) runResult(value);
-        return value;
-      });
+    let result;
+    try {
+      result = fn.apply(this, args);
+    } catch (err) {
+      report(err);
+      return undefined;
     }
-    if (result !== undefined && result !== null) runResult(result);
-    return result;
+    if (result && typeof result === "object" && typeof result.then === "function") {
+      return wrapPromise(result);
+    }
+    return run(result);
+  };
+  const wrapHover = (fn) => function(...args) {
+    try {
+      const result = fn.apply(this, args);
+      if (result && typeof result === "object" && typeof result.then === "function") {
+        return result.then(undefined, report);
+      }
+      return result;
+    } catch (err) {
+      report(err);
+      return undefined;
+    }
   };
   const wrapProps = (obj) => {
     if (!obj || typeof obj !== "object") return obj;
     const hasPress = typeof obj.onPress === "function";
+    const hasHover = typeof obj.onHover === "function";
+    const hasScroll = Object.prototype.hasOwnProperty.call(obj, "scrollIntoView");
     const align = obj.textAlign === "left" ? "start" : obj.textAlign === "right" ? "end" : obj.textAlign;
-    if (!hasPress && align === obj.textAlign) return obj;
+    if (hasScroll && obj.key !== undefined && obj.key !== null) {
+      const keyText = String(obj.key);
+      if (obj.scrollIntoView === true) {
+        if (targets.get(keyText) !== true || requested !== keyText) {
+          targets.set(keyText, true);
+          requested = keyText;
+          if (typeof __laztty_scroll_into_view === "function") {
+            try { __laztty_scroll_into_view(keyText); } catch (err) { report(err); }
+          }
+        }
+      } else {
+        targets.set(keyText, false);
+        if (requested === keyText) requested = null;
+      }
+    }
+    if (!hasPress && !hasHover && !hasScroll && align === obj.textAlign) return obj;
     const copy = {};
     for (const k in obj) copy[k] = obj[k];
     if (hasPress) copy.onPress = wrapPress(obj.onPress);
+    if (hasHover) copy.onHover = wrapHover(obj.onHover);
+    if (hasScroll) delete copy.scrollIntoView;
     if (align !== obj.textAlign) copy.textAlign = align;
     return copy;
   };
-  return function(tag, style, props, ...children) {
-    return orig(tag, wrapProps(style), wrapProps(props), ...children);
+  return {
+    styled: function(tag, style, props, ...children) {
+      return orig(tag, wrapProps(style), wrapProps(props), ...children);
+    },
+    plain: function(tag, props, ...children) {
+      return orig(tag, wrapProps(props), ...children);
+    }
   };
 };
 "#,
@@ -900,7 +1068,13 @@ return (orig, runResult) => {
         let wrapped = ctx
             .call_fn_val(wrap, Val::UNDEFINED, &[original, run_result])
             .map_err(|error| rune_psychoscript::JsError::runtime(ctx.format_val(error)))?;
-        ctx.set_global(name, wrapped);
+        let field = if name == "__rune_jsx_s" {
+            "styled"
+        } else {
+            "plain"
+        };
+        let selected = ctx.obj_get_str(wrapped, field).unwrap_or(Val::UNDEFINED);
+        ctx.set_global(name, selected);
     }
     Ok(())
 }
@@ -981,7 +1155,10 @@ fn evaluate_attempt(sources: Sources, time_limit: Duration) -> Attempt {
     }
 }
 
-fn finish_loaded(attempt: Attempt) -> Result<(Loaded, Config)> {
+fn finish_loaded(
+    attempt: Attempt,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(Loaded, Config)> {
     let Attempt {
         state,
         script,
@@ -992,6 +1169,9 @@ fn finish_loaded(attempt: Attempt) -> Result<(Loaded, Config)> {
     if let Some(error) = error {
         log_sink.borrow_mut().activate();
         return Err(script_error(error));
+    }
+    if let Some(waker) = waker {
+        script.set_waker(waker);
     }
     let result = (|| -> Result<(Loaded, Config)> {
         let handle = state
@@ -1028,7 +1208,32 @@ fn timeout_hint(error: anyhow::Error) -> anyhow::Error {
     anyhow!("{error:#}; raise script.timeLimit to allow longer configuration loading")
 }
 
-fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
+fn finish_timed_out_attempt(
+    sources: Sources,
+    error: ScriptError,
+    limit_ms: u32,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(Loaded, Config)> {
+    let original = script_error(error);
+    let retry_ms = limit_ms.max(LOADING_RETRY_TIME_LIMIT_MS);
+    let retry = evaluate_attempt(sources, Duration::from_millis(u64::from(retry_ms)));
+    if let Some(retry_error) = retry.error.clone() {
+        if retry_error.kind != ErrorKind::Timeout {
+            retry.log_sink.borrow_mut().activate();
+            return Err(script_error(retry_error));
+        }
+        return Err(timeout_hint(original));
+    }
+    tracing::warn!(
+        "configuration loading exceeded script.timeLimit ({limit_ms} ms); loaded with {retry_ms} ms"
+    );
+    finish_loaded(retry, waker)
+}
+
+fn build_loaded(
+    sources: Sources,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(Loaded, Config)> {
     let first = evaluate_attempt(
         sources.clone(),
         Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)),
@@ -1037,27 +1242,23 @@ fn build_loaded(sources: Sources) -> Result<(Loaded, Config)> {
         None => {
             let limit = first.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
             if limit == DEFAULT_TIME_LIMIT_MS {
-                return finish_loaded(first);
+                return finish_loaded(first, waker);
             }
-            let second = evaluate_attempt(sources, Duration::from_millis(u64::from(limit)));
-            finish_loaded(second)
+            let second = evaluate_attempt(sources.clone(), Duration::from_millis(u64::from(limit)));
+            match second.error.clone() {
+                None => finish_loaded(second, waker),
+                Some(error) if error.kind == ErrorKind::Timeout => {
+                    finish_timed_out_attempt(sources, error, limit, waker)
+                }
+                Some(error) => {
+                    second.log_sink.borrow_mut().activate();
+                    Err(script_error(error))
+                }
+            }
         }
         Some(error) if error.kind == ErrorKind::Timeout => {
-            let original = script_error(error);
-            let probe = evaluate_attempt(sources.clone(), PROBE_TIME_LIMIT);
-            if let Some(probe_error) = probe.error.clone() {
-                if probe_error.kind != ErrorKind::Timeout {
-                    probe.log_sink.borrow_mut().activate();
-                    return Err(script_error(probe_error));
-                }
-                return Err(timeout_hint(original));
-            }
-            let limit = probe.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
-            if limit > DEFAULT_TIME_LIMIT_MS {
-                let third = evaluate_attempt(sources, Duration::from_millis(u64::from(limit)));
-                return finish_loaded(third);
-            }
-            Err(timeout_hint(original))
+            let limit = first.time_limit.unwrap_or(DEFAULT_TIME_LIMIT_MS);
+            finish_timed_out_attempt(sources, error, limit, waker)
         }
         Some(error) => {
             first.log_sink.borrow_mut().activate();
@@ -1072,11 +1273,12 @@ pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<
     let (loaded_sources, watch) = load::load_sources_with_watch(path, source);
     let result = loaded_sources.and_then(|(sources, files)| {
         let rebuild_sources = sources.clone();
-        let (loaded, mut config) = build_loaded(sources)?;
+        let (loaded, mut config) = build_loaded(sources, None)?;
         config.shell_handlers = ShellHandlers::new(Runtime {
             sources: rebuild_sources,
             loaded,
             needs_rebuild: false,
+            rebuild_failures: 0,
             resume_taken: false,
             started: Instant::now(),
             waker: None,

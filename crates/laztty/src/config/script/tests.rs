@@ -10,7 +10,26 @@ fn evaluate(path: &Path, source: &str) -> Result<Config> {
 }
 
 fn ts(body: &str) -> String {
-    format!("import {{ action, config, keymap, on }} from \"laztty\";\n{body}\n")
+    format!("import {{ action, config, keymap, on, run }} from \"laztty\";\n{body}\n")
+}
+
+fn wait_script_text(cfg: &Config, name: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        cfg.shell_handlers.poll(Instant::now());
+        let value = {
+            let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+            let runtime = runtime.borrow();
+            runtime.loaded.script.query(name, []).unwrap()
+        };
+        if let Some(text) = value.as_str()
+            && text != "pending"
+        {
+            return text.to_owned();
+        }
+        assert!(Instant::now() < deadline, "{name} stayed pending");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -695,9 +714,11 @@ fn async_event_handler_is_accepted_and_uses_poll() {
     let source = ts(r#"
 let finished = false;
 on("commandFinished", async () => {
-  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 5));
   finished = true;
+  run(action.newTab());
 });
+export function state() { return String(finished); }
 "#);
     let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
     let outcome = cfg.shell_handlers.dispatch(
@@ -712,6 +733,57 @@ on("commandFinished", async () => {
         "{:?}",
         outcome.error.map(|e| format!("{e:#}"))
     );
+    assert!(outcome.async_pending);
+    std::thread::sleep(Duration::from_millis(10));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut actions = outcome.actions;
+    while actions.is_empty() && Instant::now() < deadline {
+        let polled = cfg.shell_handlers.poll(Instant::now());
+        assert!(polled.error.is_none());
+        actions.extend(polled.actions);
+        if actions.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(matches!(actions.as_slice(), [Action::SpawnTab]));
+    let state = cfg.shell_handlers.0.as_ref().unwrap();
+    let state = state.borrow();
+    assert_eq!(
+        state.loaded.script.query("state", []).unwrap().as_str(),
+        Some("true")
+    );
+}
+
+#[test]
+fn top_level_exec_completion_survives_until_the_initial_poll() {
+    let source = ts(r#"
+import { exec } from "laztty";
+config({ script: { timeLimit: 1000 } });
+let output = "pending";
+export function result() { return output; }
+exec(["cmd.exe", "/d", "/c", "exit /b 0"]).then(() => { output = "done"; });
+"#);
+    let cfg = evaluate(Path::new("exec-top-level.ts"), &source).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut text = String::from("pending");
+    while text == "pending" && Instant::now() < deadline {
+        cfg.shell_handlers.poll(Instant::now());
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        text = runtime
+            .loaded
+            .script
+            .query("result", [])
+            .unwrap()
+            .as_str()
+            .unwrap_or("pending")
+            .to_owned();
+        if text == "pending" {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(text, "done");
 }
 
 #[test]
@@ -1403,7 +1475,7 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
             "import { action, keymap } from \"laztty\";\nkeymap.set(\"n\", \"a\", () => action.newTab());\n",
         )
         .entry("laztty.ts");
-    let (loaded, _) = build_loaded(valid).unwrap();
+    let (loaded, _) = build_loaded(valid, None).unwrap();
     let invalid = Sources::new()
         .with("laztty.ts", "const = ;")
         .entry("laztty.ts");
@@ -1411,27 +1483,35 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         sources: invalid,
         loaded,
         needs_rebuild: true,
+        rebuild_failures: 0,
         resume_taken: false,
         started: Instant::now(),
         waker: None,
     };
     let handlers = ShellHandlers::new(runtime);
+    for _ in 0..3 {
+        let error = handlers
+            .key(0, 5, &UserVars::default())
+            .err()
+            .expect("rebuild must fail");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("TypeScript key function") && message.contains("laztty.ts"),
+            "{message}"
+        );
+    }
     let error = handlers
         .key(0, 5, &UserVars::default())
         .err()
-        .expect("rebuild must fail");
-    let message = format!("{error:#}");
-    assert!(
-        message.contains("TypeScript key function") && message.contains("laztty.ts"),
-        "{message}"
-    );
+        .expect("repeated rebuild failures must stop");
+    assert!(format!("{error:#}").contains("failed 3 times"), "{error:#}");
 }
 
 #[test]
 fn script_state_events_and_run_use_the_live_view_and_ordered_actions() {
     use std::collections::BTreeMap;
     let source = ts(r#"
-import { tabs, panes, session, window, run } from "laztty";
+import { tabs, panes, session, window } from "laztty";
 import { DefaultSidebar, TabList } from "laztty/defaults";
 let checks = 0;
 config({ sidebar: { width: 18, render: DefaultSidebar } });
@@ -1646,6 +1726,34 @@ const id = setInterval(() => { clearInterval(id); }, 10000);
 }
 
 #[test]
+fn deadline_is_absent_while_a_rebuild_is_pending_or_non_finite() {
+    let now = Instant::now();
+    assert_eq!(
+        deadline_from(now, 0.5),
+        Some(now + Duration::from_millis(500))
+    );
+    assert_eq!(deadline_from(now, -1.0), Some(now));
+    assert_eq!(deadline_from(now, f64::NAN), None);
+    assert_eq!(deadline_from(now, f64::INFINITY), None);
+}
+
+#[test]
+fn fatal_timer_callback_clears_the_deadline_until_rebuild() {
+    let source = ts(r#"
+setTimeout(() => { while (true) {} }, 5);
+"#);
+    let cfg = evaluate(Path::new("fatal-timer.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.deadline().is_some());
+    std::thread::sleep(Duration::from_millis(15));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_some());
+    assert!(
+        cfg.shell_handlers.deadline().is_none(),
+        "a dead VM must not keep returning its old deadline"
+    );
+}
+
+#[test]
 fn sidebar_render_returns_ui_and_reports_render_errors() {
     let source = ts(r#"
 import { DefaultSidebar } from "laztty/defaults";
@@ -1679,6 +1787,12 @@ fn sidebar_configuration_validates_width_and_render_function() {
     assert_eq!(cfg.sidebar_width, Some(20));
     let cfg = evaluate(
         path,
+        &ts(r#"config({ sidebar: { width: 8, render: () => <col /> } });"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.sidebar_width, Some(8));
+    let cfg = evaluate(
+        path,
         &ts(r#"config({ sidebar: { render: () => <col /> } });"#),
     )
     .unwrap();
@@ -1686,6 +1800,10 @@ fn sidebar_configuration_validates_width_and_render_function() {
     for (source, expected) in [
         (
             r#"config({ sidebar: { width: 0, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (
+            r#"config({ sidebar: { width: 7, render: () => <col /> } });"#,
             "sidebar.width",
         ),
         (
@@ -1705,6 +1823,9 @@ fn sidebar_configuration_validates_width_and_render_function() {
         let error = evaluate(path, &ts(source)).err().expect(source);
         let message = format!("{error:#}");
         assert!(message.contains(expected), "{source}: {message}");
+        if source.contains("width: 7") {
+            assert!(message.contains("sidebar-config.tsx:"), "{message}");
+        }
     }
     let cfg = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
     assert_eq!(cfg.sidebar_width, None);
@@ -1826,7 +1947,7 @@ fn busy_loop_body(count: u64) -> String {
 }
 
 #[test]
-fn script_time_limit_defaults_to_100ms() {
+fn script_time_limit_defaults_to_10ms() {
     let count = busy_loop_count(Duration::from_millis(150));
     let body = busy_loop_body(count);
     let source = ts(&format!(
@@ -1837,21 +1958,21 @@ fn script_time_limit_defaults_to_100ms() {
         .shell_handlers
         .key(key_index(&cfg, b'a'), 5, &UserVars::default())
         .err()
-        .expect("default limit must stop a 150 ms callback");
+        .expect("default limit must stop a 60 ms callback");
     assert!(format!("{error:#}").contains("timed out"), "{error:#}");
 }
 
 #[test]
 fn script_time_limit_allows_longer_callbacks() {
-    let count = busy_loop_count(Duration::from_millis(150));
+    let count = busy_loop_count(Duration::from_millis(60));
     let body = busy_loop_body(count);
     let source = ts(&format!(
         r#"
-config({{ script: {{ timeLimit: 300 }} }});
+config({{ script: {{ timeLimit: 1000 }} }});
 keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
 "#
     ));
-    let cfg = evaluate(Path::new("limit-300.ts"), &source).unwrap();
+    let cfg = evaluate(Path::new("limit-1000.ts"), &source).unwrap();
     let result = cfg
         .shell_handlers
         .key(key_index(&cfg, b'a'), 5, &UserVars::default())
@@ -1865,22 +1986,29 @@ fn script_time_limit_lower_stops_callbacks() {
     let body = busy_loop_body(count);
     let source = ts(&format!(
         r#"
-config({{ script: {{ timeLimit: 20 }} }});
+config({{ script: {{ timeLimit: 5 }} }});
 keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
 "#
     ));
-    let cfg = evaluate(Path::new("limit-20.ts"), &source).unwrap();
+    let cfg = evaluate(Path::new("limit-5.ts"), &source).unwrap();
     let error = cfg
         .shell_handlers
         .key(key_index(&cfg, b'a'), 5, &UserVars::default())
         .err()
-        .expect("20 ms limit must stop an 80 ms callback");
+        .expect("5 ms limit must stop an 80 ms callback");
     assert!(format!("{error:#}").contains("timed out"), "{error:#}");
 }
 
 #[test]
+fn script_time_limit_accepts_minimum_5ms() {
+    let source = ts(r#"config({ script: { timeLimit: 5 } });"#);
+    let cfg = evaluate(Path::new("limit-min.ts"), &source).unwrap();
+    assert_eq!(cfg.font_size, 11.0);
+}
+
+#[test]
 fn script_time_limit_rejects_out_of_range_with_line_number() {
-    for value in ["19", "1001", "1.5", "\"100\""] {
+    for value in ["4", "1001", "1.5", "\"100\""] {
         let source = format!(
             "import {{ config }} from \"laztty\";\nconfig({{\n  script: {{ timeLimit: {value} }},\n}});\n"
         );
@@ -1899,7 +2027,7 @@ fn script_time_limit_applies_to_configuration_loading() {
     let body = busy_loop_body(count);
     let source = ts(&format!(
         r#"
-config({{ script: {{ timeLimit: 300 }} }});
+config({{ script: {{ timeLimit: 1000 }} }});
 {body}
 "#
     ));
@@ -1908,10 +2036,50 @@ config({{ script: {{ timeLimit: 300 }} }});
 }
 
 #[test]
-fn script_time_limit_timeout_suggests_raising_it() {
+fn script_loading_retries_at_500ms_and_warns() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || SharedWriter(Arc::clone(&writer_logs)))
+        .finish();
     let count = busy_loop_count(Duration::from_millis(150));
     let body = busy_loop_body(count);
-    let source = ts(&body);
+    let source = ts(&format!(
+        r#"
+config({{ font: {{ size: 15 }} }});
+{body}
+"#
+    ));
+    tracing::subscriber::with_default(subscriber, || {
+        let cfg = evaluate(Path::new("limit-retry.ts"), &source).unwrap();
+        assert_eq!(cfg.font_size, 15.0);
+    });
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("exceeded script.timeLimit"),
+        "missing warning: {logs:?}"
+    );
+}
+
+#[test]
+fn script_time_limit_timeout_suggests_raising_it() {
+    let source = ts("while (true) {}");
     let error = evaluate(Path::new("limit-hint.ts"), &source)
         .err()
         .expect("default limit must stop heavy loading");
@@ -1950,7 +2118,7 @@ fn script_time_limit_discarded_evaluations_have_no_side_effects() {
     let source = ts(&format!(
         r#"
 import {{ exec }} from "laztty";
-config({{ script: {{ timeLimit: 300 }} }});
+config({{ script: {{ timeLimit: 1000 }} }});
 console.log("top-level-console-once");
 setTimeout(() => console.log("top-level-timer-once"), 0);
 exec(["cmd.exe", "/d", "/c", {command_js}]).catch(() => {{}});
@@ -1984,7 +2152,7 @@ fn script_time_limit_survives_vm_rebuild() {
     let body = busy_loop_body(count);
     let source = ts(&format!(
         r#"
-config({{ script: {{ timeLimit: 300 }} }});
+config({{ script: {{ timeLimit: 1000 }} }});
 keymap.set("n", "x", () => {{ while (true) {{}} }});
 keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
 "#
@@ -2031,7 +2199,7 @@ keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
         };
         *index
     };
-    std::fs::write(&path, source(20)).unwrap();
+    std::fs::write(&path, source(5)).unwrap();
     let options = load();
     assert!(
         options
@@ -2039,11 +2207,253 @@ keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
             .key(key_index(&options), 5, &UserVars::default())
             .is_err()
     );
-    std::fs::write(&path, source(300)).unwrap();
+    std::fs::write(&path, source(1000)).unwrap();
     let options = load();
     let result = options
         .shell_handlers
         .key(key_index(&options), 5, &UserVars::default())
         .unwrap();
     assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+#[test]
+fn strict_props_names_unknown_sidebar_prop() {
+    let source = ts(r#"
+config({ sidebar: { width: 24, render: () => <box bogus={1} /> } });
+"#);
+    let cfg = evaluate(Path::new("strict.tsx"), &source).unwrap();
+    let rendered = cfg.shell_handlers.render_sidebar();
+    let message = rendered.error.expect("unknown prop must fail");
+    assert!(message.contains("bogus"), "{message}");
+    assert!(!rendered.fatal);
+}
+
+#[test]
+fn repeated_timer_callbacks_do_not_accumulate_persistent_actions() {
+    let source = ts(r#"
+config({ script: { timeLimit: 1000 } });
+setInterval(() => { action.newTab(); run(action.search()); }, 5);
+"#);
+    let cfg = evaluate(Path::new("timer-actions.ts"), &source).unwrap();
+    let before = {
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        runtime.loaded.state.borrow().actions.len()
+    };
+    std::thread::sleep(Duration::from_millis(40));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_none());
+    let after = {
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        runtime.loaded.state.borrow().actions.len()
+    };
+    assert_eq!(
+        after, before,
+        "callback actions must not enter the persistent table"
+    );
+}
+
+#[test]
+fn exec_uses_cwd_env_and_stdin() {
+    let dir = tempfile::Builder::new()
+        .prefix("laztty-exec")
+        .tempdir()
+        .unwrap();
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        "cd & echo %LAZTTY_TEST_ENV% & findstr /n .".to_owned(),
+    ])
+    .unwrap();
+    let cwd = serde_json::to_string(dir.path().to_str().unwrap()).unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let output = "pending";
+export function result() {{ return output; }}
+exec({command}, {{ cwd: {cwd}, env: {{ LAZTTY_TEST_ENV: "env-value" }}, stdin: "hello\r\n" }}).then(
+  (r) => {{ output = r.code + "|" + r.stdout + "|" + r.stderr; }},
+  (e) => {{ output = "error:" + e; }},
+);
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-options.ts"), &source).unwrap();
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.starts_with("0|"), "{text}");
+    assert!(text.contains("laztty-exec"), "{text}");
+    assert!(text.contains("env-value"), "{text}");
+    assert!(text.contains("1:hello"), "{text}");
+}
+
+#[test]
+fn exec_replaces_invalid_utf8_and_limits_output() {
+    let invalid = serde_json::to_string(&[
+        "powershell.exe".to_owned(),
+        "-NoProfile".to_owned(),
+        "-NonInteractive".to_owned(),
+        "-Command".to_owned(),
+        "[Console]::OpenStandardOutput().Write([byte[]](0xFF,0x41),0,2)".to_owned(),
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let output = "pending";
+export function result() {{ return output; }}
+exec({invalid}).then(
+  (r) => {{ output = "ok:" + r.stdout; }},
+  (e) => {{ output = "error:" + e; }},
+);
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-utf8.ts"), &source).unwrap();
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.contains('\u{fffd}'), "{text:?}");
+
+    for (stream, expected) in [
+        ("Out", "stdout exceeded 1 MiB"),
+        ("Error", "stderr exceeded 1 MiB"),
+    ] {
+        let command = serde_json::to_string(&[
+            "powershell.exe".to_owned(),
+            "-NoProfile".to_owned(),
+            "-NonInteractive".to_owned(),
+            "-Command".to_owned(),
+            "[Console]::Out.Write('x' * 1100000)".to_owned(),
+        ])
+        .unwrap();
+        let command = if stream == "Error" {
+            command.replace("[Console]::Out.Write", "[Console]::Error.Write")
+        } else {
+            command
+        };
+        let source = ts(&format!(
+            r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let output = "pending";
+export function result() {{ return output; }}
+exec({command}).then(
+  (r) => {{ output = "ok:" + r.code; }},
+  (e) => {{ output = "error:" + e; }},
+);
+"#
+        ));
+        let cfg = evaluate(Path::new("exec-limit.ts"), &source).unwrap();
+        let text = wait_script_text(&cfg, "result");
+        assert!(text.contains(expected), "{stream}: {text}");
+    }
+}
+
+#[test]
+fn exec_rejects_when_the_queue_is_full() {
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        "ping -n 2 127.0.0.1 >nul".to_owned(),
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let last = "pending";
+export function result() {{ return last; }}
+setTimeout(() => {{
+  for (let i = 0; i < 265; i++) {{
+    exec({command}).catch((e) => {{
+      if (String(e).includes("queue is full")) last = String(e);
+    }});
+  }}
+}}, 0);
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-queue.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.deadline().is_some());
+    std::thread::sleep(Duration::from_millis(20));
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.contains("queue is full"), "{text}");
+}
+
+#[test]
+fn closing_exec_terminates_running_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready.txt");
+    let finished = dir.path().join("finished.txt");
+    let command_line = format!(
+        "echo ready>{} & ping -n 3 127.0.0.1 >nul & echo done>{}",
+        ready.display(),
+        finished.display()
+    );
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        command_line,
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+exec({command}).catch(() => {{}});
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-close.ts"), &source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "child never started");
+        cfg.shell_handlers.poll(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cfg.shell_handlers.close_exec();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(
+        !finished.exists(),
+        "closing exec must terminate the running child"
+    );
+}
+
+#[test]
+fn dropping_configuration_terminates_running_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready.txt");
+    let finished = dir.path().join("finished.txt");
+    let command_line = format!(
+        "echo ready>{} & ping -n 3 127.0.0.1 >nul & echo done>{}",
+        ready.display(),
+        finished.display()
+    );
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        command_line,
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+exec({command}).catch(() => {{}});
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-drop.ts"), &source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "child never started");
+        cfg.shell_handlers.poll(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(cfg);
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(
+        !finished.exists(),
+        "dropping the configuration must terminate the running child"
+    );
 }
