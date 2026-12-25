@@ -46,6 +46,7 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     let ControlReply::Created { pane_id: split, .. } = control(
         &b,
         Control::Split {
+            select: false,
             pane_id: start,
             direction: Right,
             cwd: None,
@@ -57,6 +58,24 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     let split_layout = layout(&a);
     assert_ne!(start, split);
     assert_eq!(split_layout, layout(&b));
+
+    let rejected = b.server.request(
+        &mut None,
+        Request::Control {
+            name: NAME.into(),
+            session_id: None,
+            operation: Control::NewTab {
+                source_pane: Some(start),
+                select: true,
+                ssh_host: None,
+                cwd: None,
+                argv: vec![],
+            },
+        },
+        std::process::id(),
+    );
+    assert!(rejected.is_err());
+    assert_eq!(layout(&b), split_layout);
 
     // CLI split doesn't navigate an attached GUI. Give both paths the same focused source.
     for (h, view) in [(&a, &mut gui_view), (&b, &mut control_view)] {
@@ -109,16 +128,23 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     assert_eq!(resized, layout(&b));
 
     gui(&a, &mut gui_view, Command::NewTab);
-    assert!(matches!(
-        control(
-            &b,
-            Control::NewTab {
-                cwd: None,
-                argv: vec![]
-            }
-        ),
-        ControlReply::Created { .. }
-    ));
+    let ControlReply::Created {
+        pane_id: new_tab, ..
+    } = control(
+        &b,
+        Control::NewTab {
+            source_pane: Some(split),
+            select: true,
+            ssh_host: None,
+            cwd: None,
+            argv: vec![],
+        },
+    )
+    else {
+        panic!("new tab not created")
+    };
+    assert_eq!(b.snapshot(&mut control_view).active, new_tab);
+    assert_eq!(a.snapshot(&mut gui_view).active, new_tab);
     assert_eq!(layout(&a), layout(&b));
     assert_eq!(a.snapshot(&mut gui_view).tabs, 2);
     for (h, view) in [(&a, &mut gui_view), (&b, &mut control_view)] {

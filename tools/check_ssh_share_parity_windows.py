@@ -305,6 +305,12 @@ def cli_scenario(test, desktop, proof_dir):
             proof = child_proof(proof_dir, label)
             assert created["result"] == "created", created
             assert Path(proof["cwd"]).samefile(cwd) and proof["argv"] == ARGS, proof
+        markers = set(test.root.glob("ssh-pane-*"))
+        ssh = cli_json(test, "new-tab", name, *REMOTE, "--ssh-host", PANE_HOST)
+        marker = wait_until(lambda: next(iter(set(test.root.glob("ssh-pane-*")) - markers), None),
+                            12, "SSH host from control CLI")
+        assert marker.read_text(encoding="utf-8") == PANE_HOST
+        assert ssh["result"] == "created" and ssh["pane_id"] != pane
         test.record("SSH split and new tab preserved argv and resolved cwd on host")
         before = cli_json(test, "panes", name, *SHARED)
         replies = exchange(test, name, [

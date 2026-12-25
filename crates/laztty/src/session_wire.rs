@@ -261,11 +261,19 @@ pub enum Control {
     Split {
         pane_id: u64,
         direction: Direction,
+        #[serde(default)]
+        select: bool,
         cwd: Option<String>,
         #[serde(default)]
         argv: Vec<String>,
     },
     NewTab {
+        #[serde(default)]
+        source_pane: Option<u64>,
+        #[serde(default)]
+        select: bool,
+        #[serde(default)]
+        ssh_host: Option<SshHost>,
         cwd: Option<String>,
         #[serde(default)]
         argv: Vec<String>,
@@ -279,6 +287,31 @@ pub enum Control {
         direction: Direction,
         cells: i32,
     },
+    ActivateTab {
+        pane_id: u64,
+        tab_id: u64,
+    },
+    ActivateTabRelative {
+        pane_id: u64,
+        offset: i32,
+    },
+    ClosePane {
+        pane_id: u64,
+    },
+    CloseTab {
+        pane_id: u64,
+    },
+    ClearScrollback {
+        pane_id: u64,
+    },
+    SendText {
+        pane_id: u64,
+        text: String,
+    },
+    GetText {
+        pane_id: u64,
+        lines: Option<u32>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,6 +321,11 @@ pub enum ControlReply {
     Created { tab_id: u64, pane_id: u64 },
     Focused { moved: bool },
     Resized { resized: bool },
+    Activated { moved: bool },
+    Closed { session_ended: bool },
+    Cleared {},
+    Sent {},
+    Text { text: String },
 }
 
 #[derive(Serialize, Deserialize)]

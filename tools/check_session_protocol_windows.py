@@ -583,7 +583,7 @@ def check_control_cli(binary, working, submit, admin, stack):
     require_error(first.exchange({"WatchShellEvents": {"user_vars": ["bad;name"]}}), "invalid user variable name")
     for attachment in (first, second):
         attachment.ok({"WatchShellEvents": {"user_vars": ["repeat"], "command_finished": True}})
-    a, _ = ready(first, "CLI")
+    a, cli_pid = ready(first, "CLI")
     assert name in cli_json("list")
     initial, = cli_json("panes", name)
     assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
@@ -661,6 +661,27 @@ def check_control_cli(binary, working, submit, admin, stack):
     second.send(denied_source)
     require_focus(second, a)
 
+    # Control must target the intended pane even when another tab is selected.
+    assert cli_json("send-text", name, "--pane-id", str(a), "--text", "history\r") == {"result": "sent"}
+    snapshot_until(first, lambda snap: contains_line(snap, a, f"WVIEWPORT CLI {cli_pid} !"), "CLI input delivery")
+    content = cli_json("get-text", name, "--pane-id", str(a), "--lines", "128")
+    assert content["result"] == "text" and "WVIEWPORT CLI" in content["text"], content
+    assert "WLOG CLI 000" in content["text"], content
+    assert cli_json("get-text", name, "--pane-id", str(b))["result"] == "text"
+    assert cli_json("clear-scrollback", name, "--pane-id", str(a)) == {"result": "cleared"}
+    cleared = cli_json("get-text", name, "--pane-id", str(a), "--lines", "128")
+    # The old marker is outside the live screen after 96 lines.
+    assert "WLOG CLI 000" not in cleared["text"], cleared
+    assert cli_json("activate-tab", name, "--pane-id", str(a), "--tab-id", str(tab["tab_id"])) == {
+        "result": "activated", "moved": True,
+    }
+    require_focus(first, tab["pane_id"])
+    require_focus(second, a)
+    assert cli_json("activate-tab", name, "--pane-id", str(tab["pane_id"]), "--offset=-1") == {
+        "result": "activated", "moved": True,
+    }
+    require_focus(first, a)
+
     with ThreadPoolExecutor(max_workers=1) as reader, start_control(binary, working, name) as bridge:
         def exchange(operation):
             bridge.stdin.write(json.dumps(operation) + "\n")
@@ -733,7 +754,21 @@ def check_control_cli(binary, working, submit, admin, stack):
                 bridge.kill()
             bridge.wait(TIMEOUT)
 
-    admin.ok({"Close": {"name": name}})
+    # Close a specific pane then specific tabs, including the last pane path.
+    assert cli_json("close-pane", name, "--pane-id", str(b), "--yes") == {
+        "result": "closed", "session_ended": False,
+    }
+    assert b not in {item["pane_id"] for item in cli_json("panes", name)}
+    assert cli_json("close-tab", name, "--pane-id", str(tab["pane_id"]), "--yes") == {
+        "result": "closed", "session_ended": False,
+    }
+    assert cli_json("close-tab", name, "--pane-id", str(detached["pane_id"]), "--yes") == {
+        "result": "closed", "session_ended": False,
+    }
+    assert cli_json("close-pane", name, "--pane-id", str(a), "--yes") == {
+        "result": "closed", "session_ended": True,
+    }
+    assert name not in cli_json("list")
     return {"split": split, "new_tab": tab, "detached_tab": detached,
             "divider": [before, after], "stdio_pid": bridge.pid}
 

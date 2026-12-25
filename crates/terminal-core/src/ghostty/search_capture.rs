@@ -72,6 +72,40 @@ impl SearchCapture {
         }
     }
 
+    pub(crate) fn recent_text(&self, lines: Option<u32>) -> anyhow::Result<String> {
+        let (_, rows, scrollback) = self.geometry();
+        let count = lines.unwrap_or(u32::from(rows));
+        anyhow::ensure!((1..=10_000).contains(&count), "lines must be in 1..=10000");
+        let start = (u64::from(rows) + u64::from(scrollback)).saturating_sub(u64::from(count));
+        let mut index = 0;
+        let mut result = String::new();
+        let mut overflow = false;
+        self.visit_rows(|row| {
+            index += 1;
+            if index <= start || overflow {
+                return;
+            }
+            let line_start = result.len();
+            row.visit_cells(false, |_, glyph| {
+                if glyph.spacer() || overflow {
+                    return;
+                }
+                if glyph.hidden {
+                    result.push(' ');
+                } else {
+                    glyph.append_to(&mut result);
+                }
+                overflow = result.len() > 2 * 1024 * 1024;
+            });
+            let end = line_start + result[line_start..].trim_end_matches(' ').len();
+            result.truncate(end);
+            result.push('\n');
+            overflow |= result.len() > 2 * 1024 * 1024;
+        });
+        anyhow::ensure!(!overflow, "terminal text exceeds 2 MiB; request fewer rows");
+        Ok(result)
+    }
+
     pub(crate) fn text_for_hit(&self, (first, last): (i64, i64)) -> String {
         let snapshot = match self {
             Self::Snapshot(snapshot) => snapshot,
@@ -137,6 +171,29 @@ mod tests {
     use super::*;
     use crate::{Scroll, Size};
     use laztty_ghostty::CellWidth;
+
+    #[test]
+    fn recent_text_uses_the_latest_physical_rows_not_the_view_scroll_position() {
+        let mut terminal = Terminal::new(Size::new(12, 3).unwrap()).unwrap();
+        terminal.write("one\r\ntwo\r\nthree\r\n界 e\u{301}\r\nlast".as_bytes());
+        terminal.scroll(Scroll::Delta(2));
+        for capture in [
+            terminal.search_capture().unwrap(),
+            SearchCapture::Rendered(terminal.text_history().unwrap()),
+        ] {
+            assert_eq!(
+                capture.recent_text(None).unwrap(),
+                "three\n界 e\u{301}\nlast\n"
+            );
+            assert_eq!(capture.recent_text(Some(1)).unwrap(), "last\n");
+            assert_eq!(
+                capture.recent_text(Some(5)).unwrap(),
+                "one\ntwo\nthree\n界 e\u{301}\nlast\n"
+            );
+            assert!(capture.recent_text(Some(0)).is_err());
+            assert!(capture.recent_text(Some(10001)).is_err());
+        }
+    }
 
     #[test]
     fn snapshot_history_preserves_physical_rows_and_search_glyphs() {

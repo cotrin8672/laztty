@@ -11,7 +11,7 @@ use clap::{
     ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
     error::{ContextKind, ContextValue, ErrorKind},
 };
-use laztty_session::SshDestination;
+use laztty_session::{SshDestination, SshHost};
 use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
@@ -124,6 +124,8 @@ enum SessionCommand {
         pane_id: Option<u64>,
         #[command(flatten)]
         direction: control::DirectionArgs,
+        #[arg(long)]
+        select: bool,
         #[command(flatten)]
         launch: control::LaunchArgs,
     },
@@ -131,6 +133,13 @@ enum SessionCommand {
     NewTab {
         #[command(flatten)]
         target: control::ControlTarget,
+        #[arg(long)]
+        pane_id: Option<u64>,
+        #[arg(long)]
+        select: bool,
+        /// Open an SSH pane on the host using its configured OpenSSH alias.
+        #[arg(long = "ssh-host", conflicts_with = "argv")]
+        ssh_host: Option<SshHost>,
         #[command(flatten)]
         launch: control::LaunchArgs,
     },
@@ -153,6 +162,50 @@ enum SessionCommand {
         direction: control::DirectionArgs,
         #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
         cells: i32,
+    },
+    /// Select a tab in the uniquely focused view of the source pane.
+    #[command(group(ArgGroup::new("tab_target").required(true).args(["tab_id", "offset"])))]
+    ActivateTab {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long)]
+        tab_id: Option<u64>,
+        #[arg(long, allow_hyphen_values = true)]
+        offset: Option<i32>,
+    },
+    /// Close a pane, terminating its child.
+    ClosePane {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+    /// Close the tab containing this pane.
+    CloseTab {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+    /// Clear this pane's scrollback, without clearing its live screen.
+    ClearScrollback {
+        #[command(flatten)]
+        target: control::PaneTarget,
+    },
+    /// Send literal text to a pane's terminal input (not display output).
+    SendText {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long)]
+        text: String,
+    },
+    /// Return recent physical terminal rows as JSON without moving any view.
+    GetText {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        /// Total rows from the end of history and live screen; omit for live screen only.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10000))]
+        lines: Option<u32>,
     },
     /// Exchange newline-delimited UTF-8 JSON over stdin and stdout.
     Control {
@@ -339,18 +392,30 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let request = Request::Attach { name };
             open_session_window(target.into_target(), request, options, false, take_size)
         }
-        SessionCommand::Panes { target } => target
-            .resolve()?
-            .request(crate::session_wire::Control::Panes {}),
+        command => execute_control(command),
+    }
+}
+
+fn execute_control(command: SessionCommand) -> Result<()> {
+    use crate::session_wire::Control;
+    match command {
+        SessionCommand::Panes { target } => target.resolve()?.request(Control::Panes {}),
         SessionCommand::Split {
             target,
             pane_id,
             direction,
+            select,
             launch,
         } => target
             .resolve()?
-            .split(pane_id, direction.into_direction(), launch),
-        SessionCommand::NewTab { target, launch } => target.resolve()?.new_tab(launch),
+            .split(pane_id, direction.into_direction(), select, launch),
+        SessionCommand::NewTab {
+            target,
+            pane_id,
+            select,
+            ssh_host,
+            launch,
+        } => target.resolve()?.new_tab(pane_id, select, ssh_host, launch),
         SessionCommand::Focus {
             target,
             pane_id,
@@ -358,7 +423,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         } => {
             let target = target.resolve()?;
             let pane_id = target.pane(pane_id)?;
-            target.request(crate::session_wire::Control::Focus {
+            target.request(Control::Focus {
                 pane_id,
                 direction: direction.into_direction(),
             })
@@ -371,13 +436,38 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         } => {
             let target = target.resolve()?;
             let pane_id = target.pane(pane_id)?;
-            target.request(crate::session_wire::Control::Resize {
+            target.request(Control::Resize {
                 pane_id,
                 direction: direction.into_direction(),
                 cells,
             })
         }
+        SessionCommand::ActivateTab {
+            target,
+            tab_id,
+            offset,
+        } => target.request(|pane_id| match (tab_id, offset) {
+            (Some(tab_id), _) => Control::ActivateTab { pane_id, tab_id },
+            (_, Some(offset)) => Control::ActivateTabRelative { pane_id, offset },
+            _ => unreachable!("clap requires a tab selector"),
+        }),
+        SessionCommand::ClosePane { target, .. } => {
+            target.request(|pane_id| Control::ClosePane { pane_id })
+        }
+        SessionCommand::CloseTab { target, .. } => {
+            target.request(|pane_id| Control::CloseTab { pane_id })
+        }
+        SessionCommand::ClearScrollback { target } => {
+            target.request(|pane_id| Control::ClearScrollback { pane_id })
+        }
+        SessionCommand::SendText { target, text } => {
+            target.request(|pane_id| Control::SendText { pane_id, text })
+        }
+        SessionCommand::GetText { target, lines } => {
+            target.request(|pane_id| Control::GetText { pane_id, lines })
+        }
         SessionCommand::Control { target, .. } => target.resolve()?.stdio(),
+        _ => unreachable!("non-control command"),
     }
 }
 

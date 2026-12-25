@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Args;
-use laztty_session::Direction;
+use laztty_session::{Direction, SshHost};
 use serde::Serialize;
 use std::io::{self, BufRead, Read, Write};
 use windows_sys::Win32::System::Console::{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -116,6 +116,22 @@ pub(super) struct LaunchArgs {
     pub(super) argv: Vec<String>,
 }
 
+#[derive(Args)]
+pub(super) struct PaneTarget {
+    #[command(flatten)]
+    target: ControlTarget,
+    #[arg(long, value_name = "ID")]
+    pane_id: Option<u64>,
+}
+
+impl PaneTarget {
+    pub(super) fn request(self, operation: impl FnOnce(u64) -> Control) -> Result<()> {
+        let target = self.target.resolve()?;
+        let pane = target.pane(self.pane_id)?;
+        target.request(operation(pane))
+    }
+}
+
 impl Resolved {
     pub(super) fn pane(&self, explicit: Option<u64>) -> Result<u64> {
         explicit
@@ -127,6 +143,7 @@ impl Resolved {
         self,
         pane_id: Option<u64>,
         direction: Direction,
+        select: bool,
         launch: LaunchArgs,
     ) -> Result<()> {
         let pane_id = self.pane(pane_id)?;
@@ -134,14 +151,25 @@ impl Resolved {
         self.request(Control::Split {
             pane_id,
             direction,
+            select,
             cwd,
             argv: launch.argv,
         })
     }
 
-    pub(super) fn new_tab(self, launch: LaunchArgs) -> Result<()> {
+    pub(super) fn new_tab(
+        self,
+        pane_id: Option<u64>,
+        select: bool,
+        ssh_host: Option<SshHost>,
+        launch: LaunchArgs,
+    ) -> Result<()> {
+        let source_pane = pane_id.or(self.pane_id);
         let cwd = launch_cwd(&self.target, launch.cwd)?;
         self.request(Control::NewTab {
+            source_pane,
+            select,
+            ssh_host,
             cwd,
             argv: launch.argv,
         })
@@ -164,6 +192,15 @@ impl Resolved {
             Control::Resize { .. } => {
                 |reply: &ControlReply| matches!(reply, ControlReply::Resized { .. })
             }
+            Control::ActivateTab { .. } | Control::ActivateTabRelative { .. } => {
+                |reply| matches!(reply, ControlReply::Activated { .. })
+            }
+            Control::ClosePane { .. } | Control::CloseTab { .. } => {
+                |reply| matches!(reply, ControlReply::Closed { .. })
+            }
+            Control::ClearScrollback { .. } => |reply| matches!(reply, ControlReply::Cleared {}),
+            Control::SendText { .. } => |reply| matches!(reply, ControlReply::Sent {}),
+            Control::GetText { .. } => |reply| matches!(reply, ControlReply::Text { .. }),
         };
         let Reply::Controlled(reply) =
             client.request(control_request(self.name, self.session_id, operation))?

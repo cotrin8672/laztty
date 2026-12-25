@@ -295,6 +295,34 @@ fn control_commands_accept_current_target_and_reject_invalid_directions_or_resiz
 }
 
 #[test]
+fn shared_actions_require_explicit_destructive_confirmation_and_unambiguous_tab_target() {
+    for args in [
+        &["activate-tab", "--tab-id", "2"][..],
+        &["activate-tab", "--offset=-1"],
+        &["close-pane", "--yes"],
+        &["close-tab", "work", "--pane-id", "3", "--yes"],
+        &["get-text", "--lines", "120"],
+        &["clear-scrollback"],
+        &["send-text", "--text", "hello 日本語"],
+        &["new-tab", "--ssh-host", "lab", "--select"],
+        &["split", "--right", "--select"],
+    ] {
+        assert!(parse_args(args).is_ok(), "{args:?}");
+    }
+    for args in [
+        &["activate-tab"][..],
+        &["activate-tab", "--tab-id", "2", "--offset", "1"],
+        &["close-pane"],
+        &["close-tab"],
+        &["get-text", "--lines", "0"],
+        &["get-text", "--lines", "10001"],
+        &["new-tab", "--ssh-host", "lab", "--", "cmd.exe"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
 fn remote_targets_accept_via_ssh_and_reject_conflicts_or_duplicates() {
     for args in [
         &["attach", "work", "--via-ssh", "user@desktop", "--take-size"][..],

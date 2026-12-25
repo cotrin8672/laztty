@@ -33,6 +33,32 @@ laztty session control --stdio
 | `focus` | `pane_id`, `direction` | `focused` と `moved` |
 | `resize` | `pane_id`, `direction`, `cells` | `resized` と `resized` |
 
+追加のCLI:
+```powershell
+laztty session split --right --select
+laztty session new-tab --select --ssh-host lab
+laztty session activate-tab --tab-id 2
+laztty session activate-tab --offset=-1
+laztty session get-text --lines 100
+laztty session send-text work --pane-id 5 --text "hello"
+laztty session clear-scrollback
+laztty session close-pane work --pane-id 5 --yes
+laztty session close-tab work --pane-id 7 --yes
+```
+
+`--select` は作成前に選択元のフォーカス済み GUI が一つだけ存在することを確かめ、その GUI にだけ作成先を表示します。指定しない場合、他の GUI の選択は動かしません。名前なしの new-tab は現在のペインの cwd を使い、名前指定の場合は `--pane-id` を追加して同じ動作を指定できます。 `--ssh-host` はホスト側の SSH プロファイル名、`--via-ssh` は操作先のサーバーであり、別の指定です。
+
+| 追加の `op` | フィールド | 成功時の `result` |
+| --- | --- | --- |
+| `activate-tab` | `pane_id`, `tab_id`（安定 ID） | `activated` と `moved` |
+| `activate-tab-relative` | `pane_id`, `offset` | `activated` と `moved` |
+| `close-pane` / `close-tab` | `pane_id` | `closed` と `session_ended` |
+| `clear-scrollback` | `pane_id` | `cleared` |
+| `send-text` | `pane_id`, `text` | `sent` |
+| `get-text` | `pane_id`, 任意の `lines` | `text` と `text` |
+
+split に任意の `select`、new-tab に任意の `source_pane`、`select`、`ssh_host` を指定できます。GUI のフォーカス先が一意でなければ、選択を伴う要求はエラーになり、新規ペインも作りません。終了操作は対象の子を終了し、保存処理を通常 GUI と共有します（CLI では `--yes` 必須、JSONL は明示した終了要求自体が確認）。send-text は端末の入力へ送信し、出力表示やコマンドの完了確認ではありません。get-text は末尾の物理行から、指定した行数（1〜10,000 行、既定は現在の画面の行数）、最大 2 MiB の文字列を読みます。不可視文字は表示せず、GUI のスクロールを動かしません。ソフトラップ行は分け、右端の空白を除きます。この文字列は標準出力の完全記録ではありません。
+
 方向は `Left`、`Right`、`Up`、`Down`。`focus` は指定したペインを選択中のフォーカスされた GUI に適用する。移動先を確定できなければ `moved` が `false` になる。リサイズはセッションの共有レイアウトに適用する。`cwd` を省略した場合、`split` は元のペインの作業ディレクトリ（取得できなければ起動ディレクトリ）、`new-tab` はセッションの開始ディレクトリを使う。stdio の相対パスはそれぞれ同じディレクトリを基準に解決する。単発の CLI で指定した相対 `--cwd` は呼び出し元のディレクトリを基準にする。
 
 要求ごとの失敗は `error` に理由が入る。パイプに接続できないときや接続が切れたときは、診断を標準エラーに出して非ゼロで終了する。
