@@ -423,14 +423,24 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     launch
         .env
         .retain(|(key, _)| !key.eq_ignore_ascii_case("PATH"));
+    let inherited_path = path.into_string().unwrap();
+    launch.env.push(("PATH".into(), inherited_path.clone()));
     launch
         .env
-        .push(("PATH".into(), path.into_string().unwrap()));
+        .push(("LAZTTY_TEST_SSH_INHERITED_PATH".into(), inherited_path));
     launch.env.push((SSH_PROBE_ENV.into(), "1".into()));
     launch.env.push((CONFIG_ENV.into(), "inherited".into()));
     launch
         .shell_env
         .insert(CONFIG_ENV.into(), "configured".into());
+    launch.shell_env.insert(
+        "PATH".into(),
+        directory
+            .path()
+            .join("absent")
+            .to_string_lossy()
+            .into_owned(),
+    );
     launch.ssh_host = Some(SSH_PROBE.parse().unwrap());
 
     let harness = Harness::new();
@@ -491,6 +501,10 @@ fn ssh_profile_probe_child() {
     }
     assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), [SSH_PROBE],);
     assert_eq!(std::env::var(CONFIG_ENV).as_deref(), Ok("inherited"));
+    assert_eq!(
+        std::env::var_os("PATH"),
+        std::env::var_os("LAZTTY_TEST_SSH_INHERITED_PATH")
+    );
     // The test binary also serves as ssh.exe in the parent test. Write the
     // marker directly to the redirected console to bypass libtest capture.
     writeln!(std::io::stdout(), "\nSSH_READY={}", std::process::id()).unwrap();

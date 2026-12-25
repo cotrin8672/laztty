@@ -135,7 +135,7 @@ config({ colors });
 | `titleBar.surface` | `#RRGGBB` | `#313244` | 各ウィンドウの起動・再読み込み時 |
 | `titleBar.accent` | `#RRGGBB` | `#89b4fa` | 各ウィンドウの起動・再読み込み時 |
 
-`window.motion: "off"` は laztty の分割・カーソル・履歴スクロールのアニメーションを無効にする指定です。`"system"` は Windows の設定に従います。
+`window.motion: "off"` は laztty の分割・カーソル・履歴スクロール・タイトルバーのアニメーションを無効にする指定です。`"system"` は Windows の設定に従います。
 
 `backdrop` を `"acrylic"` にすると、Windows 11 の Desktop Acrylic がウィンドウの外周とペイン間の余白に透け、角丸ペインには薄い色が重なります。`opacity` は既定背景の不透明度で、低いほどデスクトップが透けます。`"none"` でも `opacity` を `1` 未満にすると透過背景になります。`"acrylic"` が使えない環境では不透明表示になります。
 

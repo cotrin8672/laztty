@@ -368,14 +368,13 @@ impl Launcher {
         defaults
             .shell_env
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .find_map(|(name, value)| name.eq_ignore_ascii_case("PATH").then_some(value))
             .or_else(|| {
                 self.env
                     .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-                    .map(|(name, value)| (name, value))
+                    .find_map(|(name, value)| name.eq_ignore_ascii_case("PATH").then_some(value))
             })
-            .map(|(_, value)| value.clone())
+            .cloned()
     }
 
     fn pane_defaults(&self, local: bool) -> PaneDefaults {

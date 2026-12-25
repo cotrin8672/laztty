@@ -370,7 +370,7 @@ declare module "laztty" {
        */
       startMaximized?: boolean;
       /**
-       * 分割・カーソル・履歴スクロールのアニメーション。
+       * 分割・カーソル・履歴スクロール・タイトルバーのアニメーション。
        * "system" は Windows の設定に従う。"off" は laztty だけ無効にする。
        * @defaultValue "system"
        * 反映: 各ウィンドウの起動・再読み込み時

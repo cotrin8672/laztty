@@ -35,7 +35,7 @@ pub(crate) fn apply_setting_change(
     split_transition: &mut Option<SplitTransition>,
     renderer: &mut Renderer,
 ) -> bool {
-    *animations_enabled = !disable_motion && crate::host::motion::client_animations_enabled();
+    *animations_enabled = crate::host::motion::client_animations_enabled(disable_motion);
     if *animations_enabled {
         return true;
     }
