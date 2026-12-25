@@ -238,6 +238,7 @@ mod tests {
                 if !curve.presented(frame, INTERVAL) {
                     break;
                 }
+                assert!(steps.len() < 100, "the glide never landed");
                 frame = curve.deadline.take().unwrap();
             }
             // The first frame responds with a visible part of the notch, and
@@ -332,10 +333,13 @@ mod tests {
         let mut edge = WheelCurve::new(0.05, Some(&original));
         assert_eq!(edge.speed, 0.05 / TAU_MS);
         let mut total = 0.;
+        let mut frames = 0;
         while let Some(frame) = edge.deadline.take() {
             total += edge.step(frame, INTERVAL);
             assert!(total <= 0.05 + 1e-12, "passed the bound: {total}");
             edge.presented(frame, INTERVAL);
+            frames += 1;
+            assert!(frames < 100, "the glide never landed");
         }
         assert!((total - 0.05).abs() < 1e-12);
         assert_eq!(edge.remaining(), 0.);
@@ -364,6 +368,7 @@ mod tests {
                 }
             }
             frame += INTERVAL;
+            assert!(steps.len() < 1000, "the glide never landed");
         }
         steps
     }
@@ -424,6 +429,9 @@ mod tests {
         assert_eq!(reversed.remaining(), -2.);
         let same_dir_unaccumulated = retarget_wheel_curve(Some(&first), 3., false, |d| d).unwrap();
         assert_eq!(same_dir_unaccumulated.remaining(), 3.);
+        // Zero-row input requests nothing, even during a glide.
+        assert_eq!(WheelCurve::requested_distance(0., Some(&accumulated)), 0.);
+        assert!(retarget_wheel_curve(Some(&accumulated), 0., true, |d| d).is_none());
     }
 
     #[test]
