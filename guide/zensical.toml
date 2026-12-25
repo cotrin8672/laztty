@@ -20,10 +20,11 @@ nav = [
   { "カスタマイズ" = [
     { "設定の基本" = "customize/config.md" },
     { "キーを割り当てる" = "customize/keymap.md" },
+    { "サイドバーを作る" = "customize/sidebar.md" },
     { "Lua から移行する" = "customize/migrate-from-lua.md" },
   ] },
   { "リファレンス" = [
-    { "イベント" = "reference/events.md" },
+    { "状態とイベント" = "reference/api.md" },
     { "Orzma v2" = "protocol/orzma-v2.md" },
   ] },
   { "開発者向け" = [

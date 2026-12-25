@@ -43,7 +43,7 @@ WebView のデモは HTML を APC で端末に送り、ページ内の操作を�
 - **タブとペイン**は左サイドバーのクリックや TypeScript のキー割り当てから操作できます。ペイン間の境界やサイドバーとの境界をドラッグすると、分割の比率やサイドバーの幅を変えられます。分割・閉じる操作では、端末の文字やペイン内 WebView がレイアウトの変化に追従します。Windows 11 の Desktop Acrylic ではウィンドウの外周やペイン間の隙間に背後が透けます。[キー割り当て](guide/docs/customize/keymap.md)
 - **履歴**は通常画面で縦ホイール 1 目盛りにつき 3 行ずつ滑らかにスクロールします。出力に結びついた WebView と Kitty Graphics Protocol の画像も、文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間) · [画像表示](docs/kitty-graphics.md)
 - **テキスト選択**では、ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選べます。Alt+左ドラッグで矩形選択し、ボタンを離すと選択範囲をコピーします。HTTP・HTTPS のリンクと OSC 8 で付けたリンクはクリックで開きます。
-- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。`on("commandFinished", ...)` で終了コードを受け取れます。[シェル統合](guide/docs/use/shell-integration.md) · [終了通知](guide/docs/reference/events.md#events)
+- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。`on("commandFinished", ...)` で終了コードを受け取れます。[シェル統合](guide/docs/use/shell-integration.md) · [終了通知](guide/docs/reference/api.md#events)
 - **ウィンドウ**は上端にポインターを合わせるとタイトルバーが下に開き、Windows 11 標準と同じ見た目の最小化・最大化・閉じるボタンが現れます。最大化ボタンにポインターを合わせるとスナップレイアウトを選べます。タイトルバーのドラッグまたは本文の Ctrl+Shift+左ドラッグで移動し、縁をドラッグしてサイズを変更できます。エクスプローラーのファイルやフォルダーをペインへドロップすると、起動したシェルに合わせた形式でパスを挿入します。
 
 起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.ts` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[TypeScript 設定ガイド](guide/docs/customize/config.md)
