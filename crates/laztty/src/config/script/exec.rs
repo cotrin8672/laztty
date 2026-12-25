@@ -1,6 +1,6 @@
 //! Asynchronous `exec` command runner for configuration scripts.
 
-use laztty_win_ipc::job::{JobChild, JobObject, SpawnOptions};
+use laztty_win_ipc::process::job::{JobChild, JobObject, SpawnOptions};
 use rune_psychoscript::{Completer, Data};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},

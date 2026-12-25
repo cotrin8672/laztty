@@ -1,7 +1,5 @@
 //! Windows local IPC runtime, security descriptors and named pipes.
 
-#[cfg(windows)]
-pub mod job;
 pub mod package;
 #[cfg(windows)]
 pub mod pipe;

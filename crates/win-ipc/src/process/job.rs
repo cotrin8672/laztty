@@ -430,7 +430,7 @@ mod tests {
         let args = vec![
             program.clone(),
             OsString::from("--exact"),
-            OsString::from("job::tests::grandchild_helper"),
+            OsString::from("process::job::tests::grandchild_helper"),
             OsString::from("--nocapture"),
         ];
         let env = vec![
