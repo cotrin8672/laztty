@@ -111,6 +111,7 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
     for (scope, host_desktop, file_allowed) in [
         (Scope::SshShare, false, false),
         (Scope::SshShare, true, false),
+        (Scope::Logon, false, false),
         (Scope::Logon, true, true),
     ] {
         let (h, mut view, _, initial) = start(scope);
