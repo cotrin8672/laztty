@@ -561,6 +561,50 @@ mod tests {
     }
 
     #[test]
+    fn escaped_text_is_bounded_by_encoded_json_line_not_only_decoded_bytes() {
+        let encoded = |text: String| {
+            let mut data = serde_json::to_vec(&Control::SendText { pane_id: 17, text }).unwrap();
+            data.push(b'\n');
+            data
+        };
+        let fitting = "\0".repeat((MAX_REQUEST_BYTES - encoded(String::new()).len()) / 6);
+        let too_large = fitting.clone() + "\0";
+        let mut input = encoded(fitting.clone());
+        assert!(input.len() <= MAX_REQUEST_BYTES);
+        let rejected = encoded(too_large);
+        assert!(rejected.len() > MAX_REQUEST_BYTES);
+        input.extend_from_slice(&rejected);
+        input.extend_from_slice(b"{\"op\":\"panes\"}\n");
+        let mut output = Vec::new();
+        let mut count = 0;
+        serve(input.as_slice(), &mut output, |operation| {
+            count += 1;
+            match operation {
+                Control::SendText { pane_id, text } => {
+                    assert_eq!(pane_id, 17);
+                    assert_eq!(text, fitting);
+                    Ok(Reply::Controlled(ControlReply::Sent {}))
+                }
+                Control::Panes {} => {
+                    Ok(Reply::Controlled(ControlReply::Panes { panes: Vec::new() }))
+                }
+                _ => panic!("unexpected operation"),
+            }
+        })
+        .unwrap();
+        assert_eq!(count, 2);
+        let lines = String::from_utf8(output).unwrap();
+        let replies = lines
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["result"], "sent");
+        assert_eq!(replies[1]["error"], "control request exceeds 262144 bytes");
+        assert_eq!(replies[2]["result"], "panes");
+    }
+
+    #[test]
     fn stdio_stops_after_transport_failure() {
         let input = b"{\"op\":\"panes\"}\n{\"op\":\"panes\"}\n{\"op\":\"panes\"}\n";
         let mut count = 0;

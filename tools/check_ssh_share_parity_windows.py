@@ -313,6 +313,16 @@ def cli_scenario(test, desktop, proof_dir):
         assert ssh["result"] == "created" and ssh["pane_id"] != pane
         test.record("SSH split and new tab preserved argv and resolved cwd on host")
         before = cli_json(test, "panes", name, *SHARED)
+        # Focus/resize now share PaneTarget with the new actions. Exercise
+        # their actual explicit remote resolution without selecting any GUI.
+        assert cli_json(test, "focus", name, *REMOTE, "--pane-id", str(pane), "--right") == {
+            "result": "focused", "moved": False,
+        }
+        assert cli_json(test, "resize", name, *REMOTE, "--pane-id", str(pane),
+                        "--right", "--cells", "1") == {"result": "resized", "resized": True}
+        resized = cli_json(test, "panes", name, *SHARED)
+        assert resized != before
+        before = resized
         replies = exchange(test, name, [
             {"op": "panes"},
             {"op": "resize", "pane_id": pane, "direction": "right", "cells": 1},

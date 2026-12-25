@@ -146,18 +146,14 @@ enum SessionCommand {
     /// Move the view focused on this pane to a neighboring pane.
     Focus {
         #[command(flatten)]
-        target: control::ControlTarget,
-        #[arg(long, value_name = "ID")]
-        pane_id: Option<u64>,
+        target: control::PaneTarget,
         #[command(flatten)]
         direction: control::DirectionArgs,
     },
     /// Move the divider next to a pane by the specified positive cell count.
     Resize {
         #[command(flatten)]
-        target: control::ControlTarget,
-        #[arg(long, value_name = "ID")]
-        pane_id: Option<u64>,
+        target: control::PaneTarget,
         #[command(flatten)]
         direction: control::DirectionArgs,
         #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
@@ -416,32 +412,19 @@ fn execute_control(command: SessionCommand) -> Result<()> {
             ssh_host,
             launch,
         } => target.resolve()?.new_tab(pane_id, select, ssh_host, launch),
-        SessionCommand::Focus {
-            target,
+        SessionCommand::Focus { target, direction } => target.request(|pane_id| Control::Focus {
             pane_id,
-            direction,
-        } => {
-            let target = target.resolve()?;
-            let pane_id = target.pane(pane_id)?;
-            target.request(Control::Focus {
-                pane_id,
-                direction: direction.into_direction(),
-            })
-        }
+            direction: direction.into_direction(),
+        }),
         SessionCommand::Resize {
             target,
-            pane_id,
             direction,
             cells,
-        } => {
-            let target = target.resolve()?;
-            let pane_id = target.pane(pane_id)?;
-            target.request(Control::Resize {
-                pane_id,
-                direction: direction.into_direction(),
-                cells,
-            })
-        }
+        } => target.request(|pane_id| Control::Resize {
+            pane_id,
+            direction: direction.into_direction(),
+            cells,
+        }),
         SessionCommand::ActivateTab {
             target,
             tab_id,

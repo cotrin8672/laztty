@@ -77,6 +77,55 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     assert!(rejected.is_err());
     assert_eq!(layout(&b), split_layout);
 
+    // Check the real Control handler's decoded byte bound without feeding
+    // a large payload into the child. A nonexistent pane proves whether
+    // validation reached target lookup, and avoids a timing-based PTY test.
+    let missing = u64::MAX;
+    let exact = "界".repeat((256 * 1024) / 3) + "x";
+    assert_eq!(exact.len(), 256 * 1024);
+    for (operation, expected) in [
+        (
+            Control::SendText {
+                pane_id: missing,
+                text: exact.clone(),
+            },
+            format!("pane {missing} is unavailable"),
+        ),
+        (
+            Control::SendText {
+                pane_id: missing,
+                text: exact + "x",
+            },
+            "text exceeds 256 KiB".into(),
+        ),
+        (
+            Control::NewTab {
+                source_pane: Some(missing),
+                select: true,
+                ssh_host: None,
+                cwd: None,
+                argv: vec![],
+            },
+            format!("pane {missing} is unavailable"),
+        ),
+    ] {
+        let error = b
+            .server
+            .request(
+                &mut None,
+                Request::Control {
+                    name: NAME.into(),
+                    session_id: None,
+                    operation,
+                },
+                std::process::id(),
+            )
+            .err()
+            .expect("request should be rejected");
+        assert_eq!(error.to_string(), expected);
+    }
+    assert_eq!(layout(&b), split_layout);
+
     // CLI split doesn't navigate an attached GUI. Give both paths the same focused source.
     for (h, view) in [(&a, &mut gui_view), (&b, &mut control_view)] {
         gui(h, view, Command::FocusPane(start));

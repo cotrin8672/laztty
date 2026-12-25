@@ -443,9 +443,7 @@ fn shared_control_commands_route_to_the_explicit_host_without_generation_forward
                 SessionCommand::Panes { target, .. }
                 | SessionCommand::Split { target, .. }
                 | SessionCommand::NewTab { target, .. }
-                | SessionCommand::Control { target, .. }
-                | SessionCommand::Focus { target, .. }
-                | SessionCommand::Resize { target, .. } => {
+                | SessionCommand::Control { target, .. } => {
                     target.resolve_with(|_| None).unwrap().target
                 }
                 _ => panic!("unexpected command for {args:?}"),

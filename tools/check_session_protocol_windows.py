@@ -736,6 +736,29 @@ def check_control_cli(binary, working, submit, admin, stack):
             after = next(pane["rect"][0] for pane in first.last["panes"] if pane["id"] == b)
             assert after == before + 3, (before, after)
 
+            # Exercise the added operations through the same live JSONL
+            # client too. The existing single-shot checks above remain.
+            assert exchange({"op": "activate-tab", "pane_id": b, "tab_id": initial["tab_id"]}) == {
+                "result": "activated", "moved": False,
+            }
+            require_focus(first, b)
+            require_focus(second, a)
+            assert exchange({"op": "activate-tab-relative", "pane_id": b, "offset": 1}) == {
+                "result": "activated", "moved": True,
+            }
+            require_focus(first, tab["pane_id"])
+            require_focus(second, a)
+            assert exchange({"op": "activate-tab-relative", "pane_id": tab["pane_id"], "offset": -1}) == {
+                "result": "activated", "moved": True,
+            }
+            require_focus(first, b)
+            assert exchange({"op": "send-text", "pane_id": a, "text": "history\r"}) == {"result": "sent"}
+            text = wait_until(lambda _: exchange({"op": "get-text", "pane_id": a, "lines": 128}),
+                              lambda reply: "WLOG CLI 000" in reply.get("text", ""), "JSONL terminal text")
+            assert text["result"] == "text", text
+            assert exchange({"op": "clear-scrollback", "pane_id": a}) == {"result": "cleared"}
+            assert "WLOG CLI 000" not in exchange({"op": "get-text", "pane_id": a, "lines": 128})["text"]
+
             first.close()
             second.close()
             detached = exchange({"op": "new-tab", "cwd": caller_cwd.name,
@@ -746,6 +769,13 @@ def check_control_cli(binary, working, submit, admin, stack):
             detached_panes = {pane["pane_id"]: pane for pane in exchange({"op": "panes"})["panes"]}
             assert detached_panes.keys() == {a, b, tab["pane_id"], detached["pane_id"]}, detached_panes
             assert Path(detached_panes[detached["pane_id"]]["cwd"]).samefile(caller_cwd)
+            assert exchange({"op": "close-pane", "pane_id": b}) == {
+                "result": "closed", "session_ended": False,
+            }
+            assert b not in {item["pane_id"] for item in exchange({"op": "panes"})["panes"]}
+            assert exchange({"op": "close-tab", "pane_id": tab["pane_id"]}) == {
+                "result": "closed", "session_ended": False,
+            }
             bridge.stdin.close()
             assert bridge.wait(TIMEOUT) == 0, bridge.stderr.read()
             assert not bridge.stdout.read(), "extra reply on EOF"
@@ -754,14 +784,7 @@ def check_control_cli(binary, working, submit, admin, stack):
                 bridge.kill()
             bridge.wait(TIMEOUT)
 
-    # Close a specific pane then specific tabs, including the last pane path.
-    assert cli_json("close-pane", name, "--pane-id", str(b), "--yes") == {
-        "result": "closed", "session_ended": False,
-    }
-    assert b not in {item["pane_id"] for item in cli_json("panes", name)}
-    assert cli_json("close-tab", name, "--pane-id", str(tab["pane_id"]), "--yes") == {
-        "result": "closed", "session_ended": False,
-    }
+    # Finish the detached layout through the single-shot commands, including the last pane.
     assert cli_json("close-tab", name, "--pane-id", str(detached["pane_id"]), "--yes") == {
         "result": "closed", "session_ended": False,
     }

@@ -107,13 +107,13 @@ impl Live {
                 select,
                 ssh_host,
             } => {
-                let view = self.control_view(source_pane, select)?;
                 let directory = if let Some(pane) = source_pane {
                     self.require_pane(pane)?;
                     self.pane_cwd(pane, cwd.as_deref())?
                 } else {
                     resolve_cwd(self.launch.directory.clone(), cwd.as_deref())
                 };
+                let view = self.control_view(source_pane, select)?;
                 self.open_external(view, None, argv, directory, ssh_host)
             }
             _ => unreachable!("not a launch operation"),
