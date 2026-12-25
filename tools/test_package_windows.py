@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -16,24 +15,6 @@ from distribution_desktop.bundle import (
     RUNTIME, SERVER_IMAGE, SIGNATURE, SPLIT_FORMAT, extract, verify_generation_manifest,
     verify_runtime_manifest,
 )
-
-
-def write_fake_x64_pe(path: Path) -> None:
-    pe_offset = 0x80
-    buf = bytearray(pe_offset + 6)
-    buf[0x3C:0x40] = struct.pack("<I", pe_offset)
-    buf[pe_offset:pe_offset + 6] = b"PE\0\0" + struct.pack("<H", 0x8664)
-    path.write_bytes(buf)
-
-
-def populate_distribution(root: Path) -> None:
-    for name in package_windows.REQUIRED_FILES:
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if name in package_windows.X64_BINARIES:
-            write_fake_x64_pe(path)
-        else:
-            path.write_text(f"fixture: {name}\n", encoding="utf-8")
 
 
 class RuntimeEvidenceTests(unittest.TestCase):
@@ -145,105 +126,38 @@ class PackageWindowsTests(unittest.TestCase):
             for name in ("laztty.exe", "conpty.dll", "OpenConsole.exe"):
                 (root / name).write_bytes(name.encode())
             with self.assertRaises(FileNotFoundError):
-                package_windows.runtime_manifest(root, split=True)
+                package_windows.runtime_manifest(root)
             server = root / "laztty-server.exe"
             server.write_bytes(b"laztty.exe")
             with self.assertRaisesRegex(ValueError, "different images"):
-                package_windows.runtime_manifest(root, split=True)
+                package_windows.runtime_manifest(root)
             server.write_bytes(b"laztty-server.exe")
             fixture = package_windows.ROOT / "tests/fixtures/split-runtime-v1.json"
-            self.assertEqual(package_windows.runtime_manifest(root, split=True),
+            self.assertEqual(package_windows.runtime_manifest(root),
                              fixture.read_text(encoding="utf-8"))
 
-    def test_legacy_package_rejects_split_material_before_writing_zip(self):
-        for marker in ("laztty-server.exe", "LAZTTY-RUNTIME.SIG"):
-            with self.subTest(marker=marker), TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                populate_distribution(root)
-                (root / marker).write_bytes(b"split")
-                with self.assertRaisesRegex(ValueError, "signed packaging"):
-                    package_windows.package_release(
-                        root, root / "out", version="test", download_base="https://example.invalid")
-                self.assertFalse((root / "out").exists())
-
-    def test_release_requires_staged_runtime_notices(self):
-        for name in ("ConPTY-LICENSE.txt", "Ghostty-VT-LICENSE.txt", "Orzma-LICENSE.txt"):
-            with self.subTest(name=name), TemporaryDirectory() as tmp:
-                source = Path(tmp) / "dist"
-                output = Path(tmp) / "out"
-                populate_distribution(source)
-                (source / name).unlink(missing_ok=True)
-                with self.assertRaisesRegex(ValueError, f"missing distribution file {name}"):
-                    package_windows.package_release(source, output, version="1.0.0",
-                                                    download_base="https://example.invalid")
-                self.assertFalse(output.exists())
-
-    def test_package_release_renders_from_canonical_manifest(self):
-        with TemporaryDirectory() as tmp:
-            source = Path(tmp) / "dist"
-            output = Path(tmp) / "out"
-            populate_distribution(source)
-            write_fake_x64_pe(source / "laztty-view.exe")  # A stale build must never ship.
-            write_fake_x64_pe(source / "integrations/neovim/Laztty-Server.exe")
-            (source / "laztty-runtime.json").write_text("stale", encoding="utf-8")
-
-            archive, manifest_path = package_windows.package_release(
-                source,
-                output,
-                version="0.4.0",
-                download_base="https://example.invalid/releases/download/v0.4.0/",
-            )
-
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            with ZipFile(archive) as package:
-                self.assertNotIn("laztty-view.exe", package.namelist())
-                self.assertNotIn("integrations/neovim/Laztty-Server.exe", package.namelist())
-                self.assertEqual(package.namelist().count("laztty-runtime.json"), 1)
-                runtime = json.loads(package.read("laztty-runtime.json"))
-                self.assertEqual(set(runtime), {"laztty.exe", "OpenConsole.exe", "conpty.dll"})
-                for name, expected in runtime.items():
-                    self.assertEqual(hashlib.sha256(package.read(name)).hexdigest(), expected)
-            rendered = json.loads(manifest_path.read_text(encoding="utf-8"))
-            canonical = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
-
-            self.assertEqual(rendered["version"], "0.4.0")
-            self.assertEqual(
-                rendered["architecture"]["64bit"]["url"],
-                "https://example.invalid/releases/download/v0.4.0/laztty-windows-x64.zip",
-            )
-            self.assertEqual(rendered["architecture"]["64bit"]["hash"], digest)
-            self.assertEqual(rendered["bin"], ["laztty.exe"])
-            for key in ("description", "homepage", "license", "shortcuts", "checkver", "autoupdate"):
-                self.assertEqual(rendered[key], canonical[key])
-
-    def test_previous_two_shim_bucket_does_not_require_or_advertise_retired_viewer(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "dist"
-            populate_distribution(source)
-            public = json.loads(package_windows.DEFAULT_MANIFEST.read_bytes())
-            public.update(version="0.4.0", bin=["laztty.exe", "laztty-view.exe"])
-            bucket = root / "public.json"
-            bucket.write_text(json.dumps(public), encoding="utf-8")
-            _, rendered = package_windows.package_release(source, root / "out", version="0.5.0",
-                download_base="https://example.invalid/v0.5.0", manifest_template=bucket)
-            self.assertEqual(json.loads(rendered.read_bytes())["bin"], ["laztty.exe"])
-            self.assertEqual(json.loads(bucket.read_bytes()), public)
-
-    def test_package_release_rejects_missing_manifest_bin(self):
-        with TemporaryDirectory() as tmp:
-            source = Path(tmp) / "dist"
-            output = Path(tmp) / "out"
-            populate_distribution(source)
-            (source / "laztty.exe").unlink()
-
-            with self.assertRaisesRegex(ValueError, "missing distribution file laztty.exe"):
-                package_windows.package_release(
-                    source,
-                    output,
-                    version="0.4.0",
-                    download_base="https://example.invalid/releases/download/v0.4.0",
-                )
+    def test_render_manifest_updates_release_fields_without_mutating_template(self):
+        canonical = json.loads(package_windows.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+        template = json.loads(json.dumps(canonical))
+        template["bin"] = ["laztty.exe", "laztty-view.exe"]
+        original = json.loads(json.dumps(template))
+        rendered = package_windows.render_manifest(
+            template,
+            version="0.4.0",
+            download_base="https://example.invalid/releases/download/v0.4.0/",
+            archive_name="laztty-windows-x64.zip",
+            digest="0" * 64,
+        )
+        self.assertEqual(rendered["version"], "0.4.0")
+        self.assertEqual(
+            rendered["architecture"]["64bit"]["url"],
+            "https://example.invalid/releases/download/v0.4.0/laztty-windows-x64.zip",
+        )
+        self.assertEqual(rendered["architecture"]["64bit"]["hash"], "0" * 64)
+        self.assertEqual(rendered["bin"], ["laztty.exe"])
+        for key in ("description", "homepage", "license", "shortcuts", "checkver", "autoupdate"):
+            self.assertEqual(rendered[key], canonical[key])
+        self.assertEqual(template, original)
 
 
 class NativeRolloutPreflightTests(unittest.TestCase):

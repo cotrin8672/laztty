@@ -65,6 +65,12 @@ class SplitRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.assemble()
 
+    def test_stage_rejects_missing_license(self):
+        (self.stage / "ConPTY-LICENSE.txt").unlink()
+        with self.assertRaisesRegex(ValueError, "unexpected unsigned staging layout"):
+            self.assemble()
+        self.assertFalse(self.candidate.exists())
+
     def test_zip_and_manifest_cannot_change_after_acceptance(self):
         digest = self.assemble()
         path = self.candidate / "laztty.json"

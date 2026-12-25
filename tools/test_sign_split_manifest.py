@@ -13,7 +13,7 @@ import sign_split_manifest as signer
 class Signing(unittest.TestCase):
     def setUp(self):
         hashes = {name: sha256(name.encode()).hexdigest() for name in signer.IMAGES}
-        self.body = signer.encode_runtime_manifest(hashes, split=True).encode()
+        self.body = signer.encode_runtime_manifest(hashes).encode()
         self.encoded = base64.b64encode(self.body).decode()
         self.digest = sha256(self.body).hexdigest()
         self.key = Ed25519PrivateKey.generate()

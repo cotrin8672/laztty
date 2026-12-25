@@ -16,7 +16,7 @@ WebView のデモには `laztty test webview` を使う。対話シェルから�
 
 ### 起動中のセッションを保った更新
 
-日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。単一 exe の開発ビルドは、サーバーを自分の exe からその場で起動する。世代を `%LOCALAPPDATA%\laztty\runtimes` に固定するのは分離版だけ。分離版では、Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
+分離版の配布 ZIP だけが `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe`・`laztty-server.exe` の SHA-256 を記録する。単一 exe の開発ビルドは、サーバーを自分の exe からその場で起動する。世代を `%LOCALAPPDATA%\laztty\runtimes` に固定するのは分離版だけ。分離版では、Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
 
 ZIP は更新のたびに別のフォルダーに展開し、新しいフォルダーの `laztty.exe` を起動する。新しいセッションはその版で作られる。`session list` と `session recover --list` では以前の版も探し、既存のセッションの接続や復旧には対応する版のクライアントを起動する。切り戻すときは元のフォルダーの exe を起動する。保存形式の自動変換は行わない。
 
@@ -24,11 +24,11 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 ### 分離版の配布検証（準備段階）
 
-配布と CI の画面テストは分離版で行う。単一 exe は `cargo run` やカバレッジ計測に使う開発用ビルドで、配布しない。現行の梱包処理は、サーバー exe または分離シグネチャが残るフォルダーを単一 exe 版として再梱包しない。
+配布と CI の画面テストは分離版で行う。単一 exe は `cargo run` やカバレッジ計測に使う開発用ビルドで、配布しない。
 
 分離版の開発・検証ビルドとして、[README の分離版コマンド](../README.md#開発と検証)（`uv run --script tools/build_split_fixture_windows.py --one-generation --out <出力先>`）で 1 世代の署名付きの分離版 ZIP（`laztty-windows-x64.zip` と `laztty.json`）を `<出力先>` に作れる。Cargo プロファイル `fixture` を使い、最適化は release と同じで、ワークスペースのクレートだけ debug assertion を有効にする。GUI とサーバーを別々の Cargo 呼び出しでビルドして同じ使い捨て公開鍵を組み込み、梱包時だけ対応する秘密鍵でマニフェストにシグネチャを付ける（秘密鍵は保存しない）。この開発・検証用 ZIP は公開リリースではない。
 
-分離版では、最終処理後の 4 ファイルで [runtime_manifest(source, split=True)](../tools/package_windows.py) を作成する。UTF-8・末尾 LF 込みの原文を `laztty-runtime.json`、その原文に対する 64 バイトの Ed25519 シグネチャを `laztty-runtime.sig` とする。[両 exe 共通の検証処理](../crates/win-ipc/src/package.rs) は、ビルドに固定した公開鍵だけを受け付ける。鍵の移行中は新旧の公開鍵を同時に指定できる。配布用の検証鍵は [build.rs](../crates/laztty/src/session_pipe/build.rs) の `APPROVED_KEYS` に固定済みで、0.6.0 はこの鍵で出荷した。開発・テスト鍵を配布に使わない。
+分離版では、最終処理後の 4 ファイルで [runtime_manifest(source)](../tools/package_windows.py) を作成する。UTF-8・末尾 LF 込みの原文を `laztty-runtime.json`、その原文に対する 64 バイトの Ed25519 シグネチャを `laztty-runtime.sig` とする。[両 exe 共通の検証処理](../crates/win-ipc/src/package.rs) は、ビルドに固定した公開鍵だけを受け付ける。鍵の移行中は新旧の公開鍵を同時に指定できる。配布用の検証鍵は [build.rs](../crates/laztty/src/session_pipe/build.rs) の `APPROVED_KEYS` に固定済みで、0.6.0 はこの鍵で出荷した。開発・テスト鍵を配布に使わない。
 
 世代 ID は ASCII の `laztty-split-v1` と NUL に、`laztty.exe`、`conpty.dll`、`OpenConsole.exe`、`laztty-server.exe` の順で SHA-256 の生の 32 バイト値を連結し、全体を SHA-256 にかけた小文字の 16 進数。これは検索キーであり、起動時は固定したファイルと各役割のハッシュを別に照合する。検証失敗時に単一 exe 用の読み出しへ戻さない。
 

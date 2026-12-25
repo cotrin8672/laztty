@@ -88,7 +88,7 @@ def package_fixture(source, dest, signing_key):
             if machine != 0x8664:
                 raise RuntimeError(f"{name} must be a Windows x64 image")
     hashes = {name: sha256(source / name) for name in IMAGES}
-    body = encode_runtime_manifest(hashes, split=True).encode("utf-8")
+    body = encode_runtime_manifest(hashes).encode("utf-8")
     (source / RUNTIME_MANIFEST).write_bytes(body)
     (source / SIGNATURE).write_bytes(signing_key.sign(body))
     archive = dest / ARCHIVE
@@ -113,7 +113,7 @@ def build_fixture(dest, signing_key, image_version, env):
     server = cargo_image("laztty-server", "server-bin", image_version, env)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        stage_distribution(client, "x64", stage, write_runtime_manifest=False)
+        stage_distribution(client, "x64", stage)
         (stage / SERVER_IMAGE).write_bytes(server)
         return package_fixture(stage, dest, signing_key)
 

@@ -44,7 +44,7 @@ def main():
         root = Path(temp)
         stage = root / "unsigned"
         candidate = root / "fixture"
-        stage_distribution(cargo_image("laztty", "client", "8.3", env), "x64", stage, write_runtime_manifest=False)
+        stage_distribution(cargo_image("laztty", "client", "8.3", env), "x64", stage)
         (stage / release.SPLIT_SERVER).write_bytes(cargo_image("laztty-server", "server-bin", "8.3", env))
         body = release.runtime_body(lambda name: (stage / name).read_bytes())
         (stage / release.RUNTIME_MANIFEST).write_bytes(body)
@@ -54,7 +54,7 @@ def main():
         digest = release.assemble(stage, signature, candidate, VERSION, pins)
         reconcile_candidate(candidate, digest)
         release.verify(candidate, VERSION, digest, pins)
-        scoop_rollout(candidate / release.ARCHIVE, split=True)
+        scoop_rollout(candidate / release.ARCHIVE)
         print("Fixture signature and isolated Scoop 0.5 to split update, rollback and clean install passed.")
 
 

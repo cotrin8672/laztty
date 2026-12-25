@@ -24,7 +24,7 @@ def checked_body(encoded, digest):
         raise ValueError("not a split manifest")
     if set(fields) != set(IMAGES) or not all(
         isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in fields.values()
-    ) or body != encode_runtime_manifest(fields, split=True).encode():
+    ) or body != encode_runtime_manifest(fields).encode():
         raise ValueError("expected canonical component hashes and exact manifest bytes")
     return body
 
