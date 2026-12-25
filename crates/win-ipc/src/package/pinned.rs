@@ -9,6 +9,7 @@ use std::{
     io::Read,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -21,6 +22,8 @@ pub struct PinnedRuntime {
     directory: PathBuf,
     _directory: File,
     held: Vec<(&'static str, File)>,
+    /// Last verified peer image; alive only while a connection keeps it open.
+    peer: Mutex<Option<(Role, Weak<File>)>>,
 }
 
 impl PinnedRuntime {
@@ -85,6 +88,7 @@ impl PinnedRuntime {
             directory: dir,
             _directory: guard,
             held,
+            peer: Mutex::default(),
         })
     }
 
@@ -110,13 +114,28 @@ impl PinnedRuntime {
 
     /// Also check the process token, endpoint generation and expected role at
     /// the caller. Neither a basename nor an endpoint's build string authenticates a peer.
-    pub fn pin_peer(&self, image: &Path, role: Role) -> Result<File> {
+    /// Keep the returned handle for the connection's lifetime.
+    pub fn pin_peer(&self, image: &Path, role: Role) -> Result<Arc<File>> {
         check_name(image, role)?;
         let file = pin_file(image)?;
+        if self.holds(&file, role) {
+            return Ok(Arc::new(file));
+        }
+        // Hash once even when several connections arrive together.
+        let mut peer = self.peer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((held_role, held)) = &*peer
+            && *held_role == role
+            && let Some(held) = held.upgrade()
+            && same_file(&held, &file)
+        {
+            return Ok(held);
+        }
         ensure!(
-            self.holds(&file, role) || sha256(&file)? == self.manifest.image(role),
+            sha256(&file)? == self.manifest.image(role),
             "unexpected peer executable"
         );
+        let file = Arc::new(file);
+        *peer = Some((role, Arc::downgrade(&file)));
         Ok(file)
     }
 
@@ -135,9 +154,12 @@ impl PinnedRuntime {
         self.held
             .iter()
             .find(|(name, _)| *name == role.filename())
-            .and_then(|(_, held)| FileIdentity::read(held))
-            .is_some_and(|id| FileIdentity::read(file).as_ref() == Some(&id))
+            .is_some_and(|(_, held)| same_file(held, file))
     }
+}
+
+fn same_file(a: &File, b: &File) -> bool {
+    FileIdentity::read(a).is_some_and(|id| FileIdentity::read(b).as_ref() == Some(&id))
 }
 
 fn check_name(image: &Path, role: Role) -> Result<()> {

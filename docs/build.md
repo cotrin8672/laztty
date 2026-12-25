@@ -16,7 +16,7 @@ WebView のデモには `laztty test webview` を使う。対話シェルから�
 
 ### 起動中のセッションを保った更新
 
-日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。通常権限でローカルのセッションサーバーを自動起動するときは、この組を `%LOCALAPPDATA%\laztty\runtimes\<laztty.exe の SHA-256>` に固定する。Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
+日常利用向けビルドと配布 ZIP は `laztty-runtime.json` に `laztty.exe`・`conpty.dll`・`OpenConsole.exe` の SHA-256 を記録する。単一 exe の開発ビルドは、サーバーを自分の exe からその場で起動する。世代を `%LOCALAPPDATA%\laztty\runtimes` に固定するのは分離版だけ。分離版では、Scoop の `current` が移っても、稼働中のサーバーは起動時と同じファイルを使い続ける。
 
 ZIP は更新のたびに別のフォルダーに展開し、新しいフォルダーの `laztty.exe` を起動する。新しいセッションはその版で作られる。`session list` と `session recover --list` では以前の版も探し、既存のセッションの接続や復旧には対応する版のクライアントを起動する。切り戻すときは元のフォルダーの exe を起動する。保存形式の自動変換は行わない。
 

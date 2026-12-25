@@ -352,7 +352,7 @@ class Motion:
         if len(browsers) != 1:
             raise RuntimeError(f"Expected one local WebView2 browser for GUI {self.window.pid}, found {browsers}")
         self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=browsers[0],
-                           loaded_runtime=loaded_runtime(owner, binaries, localappdata=self.case))
+                           loaded_runtime=loaded_runtime(owner, binaries))
         browser = WebView(self.window, port)
         try:
             self.report["webview"] = browser.state()

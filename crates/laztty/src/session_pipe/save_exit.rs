@@ -157,10 +157,11 @@ mod tests {
     fn unsigned_test_executable_is_not_a_shutdown_caller() {
         let (server, _client) = window_test_pair();
         let endpoint = endpoint(&"a".repeat(64)).unwrap();
+        let (access, pid, _image) = endpoint
+            .authenticate_client(&server, PeerImage::Logon)
+            .unwrap();
         assert_eq!(
-            endpoint
-                .authenticate_client(&server, PeerImage::Logon)
-                .unwrap(),
+            (access, pid),
             (super::super::Access::Owner, std::process::id())
         );
         assert!(

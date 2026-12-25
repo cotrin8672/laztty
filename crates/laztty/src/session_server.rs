@@ -116,7 +116,6 @@ fn optional_store(
 }
 
 pub(crate) fn run(scope: Scope) -> Result<()> {
-    let image = session_pipe::VerifiedImage::current(scope)?;
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
@@ -155,7 +154,6 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     session_pipe::listen(
         scope,
         &registration,
-        image,
         move || {
             shutdown
                 .as_ref()

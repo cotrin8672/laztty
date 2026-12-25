@@ -4,7 +4,6 @@ mod build;
 pub(crate) mod generations;
 pub(crate) mod handoff;
 mod identity;
-mod image;
 mod io_pipe;
 mod launch;
 mod save_exit;
@@ -19,7 +18,6 @@ pub(crate) fn verify_runtime() -> Result<()> {
     build::split().map(|_| ())
 }
 
-pub(crate) use image::VerifiedImage;
 pub(crate) use io_pipe::Pipe;
 #[cfg(all(test, feature = "server"))]
 pub(crate) use save_exit::issue_save_and_exit_for_test;
@@ -34,6 +32,8 @@ use laztty_win_ipc::{
     pipe::open_client_overlapped,
     security::{checked, win_error},
 };
+#[cfg(feature = "server")]
+use std::fs::File;
 #[cfg(feature = "server")]
 use std::sync::Arc;
 use std::{
@@ -106,7 +106,7 @@ pub(crate) fn endpoint_name(scope: Scope) -> Result<String> {
 
 enum PeerImage<'a> {
     Logon,
-    Legacy(&'a str),
+    Combined(&'a str),
     Split(&'a PinnedRuntime, Role),
     Signed {
         role: Role,
@@ -176,7 +176,7 @@ impl Endpoint {
             return Ok(PeerImage::Split(package, role));
         }
         Ok(match self.scope {
-            Scope::SshShare => PeerImage::Legacy(&self.build),
+            Scope::SshShare => PeerImage::Combined(&self.build),
             Scope::Logon => PeerImage::Logon,
         })
     }
@@ -195,36 +195,31 @@ impl Endpoint {
     }
 
     #[cfg(feature = "server")]
-    fn client(&self, pipe: &Pipe) -> Result<(Access, u32)> {
+    fn client(&self, pipe: &Pipe) -> Result<(Access, u32, Option<Arc<File>>)> {
         self.authenticate_client(pipe, self.expected(Role::Client)?)
     }
 
     #[cfg(feature = "server")]
-    fn authenticate_client(&self, pipe: &Pipe, expected: PeerImage<'_>) -> Result<(Access, u32)> {
+    fn authenticate_client(
+        &self,
+        pipe: &Pipe,
+        expected: PeerImage<'_>,
+    ) -> Result<(Access, u32, Option<Arc<File>>)> {
         let mut pid = 0;
         // SAFETY: `pipe` is a live named pipe handle and `pid` is a valid out-pointer.
         checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })
             .context("identify the session client")?;
-        let access = self.identity.check_peer(pid, self.scope, expected)?;
-        Ok((access, pid))
+        let (access, image) = self.identity.check_peer(pid, self.scope, expected)?;
+        Ok((access, pid, image))
     }
 }
 
 #[cfg(feature = "client")]
 pub(crate) fn connect(scope: Scope, start: bool) -> Result<Pipe> {
-    let image = if start {
-        VerifiedImage::current(scope)?
-    } else {
-        None
-    };
-    connect_endpoint(&Endpoint::current(scope)?, start, image)
+    connect_endpoint(&Endpoint::current(scope)?, start)
 }
 
-fn connect_endpoint(
-    endpoint: &Endpoint,
-    start: bool,
-    mut image: Option<VerifiedImage>,
-) -> Result<Pipe> {
+fn connect_endpoint(endpoint: &Endpoint, start: bool) -> Result<Pipe> {
     let scope = endpoint.scope;
     let mut deadline = Instant::now() + START_TIMEOUT;
     let mut launched = None;
@@ -251,7 +246,7 @@ fn connect_endpoint(
                     "cannot verify an independent session server in the remaining Windows job; start it outside that job and reconnect"
                 );
             } else {
-                match launch::start(scope, image.take().as_ref()) {
+                match launch::start(scope) {
                     Ok(child) => {
                         // Staging and hashing precede CreateProcessW. The
                         // server's own build check starts only after launch.
@@ -304,8 +299,7 @@ fn first_listener<T>(
             if win_error(&error, ERROR_ACCESS_DENIED) {
                 // A client can occupy the winner's first instance before it
                 // creates the next. Wait for it without launching another server.
-                connect_endpoint(endpoint, false, None)
-                    .context("confirm the existing session server")?;
+                connect_endpoint(endpoint, false).context("confirm the existing session server")?;
                 return Ok(None);
             }
             return Err(error).context("reserve the first local session pipe instance");
@@ -319,19 +313,17 @@ fn first_listener<T>(
 pub(crate) fn listen(
     scope: Scope,
     instance: &str,
-    image: Option<VerifiedImage>,
     save_and_exit: impl Fn() -> Result<()> + Send + 'static,
     accept: impl Fn(Pipe, Access, u32) + Send + Sync + 'static,
 ) -> Result<()> {
     let endpoint = Endpoint::current(scope)?;
     let security = endpoint.identity.security(scope)?;
     let Some((mut pending, _registration)) = first_listener(&endpoint, &security, || {
-        generations::register(&endpoint, instance, image.as_ref())
+        generations::register(&endpoint, instance)
     })?
     else {
         return Ok(());
     };
-    drop(image);
     let accept = Arc::new(accept);
     let (finished, mut stopping) = tokio::sync::watch::channel(false);
     if scope == Scope::Logon
@@ -355,11 +347,15 @@ pub(crate) fn listen(
                 Err(error) => return Err(error).context("prepare the next local session pipe"),
             }
         };
-        if connected && let Ok((access, peer_pid)) = endpoint.client(&pending) {
+        if connected && let Ok((access, peer_pid, image)) = endpoint.client(&pending) {
             let accept = Arc::clone(&accept);
+            // Keep the verified image open for the connection so later ones can reuse its hash.
             if let Err(error) = thread::Builder::new()
                 .name("laztty-session-client".to_owned())
-                .spawn(move || accept(pending, access, peer_pid))
+                .spawn(move || {
+                    let _image = image;
+                    accept(pending, access, peer_pid)
+                })
             {
                 tracing::error!("start a session connection: {error}");
             }
