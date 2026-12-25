@@ -488,6 +488,8 @@ impl AttachedWindow {
             self.pointer.present_history(&scene.panes, &scroll_offsets);
             self.retrying_present = false;
             self.present_surfaces(targets);
+            // The cell under a stationary pointer can change when a new frame lands.
+            self.update_link();
             self.wheel_presented(scroll_ack, std::time::Instant::now());
             self.present_program_prompt();
         } else {
