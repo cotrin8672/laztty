@@ -302,6 +302,13 @@ fn contextual_operators_gpu_pixels_and_boundaries() -> TestResult {
             .filter(|(a, b)| a != b)
             .count();
         assert!(difference > 0, "{operator} GPU pixels remained standalone");
+        gpu.font.set_ligatures(false);
+        assert_eq!(
+            gpu.render(&cells, cols, GridCursors::default())?,
+            caret,
+            "disabling ligatures must draw separate cells"
+        );
+        gpu.font.set_ligatures(true);
         assert_eq!(
             joined,
             gpu.render(&cells, cols, GridCursors::default())?,

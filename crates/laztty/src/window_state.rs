@@ -31,10 +31,11 @@ pub(crate) fn reset_minimized_motion(
 
 pub(crate) fn apply_setting_change(
     animations_enabled: &mut bool,
+    disable_motion: bool,
     split_transition: &mut Option<SplitTransition>,
     renderer: &mut Renderer,
 ) -> bool {
-    *animations_enabled = crate::host::motion::client_animations_enabled();
+    *animations_enabled = !disable_motion && crate::host::motion::client_animations_enabled();
     if *animations_enabled {
         return true;
     }

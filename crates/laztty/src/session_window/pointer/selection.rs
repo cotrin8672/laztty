@@ -128,6 +128,8 @@ impl AttachedWindow {
         if release {
             self.release_link();
             self.pointer.stop_selection(pane);
+        }
+        if release && self.options.copy_on_select {
             self.send(Command::History {
                 pane,
                 action: HistoryAction::Copy,

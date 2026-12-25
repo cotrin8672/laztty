@@ -203,6 +203,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             },
             clipboard: None,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
             offline_orzma_apc: false,
         },
@@ -325,6 +326,8 @@ fn configured_style_matches_direct_and_named_sessions() {
             palette_changed: change_palette,
             color: options.color_output,
             kitty_graphics: options.kitty_graphics,
+            terminal_settings: options.terminal_settings.clone(),
+            shell_env: options.shell_env.clone(),
             filter: Default::default(),
         }))
     };
@@ -1069,6 +1072,8 @@ pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
         resume_rules: Vec::new(),
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
+        terminal_settings: Default::default(),
+        shell_env: Default::default(),
         argv,
         ssh_host: None,
         cwd: std::env::current_dir()
