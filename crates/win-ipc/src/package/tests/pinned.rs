@@ -77,6 +77,10 @@ fn a_peer_copy_requires_the_right_role_and_signed_bytes() -> Result<()> {
     drop(held);
     fs::write(&client, "changed")?;
     assert!(runtime.pin_peer(&client, Role::Client).is_err());
+    assert!(fs::write(&other_client, "changed").is_err());
+    drop(other);
+    fs::write(&other_client, "changed")?;
+    assert!(runtime.pin_peer(&other_client, Role::Client).is_err());
     Ok(())
 }
 

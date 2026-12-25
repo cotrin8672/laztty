@@ -86,6 +86,25 @@ fn previous_runtime_directory_distinguishes_release_layout() {
 }
 
 #[test]
+fn collection_keeps_the_current_generation_and_removes_a_stopped_0_5_directory() {
+    let (_temp, mut registry) = fixture();
+    let old = legacy_dir(&registry);
+    let mut entry = serde_json::to_value(registration(&registry)).unwrap();
+    entry["owner"]["created"] = serde_json::json!(1);
+    atomic_write(
+        &registry.instance_file(&old),
+        &serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+    registry.build = "c".repeat(64);
+    let current = registry.split_dir();
+    ensure_private_directory(&current).unwrap();
+    registry.retire_others().unwrap();
+    assert!(!old.exists());
+    assert!(current.is_dir());
+}
+
+#[test]
 fn collection_rejects_unknown_members_without_partially_retiring_a_package() {
     let (_temp, registry) = fixture();
     let dir = legacy_dir(&registry);
