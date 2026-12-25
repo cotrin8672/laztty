@@ -129,23 +129,29 @@ def prepare(case, entry, *, acrylic_cards=False, fixture_mode="--fixture", cols=
         (case / pane).mkdir()
     argv = (sys.executable, str(entry), fixture_mode, str(case))
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in argv)
-    backdrop = "Acrylic" if acrylic_cards else "Disable"
+    backdrop = "acrylic" if acrylic_cards else "none"
     opacity = 0 if acrylic_cards else 1
     focus_bindings = """
-map.set('n', '<F2>', act.activate_pane_direction 'left')
-map.set('n', '<F3>', act.activate_pane_direction 'right')
-map.set('n', '<F10><F11>', 'seq<Esc>')
-map.set('n', '<F12>', function() return nil end)
-map.set('n', '<F12><F11>', 'long')
+keymap.set("n", "<F2>", action.focusPane("left"));
+keymap.set("n", "<F3>", action.focusPane("right"));
+keymap.set("n", "<F10><F11>", "seq<Esc>");
+keymap.set("n", "<F12>", () => "pass");
+keymap.set("n", "<F12><F11>", "long");
 """ if fixture_mode == "--pane-input-fixture" else ""
-    (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-local act, map = laztty.action, laztty.keymap
-map.set('n', '<F9>', act.split_pane {{ direction = 'right' }})
-{focus_bindings}return {{
-  default_prog = {{ {launch} }},
-  font = 'Consolas', font_size = 12, window_background_opacity = {opacity},
-  win32_system_backdrop = '{backdrop}', start_maximized = false,
-  initial_cols = {cols}, initial_rows = {ROWS},
-  colors = {{ background = '#17283f', foreground = '#efefef' }},
-}}
+    (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+config({{
+  shell: {{ program: [{launch}] }},
+  font: {{ family: "Consolas", size: 12 }},
+  window: {{
+    backdrop: {json.dumps(backdrop)},
+    opacity: {opacity},
+    startMaximized: false,
+    cols: {cols},
+    rows: {ROWS},
+  }},
+  colors: {{ background: "#17283f", foreground: "#efefef" }},
+}});
+keymap.set("n", "<F9>", action.splitPane("right"));
+{focus_bindings}
 """, encoding="utf-8")

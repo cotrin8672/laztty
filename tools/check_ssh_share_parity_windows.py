@@ -94,15 +94,14 @@ def argv(folder, label, *args):
 
 def lua(path, command, background):
     values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
-    path.write_text(f"""local l = require 'laztty'
-l.keymap.set('n', '<F9>', l.action.reload_configuration())
-return {{
-    default_prog = {{ {values} }},
-    -- The pixel probe checks the exact shared background, not an Acrylic composite.
-    win32_system_backdrop = "Disable", window_background_opacity = 1,
-    start_maximized = false,
-    colors = {{ background = "{background}", split = "#e46d29" }},
-}}
+    path.write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+keymap.set("n", "<F9>", action.reloadConfig());
+config({{
+  shell: {{ program: [{values}] }},
+  window: {{ backdrop: "none", opacity: 1, startMaximized: false }},
+  colors: {{ background: {json.dumps(background)}, split: "#e46d29" }},
+}});
 """, encoding="utf-8")
 
 
@@ -312,7 +311,7 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
     pane = new_session(test, desktop, name, proof_dir)
     profile_dir = test.root / "remote"
     profile_dir.mkdir()
-    profile = profile_dir / "laztty.lua"
+    profile = profile_dir / "laztty.ts"
     lua(profile, ["not-the-host-default.exe"], "#25374b")
     trace = test.output / "link-trace"
     trace.mkdir()

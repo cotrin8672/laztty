@@ -127,19 +127,21 @@ def retry_failed_shell(check, name, directory, hidden, profile, shell):
 
 def split_profile(check, shell, default, *, ask=False):
     check.env["PROMPT"] = CMD_PROMPT
-    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
+    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.ts"
     profile.parent.mkdir(exist_ok=True)
     argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [str(shell), *default])
-    profile.write_text(f"""local l = require 'laztty'
-local act, map = l.action, l.keymap
-map.set('n', '<F2>', act.split_pane {{ direction = 'Right' }})
-map.set('n', '<F4>', act.spawn_tab())
-map.set('n', '<F5>', act.activate_tab(0))
-map.set('n', '<F6>', act.activate_tab(1))
-return {{
-  default_prog = {{ {argv} }},
-  {'program_resume = { mode = "ask" },' if ask else ''}
-}}
+    resume = '\n    resume: "ask",' if ask else ""
+    profile.write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+keymap.set("n", "<F2>", action.splitPane("right"));
+keymap.set("n", "<F4>", action.newTab());
+keymap.set("n", "<F5>", action.activateTab(0));
+keymap.set("n", "<F6>", action.activateTab(1));
+config({{
+  shell: {{
+    program: [{argv}],{resume}
+  }},
+}});
 """, encoding="utf-8")
     return profile
 

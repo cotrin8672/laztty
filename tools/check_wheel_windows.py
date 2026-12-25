@@ -32,8 +32,10 @@ def measure(host, command, window_class, directory):
                      encoding="utf-8")
     args = [nvim, "-u", "NONE", "-i", "NONE", "-n", "-S", setup, lines]
     if host == "laztty auxiliary enabled":
-        config = directory / "auxiliary.lua"
-        config.write_text("return {report_unmodified_auxiliary_buttons = true}", encoding="utf-8")
+        config = directory / "auxiliary.ts"
+        config.write_text('import { config } from "laztty";\n'
+                          'config({ mouse: { reportUnmodifiedAuxiliaryButtons: true } });\n',
+                          encoding="utf-8")
         command = [*command, "--config-file", str(config)]
     proc = subprocess.Popen([*command, "--", *args], cwd=directory)
     rpc = []
