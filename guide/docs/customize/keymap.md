@@ -9,6 +9,7 @@ import { action, keymap } from "laztty";
 
 keymap.set("n", "<C-S-t>", action.newTab());
 keymap.set("n", "<F8>", action.splitPane("right"));
+keymap.set("n", "<F9>", action.reloadConfig());
 keymap.set("n", "<A-h>", action.focusPane("left"));
 ```
 
@@ -57,7 +58,7 @@ keymap.set("n", "<F6>", action.activateKeyTable("resize", { oneShot: false }));
 
 `oneShot` を `false` にすると、解除するまでキーテーブルが続きます。Esc に割り当てた `action.popKeyTable()` で通常の割り当てに戻ります。`oneShot` の既定値は `true` で、1 回のキー操作で解除します。
 
-## 条件で動きを変える
+## 条件で動きを変える { #key-functions }
 
 `rhs` に関数を渡すと、キーを押すたびにフォーカス中のペインの状態を受け取れます。`event.pane.userVars` には、ペインのプログラムが設定したユーザー変数が入ります。
 
@@ -72,7 +73,11 @@ keymap.set("n", "<C-h>", (event) => {
 });
 ```
 
-`"pass"` を返すとキーがペインへ送られ、Neovim のペインでは Ctrl+h を Neovim が受け取ります。何も返さないとキーは消費されます。関数が 10 ms を超えるかエラーになると、エラーが表示されキーはペインへ送られます。
+`"pass"` を返すとキーがペインへ送られ、Neovim のペインでは Ctrl+h を Neovim が受け取ります。何も返さないと（`undefined` または `null`）キーは消費されます。関数は `Promise`（`async` 関数）を返せません。関数が 100 ms を超えるかエラーになると、エラーが表示されキーはペインへ送られます。返したアクションの実行に失敗したときは、エラーを表示してキーを消費します。
+
+- `event.pane.userVars` は、ペインのプログラムが `OSC 1337;SetUserVar` で設定した値を Base64 デコードした文字列です。設定されていない名前は `undefined` です。
+- 関数を割り当てていないキーは関数を呼び出しません。WebView にフォーカスがあるときは関数を呼ばず、ページへキーを渡します（Leader の後やキーテーブル内のキーは消費します）。
+- smart-splits.nvim 連携は Neovim の中断・終了時に `IS_NVIM` を空文字列にします。空文字列も真になる可能性があるため、`if (event.pane.userVars.IS_NVIM)` ではなく `=== "true"` で判定してください。Neovim が終了処理を経ずに終わっても、シェルが OSC 133 のプロンプト開始を送るとそのペインの `IS_NVIM` を消します。
 
 ## 割り当てを消す・調べる
 
@@ -81,6 +86,7 @@ keymap.set("n", "<C-h>", (event) => {
 ```ts
 import { keymap } from "laztty";
 
+keymap.set("n", "<F8>", "<CR>");
 keymap.del("n", "<F8>");
 const bindings = keymap.list("resize");
 ```

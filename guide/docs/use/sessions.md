@@ -30,11 +30,11 @@ config({ shell: { resume: "ask" } });
 !!! warning "再開用の引数がディスクに保存されます"
     `"ask"` または allowlist にすると、アプリが報告した引数と作業フォルダーがディスクに保存されます。引数にパスワードや API キーを含むアプリを使う場合は、`"off"` のままにしてください。
 
-再開できるのは、OSC 7577 で再開候補を送るアプリだけです。規則の書き方など細かい決まりは、[型定義の `ResumeRules`](../types/laztty.d.ts)にあります。
+再開できるのは、OSC 7577 で再開候補を送るアプリだけです。規則の書き方など細かい決まりは、[設定の基本（アプリの再開候補を保存する）](../customize/config.md#resume)と[型定義の `ResumeRules`](../types/laztty.d.ts)にあります。
 
 ## 名前付きセッションと外部ツール
 
 - 名前付きセッションのペインは、別のシェルから `laztty session panes work`、`laztty session split work --pane-id 0 --right`、`laztty session new-tab work -- nvim` で調べたり増やしたりできます。オプションと出力は [README の「GUI を閉じても端末を残す」](https://github.com/cotrin8672/laztty/blob/dev/README.md#gui-を閉じても端末を残す) を参照してください。
 - Neovim の smart-splits.nvim v3 から laztty のペインへ移動・リサイズするアダプターがあります。設定は [Neovim 連携の手順](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) を参照してください。同じ Ctrl+h / j / k / l を Neovim の中と外で使い分けるには、[キーに関数を割り当てる](../customize/keymap.md) を参照してください。
-- ペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行するには、[`on("userVarChanged", ...)`](../reference/api.md#events) を参照してください。
+- ペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行するには、[`on("userVarChanged", ...)`](../reference/events.md#events) を参照してください。
 - 最新のカバレッジ、複雑度、ミューテーションテスト、CI チェックの結果は [品質レポート](https://cotrin8672.github.io/laztty/quality/) で確認できます。

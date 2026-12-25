@@ -21,7 +21,7 @@ $env.config.shell_integration.osc9_9 = true
 
 PowerShell では、`$PROFILE` のプロンプトに作業フォルダーと終了コードの通知を追加できます。Bash・Zsh・Fish を SSH 先で使う場合は、接続先のシェル設定に追加します。[Nushell の設定項目](https://www.nushell.sh/book/config_reference.html#terminal-integration) · [PowerShell と Unix 系シェルの設定例](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration#how-to-enable-shell-integration-marks)
 
-終了通知は [`commandFinished` イベント](../reference/api.md#events)で受け取れます。
+終了通知は [`commandFinished` イベント](../reference/events.md#events)で受け取れます。
 
 ## 動作を確認する
 

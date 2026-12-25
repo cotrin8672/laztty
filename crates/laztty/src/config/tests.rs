@@ -418,3 +418,349 @@ if (keymap.list("resize").length !== 1) throw new Error("deleted");
     ));
     assert!(!map.matching("n", &[(u16::from(b'A'), 0)]).1);
 }
+
+fn strip_js_comments(source: &str) -> String {
+    let mut out = String::new();
+    let mut chars = source.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut previous = '\0';
+            for next in chars.by_ref() {
+                if previous == '*' && next == '/' {
+                    break;
+                }
+                if next == '\n' {
+                    out.push('\n');
+                }
+                previous = next;
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn interface_body<'a>(source: &'a str, name: &str) -> &'a str {
+    let needle = format!("export interface {name}");
+    let start = source
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing interface {name}"))
+        + needle.len();
+    let open = start + source[start..].find('{').expect("interface body");
+    let mut depth = 0usize;
+    for (offset, ch) in source[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[open + 1..open + offset];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unterminated interface {name}")
+}
+
+fn skip_quoted(bytes: &[u8], index: &mut usize) {
+    let quote = bytes[*index];
+    *index += 1;
+    while *index < bytes.len() {
+        if bytes[*index] == b'\\' {
+            *index += 2;
+        } else if bytes[*index] == quote {
+            *index += 1;
+            return;
+        } else {
+            *index += 1;
+        }
+    }
+}
+
+fn interface_fields(body: &str) -> std::collections::BTreeSet<String> {
+    let mut fields = std::collections::BTreeSet::new();
+    let bytes = body.as_bytes();
+    let mut index = 0;
+    let mut parens = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if matches!(byte, b'"' | b'\'' | b'`') {
+            skip_quoted(bytes, &mut index);
+        } else if byte == b'(' {
+            parens += 1;
+            index += 1;
+        } else if byte == b')' {
+            parens = parens.saturating_sub(1);
+            index += 1;
+        } else if byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$') {
+            let start = index;
+            index += 1;
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'$'))
+            {
+                index += 1;
+            }
+            let word = &body[start..index];
+            let mut next = index;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < bytes.len() && bytes[next] == b'?' {
+                next += 1;
+                while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                    next += 1;
+                }
+            }
+            if parens == 0 && next < bytes.len() && bytes[next] == b':' {
+                fields.insert(word.to_owned());
+            }
+        } else {
+            index += 1;
+        }
+    }
+    fields
+}
+
+fn interface_methods(body: &str) -> std::collections::BTreeSet<String> {
+    let mut methods = std::collections::BTreeSet::new();
+    let bytes = body.as_bytes();
+    let mut index = 0;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if matches!(byte, b'"' | b'\'' | b'`') {
+            skip_quoted(bytes, &mut index);
+        } else if byte == b'{' {
+            depth += 1;
+            index += 1;
+        } else if byte == b'}' {
+            depth = depth.saturating_sub(1);
+            index += 1;
+        } else if depth == 0 && (byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')) {
+            let start = index;
+            index += 1;
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'$'))
+            {
+                index += 1;
+            }
+            let word = &body[start..index];
+            let mut next = index;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < bytes.len() && bytes[next] == b'(' {
+                methods.insert(word.to_owned());
+            }
+        } else {
+            index += 1;
+        }
+    }
+    methods
+}
+
+fn names(values: &[&str]) -> std::collections::BTreeSet<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+#[test]
+fn declarations_match_implemented_actions_and_config_fields() {
+    let declarations = strip_js_comments(include_str!("../../../../guide/docs/types/laztty.d.ts"));
+    let actions = interface_methods(interface_body(&declarations, "Actions"));
+    assert_eq!(
+        actions,
+        names(&[
+            "showLauncher",
+            "newTab",
+            "newWindow",
+            "splitPane",
+            "focusPane",
+            "resizePane",
+            "resizeSidebar",
+            "activateTabRelative",
+            "activateTab",
+            "closePane",
+            "closeTab",
+            "search",
+            "clearScrollback",
+            "scrollPrompts",
+            "scrollPages",
+            "scrollLines",
+            "copyMode",
+            "copy",
+            "paste",
+            "copyOrInterrupt",
+            "sendText",
+            "commandPalette",
+            "activateKeyTable",
+            "popKeyTable",
+            "reloadConfig",
+            "releaseWebviewFocus",
+            "minimizeWindow",
+            "toggleMaximizeWindow",
+            "toggleFullScreen",
+            "toggleBackdrop",
+            "increaseFontSize",
+            "decreaseFontSize",
+            "resetFontSize",
+            "setCursorColor",
+        ])
+    );
+    let config = interface_fields(interface_body(&declarations, "Config"));
+    assert_eq!(
+        config,
+        names(&[
+            "shell",
+            "program",
+            "colorOutput",
+            "launchMenu",
+            "resume",
+            "font",
+            "family",
+            "size",
+            "zoomFactor",
+            "syntheticBold",
+            "window",
+            "cols",
+            "rows",
+            "startMaximized",
+            "decorations",
+            "backdrop",
+            "opacity",
+            "toggleOpacity",
+            "titleBar",
+            "background",
+            "surface",
+            "accent",
+            "colors",
+            "cursor",
+            "style",
+            "blink",
+            "blinkInterval",
+            "jumpTrail",
+            "clipboard",
+            "read",
+            "mouse",
+            "reportUnmodifiedAuxiliaryButtons",
+            "images",
+            "allowLocalMedia",
+            "storageMiB",
+        ])
+    );
+    assert_eq!(
+        interface_fields(interface_body(&declarations, "Colors")),
+        names(&[
+            "foreground",
+            "background",
+            "split",
+            "paneFocusGlow",
+            "ansi",
+            "brights",
+            "cursorFg",
+            "cursorBg",
+            "cursorBorder",
+            "selectionFg",
+            "selectionBg",
+            "composeCursor",
+        ])
+    );
+    assert_eq!(
+        interface_fields(interface_body(&declarations, "Events")),
+        names(&[
+            "commandFinished",
+            "exitCode",
+            "pane",
+            "userVarChanged",
+            "name",
+            "value",
+        ])
+    );
+}
+
+fn markdown_files(directory: &Path, output: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            markdown_files(&path, output);
+        } else if path.extension().is_some_and(|extension| extension == "md") {
+            output.push(path);
+        }
+    }
+}
+
+fn ts_blocks(markdown: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current = None::<String>;
+    for line in markdown.lines() {
+        if let Some(block) = &mut current {
+            if line.trim() == "```" {
+                blocks.push(std::mem::take(block));
+                current = None;
+            } else {
+                block.push_str(line);
+                block.push('\n');
+            }
+        } else if line.trim() == "```ts" {
+            current = Some(String::new());
+        }
+    }
+    blocks
+}
+
+fn block_filename(block: &str) -> Option<String> {
+    let name = block.lines().next()?.strip_prefix("// ")?.trim();
+    ((name.ends_with(".ts") || name.ends_with(".tsx")) && !name.contains('/'))
+        .then(|| name.to_owned())
+}
+
+#[test]
+fn guide_typescript_examples_evaluate() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guide/docs");
+    let mut files = Vec::new();
+    markdown_files(&docs, &mut files);
+    let mut evaluated = 0;
+    for file in files {
+        let markdown = std::fs::read_to_string(&file).unwrap();
+        let blocks: Vec<_> = ts_blocks(&markdown)
+            .into_iter()
+            .filter(|block| {
+                block
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("import "))
+            })
+            .collect();
+        let named: Vec<_> = blocks
+            .iter()
+            .filter_map(|block| block_filename(block).map(|name| (name, block.clone())))
+            .collect();
+        for block in blocks {
+            let directory = tempfile::tempdir().unwrap();
+            for (name, source) in &named {
+                std::fs::write(directory.path().join(name), source).unwrap();
+            }
+            let name = block_filename(&block).unwrap_or_else(|| "laztty.ts".to_owned());
+            let path = directory.path().join(&name);
+            std::fs::write(&path, &block).unwrap();
+            if let Err(error) = evaluate(&path, &block) {
+                panic!("{} ({name}): {error:#}\n{block}", file.display());
+            }
+            evaluated += 1;
+        }
+    }
+    assert!(evaluated >= 10, "expected guide TypeScript examples");
+}

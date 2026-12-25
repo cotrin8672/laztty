@@ -20,19 +20,11 @@ nav = [
   { "カスタマイズ" = [
     { "設定の基本" = "customize/config.md" },
     { "キーを割り当てる" = "customize/keymap.md" },
-    { "サイドバーを作る" = "customize/sidebar.md" },
+    { "Lua から移行する" = "customize/migrate-from-lua.md" },
   ] },
   { "リファレンス" = [
-    { "状態とイベント" = "reference/api.md" },
+    { "イベント" = "reference/events.md" },
     { "Orzma v2" = "protocol/orzma-v2.md" },
-  ] },
-  { "旧 Lua 設定" = [
-    { "はじめての設定" = "config/index.md" },
-    { "設定項目リファレンス" = "config/reference.md" },
-    { "フォント・背景・カーソル" = "config/appearance.md" },
-    { "キーマップとイベント" = "config/keys.md" },
-    { "アクション・イベント一覧" = "config/actions.md" },
-    { "エディター補完" = "config/editor.md" },
   ] },
   { "開発者向け" = [
     { "テストの読み方" = "quality-methods.md" },

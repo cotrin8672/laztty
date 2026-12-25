@@ -18,7 +18,7 @@ WezTerm の個人設定は、日常操作・文字描画・ウィンドウ外観
 | VT・PTY | libghostty-vt、`portable-pty`、Windows ConPTY | ペインごとに Ghostty が通常画面、代替画面、入力モードと履歴を管理する。[VT エンジン比較](vt-engines.md) |
 | セッションの IPC | 名前付きパイプ、SSH ブリッジ | 接続時は JSON。双方の対応に応じて CBOR やセル差分を使う。[接続処理](../crates/laztty/src/session_client.rs) |
 | ペイン内の WebView | Orzma v2 APC | 端末出力から文書と配置を管理する。操作はページ内で完結する。[プロトコル](protocol.md) |
-| 設定 | Lua 5.4（`mlua`） | ファイルを評価して共通の設定に変換し、CLI の上書きと再読み込みを適用。[Lua 設定ガイド](../guide/docs/index.md) |
+| 設定 | TypeScript（`rune-psychoscript`） | ファイルを評価して共通の設定に変換し、CLI の上書きと再読み込みを適用。[設定ガイド](../guide/docs/customize/config.md) |
 
 フォント処理、設定ファイル監視、クリップボード、URL、キー入力、履歴検索を既存クレートに任せられる範囲は、[クレート選定の調査](library-choices.md) に記録している。
 
@@ -54,7 +54,7 @@ flowchart LR
 
 ## スレッドと描画
 
-合成ツリーは UI スレッドが所有する。PTY 読み取りと VT の解析はワーカーで実行し、表示が変わったときに UI を起こす。Lua 設定は起動・再読み込み時に評価する。WebView2 の Controller はメッセージループを持つ COM STA 上で作成する。[Microsoft の WebView2 スレッドモデル](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/threading-model)
+合成ツリーは UI スレッドが所有する。PTY 読み取りと VT の解析はワーカーで実行し、表示が変わったときに UI を起こす。TypeScript 設定は起動・再読み込み時に評価する。WebView2 の Controller はメッセージループを持つ COM STA 上で作成する。[Microsoft の WebView2 スレッドモデル](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/threading-model)
 
 端末履歴のスクロール位置は Ghostty の表示先頭行と 1 行未満の端数で表す。端数を物理ピクセルに換算し、表示先頭の手前の行をクリップ範囲まで描く。文字、セル背景、Kitty 画像、出力行に結び付いた WebView の描画位置と、ポインターの当たり判定には、その時点の表示位置を使う。
 
@@ -71,6 +71,6 @@ Rust の `keyframe` は始点・終点・経過時間から値を求められる
 - セル座標からペイン原点、スクロール量、DPI を使って物理ピクセルへ変換する。同じ変換結果から描画矩形、WebView ローカル入力座標、IME 候補位置を求める。
 - 初回の HTML 要求で WebView2 Environment を初期化する。同じ信頼範囲で Environment を共有し、Surface ごとに Controller を作る。非表示時は描画を止め、必要に応じて休止し、破棄時はイベント購読と Controller を解放する。複数の HTML 部品は一つのページにまとめられる。
 
-## Lua 設定
+## TypeScript 設定
 
-設定値は Lua 5.4 で評価し、Serde でホストの設定型に変換する。[設定 API](../guide/docs/config/index.md)
+設定値は `rune-psychoscript` で TypeScript を評価し、Serde でホストの設定型に変換する。設定ファイルは `.ts`/`.tsx` で、相対 import を設定フォルダー内に限って解決する。[設定 API](../guide/docs/customize/config.md)
