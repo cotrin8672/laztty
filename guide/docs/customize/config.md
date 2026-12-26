@@ -35,13 +35,15 @@ config({
 
 | グループ | 変えられるもの |
 | --- | --- |
-| `shell` | 起動するシェル、色出力、ランチャー、再開の扱い |
-| `font` | フォントファミリー、サイズ、ズーム、合成太字 |
-| `window` | 初期の行数と列数、最大化、枠、背景素材、不透明度、タイトルバーの色 |
+| `shell` | 起動するシェル、環境変数、色出力、ランチャー、再開の扱い |
+| `font` | フォントファミリー、サイズ、ズーム、合成太字、合字 |
+| `window` | 初期の行数と列数、最大化、アニメーション、枠、背景素材、不透明度、タイトルバーの色 |
 | `theme` | 配色テーマ（文字色、背景色、ANSI 色、カーソル色、選択色、分割線の色）。ライト/ダークの組も指定できる |
 | `cursor` | 形、点滅、点滅の間隔、移動時の残像 |
-| `clipboard` | OSC 52 の読み取り方針 |
-| `mouse` | 修飾キーなしの補助ボタンを端末へ送るか |
+| `clipboard` | OSC 52 の読み書き方針、選択時の自動コピー |
+| `mouse` | 補助ボタンの報告、履歴でのホイール速度 |
+| `history` | 履歴の行数 |
+| `selection` | マウスの単語選択の区切り文字 |
 | `images` | 画像のローカル転送、画像の保存上限 |
 | `sidebar` | 左サイドバーの幅と内容 |
 | `script` | スクリプトの実行時間の上限 |
@@ -92,11 +94,14 @@ config({ theme: mine });
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `program` | `string[]`（先頭の要素は空白だけにできない実行ファイル名またはパス） | `["nu"]`、不在時は `%COMSPEC%`（未設定時は `cmd.exe`） | セッションで共有し、新しいペインから |
+| `env` | 環境変数名と値の辞書 | `{}` | ホストで共有し、新しいローカルペインから |
 | `colorOutput` | `"auto"` / `"always"` / `"never"` | `"always"` | セッションで共有し、新しいペインから |
 | `launchMenu` | `LaunchCommand[]`（下の表を参照） | `[]` | 各ウィンドウの起動・再読み込み時にランチャーへ反映 |
 | `resume` | `"off"` / `"ask"` / 規則テーブル / 関数 | `"off"` | 通常権限のローカルセッションの作成時・復旧時 |
 
 `launchMenu` の各要素は `args`（必須、先頭の要素は空白だけにできない実行ファイル名またはパス）、`cwd`（任意）、`label`（任意）を持ちます。`action.newTab()`・`action.newWindow()` に渡すコマンドも同じ形式です。
+
+`shell.env` では既存の環境変数に追加・上書きする値を書けます。たとえば `shell: { env: { JULIA_NUM_THREADS: "8" } }` です。ホスト側で新しいローカルペインにだけ反映します。laztty が管理する識別子・TERM・COLORTERM・NO_COLOR は指定できません。`--ssh` や SSH 起動アクションのペインには適用せず、通常のローカルシェルで後から SSH を実行する場合はそのシェルの環境と SSH の設定に従います。
 
 ### フォント (`font`)
 
@@ -106,6 +111,9 @@ config({ theme: mine });
 | `size` | 数値 `0 < pt <= 256`（ポイント） | `11` | 各ウィンドウの起動・再読み込み時 |
 | `zoomFactor` | 数値 `1.01`〜`2` | `1.1` | 各ウィンドウの起動・再読み込み時 |
 | `syntheticBold` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+| `ligatures` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+
+`font.ligatures: false` では演算子の合字だけを無効にできます。結合文字や絵文字の表示は維持します。
 
 ### ウィンドウ・背景・タイトルバー (`window`) { #backdrop }
 
@@ -114,6 +122,7 @@ config({ theme: mine });
 | `cols` | 整数 `2`〜`32767` | `80` | 起動時のみ |
 | `rows` | 整数 `1`〜`32767` | `25` | 起動時のみ |
 | `startMaximized` | 真偽値 | `true` | 起動時のみ |
+| `motion` | `"system"` / `"off"` | `"system"` | 各ウィンドウの起動・再読み込み時 |
 | `decorations` | `"resize"` / `"title-resize"` | `"resize"` | 各ウィンドウの起動・再読み込み時 |
 | `backdrop` | `"acrylic"` / `"none"` | `"acrylic"` | 各ウィンドウの起動・再読み込み時 |
 | `opacity` | 数値 `0`〜`1` | `"acrylic"` で `0`、`"none"` で `1` | 各ウィンドウの起動・再読み込み時 |
@@ -121,6 +130,8 @@ config({ theme: mine });
 | `titleBar.background` | `#RRGGBB` | `#181825` | 各ウィンドウの起動・再読み込み時 |
 | `titleBar.surface` | `#RRGGBB` | `#313244` | 各ウィンドウの起動・再読み込み時 |
 | `titleBar.accent` | `#RRGGBB` | `#89b4fa` | 各ウィンドウの起動・再読み込み時 |
+
+`window.motion: "off"` は laztty の分割・カーソル・履歴スクロール・タイトルバーのアニメーションを無効にする指定です。`"system"` は Windows の設定に従います。
 
 `backdrop` を `"acrylic"` にすると、Windows 11 の Desktop Acrylic がウィンドウの外周とペイン間の余白に透け、角丸ペインには薄い色が重なります。`opacity` は既定背景の不透明度で、低いほどデスクトップが透けます。`"none"` でも `opacity` を `1` 未満にすると透過背景になります。`"acrylic"` が使えない環境では不透明表示になります。
 
@@ -199,8 +210,10 @@ config({
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `read` | `"ask"` / `"allow"` / `"deny"` | `"ask"` | 各ウィンドウの起動・再読み込み時 |
+| `write` | `"allow"` / `"deny"` | `"allow"` | 各ウィンドウの起動・再読み込み時 |
+| `copyOnSelect` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
 
-ペインのプログラムは OSC 52 でクリップボードへ書き込めます。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard.read` で扱いを決めます。`"ask"` は要求ごとにダイアログで確認し、`"allow"` は確認せずに読ませ、`"deny"` は常に拒否します。
+ペインのプログラムは OSC 52 でクリップボードへ書き込めます。`write: "deny"` で OSC 52 の書き込みだけを拒否できます。手動コピーは引き続き使えます。Kitty のクリップボードプロトコルは別です。`copyOnSelect: false` はマウスで文字を選択しただけではクリップボードを上書きせず、コピー操作まで選択範囲を保持します。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard.read` で扱いを決めます。`"ask"` は要求ごとにダイアログで確認し、`"allow"` は確認せずに読ませ、`"deny"` は常に拒否します。
 
 確認中も画面の更新と出力は止まりません。拒否した要求、確認中に別のペインへ移った要求、ペインやウィンドウを閉じた要求には何も返しません。
 
@@ -220,8 +233,17 @@ config({
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `reportUnmodifiedAuxiliaryButtons` | 真偽値 | `false` | 各ウィンドウの起動・再読み込み時 |
+| `wheelScrollLines` | 整数 `1`〜`100` | `3` | 各ウィンドウの起動・再読み込み時 |
 
 マウス報告が有効なとき、修飾キーなしの左以外のボタンを端末へ送るかどうかを決めます。
+
+`mouse.wheelScrollLines`（整数 1〜100、既定 3）で通常の履歴のスクロール速度を変更できます。タッチパッドのピクセル入力・アプリのマウス報告・Ctrl+ホイールのズームには適用しません。
+
+### 履歴と単語選択 (`history` / `selection`)
+
+`history.lines` はペインごとの履歴の物理行数の目安です。既定は 10,000 行、整数 1〜1,000,000 を指定できます。端末エンジンがページ単位で履歴を破棄するため、厳密な上限ではありません。大きくするとメモリ消費が増えます。
+
+`selection.wordSeparators` はダブルクリックで単語を選ぶ際の区切り文字です。たとえば `" \t\n"`（空白類）だけを区切りにするとファイルパスをひとかたまりで選べます。NUL を含まない 1〜256 文字。省略時は端末エンジンの既定値です。いずれの項目もホストの設定として新しいペインに反映します（既存のペインは変更しません）。
 
 ### 画像 (`images`) { #kitty-graphics }
 
@@ -347,14 +369,14 @@ config({
 
 **セッションで共有する色とカーソルの設定**は、ローカルか SSH かを問わず、現在いちばん長く接続しているウィンドウから更新できます。たとえば先に開いた SSH ウィンドウが残っている間は、後から開いたローカルウィンドウで設定を保存しても、共有パレットは変わりません。先に開いたウィンドウで設定を再読み込みするか、それを閉じてから、残ったウィンドウのうち最も古い接続で再読み込みしてください。
 
-`shell.program` と `images` は接続先の設定です。ホスト側のローカルウィンドウのうち最も古い接続から更新でき、SSH 側からは変更できません。
+`shell.program`・`shell.env`・`history`・`selection`・`images` は接続先の設定です。ホスト側のローカルウィンドウのうち最も古い接続から更新でき、SSH 側からは変更できません。
 
 | 設定 | 反映される範囲とタイミング |
 | --- | --- |
 | `theme` の `foreground`・`background`・`palette`・`cursor`・`cursorText`・`cursorBorder`・`extended`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みとアプリモードの切り替えで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
-| `shell.program`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
-| 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
+| `shell.program`・`shell.env`・`history`・`selection`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
+| 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`・`window.motion`、`clipboard`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
 | `window.cols`・`window.rows`・`window.startMaximized` | ウィンドウの起動時のみ |
 | `shell.resume` | 通常権限のローカルセッションの作成時・復旧時 |
 | `shell.launchMenu`、キーマップ、`on()` のハンドラ | 各ウィンドウの起動・再読み込み時 |

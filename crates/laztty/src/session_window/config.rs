@@ -186,6 +186,14 @@ impl AttachedWindow {
         }
         self.options.shell_handlers.close_exec();
         self.options = new;
+        if !crate::window_state::apply_setting_change(
+            &mut self.animations_enabled,
+            self.options.disable_motion,
+            &mut self.split_transition,
+            &mut self.visual.renderer,
+        ) {
+            self.settle_wheel();
+        }
         self.sync_sidebar_config(true);
         self.poll_script(Instant::now());
         self.cursor_color = None;
@@ -227,6 +235,8 @@ impl AttachedWindow {
             filter: new.shell_handlers.filter(),
             color: new.color_output,
             kitty_graphics: new.kitty_graphics,
+            terminal_settings: new.terminal_settings.clone(),
+            shell_env: new.shell_env.clone(),
         };
         settings.validate()?;
         self.client.send(Command::Reload(Box::new(settings)))
