@@ -65,8 +65,7 @@ impl AttachedWindow {
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
         if !synthetic && !self.webview_focused() {
-            let skip_late_text = self.ime_gate.take_skipped();
-            self.keys.push_key(event, self.keys.mods, skip_late_text);
+            self.keys.push_key(event, self.keys.mods);
             self.flush_keyboard(false)?;
         }
         Ok(())

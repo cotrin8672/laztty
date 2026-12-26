@@ -37,9 +37,11 @@ COM ラッパーの型が違うため、所有権移転と借用、参照カウ�
 
 ## W1 — メッセージ変換前の IME 制御
 
-[gui.rs](../../crates/laztty/src/gui.rs) の `with_msg_hook` は leader 待ちに `TranslateMessage` を飛ばし、`DispatchMessageW` を一度だけ行う。[Rune の Windows ループ](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/win32/event_loop.rs#L433) は取り出した MSG を無条件に変換してから dispatch する。[Windows 拡張](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/platform/windows.rs) に同等の `with_msg_hook` は見当たらない。WndProc での対応では変換の抑止に遅い。
+以前は [gui.rs](../../crates/laztty/src/gui.rs) の `with_msg_hook` で leader 待ちに `TranslateMessage` を飛ばしていた。[Rune の Windows ループ](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/win32/event_loop.rs#L433) は取り出した MSG を無条件に変換してから dispatch し、[Windows 拡張](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/platform/windows.rs) に同等のフックはない。
 
-**先行して上流に提案**：対象スレッドの dequeue 後・変換前に処理済みを返せるフック。未処理なら従来どおり、処理済みなら変換も再 dispatch もしない。上流でのテストと laztty 実機試験が通る SHA に揃える。採用待ちなら PR 1 で止め、恒久 fork や IME 機能削除は別途判断する。
+**フックなしの回避策（試作）**：次のキーの WndProc では遅いが、leader 自体のメッセージを dispatch している間なら間に合う。Windows はキーをスレッドが取り出す時点で、その時のフォーカスウィンドウの入力コンテキストに従って IME へ渡す。そこで [dispatch.rs](../../crates/laztty/src/host/dispatch.rs) は leader を認識した dispatch の直後、次のメッセージを取り出す前に `Window::set_ime_allowed(false)`（`ImmAssociateContextEx(hwnd, NULL, IACE_CHILDREN)`）で IME を外し、次のキーで leader が終わるか期限が切れるか WebView がフォーカスを取ったら `set_ime_allowed(true)`（`IACE_DEFAULT`）で既定コンテキストを戻す。既定コンテキストは破棄されないので、IME のオン・オフと入力モードは保たれる。外している間の次のキーは IME オフ時と同じく普通の `WM_KEYDOWN`・`WM_CHAR` として届く。`rune-window` にも同じ意味の `set_ime_allowed` があり、UI スレッドから呼べば同期で実行され、イベントは WndProc 内で即時に（再入時はバッファして同じ WndProc 内で）配送されるので、そのまま移せる見込み。`rune-window` 版は外すときに組成を取り消して `Ime::Disabled` を送るが、leader 待ちには組成がないので影響しない。
+
+日本語 IME の実機確認が済むまでは仮説扱い。確認項目：IME オンのまま `<leader>` の次のキーが組成や候補に取られずショートカットとして効く、leader の後も IME のオン・ローマ字ひらがなの状態が戻る、`<leader>` を押して期限まで待っても IME が戻る、WebView 内の入力に影響しない、Microsoft IME（TSF）と他の IME の両方。通らなければ上流フックの提案に戻る。
 
 PR 2 では [event_loop](https://github.com/anomalyco/rune/blob/8cde66d57930264490b291a00c7b5e5819ae954d/crates/rune-window/src/event_loop.rs) の `ApplicationHandler`・`EventLoopProxy<Wake>` を使い、`gui.rs`、`host/dispatch.rs`、`session_window{,/config,/events}` の起床・待機期限・終了を一体で移す。`keyboard/*`、`session_window/{keyboard,pointer}`、`wheel_curve.rs`、`window_state.rs`、`chrome/win32.rs`、`host/{win32,compose,pointer,dropped_files,webview}`、WebView プロトコルとテストも対象。`LazttyWindow`、透明化、独自ドロップ、アイコン、IME、モニター DPI を保つ。`git grep -n 'winit' -- crates tools .github` でテストと自動操作の仮定も再確認する。
 
