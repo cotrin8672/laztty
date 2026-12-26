@@ -152,3 +152,39 @@ fn alternate_prompt_does_not_displace_the_primary_command() {
         [42, 2].map(|exit_code| ShellEvent::CommandFinished { exit_code })
     );
 }
+
+#[test]
+fn desktop_notifications_are_complete_transient_events_not_bells_or_progress() {
+    for (seq, title, body) in [
+        (&b"\x1b]9;build done\x07"[..], "", "build done"),
+        (
+            &b"\x1b]777;notify;build;<ready>\x1b\\"[..],
+            "build",
+            "<ready>",
+        ),
+    ] {
+        for split in 0..seq.len() {
+            let mut screen = Screen::new(Size::new(8, 2).unwrap()).unwrap();
+            screen.write_output(b"\x07\x1b]9;4;1;42\x07\x1b]777;notify;discard;cancelled\x1b[0m");
+            screen.write_output(&seq[..split]);
+            assert!(
+                screen.shell_events.is_empty(),
+                "title={title}, split={split}: {:?}",
+                screen.shell_events
+            );
+            screen.write_output(&seq[split..]);
+            screen.write_output(seq); // A flood is coalesced at its source.
+            assert_eq!(
+                screen.shell_events,
+                [ShellEvent::DesktopNotification {
+                    title: title.into(),
+                    body: body.into(),
+                }]
+            );
+            assert_eq!(
+                screen.displayed_progress(),
+                progress(ProgressState::Normal, Some(42))
+            );
+        }
+    }
+}

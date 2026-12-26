@@ -543,8 +543,19 @@ impl Live {
                 .user_vars
                 .extend(view.shell_event_filter.user_vars.iter().cloned());
             filter.command_finished |= view.shell_event_filter.command_finished;
+            filter.desktop_notifications |= view.shell_event_filter.desktop_notifications;
         }
         self.launch.watch_shell_events(filter);
+    }
+
+    fn shell_event_view(&self, event: &PaneEvent) -> Option<u64> {
+        if !matches!(
+            event.event,
+            laztty_terminal_api::ShellEvent::DesktopNotification { .. }
+        ) {
+            return self.focused_view(event.pane_id);
+        }
+        super::view::notification_recipient(&self.views, event.pane_id)
     }
 
     fn collect_shell_events(&mut self) -> Vec<u64> {
@@ -555,7 +566,7 @@ impl Live {
             .try_iter()
             .take(SHELL_EVENT_QUEUE_CAPACITY)
         {
-            if let Some(id) = self.focused_view(event.pane_id)
+            if let Some(id) = self.shell_event_view(&event)
                 && let Some(view) = self.views.get_mut(&id)
                 && view.shell_event_filter.accepts(&event.event)
                 && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY
