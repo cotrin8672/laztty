@@ -51,6 +51,7 @@ pub(super) struct View {
     pub shell_event_filter: ShellEventFilter,
     pub shell_events: Vec<PaneEvent>,
     pub window: Option<UpdateWindow>,
+    pub actions: super::session::ViewActions,
     pub wake: Arc<ViewWake>,
     pub revision: u64,
     pub tab_summary_digest: u64,
@@ -72,6 +73,7 @@ impl View {
             shell_event_filter: ShellEventFilter::default(),
             shell_events: Vec::new(),
             window: None,
+            actions: Default::default(),
             wake: Arc::new(ViewWake::default()),
             revision: 1,
             tab_summary_digest: 0,
@@ -129,7 +131,7 @@ impl UpdateWindow {
         Ok(window)
     }
 
-    fn belongs_to_peer(&self) -> bool {
+    pub(super) fn belongs_to_peer(&self) -> bool {
         let mut pid = 0;
         // SAFETY: `GetWindowThreadProcessId` safely validates the HWND and writes the owner PID into `pid`.
         let thread = unsafe { GetWindowThreadProcessId(self.hwnd as _, &mut pid) };

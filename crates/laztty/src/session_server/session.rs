@@ -1,6 +1,8 @@
 use crate::lock_or_recover;
 mod command;
 mod control;
+mod view_control;
+pub(super) use view_control::ViewActions;
 pub(super) mod history;
 mod interaction;
 mod program;

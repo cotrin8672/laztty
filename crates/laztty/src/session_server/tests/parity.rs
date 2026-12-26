@@ -383,9 +383,12 @@ fn request_policy(request: &Request) -> Outcome {
         Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
             Outcome::Recovery
         }
-        Request::Create { .. } | Request::CreateAuto { .. } | Request::WatchView { .. } => {
-            Outcome::HostDesktop
-        }
+        Request::Create { .. }
+        | Request::CreateAuto { .. }
+        | Request::WatchView { .. }
+        | Request::ListViews { .. }
+        | Request::InvokeView { .. }
+        | Request::ViewActionResult { .. } => Outcome::HostDesktop,
         Request::Command { command, .. } | Request::PaneCommand { command, .. } => {
             command_policy(command)
         }
@@ -435,6 +438,27 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
         ));
         for (request, expected) in [
             (
+                Request::ListViews { name: NAME.into() },
+                "window control requires a local logon owner",
+            ),
+            (
+                Request::InvokeView {
+                    name: NAME.into(),
+                    session_id: "test".into(),
+                    view_id: 1,
+                    pane_id: None,
+                    action: wire::ViewAction::ResetFontSize,
+                },
+                "window control requires a local logon owner",
+            ),
+            (
+                Request::ViewActionResult {
+                    ticket: 1,
+                    error: None,
+                },
+                "window control requires a local logon owner",
+            ),
+            (
                 Request::WatchView { hwnd: 0 },
                 "watching a native window requires the host desktop",
             ),
@@ -462,6 +486,65 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
             control_request(&mut bridge, Request::Close { name: NAME.into() }),
             Reply::Ok
         ));
+    });
+}
+
+#[test]
+fn ssh_window_stream_cannot_acknowledge_local_view_actions() {
+    let mut h = Harness::new();
+    h.server.scope = Scope::SshShare;
+    let mut seed = None;
+    h.ok(
+        &mut seed,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    thread::scope(|tasks| {
+        let (mut listener, mut bridge) = window_test_pair();
+        let server = &h.server;
+        let serving = tasks.spawn(move || {
+            server.serve(
+                &mut listener,
+                Scope::SshShare,
+                Access::Owner,
+                std::process::id(),
+            )
+        });
+        connect(&mut bridge, true, false);
+        assert!(matches!(
+            control_request(&mut bridge, Request::Attach { name: NAME.into() }),
+            Reply::Ok
+        ));
+        assert!(matches!(
+            control_request(&mut bridge, Request::StartWindow),
+            Reply::Ok
+        ));
+        write_live(
+            &mut bridge,
+            Request::ViewActionResult {
+                ticket: 1,
+                error: None,
+            },
+        );
+        // The invalid acknowledgment must close the stream, not be ignored and permit a new view.
+        let result = wire::write_with(
+            &mut bridge,
+            &Request::PollCells {
+                after: None,
+                resync: true,
+            },
+            BINARY,
+        )
+        .and_then(|()| {
+            wire::WindowReader::default()
+                .read(&mut bridge, BINARY, |_| anyhow::bail!("unexpected push"))
+        });
+        drop(bridge);
+        assert!(result.is_err());
+        let error = serving.join().unwrap().err().unwrap();
+        assert!(error.to_string().contains("not a local native window"));
     });
 }
 

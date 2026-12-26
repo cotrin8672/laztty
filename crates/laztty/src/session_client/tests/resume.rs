@@ -117,6 +117,7 @@ fn prompt_wakes_window_survives_repaint_and_expires_on_pending_layout_change() {
         write_reply(
             &mut server,
             &WindowReply {
+                view_action: None,
                 link: None,
                 view,
                 program_prompt,
