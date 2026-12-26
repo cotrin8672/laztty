@@ -76,7 +76,8 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     launcher: Arc<Launcher>,
-    pub rules: Vec<crate::session_wire::ProgramRule>,
+    /// `resume: "auto"`: resume verified candidates without a review.
+    pub auto: bool,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
     pub shell_events: mpsc::Receiver<PaneEvent>,
@@ -159,7 +160,7 @@ impl SpawnContext {
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
-                rules: launch.resume_rules,
+                auto: launch.program_resume && launch.resume_auto,
                 launcher: Arc::new(Launcher {
                     #[cfg(test)]
                     panic_next_shell: Default::default(),

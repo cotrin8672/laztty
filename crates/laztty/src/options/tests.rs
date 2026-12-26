@@ -125,7 +125,7 @@ fn program_resume_requires_an_explicit_supported_mode() {
     for setting in [
         "{}",
         "true",
-        "\"auto\"",
+        "\"AUTO\"",
         "[\"ask\"]",
         "{mode:\"ASK\"}",
         "{mode:\"allowlist\"}",
@@ -146,26 +146,27 @@ fn program_resume_requires_an_explicit_supported_mode() {
 }
 
 #[test]
-fn resume_rules_keep_exact_order_and_literal_empty_arguments() {
-    use crate::session_wire::ProgramArgument::{Literal, Uuid};
+fn resume_auto_reaches_the_launch_options_only_with_resume_enabled() {
     let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
-    std::fs::write(
-        file.path(),
-        ts(r#"config({ shell: { resume: { mode: "allowlist", rules: [
-            { executable: "C:/Apps/editor.exe", args: ["resume", { type: "uuid" }, ""], cwdUnder: "C:/work" }
-        ] } } });"#),
-    )
-    .unwrap();
-    let opts = parse(&["--config-file", file.path().to_str().unwrap()]).unwrap();
-    assert!(opts.program_resume);
-    assert_eq!(opts.resume_rules.len(), 1);
-    let rule = &opts.resume_rules[0];
-    assert_eq!(rule.image, "C:/Apps/editor.exe");
-    assert_eq!(
-        rule.args,
-        [Literal("resume".into()), Uuid, Literal(String::new())]
-    );
-    assert_eq!(rule.cwd_under, "C:/work");
+    let path = file.path().to_str().unwrap();
+    for (setting, enabled, auto) in [
+        ("\"off\"", false, false),
+        ("\"ask\"", true, false),
+        ("\"auto\"", true, true),
+        ("() => \"auto\"", true, false),
+    ] {
+        std::fs::write(
+            path,
+            ts(&format!("config({{ shell: {{ resume: {setting} }} }});")),
+        )
+        .unwrap();
+        let opts = parse(&["--config-file", path]).unwrap();
+        assert_eq!(
+            (opts.program_resume, opts.resume_auto),
+            (enabled, auto),
+            "{setting}"
+        );
+    }
 }
 
 #[test]
@@ -317,7 +318,7 @@ fn same_defaults_with_missing_empty_or_disabled_lua() {
         assert_eq!(options.status_line, missing.status_line);
         assert_eq!(options.clipboard_read, missing.clipboard_read);
         assert_eq!(options.kitty_graphics, missing.kitty_graphics);
-        assert!(options.resume_rules.is_empty() && options.launch_menu.is_empty());
+        assert!(!options.resume_auto && options.launch_menu.is_empty());
         let events = options.shell_handlers.filter();
         assert!(events.user_vars.is_empty() && !events.command_finished);
         assert!(

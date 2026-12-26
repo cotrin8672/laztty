@@ -85,6 +85,18 @@ pub(crate) struct SidebarRenderOutcome {
     pub scroll: Option<String>,
 }
 
+/// What a `shell.resume` function chose for one candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResumeChoice {
+    /// Show the review (also for errors, timeouts and any other value).
+    Ask,
+    /// Open the normal shell and discard the candidate.
+    Skip,
+    /// Resume without the review. The server runs it only after the same
+    /// checks as `resume: "auto"`; otherwise the window shows the review.
+    Auto,
+}
+
 /// Lives only in the window opened by `session recover`, not in a session or its wire format.
 pub(crate) struct ResumeReview {
     runtime: Rc<RefCell<Runtime>>,
@@ -497,14 +509,18 @@ impl Runtime {
         Ok((actions, async_pending))
     }
 
-    fn resume(&self, data: &Data) -> std::result::Result<bool, ScriptError> {
+    fn resume(&self, data: &Data) -> std::result::Result<ResumeChoice, ScriptError> {
         let Some(func) = self.loaded.resume_callback.clone() else {
-            return Ok(false);
+            return Ok(ResumeChoice::Ask);
         };
         let guard = CallGuard::new(&self.loaded.state);
         let (value, _) = call_js(&self.loaded.script, &func, data, false)?;
         drop(guard);
-        Ok(matches!(value, Data::String(text) if text == "skip"))
+        Ok(match value {
+            Data::String(text) if text == "skip" => ResumeChoice::Skip,
+            Data::String(text) if text == "auto" => ResumeChoice::Auto,
+            _ => ResumeChoice::Ask,
+        })
     }
 }
 
@@ -887,14 +903,16 @@ impl ResumeReview {
         }
     }
 
-    /// Never grants execution. Anything other than an explicit skip keeps the human review.
-    pub(crate) fn skips(&mut self, prompt: &ProgramPrompt) -> bool {
+    /// Calls the function once per pane, only for a candidate the server
+    /// marked eligible. Anything other than an explicit "skip" or "auto" keeps
+    /// the human review, and "auto" never grants execution by itself.
+    pub(crate) fn decide(&mut self, prompt: &ProgramPrompt) -> ResumeChoice {
         let already_reviewed = std::mem::replace(self.panes.entry(prompt.pane).or_default(), true);
         if already_reviewed || !prompt.policy_eligible || prompt.reason.is_some() {
-            return false;
+            return ResumeChoice::Ask;
         }
         let Some(image) = prompt.image.as_deref() else {
-            return false;
+            return ResumeChoice::Ask;
         };
         let mut candidate = BTreeMap::new();
         candidate.insert("executable".into(), Data::String(image.to_owned()));
@@ -917,19 +935,19 @@ impl ResumeReview {
         let runtime = &self.runtime;
         if let Err(error) = runtime.borrow_mut().rebuild() {
             tracing::warn!("rebuild configuration VM: {error:#}");
-            return false;
+            return ResumeChoice::Ask;
         }
         let result = {
             let runtime = runtime.borrow();
             runtime.resume(&data)
         };
         match result {
-            Ok(skip) => skip,
+            Ok(choice) => choice,
             Err(error) => {
                 if is_fatal(&error) {
                     runtime.borrow_mut().recover_after_failure();
                 }
-                false
+                ResumeChoice::Ask
             }
         }
     }

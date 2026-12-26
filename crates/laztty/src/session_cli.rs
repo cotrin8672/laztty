@@ -604,7 +604,7 @@ fn new_launch(
     // would discard saved candidates. Keep server compatibility checks intact.
     if launch.program_resume && !can_persist()? {
         launch.program_resume = false;
-        launch.resume_rules.clear();
+        launch.resume_auto = false;
     }
     Ok(launch)
 }
@@ -616,11 +616,7 @@ fn launch(options: &Options, scope: Scope) -> Result<Launch> {
         ssh_host: options.ssh_host.clone(),
         default_command: options.default_command.clone(),
         program_resume: scope == Scope::Logon && options.program_resume,
-        resume_rules: if scope == Scope::Logon {
-            options.resume_rules.clone()
-        } else {
-            Vec::new()
-        },
+        resume_auto: scope == Scope::Logon && options.program_resume && options.resume_auto,
         cwd: options
             .cwd
             .to_str()

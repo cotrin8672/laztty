@@ -95,11 +95,7 @@ fn storageless_local_create_starts_normally_but_recover_explains_missing_storage
     assert!(h.server.store.is_none());
     let mut launch = fixture();
     launch.program_resume = true;
-    launch.resume_rules.push(wire::ProgramRule {
-        image: "C:/app.exe".into(),
-        cwd_under: "C:/".into(),
-        args: vec![],
-    });
+    launch.resume_auto = true;
     let mut view = None;
     h.ok(
         &mut view,

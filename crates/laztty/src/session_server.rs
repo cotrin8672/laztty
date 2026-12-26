@@ -485,7 +485,7 @@ impl Server {
         let mut launch = launch;
         if self.store.is_none() {
             launch.program_resume = false;
-            launch.resume_rules.clear();
+            launch.resume_auto = false;
         }
         let automatic = matches!(name, NewName::Automatic);
         self.open_session(
