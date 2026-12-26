@@ -103,6 +103,15 @@ impl Worker {
         self.try_update(notify, f).unwrap_or_default()
     }
 
+    /// Apply a change that queues replies for the program and send them now,
+    /// instead of waiting for the next PTY output.
+    pub fn update_and_reply(&self, f: impl FnOnce(&mut Screen) + Send + 'static) {
+        let _ = self.try_call(move |owner| {
+            f(&mut owner.screen);
+            owner.flush_effects();
+        });
+    }
+
     pub fn try_update<T: Send + 'static>(
         &self,
         notify: bool,

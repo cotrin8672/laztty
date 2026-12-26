@@ -159,7 +159,7 @@ impl WindowChrome {
     pub(crate) fn covers(&self, point: POINT) -> bool {
         self.layout
             .as_ref()
-            .is_some_and(|layout| layout.covers(point))
+            .is_some_and(|layout| layout.in_bar(point))
     }
 
     /// Track a client-relative pointer, or `None` after it leaves the client or
