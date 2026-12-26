@@ -24,6 +24,7 @@ nav = [
   ] },
   { "リファレンス" = [
     { "イベント" = "reference/events.md" },
+    { "色の問い合わせと変更通知" = "protocol/colors.md" },
     { "Orzma v2" = "protocol/orzma-v2.md" },
   ] },
   { "開発者向け" = [
