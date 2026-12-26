@@ -29,7 +29,7 @@ fn sidebar_layout() -> SidebarLayout {
     }
 }
 
-/// A 96-DPI window with a 26 px title bar, an 8 px card top gutter, and three
+/// A 96-DPI window with a 26 px title bar and three
 /// 45 px buttons at the right.
 fn layout(offset: u32) -> Layout {
     Layout {
@@ -39,7 +39,6 @@ fn layout(offset: u32) -> Layout {
         hotzone: 16,
         hold: 34,
         offset,
-        aperture_top: if offset > 0 { offset + 8 } else { 0 },
         bar_x: SIDEBAR_WIDTH,
         sidebar: Some(sidebar_layout()),
         bottom: 567,
@@ -284,10 +283,9 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     assert!(open.covers(at(SIDEBAR_WIDTH as i32, 25)));
     assert!(open.covers(at(400, 25)));
     assert!(
-        open.covers(at(400, 33)),
-        "top gutter above the moved card aperture shields hidden content"
+        !open.covers(at(400, 26)),
+        "the first pixel below the buttons belongs to the pane"
     );
-    assert!(!open.covers(at(400, 34)));
     assert!(
         !open.covers(at(SIDEBAR_WIDTH as i32 - 1, 25)),
         "sidebar shares the foreground plane"
@@ -313,8 +311,8 @@ fn buttons_caption_and_sidebar_rows_follow_the_painted_offset() {
     assert!(sliding.caption_contains(at(x, 6)));
     assert!(!sliding.caption_contains(at(x, 25)));
     assert!(sliding.covers(at(x, 6)));
-    assert!(sliding.covers(at(x, 32)));
-    assert!(!sliding.covers(at(x, 33)));
+    assert!(sliding.covers(at(x, 24)));
+    assert!(!sliding.covers(at(x, 25)));
 
     // Sidebar pills stay at fixed coordinates and remain fully visible and
     // clickable above the bar's y threshold while the card region is covered.

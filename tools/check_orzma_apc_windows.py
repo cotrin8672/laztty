@@ -332,13 +332,14 @@ def run(args, output, case, report, *, ssh_share):
     mode = "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
-    (case / "laztty.lua").write_text(f"""local l = require "laztty"
-l.keymap.set('n', '<F6>', l.action.release_webview_focus())
-l.keymap.set('n', 'jk', l.action.release_webview_focus())
-return {{
-  default_prog = {{ {launch} }},
-  font = 'Consolas', font_size = 12,
-}}
+    (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+config({{
+  shell: {{ program: [{launch}] }},
+  font: {{ family: "Consolas", size: 12 }},
+}});
+keymap.set("n", "<F6>", action.releaseWebviewFocus());
+keymap.set("n", "jk", action.releaseWebviewFocus());
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
     # Nothing leaves this fixture's process environment or private desktop.

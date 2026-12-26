@@ -165,6 +165,7 @@ impl Live {
                 self.mux.for_each(|terminal| {
                     if palette_changed {
                         style.apply_palette(terminal);
+                        terminal.report_color_scheme_change();
                     }
                     style.apply_cursor(terminal);
                 });

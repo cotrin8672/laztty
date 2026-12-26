@@ -409,7 +409,9 @@ impl ShellEventFilter {
     pub fn accepts(&self, event: &ShellEvent) -> bool {
         match event {
             ShellEvent::DesktopNotification { .. } => self.desktop_notifications,
-            ShellEvent::UserVarSet { name, .. } => self.user_vars.contains(name),
+            ShellEvent::UserVarSet { name, .. } => {
+                self.user_vars.contains(name) || self.user_vars.contains("*")
+            }
             ShellEvent::CommandFinished { .. } => self.command_finished,
         }
     }

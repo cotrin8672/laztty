@@ -15,17 +15,9 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-// Mirror terminal-core's private ConfiguredColors defaults for panes without a PTY.
-const WAITING_FG: Rgb = Rgb {
-    r: 0xd8,
-    g: 0xdb,
-    b: 0xe1,
-};
-const WAITING_BG: Rgb = Rgb {
-    r: 0x14,
-    g: 0x16,
-    b: 0x1a,
-};
+// Panes without a PTY use the same built-in colors as a terminal without a config.
+const WAITING_FG: Rgb = laztty_terminal_api::default_colors::FOREGROUND;
+const WAITING_BG: Rgb = laztty_terminal_api::default_colors::BACKGROUND;
 
 pub(super) struct Scene {
     pub revision: u64,

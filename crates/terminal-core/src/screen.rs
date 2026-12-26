@@ -135,6 +135,13 @@ impl Screen {
         }
     }
 
+    /// Queue the dark/light report for a program that enabled mode 2031.
+    pub(crate) fn queue_color_scheme_change(&mut self) {
+        if let Some(report) = self.ghostty.native().color_scheme_change_report() {
+            self.pty_replies.push(report);
+        }
+    }
+
     pub(crate) fn take_replies(&mut self) -> Vec<Vec<u8>> {
         self.collect_native_events();
         std::mem::take(&mut self.pty_replies)

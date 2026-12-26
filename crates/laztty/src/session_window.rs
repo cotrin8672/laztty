@@ -466,14 +466,25 @@ impl AttachedWindow {
                 return;
             };
             if self.active_terminal() == Some(event.pane_id) {
-                let result = self
-                    .options
-                    .shell_handlers
-                    .dispatch(&event)
-                    .and_then(|action| {
-                        action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
-                    });
-                if let Err(error) = result {
+                let outcome = {
+                    let empty = laztty_terminal_api::UserVars::default();
+                    let vars = self
+                        .scene
+                        .as_ref()
+                        .and_then(|scene| scene.active_frame())
+                        .map_or(&empty, |frame| &frame.user_vars);
+                    self.options.shell_handlers.dispatch(&event, vars)
+                };
+                let mut error = outcome.error;
+                for action in outcome.actions {
+                    if let Err(action_error) = self.perform(action, Some(event.pane_id)) {
+                        if error.is_none() {
+                            error = Some(action_error);
+                        }
+                        break;
+                    }
+                }
+                if let Some(error) = error {
                     self.show_notice(format!("Shell event handler: {error:#}"));
                 }
             }

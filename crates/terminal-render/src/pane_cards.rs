@@ -28,14 +28,6 @@ impl CardStyle {
     pub fn top_gutter(self) -> u32 {
         self.inset.saturating_sub(Self::margin(self.dpi))
     }
-
-    pub fn aperture_top(self) -> u32 {
-        if self.chrome_overlay > 0 {
-            self.chrome_overlay.saturating_add(self.top_gutter())
-        } else {
-            0
-        }
-    }
 }
 
 #[repr(C)]
