@@ -85,9 +85,6 @@ pub(super) struct Layout {
     pub(super) hotzone: u32,
     pub(super) hold: u32,
     pub(super) offset: u32,
-    /// Top of the clipped card aperture below the revealed title bar and its
-    /// top gutter, in client pixels. Zero while the title bar is hidden.
-    pub(super) aperture_top: u32,
     /// Left edge of the top title-bar overlay band, in client pixels. Starts
     /// past the sidebar so the sidebar keeps its own foreground plane.
     pub(super) bar_x: u32,
@@ -110,7 +107,6 @@ impl Layout {
             hotzone: dips(HOTZONE_DIP, dpi),
             hold: band + dips(HYSTERESIS_DIP, dpi),
             offset,
-            aperture_top: renderer.chrome_aperture_top(),
             bar_x,
             buttons_x: client.0 as i32 - buttons_width(button_width) as i32,
             button_width,
@@ -126,13 +122,6 @@ impl Layout {
             && point.x >= self.bar_x as i32
             && u32::try_from(point.x).is_ok_and(|x| x < self.client.0)
             && u32::try_from(point.y).is_ok_and(|y| y < self.offset)
-    }
-
-    pub(super) fn covers(&self, point: POINT) -> bool {
-        self.aperture_top > 0
-            && point.x >= self.bar_x as i32
-            && u32::try_from(point.x).is_ok_and(|x| x < self.client.0)
-            && u32::try_from(point.y).is_ok_and(|y| y < self.aperture_top)
     }
 
     /// Buttons accept input only once fully revealed, never while sliding
