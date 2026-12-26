@@ -79,6 +79,7 @@ fn run(registered: bool, alacritty: bool) {
             notify: |_: TerminalEvent| {},
             clipboard: None,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
             frame_mode: FrameMode::Cache,
             offline_orzma_apc: registered,
         },

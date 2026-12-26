@@ -133,6 +133,55 @@ fn split_waits_for_first_presentation_and_retries_missed_final_frame() {
 }
 
 #[test]
+fn motion_off_cancels_an_active_split_and_disables_cursor_animation() {
+    let before = pane(1, 0, 0, 9, 2);
+    let after = vec![pane(1, 0, 0, 4, 2), pane(2, 5, 0, 4, 2)];
+    let mut transition = crate::host::motion::SplitTransition::new(
+        &[before],
+        after,
+        GridPlacement {
+            viewport: (90, 40),
+            origin: (0, 0),
+        },
+        (10, 20),
+        None,
+        false,
+        |_| Some(frame(9, 2, "x")),
+    );
+    assert!(
+        transition
+            .as_ref()
+            .unwrap()
+            .sample(Instant::now())
+            .is_some()
+    );
+    let mut renderer = laztty_render::Renderer::new_offscreen(90, 40, 96, 1.0, 12.0).unwrap();
+    let mut enabled = true;
+    assert!(!crate::window_state::apply_setting_change(
+        &mut enabled,
+        true,
+        &mut transition,
+        &mut renderer,
+    ));
+    assert!(!enabled);
+    assert!(transition.is_none());
+
+    let cursor = PaintCursor {
+        focused: true,
+        composing: false,
+        blink_rate: 0,
+        compose_color: None,
+        cursor_color: None,
+        animate: enabled,
+        jump_trail: true,
+        copy_mode: false,
+        pin_copy_cursor: false,
+        frame_interval: Duration::from_millis(16),
+    };
+    assert!(cursor.animation(1, &frame(9, 2, "x"), false).is_none());
+}
+
+#[test]
 fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
     let left = frame(3, 2, "L");
     let mut right = frame(4, 2, "R");

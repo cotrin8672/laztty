@@ -542,6 +542,8 @@ fn launch(options: &Options, scope: Scope) -> Result<Launch> {
         cell_px: (8, 16),
         color: options.color_output,
         kitty_graphics: options.kitty_graphics,
+        terminal_settings: options.terminal_settings.clone(),
+        shell_env: options.shell_env.clone(),
         style: Some(options.launch_style()),
     })
 }

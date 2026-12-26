@@ -55,6 +55,8 @@ fn listing_recovery_and_discard_preserve_the_exact_generation() {
                 cell_px: (9, 18),
                 color: ColorOutput::Auto,
                 kitty_graphics: Default::default(),
+                terminal_settings: Default::default(),
+                shell_env: Default::default(),
                 style: None,
             },
         };

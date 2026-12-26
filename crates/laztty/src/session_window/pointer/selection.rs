@@ -1,5 +1,8 @@
 use super::{AttachedWindow, Command, Hit, Input, PanePixels, Pointer, shifted_row};
-use crate::{host::pointer::drag_scroll, session_wire::HistoryAction};
+use crate::{
+    host::pointer::drag_scroll,
+    session_wire::{HistoryAction, LinkPoint},
+};
 use laztty_terminal_api::{Modifiers, SelectionGesture as Gesture, SelectionHit, SelectionKind};
 use std::time::{Duration, Instant};
 
@@ -19,6 +22,19 @@ impl Pointer {
             self.selection = None;
             self.links.cancel_click();
         }
+    }
+
+    fn finish_selection(
+        &mut self,
+        pane: u64,
+        copy_on_select: bool,
+        link: Option<LinkPoint>,
+    ) -> Option<Command> {
+        self.finish_link_selection(link);
+        copy_on_select.then_some(Command::History {
+            pane,
+            action: HistoryAction::Copy,
+        })
     }
 
     fn selection_scroll(
@@ -126,11 +142,16 @@ impl AttachedWindow {
             self.pointer.links.cancel_click();
         }
         if release {
-            self.finish_link_selection();
-            self.send(Command::History {
-                pane,
-                action: HistoryAction::Copy,
-            });
+            // Ending the drag keeps a link click that is still waiting for
+            // the server (#314); only the copy depends on `copy_on_select`.
+            let point = self.link_point();
+            let copy = self
+                .pointer
+                .finish_selection(pane, self.options.copy_on_select, point);
+            self.open_clicked_link();
+            if let Some(command) = copy {
+                self.send(command);
+            }
         }
         true
     }
@@ -265,6 +286,26 @@ mod tests {
         let pointer = selecting(Instant::now());
         assert!(pointer.motion(false).is_none());
         assert_eq!(pointer.target(|| true), Target::Terminal);
+    }
+
+    #[test]
+    fn selection_release_respects_copy_on_select_without_leaving_a_drag() {
+        for copy_on_select in [false, true] {
+            let mut pointer = selecting(Instant::now());
+            let command = pointer.finish_selection(7, copy_on_select, None);
+            assert_eq!(pointer.selection_pane(), None);
+            if copy_on_select {
+                assert!(matches!(
+                    command,
+                    Some(Command::History {
+                        pane: 7,
+                        action: HistoryAction::Copy,
+                    })
+                ));
+            } else {
+                assert!(command.is_none());
+            }
+        }
     }
 
     #[test]
