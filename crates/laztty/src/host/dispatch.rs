@@ -231,6 +231,16 @@ impl WindowDispatch {
         }
     }
 
+    fn sync_ime(&self, model: &AttachedWindow) {
+        let now = Instant::now();
+        if let Some(allowed) =
+            self.ime_gate
+                .sync(model.leader_deadline(), model.webview_focused(), now)
+        {
+            self.ime_allowed.set(Some(allowed));
+        }
+    }
+
     fn drain_model(&self) -> Option<(crate::dnd::outgoing::DragPlan, Arc<crate::dnd::DndHub>)> {
         let Ok(mut model) = self.model.try_borrow_mut() else {
             return None;
@@ -252,13 +262,7 @@ impl WindowDispatch {
             match model.dispatch(event) {
                 Ok(next) => {
                     self.outcome.set(next);
-                    if let Some(allowed) = self.ime_gate.sync(
-                        model.leader_deadline(),
-                        model.webview_focused(),
-                        Instant::now(),
-                    ) {
-                        self.ime_allowed.set(Some(allowed));
-                    }
+                    self.sync_ime(&model);
                     if next.0 {
                         model.close_dnd();
                     }
