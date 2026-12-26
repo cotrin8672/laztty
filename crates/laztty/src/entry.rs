@@ -9,6 +9,7 @@ pub(super) enum Entry {
     Window,
     Session,
     Test,
+    Display,
     #[value(name = "__session-window")]
     SessionWindow,
     #[value(name = crate::session_pipe::SERVER_SUBCOMMAND)]
@@ -67,6 +68,7 @@ mod tests {
                 &["__session-window", "attach", "work"],
             ),
             (Entry::Test, &["test", "--worker", "webview"]),
+            (Entry::Display, &["display", "image", "--", "test"]),
             (Entry::Server, &["__session-server", "--ssh-share"]),
             (Entry::Bridge, &["__session-bridge"]),
             (Entry::ResumeJob, &["__resume-job", "id"]),
