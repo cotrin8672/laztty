@@ -319,8 +319,8 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
     window.send_from_pane(7, Command::NewTab).unwrap();
     sent.recv_timeout(TIMEOUT).unwrap();
     next.recv_timeout(TIMEOUT).unwrap();
-    assert_eq!(window.take_clipboard().as_deref(), Some("osc52"));
-    assert!(window.take_clipboard().is_none());
+    assert_eq!(window.take_clipboard(true).as_deref(), Some("osc52"));
+    assert!(window.take_clipboard(true).is_none());
 
     release.send(()).unwrap();
     next.recv_timeout(TIMEOUT).unwrap();
@@ -433,6 +433,48 @@ fn attached_window(
 }
 
 #[test]
+fn denied_osc52_write_is_drained_but_manual_copy_is_retained() {
+    let (peer, mut server) = connected_streams();
+    let (window, ready) = attached_window(peer, &mut server);
+    window.focus(true).unwrap();
+    for allow in [false, true] {
+        loop {
+            match read_request(&mut server).unwrap() {
+                Request::PollCells { .. } => break,
+                Request::WindowFocus { focused, epoch } => assert_eq!((focused, epoch), (true, 1)),
+                _ => panic!("unexpected request"),
+            }
+        }
+        write_reply(
+            &mut server,
+            &WindowReply {
+                link: None,
+                dnd: Vec::new(),
+                view: Reply::Unchanged,
+                clipboard: Some(ClipboardWrite {
+                    text: "osc52 text".into(),
+                    epoch: 1,
+                    part: None,
+                }),
+                copied: Some("manual copy".into()),
+                notice: None,
+                clipboard_read: None,
+                program_prompt: None,
+            },
+        )
+        .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(
+            window.take_clipboard(allow).as_deref(),
+            allow.then_some("osc52 text")
+        );
+        // If the policy is later changed, an old denied write must not appear.
+        assert!(window.take_clipboard(true).is_none());
+        assert_eq!(window.take_copied_output().as_deref(), Some("manual copy"));
+    }
+}
+
+#[test]
 fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     use crate::session_wire::{ClipboardParts, ClipboardReadPrompt, clipboard_part};
     let (peer, mut server) = connected_streams();
@@ -466,18 +508,21 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     };
     let (_, first) = clipboard_part(1, &text, 0);
     reply(write(1, 0), None);
-    assert!(window.take_clipboard().is_none(), "only part of the text");
+    assert!(
+        window.take_clipboard(true).is_none(),
+        "only part of the text"
+    );
     // A part of a different text is an error; the incomplete text is dropped.
     reply(write(2, first.len()), None);
     reply(write(1, first.len()), None);
-    assert!(window.take_clipboard().is_none());
+    assert!(window.take_clipboard(true).is_none());
     let mut offset = 0;
     while offset < text.len() {
         let (_, slice) = clipboard_part(3, &text, offset);
         reply(write(3, offset), None);
         offset += slice.len();
     }
-    assert_eq!(window.take_clipboard().as_deref(), Some(text.as_str()));
+    assert_eq!(window.take_clipboard(true).as_deref(), Some(text.as_str()));
 
     let prompt = ClipboardReadPrompt { id: 9, pane: 7 };
     reply(None, Some(prompt));
@@ -712,7 +757,7 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
     )
     .unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
-    assert!(window.take_clipboard().is_none());
+    assert!(window.take_clipboard(true).is_none());
 
     resume.send(()).unwrap();
     assert!(matches!(
