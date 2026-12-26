@@ -128,6 +128,9 @@ impl Screen {
                     }
                 }
             }
+            NativeEvent::DesktopNotification { title, body } => self
+                .shell_events
+                .push(ShellEvent::DesktopNotification { title, body }),
             NativeEvent::Bell => {}
         }
     }

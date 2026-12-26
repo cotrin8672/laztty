@@ -9,6 +9,7 @@ mod dispatch;
 pub(crate) mod dividers;
 pub(crate) mod dropped_files;
 pub(crate) mod motion;
+pub(crate) mod notification;
 pub(crate) mod pointer;
 pub(crate) mod split_motion;
 mod taskbar;

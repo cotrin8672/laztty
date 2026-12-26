@@ -485,6 +485,8 @@ pub struct PaneEvent {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct ShellEventFilter {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_notifications: bool,
     #[serde(default)]
     pub user_vars: BTreeSet<String>,
     #[serde(default)]
@@ -503,12 +505,13 @@ impl ShellEventFilter {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.user_vars.is_empty() && !self.command_finished
+        self.user_vars.is_empty() && !self.command_finished && !self.desktop_notifications
     }
 
     #[cfg(feature = "server")]
     pub fn accepts(&self, event: &ShellEvent) -> bool {
         match event {
+            ShellEvent::DesktopNotification { .. } => self.desktop_notifications,
             ShellEvent::UserVarSet { name, .. } => {
                 self.user_vars.contains(name) || self.user_vars.contains("*")
             }

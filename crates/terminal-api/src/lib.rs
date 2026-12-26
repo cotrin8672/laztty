@@ -87,6 +87,8 @@ impl KittyGraphicsOptions {
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ShellEvent {
+    /// Plain text from an OSC 9 or OSC 777 notification, not a shell command.
+    DesktopNotification { title: String, body: String },
     /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
     UserVarSet { name: String, value: String },
     /// A reported OSC 133 exit code after the shell started command output.
