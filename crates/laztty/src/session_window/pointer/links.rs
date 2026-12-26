@@ -140,12 +140,6 @@ impl AttachedWindow {
         self.pointer.links.pressed = plain.then(|| self.link_point()).flatten();
     }
 
-    pub(super) fn finish_link_selection(&mut self) {
-        let point = self.link_point();
-        self.pointer.finish_link_selection(point);
-        self.open_clicked_link();
-    }
-
     pub(super) fn open_clicked_link(&mut self) {
         let point = self.link_point();
         if self.window.has_focus()
