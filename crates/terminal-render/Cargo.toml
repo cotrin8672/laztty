@@ -17,7 +17,7 @@ lru.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", default-features = false, features = ["embedded-fonts", "png", "terminal-grid", "wgsl-compiler", "uber-shaders"] }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", default-features = false, features = ["wgsl-compiler"] }
-qwertty-term-sprite = "=0.4.0"
+qwertty-term-sprite = "=0.5.0"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",
