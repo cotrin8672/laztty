@@ -16,6 +16,17 @@ pub struct Theme {
     pub split: Option<Rgb>,
     pub pane_focus_glow: Option<Rgb>,
     pub compose_cursor: Option<Rgb>,
+    pub extended: ExtendedPalette,
+}
+
+/// Palette indices 16–255.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExtendedPalette {
+    /// xterm's 6×6×6 cube and gray ramp, the same in every theme.
+    #[default]
+    Xterm,
+    /// Interpolated from the theme's 16 colors and default colors.
+    Generate,
 }
 
 /// The configured theme: one theme, or a pair chosen by the system appearance.
@@ -92,6 +103,7 @@ pub const LAZTTY_DARK: Theme = {
         split: Some(d::SPLIT),
         pane_focus_glow: None,
         compose_cursor: Some(d::COMPOSE_CURSOR),
+        extended: ExtendedPalette::Xterm,
     }
 };
 
@@ -111,6 +123,7 @@ pub const LAZTTY_LIGHT: Theme = Theme {
     split: Some(rgb(0x9aa3b2)),
     pane_focus_glow: None,
     compose_cursor: Some(rgb(0xd08000)),
+    extended: ExtendedPalette::Xterm,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -126,6 +139,7 @@ pub struct Palette {
     pub selection_fg: Option<Rgb>,
     pub selection_bg: Option<Rgb>,
     pub compose_cursor: Option<Rgb>,
+    pub generate_extended: bool,
 }
 
 impl Palette {
@@ -153,6 +167,7 @@ impl Theme {
             selection_fg: Some(self.selection_foreground.unwrap_or(self.foreground)),
             selection_bg: Some(self.selection_background.unwrap_or(self.palette[8])),
             compose_cursor: Some(self.compose_cursor.unwrap_or(self.palette[3])),
+            generate_extended: self.extended == ExtendedPalette::Generate,
         }
     }
 }

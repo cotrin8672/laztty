@@ -66,38 +66,14 @@ jobs:
       - uses: ./.github/actions/windows-build
         id: build
         with:
-          build-cache-scope: distribution
-      - name: Build the Windows distribution
-        if: steps.build.outputs.build-cache-hit != 'true'
-        run: python tools/build_windows.py --output-dir target/distribution
-      - uses: ./.github/actions/windows-cargo-build-cache
-        if: steps.build.outputs.build-cache-hit != 'true'
-        with:
-          key: ${{ steps.build.outputs.build-cache-key }}
-          save: 'true'
-
-  split-distribution:
-    name: Warm windows.yml split-distribution
-    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/windows-build
-        id: build
-        with:
-          build-cache-scope: split-fixture-debug
-      - name: Build what the split-distribution job compiles
+          build-cache-scope: distribution-fixture
+      - name: Build the signed fixture package
         if: steps.build.outputs.build-cache-hit != 'true'
         shell: pwsh
         run: |
           python -m pip install cryptography==50.0.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/build_split_fixture_windows.py --out target/split-package --one-generation
+          python tools/build_split_fixture_windows.py --out target/package --one-generation
       - uses: ./.github/actions/windows-cargo-build-cache
         if: steps.build.outputs.build-cache-hit != 'true'
         with:

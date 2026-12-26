@@ -19,6 +19,7 @@ fn display_reload(default_command: Vec<String>) -> Command {
             foreground: Some(COLOR),
             background: None,
             ansi: [None; 16],
+            generate_extended: false,
             cursor: CursorShape::Beam,
             cursor_blinking: false,
             cursor_foreground: None,

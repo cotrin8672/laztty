@@ -91,6 +91,14 @@ opt-level = 2
 [profile.dev.package.rune-font]
 opt-level = 2
 
+# CI packages: release code that still accepts a throwaway signing key. Only workspace
+# crates get debug assertions, so third-party code runs as shipped.
+[profile.fixture]
+inherits = "release"
+debug-assertions = true
+[profile.fixture.package."*"]
+debug-assertions = false
+
 [patch.crates-io]
 # portable-pty 0.9.0 as published plus `vendor/portable-pty.patch`:
 # ConPTY resume needs a pinned application independent of argv[0].

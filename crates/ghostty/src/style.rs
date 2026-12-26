@@ -132,3 +132,75 @@ mod tests {
         assert_eq!(style.placeholder_colors(), (42, 0x12_3456));
     }
 }
+
+impl RenderColors {
+    /// A 256-color palette whose cube (16–231) and gray ramp (232–255) are
+    /// interpolated from the 16 base colors and the default colors, as Ghostty's
+    /// `palette-generate` does. The cube runs from dark to light even for light
+    /// themes, as programs that pick cube colors by index expect.
+    pub fn generated_palette(base: &[Rgb; 16], background: Rgb, foreground: Rgb) -> [Rgb; 256] {
+        let mut full = libghostty_vt::color::Palette::default();
+        for (slot, color) in full.0.iter_mut().zip(base) {
+            *slot = native_rgb(*color);
+        }
+        let generated = libghostty_vt::color::Palette::generate(
+            Some(&full),
+            None,
+            native_rgb(background),
+            native_rgb(foreground),
+            false,
+        );
+        generated.0.map(display_rgb)
+    }
+}
+
+#[cfg(test)]
+mod generated_palette_tests {
+    use super::*;
+
+    fn rgb(n: u32) -> Rgb {
+        Rgb {
+            r: (n >> 16) as u8,
+            g: (n >> 8) as u8,
+            b: n as u8,
+        }
+    }
+
+    fn luma(c: Rgb) -> u32 {
+        299 * u32::from(c.r) + 587 * u32::from(c.g) + 114 * u32::from(c.b)
+    }
+
+    fn base() -> [Rgb; 16] {
+        std::array::from_fn(|i| rgb(0x102030 + 0x050505 * i as u32))
+    }
+
+    #[test]
+    fn base_colors_are_kept_and_the_cube_spans_the_default_colors() {
+        for (background, foreground) in [
+            (rgb(0x1e1e2e), rgb(0xcdd6f4)),
+            (rgb(0xeff1f5), rgb(0x4c4f69)),
+        ] {
+            let palette = RenderColors::generated_palette(&base(), background, foreground);
+            assert_eq!(palette[..16], base());
+            let (dark, light) = if luma(background) < luma(foreground) {
+                (background, foreground)
+            } else {
+                (foreground, background)
+            };
+            // The cube runs from the darker default color to the lighter one.
+            assert_eq!(palette[16], dark);
+            assert_eq!(palette[231], light);
+            // The gray ramp gets lighter step by step, inside the two ends.
+            let ramp: Vec<u32> = palette[232..].iter().map(|c| luma(*c)).collect();
+            assert!(ramp.windows(2).all(|w| w[0] <= w[1]), "{ramp:?}");
+            assert!(luma(dark) <= ramp[0] && ramp[23] <= luma(light));
+        }
+    }
+
+    #[test]
+    fn generated_cube_differs_from_the_xterm_cube() {
+        let palette = RenderColors::generated_palette(&base(), rgb(0x1e1e2e), rgb(0xcdd6f4));
+        // xterm's index 16 is pure black; the generated one is the background.
+        assert_ne!(palette[16], rgb(0x000000));
+    }
+}

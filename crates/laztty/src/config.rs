@@ -11,7 +11,7 @@ mod script;
 #[cfg(test)]
 mod tests;
 
-pub use self::colors::{Appearance, Palette, Theme, ThemeChoice};
+pub use self::colors::{Appearance, ExtendedPalette, Palette, Theme, ThemeChoice};
 #[cfg(test)]
 pub(crate) use self::colors::{LAZTTY_DARK, LAZTTY_LIGHT};
 pub use self::keymap::{KeyMap, KeyTableActivation};
