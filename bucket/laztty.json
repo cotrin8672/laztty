@@ -1,12 +1,12 @@
 {
-    "version": "0.6.0",
+    "version": "0.7.0",
     "description": "Native Windows terminal emulator",
     "homepage": "https://github.com/cotrin8672/laztty",
     "license": "Unknown",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/cotrin8672/laztty/releases/download/v0.6.0/laztty-windows-x64.zip",
-            "hash": "8e49900d69c70aac61b8469a3f9e624f9fa67972e19b6439b98ac7478ce391a4"
+            "url": "https://github.com/cotrin8672/laztty/releases/download/v0.7.0/laztty-windows-x64.zip",
+            "hash": "82668b54960cdb32e431c7e1d8edcbfb338930bbeaa35243f572bf4d04b6bbbd"
         }
     },
     "bin": [
