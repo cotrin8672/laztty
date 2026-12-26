@@ -114,7 +114,7 @@ impl Terminal {
     }
 
     pub(crate) fn set_colors(&mut self, colors: &ConfiguredColors) {
-        let palette: [_; 256] = std::array::from_fn(|i| colors.palette(i));
+        let palette = colors.palette_table();
         self.native.set_colors(
             &palette,
             colors.foreground(),

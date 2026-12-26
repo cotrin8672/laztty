@@ -607,6 +607,34 @@ fn theme_values_are_validated_in_config_with_line_numbers() {
 }
 
 #[test]
+fn extended_palette_is_xterm_unless_generate_is_chosen() {
+    use crate::config::ExtendedPalette;
+    let theme = |extended: &str| {
+        let source = format!("{IMPORTS}\nconfig({{ theme: {{ ...lazttyDark{extended} }} }});\n");
+        evaluate(Path::new("laztty.ts"), &source)
+    };
+    let extended = |cfg: Config| cfg.theme.theme(Appearance::Dark).extended;
+    assert_eq!(extended(theme("").unwrap()), ExtendedPalette::Xterm);
+    assert_eq!(
+        extended(theme(", extended: 'xterm'").unwrap()),
+        ExtendedPalette::Xterm
+    );
+    let generated = theme(", extended: 'generate'").unwrap();
+    assert!(
+        generated
+            .theme
+            .theme(Appearance::Dark)
+            .palette()
+            .generate_extended
+    );
+    let message = format!("{:#}", theme(", extended: 'cube'").err().unwrap());
+    assert!(
+        message.contains("theme.extended expects 'xterm' or 'generate'"),
+        "{message}"
+    );
+}
+
+#[test]
 fn built_in_laztty_themes_match_the_default_theme() {
     // `laztty/themes` and the Rust defaults describe the same two themes.
     let source =

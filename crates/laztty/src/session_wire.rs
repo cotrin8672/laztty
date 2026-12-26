@@ -148,6 +148,9 @@ pub struct LaunchStyle {
     pub foreground: Option<Rgb>,
     pub background: Option<Rgb>,
     pub ansi: [Option<Rgb>; 16],
+    /// Interpolate palette indices 16–255 from the theme (`extended: "generate"`).
+    #[serde(default)]
+    pub generate_extended: bool,
     pub cursor: CursorShape,
     pub cursor_blinking: bool,
     pub cursor_foreground: Option<Rgb>,
