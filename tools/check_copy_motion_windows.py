@@ -38,19 +38,23 @@ def child(case):
 
 def run(binary, case, report, output, baseline, selection_input):
     launch = ", ".join(json.dumps(str(x)) for x in (sys.executable, Path(__file__).resolve(), "--child", case))
-    (case / "laztty.lua").write_text(f"""local l = require 'laztty'
-local c = l.config_builder()
-c.default_prog = {{{launch}}}
-c.font = l.font('Consolas')
-c.font_size = 12
-c.start_maximized = false
-c.win32_system_backdrop = 'Disable'
-c.window_background_opacity = 1
-c.default_cursor_style = 'SteadyBlock'
-c.colors = {{background='#17283f', foreground='#efefef', cursor_bg='#fd3fa9',
-    cursor_border='#fd3fa9'}}
-l.keymap.set('n', '<F9>', l.action.activate_copy_mode())
-return c
+    (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+config({{
+
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{launch}] }},
+  font: {{ family: "Consolas", size: 12 }},
+  window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
+  cursor: {{ style: "block", blink: false }},
+  colors: {{
+    background: "#17283f",
+    foreground: "#efefef",
+    cursorBg: "#fd3fa9",
+    cursorBorder: "#fd3fa9",
+  }},
+}});
+keymap.set("n", "<F9>", action.copyMode());
 """, encoding="utf-8")
     compilers = tuple(name for name in ("dxcompiler.dll", "dxil.dll") if (binary.parent / name).is_file())
     binaries = {name: {"path": str(binary.parent / name), "sha256": sha256(binary.parent / name)}

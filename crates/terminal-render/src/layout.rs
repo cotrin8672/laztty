@@ -50,6 +50,9 @@ impl Renderer {
 
     /// Widen or narrow the displayed sidebar by `delta` columns.
     pub fn adjust_sidebar(&mut self, delta: i32, client_width: u32) -> bool {
+        if self.sidebar_cols == 0 {
+            return false;
+        }
         let shown = match self.sidebar_columns_for(client_width) {
             0 => self.sidebar_cols,
             cols => cols,
@@ -60,23 +63,29 @@ impl Renderer {
     /// Resize the sidebar to `cols`, within what `client_width` allows, and
     /// report whether the displayed width changed.
     pub fn resize_sidebar(&mut self, cols: i32, client_width: u32) -> bool {
+        if self.sidebar_cols == 0 {
+            return false;
+        }
         let before = self.sidebar_columns_for(client_width);
         let total = client_width.saturating_sub(3 * self.card_inset()) / self.cell_size().0.max(1);
         self.sidebar_cols = clamp_sidebar_columns(cols, total);
         self.sidebar_columns_for(client_width) != before
     }
 
-    /// Sidebar cells for a client width. The sidebar narrows before the
-    /// terminal drops below a usable width, then disappears.
+    /// Sidebar cells for a client width. A configured sidebar keeps its minimum
+    /// width until the window can no longer hold both it and the terminal.
     pub fn sidebar_columns_for(&self, client_width: u32) -> u16 {
+        let configured = u32::from(self.sidebar_cols);
+        if configured == 0 {
+            return 0;
+        }
         let cw = self.cell_size().0.max(1);
         let total = client_width.saturating_sub(3 * self.card_inset()) / cw;
-        let cols =
-            u32::from(self.sidebar_cols).min(total.saturating_sub(SIDEBAR_MIN_TERMINAL_COLS));
-        if cols < SIDEBAR_MIN_COLS {
+        let widest = total.saturating_sub(SIDEBAR_MIN_TERMINAL_COLS);
+        if widest < SIDEBAR_MIN_COLS {
             0
         } else {
-            cols as u16
+            configured.clamp(SIDEBAR_MIN_COLS, widest) as u16
         }
     }
 
@@ -148,7 +157,7 @@ fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
 
 #[cfg(test)]
 mod sidebar_tests {
-    use super::clamp_sidebar_columns;
+    use super::{Renderer, clamp_sidebar_columns};
 
     #[test]
     fn resized_sidebar_keeps_its_minimum_and_a_usable_terminal() {
@@ -156,5 +165,16 @@ mod sidebar_tests {
         assert_eq!(clamp_sidebar_columns(30, 120), 30);
         assert_eq!(clamp_sidebar_columns(100, 120), 80);
         assert_eq!(clamp_sidebar_columns(20, 30), 8);
+    }
+
+    #[test]
+    fn sidebar_disabled_reports_zero_and_ignores_resizing() {
+        let mut renderer = Renderer::new_offscreen(800, 600, 96, 1.0, 11.0).unwrap();
+        renderer.set_sidebar_columns(0);
+        assert_eq!(renderer.sidebar_columns_for(1600), 0);
+        assert_eq!(renderer.sidebar_width_for(1600), 0);
+        assert!(!renderer.adjust_sidebar(4, 1600));
+        assert!(!renderer.resize_sidebar(30, 1600));
+        assert_eq!(renderer.sidebar_columns_for(1600), 0);
     }
 }

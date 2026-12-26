@@ -126,16 +126,19 @@ def stage_distribution(binary, arch, dest, *, write_runtime_manifest=True):
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
     install(dest / "Orzma-LICENSE.txt", (ROOT / "tools" / "Orzma-LICENSE.txt").read_bytes())
     for name in ("Rune-LICENSE.txt", "Inter-LICENSE.txt", "Qwertty-Term-Sprite-LICENSE.txt",
-                 "Lua-LICENSE.txt", "mlua-LICENSE.txt", "Noto-Emoji-LICENSE.txt"):
+                 "Psychoscript-LICENSE.txt", "Oxc-LICENSE.txt", "Noto-Emoji-LICENSE.txt"):
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
-    install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())
+    install(dest / "types/laztty.d.ts", (ROOT / "guide/docs/types/laztty.d.ts").read_bytes())
+    install(dest / "types/defaults.tsx", (ROOT / "guide/docs/types/defaults.tsx").read_bytes())
+    install(dest / "types/tsconfig.json", (ROOT / "guide/docs/types/tsconfig.json").read_bytes())
     for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
         install(path, (ROOT / name).read_bytes())
     for obsolete in ("laztty-view.exe", "laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
-                     "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
+                     "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt",
+                     "types/laztty.lua", "Lua-LICENSE.txt", "mlua-LICENSE.txt"):
         (dest / obsolete).unlink(missing_ok=True)
     install(dest / "laztty.exe", binary)
     if write_runtime_manifest:

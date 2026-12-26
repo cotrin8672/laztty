@@ -284,6 +284,7 @@ impl Renderer {
         self.background = WindowBackground::default();
         self.images = None;
         self.cards = None;
+        self.recover_ui_state();
         self.surface.rebuild()?;
         *self.body = RuneGrid::new(
             &self.surface.device,
