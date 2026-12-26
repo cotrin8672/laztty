@@ -18,6 +18,7 @@ const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
 const ROUTING_TRACE: &str = "LAZTTY_TEST_ROUTING_TRACE";
+const CONFIG_ENV: &str = "LAZTTY_TEST_CONFIG_ENV";
 
 #[test]
 fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() {
@@ -208,6 +209,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             },
             clipboard: None,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
             offline_orzma_apc: false,
         },
@@ -330,6 +332,8 @@ fn configured_style_matches_direct_and_named_sessions() {
             palette_changed: change_palette,
             color: options.color_output,
             kitty_graphics: options.kitty_graphics,
+            terminal_settings: options.terminal_settings.clone(),
+            shell_env: options.shell_env.clone(),
             filter: Default::default(),
         }))
     };
@@ -424,10 +428,24 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     launch
         .env
         .retain(|(key, _)| !key.eq_ignore_ascii_case("PATH"));
+    let inherited_path = path.into_string().unwrap();
+    launch.env.push(("PATH".into(), inherited_path.clone()));
     launch
         .env
-        .push(("PATH".into(), path.into_string().unwrap()));
+        .push(("LAZTTY_TEST_SSH_INHERITED_PATH".into(), inherited_path));
     launch.env.push((SSH_PROBE_ENV.into(), "1".into()));
+    launch.env.push((CONFIG_ENV.into(), "inherited".into()));
+    launch
+        .shell_env
+        .insert(CONFIG_ENV.into(), "configured".into());
+    launch.shell_env.insert(
+        "PATH".into(),
+        directory
+            .path()
+            .join("absent")
+            .to_string_lossy()
+            .into_owned(),
+    );
     launch.ssh_host = Some(SSH_PROBE.parse().unwrap());
 
     let harness = Harness::new();
@@ -463,6 +481,13 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     let local_tab = harness.snapshot(&mut view);
     assert_eq!(local_tab.tabs, 2);
     assert_eq!(local_tab.labels[1].ssh_host, None);
+    harness.enter_line(&mut view, local_tab.active, "REPORT_CONFIG_ENV");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "CONFIG-ENV=configured")
+            .then_some(())
+    });
     harness.command(
         &mut view,
         Some(local_tab.layout_revision),
@@ -480,6 +505,11 @@ fn ssh_profile_probe_child() {
         return;
     }
     assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), [SSH_PROBE],);
+    assert_eq!(std::env::var(CONFIG_ENV).as_deref(), Ok("inherited"));
+    assert_eq!(
+        std::env::var_os("PATH"),
+        std::env::var_os("LAZTTY_TEST_SSH_INHERITED_PATH")
+    );
     // The test binary also serves as ssh.exe in the parent test. Write the
     // marker directly to the redirected console to bypass libtest capture.
     writeln!(std::io::stdout(), "\nSSH_READY={}", std::process::id()).unwrap();
@@ -558,6 +588,10 @@ fn pty_probe_child() {
             if line == b"STYLE" {
                 write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
             }
+            if line == b"REPORT_CONFIG_ENV" {
+                let value = std::env::var(CONFIG_ENV).unwrap_or_default();
+                write!(output, "CONFIG-ENV={value}\r\n").unwrap();
+            }
             if line == b"PROGRESS" {
                 write!(output, "\x1b]9;4;1;75\x07").unwrap();
             }
@@ -580,6 +614,57 @@ fn pty_probe_child() {
             line.clear();
         }
     }
+}
+
+#[test]
+fn shell_environment_reload_only_changes_new_pty_processes() {
+    let harness = Harness::new();
+    let mut view = None;
+    let mut launch = fixture();
+    launch.env.push((CONFIG_ENV.into(), "inherited".into()));
+    launch.shell_env.insert(CONFIG_ENV.into(), "before".into());
+    let command = launch.default_command.clone();
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch,
+        },
+    );
+    let previous_pid = harness.wait(&mut view, ready_pid);
+    let opts = crate::options::Options::parse(["--no-config".to_string()].into_iter())
+        .unwrap()
+        .unwrap();
+    let reload = wire::Reload {
+        default_command: command,
+        style: opts.launch_style(),
+        palette_changed: false,
+        color: opts.color_output,
+        kitty_graphics: opts.kitty_graphics,
+        terminal_settings: opts.terminal_settings.clone(),
+        shell_env: std::collections::BTreeMap::from([(CONFIG_ENV.into(), "after".into())]),
+        filter: Default::default(),
+    };
+    harness.command(&mut view, None, Command::Reload(Box::new(reload)));
+    let old = harness.snapshot(&mut view);
+    harness.enter_line(&mut view, old.active, "REPORT_CONFIG_ENV");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "CONFIG-ENV=before")
+            .then_some(())
+    });
+    harness.command(&mut view, Some(old.layout_revision), Command::NewTab);
+    assert_ne!(harness.wait(&mut view, ready_pid), previous_pid);
+    let new = harness.snapshot(&mut view);
+    harness.enter_line(&mut view, new.active, "REPORT_CONFIG_ENV");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "CONFIG-ENV=after")
+            .then_some(())
+    });
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
 #[test]
@@ -1074,6 +1159,8 @@ pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
         resume_auto: false,
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
+        terminal_settings: Default::default(),
+        shell_env: Default::default(),
         argv,
         ssh_host: None,
         cwd: std::env::current_dir()

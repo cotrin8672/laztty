@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use anyhow::{Result, bail};
 use laztty_terminal_api::{ColorOutput, KittyGraphicsOptions};
@@ -374,6 +374,8 @@ pub(super) fn decode_action_arg<T: serde::de::DeserializeOwned>(
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct ScriptConfig {
     shell: Option<ShellConfig>,
+    history: Option<HistoryConfig>,
+    selection: Option<SelectionConfig>,
     font: Option<FontConfig>,
     window: Option<WindowConfig>,
     theme: Option<super::theme::ThemeConfig>,
@@ -402,6 +404,7 @@ struct SidebarConfig {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct ShellConfig {
     program: Option<Vec<String>>,
+    env: Option<BTreeMap<String, String>>,
     color_output: Option<String>,
     launch_menu: Option<Vec<LaunchConfig>>,
     resume: Option<ResumeSetting>,
@@ -461,6 +464,7 @@ struct FontConfig {
     size: Option<f64>,
     zoom_factor: Option<f64>,
     synthetic_bold: Option<bool>,
+    ligatures: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -469,6 +473,7 @@ struct WindowConfig {
     cols: Option<i64>,
     rows: Option<i64>,
     start_maximized: Option<bool>,
+    motion: Option<String>,
     decorations: Option<String>,
     backdrop: Option<String>,
     opacity: Option<f64>,
@@ -497,12 +502,15 @@ struct CursorConfig {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct ClipboardConfig {
     read: Option<String>,
+    write: Option<String>,
+    copy_on_select: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct MouseConfig {
     report_unmodified_auxiliary_buttons: Option<bool>,
+    wheel_scroll_lines: Option<u16>,
 }
 
 #[derive(Deserialize, Default)]
@@ -513,8 +521,21 @@ struct ImagesConfig {
     storage_mib: Option<i64>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct HistoryConfig {
+    lines: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct SelectionConfig {
+    word_separators: Option<String>,
+}
+
 struct ShellPatch {
     program: Option<Vec<String>>,
+    env: BTreeMap<String, String>,
     color_output: Option<ColorOutput>,
     launch_menu: Option<Vec<LaunchCommand>>,
     program_resume: Option<ProgramResume>,
@@ -526,12 +547,14 @@ struct FontPatch {
     size: Option<f32>,
     zoom_factor: Option<f64>,
     synthetic_bold: Option<bool>,
+    ligatures: Option<bool>,
 }
 
 struct WindowPatch {
     cols: Option<u16>,
     rows: Option<u16>,
     start_maximized: Option<bool>,
+    disable_motion: bool,
     decorations: Option<Decorations>,
     backdrop: Option<Backdrop>,
     opacity: Option<f32>,
@@ -547,15 +570,19 @@ struct CursorPatch {
 
 struct ClipboardPatch {
     read: ClipboardReadPolicy,
+    write: bool,
+    copy_on_select: bool,
 }
 
 struct MousePatch {
     report_unmodified_auxiliary_buttons: bool,
+    wheel_scroll_lines: u16,
 }
 
 #[derive(Default)]
 pub(super) struct ConfigBuilder {
     shell: Option<ShellPatch>,
+    terminal_settings: laztty_terminal_api::TerminalSettings,
     font: Option<FontPatch>,
     window: Option<WindowPatch>,
     theme: Option<config::ThemeChoice>,
@@ -707,6 +734,7 @@ fn convert_window(config: WindowConfig) -> Result<WindowPatch> {
         cols,
         rows,
         start_maximized: config.start_maximized,
+        disable_motion: parse_policy(config.motion.as_deref(), "window.motion", "system", "off")?,
         decorations: parse_decorations(config.decorations)?,
         backdrop: parse_backdrop(config.backdrop)?,
         opacity: convert_opacity(config.opacity, "window.opacity")?,
@@ -748,7 +776,34 @@ fn convert_clipboard(config: ClipboardConfig) -> Result<ClipboardPatch> {
         Some("deny") => ClipboardReadPolicy::Deny,
         Some(_) => bail!("clipboard.read expects 'ask', 'allow', or 'deny'"),
     };
-    Ok(ClipboardPatch { read })
+    Ok(ClipboardPatch {
+        read,
+        write: !parse_policy(config.write.as_deref(), "clipboard.write", "allow", "deny")?,
+        copy_on_select: config.copy_on_select.unwrap_or(true),
+    })
+}
+
+fn parse_policy(value: Option<&str>, field: &str, default: &str, other: &str) -> Result<bool> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == default => Ok(false),
+        Some(value) if value == other => Ok(true),
+        _ => bail!("{field} expects '{default}' or '{other}'"),
+    }
+}
+
+fn convert_mouse(config: MouseConfig) -> Result<MousePatch> {
+    let wheel_scroll_lines = config.wheel_scroll_lines.unwrap_or(3);
+    anyhow::ensure!(
+        (1..=100).contains(&wheel_scroll_lines),
+        "mouse.wheelScrollLines must be between 1 and 100"
+    );
+    Ok(MousePatch {
+        report_unmodified_auxiliary_buttons: config
+            .report_unmodified_auxiliary_buttons
+            .unwrap_or(false),
+        wheel_scroll_lines,
+    })
 }
 
 fn convert_images(config: ImagesConfig) -> Result<KittyGraphicsOptions> {
@@ -766,6 +821,22 @@ fn convert_images(config: ImagesConfig) -> Result<KittyGraphicsOptions> {
 }
 
 impl ConfigBuilder {
+    fn apply_terminal_settings(
+        &mut self,
+        history: Option<HistoryConfig>,
+        selection: Option<SelectionConfig>,
+    ) -> Result<()> {
+        if let Some(history) = history {
+            self.terminal_settings.history_lines = history
+                .lines
+                .unwrap_or(laztty_terminal_api::DEFAULT_HISTORY_LINES);
+        }
+        if let Some(selection) = selection {
+            self.terminal_settings.word_separators = selection.word_separators;
+        }
+        self.terminal_settings.validate()
+    }
+
     pub(super) fn time_limit(&self) -> Option<u32> {
         self.time_limit
     }
@@ -779,6 +850,7 @@ impl ConfigBuilder {
         let mut callbacks = callbacks;
         let config: ScriptConfig =
             decode_data(data, decoded).map_err(|error| anyhow::anyhow!(error))?;
+        self.apply_terminal_settings(config.history, config.selection)?;
         if let Some(shell) = config.shell {
             if let Some(program) = &shell.program
                 && program.first().is_none_or(|arg| arg.trim().is_empty())
@@ -796,8 +868,11 @@ impl ConfigBuilder {
                 .transpose()?;
             let (program_resume, resume_callback) =
                 convert_resume(shell.resume, callbacks.resume.take())?;
+            let env = shell.env.unwrap_or_default();
+            crate::session_wire::validate_shell_env(&env)?;
             self.shell = Some(ShellPatch {
                 program: shell.program,
+                env,
                 color_output: convert_color_output(shell.color_output)?,
                 launch_menu,
                 program_resume,
@@ -828,6 +903,7 @@ impl ConfigBuilder {
                 size: font.size.map(|value| value as f32),
                 zoom_factor: font.zoom_factor,
                 synthetic_bold: font.synthetic_bold,
+                ligatures: font.ligatures,
             });
         }
         if let Some(window) = config.window {
@@ -843,11 +919,7 @@ impl ConfigBuilder {
             self.clipboard = Some(convert_clipboard(clipboard)?);
         }
         if let Some(mouse) = config.mouse {
-            self.mouse = Some(MousePatch {
-                report_unmodified_auxiliary_buttons: mouse
-                    .report_unmodified_auxiliary_buttons
-                    .unwrap_or(false),
-            });
+            self.mouse = Some(convert_mouse(mouse)?);
         }
         if let Some(images) = config.images {
             self.images = Some(convert_images(images)?);
@@ -895,6 +967,7 @@ impl ConfigBuilder {
             .and_then(|shell| shell.resume_callback.take());
         if let Some(shell) = self.shell {
             config.default_prog = shell.program.unwrap_or_else(|| vec!["nu".into()]);
+            config.shell_env = shell.env;
             config.color_output = shell.color_output.unwrap_or(ColorOutput::Always);
             config.launch_menu = shell.launch_menu.unwrap_or_default();
             config.program_resume = shell.program_resume.unwrap_or_default();
@@ -904,11 +977,13 @@ impl ConfigBuilder {
             config.font_size = font.size.unwrap_or(11.0);
             config.font_zoom_factor = font.zoom_factor.unwrap_or(1.1);
             config.synthetic_bold = font.synthetic_bold.unwrap_or(true);
+            config.ligatures = font.ligatures.unwrap_or(true);
         }
         if let Some(window) = self.window {
             config.initial_cols = window.cols.unwrap_or(80);
             config.initial_rows = window.rows.unwrap_or(25);
             config.start_maximized = window.start_maximized.unwrap_or(true);
+            config.disable_motion = window.disable_motion;
             config.window_decorations = window.decorations.unwrap_or(Decorations::Resize);
             config.win32_system_backdrop = window.backdrop.unwrap_or(Backdrop::Acrylic);
             config.window_background_opacity = window.opacity;
@@ -927,9 +1002,12 @@ impl ConfigBuilder {
         }
         if let Some(clipboard) = self.clipboard {
             config.clipboard_read = clipboard.read;
+            config.clipboard_write = clipboard.write;
+            config.copy_on_select = clipboard.copy_on_select;
         }
         if let Some(mouse) = self.mouse {
             config.report_unmodified_auxiliary_buttons = mouse.report_unmodified_auxiliary_buttons;
+            config.wheel_scroll_lines = mouse.wheel_scroll_lines;
         }
         if let Some(images) = self.images {
             config.kitty_graphics = images;
@@ -937,6 +1015,7 @@ impl ConfigBuilder {
         if let Some(sidebar) = self.sidebar {
             config.sidebar_width = Some(sidebar.width);
         }
+        config.terminal_settings = self.terminal_settings;
         (
             config,
             ScriptCallbacks {

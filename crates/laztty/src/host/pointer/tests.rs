@@ -54,18 +54,17 @@ fn split_source_is_focusable_but_its_pre_reflow_cells_are_not_live_input() {
 #[test]
 fn history_wheel_maps_physical_pixels_and_partial_notches() {
     let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 7.));
-    let fraction = wheel_rows(pixels, 20, true);
+    let fraction = wheel_rows(pixels, 20, 3);
+    assert_eq!(wheel_rows(pixels, 20, 9), fraction);
+    assert_eq!(wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20, 9), 9.);
     assert_eq!(fraction_pixels(fraction, 20), 7);
     assert_eq!(shifted_row(0, 20, 7), -1);
     assert_eq!(shifted_row(6, 20, 7), -1);
     assert_eq!(shifted_row(7, 20, 7), 0);
     assert_eq!(shifted_row(27, 20, 7), 1);
+    assert_eq!(wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20, 3), 3.);
     assert_eq!(
-        wheel_rows(MouseScrollDelta::LineDelta(0., 1.), 20, true),
-        3.
-    );
-    assert_eq!(
-        wheel_rows(MouseScrollDelta::LineDelta(0., -0.25), 20, true),
+        wheel_rows(MouseScrollDelta::LineDelta(0., -0.25), 20, 3),
         -0.75
     );
 }
@@ -73,7 +72,7 @@ fn history_wheel_maps_physical_pixels_and_partial_notches() {
 #[test]
 fn fractional_lines_and_physical_pixels_keep_their_remainder() {
     let mut remainder = 0.;
-    let lines = |y| wheel_rows(MouseScrollDelta::LineDelta(0., y), 20, false);
+    let lines = |y| wheel_rows(MouseScrollDelta::LineDelta(0., y), 20, 1);
     assert_eq!(wheel_ticks(&mut remainder, lines(0.5)), 0);
     assert_eq!(wheel_ticks(&mut remainder, lines(0.5)), 1);
     assert_eq!(wheel_ticks(&mut remainder, lines(19. / 120.)), 0);
@@ -82,7 +81,7 @@ fn fractional_lines_and_physical_pixels_keep_their_remainder() {
         wheel_rows(
             MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., y)),
             20,
-            false,
+            1,
         )
     };
     assert_eq!(wheel_ticks(&mut remainder, pixel(-7.)), 0);

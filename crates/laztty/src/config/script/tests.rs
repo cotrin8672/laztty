@@ -485,10 +485,7 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
             r#"config({ scroll: { historyLines: 100 } });"#,
             "unknown field",
         ),
-        (
-            r#"config({ shell: { env: { A: "b" } } });"#,
-            "unknown field",
-        ),
+        (r#"config({ shell: { env: { A: 1 } } });"#, "shell.env.A"),
         (r#"config({ font: { lineHeight: 1.2 } });"#, "unknown field"),
     ] {
         let error = evaluate(path, &ts(source)).err().expect(source);

@@ -36,6 +36,14 @@ pub(crate) fn wheel_mode(modes: Modes, mods: Modifiers, dragging: bool) -> Wheel
     }
 }
 
+pub(crate) fn wheel_lines_per_notch(mode: WheelMode, history: u16) -> u16 {
+    if mode == WheelMode::History {
+        history
+    } else {
+        1
+    }
+}
+
 pub(crate) fn history_wheel_allowed(modes: Modes, mods: Modifiers, dragging: bool) -> bool {
     !modes.alternate_screen && wheel_mode(modes, mods, dragging) == WheelMode::History
 }
@@ -52,11 +60,9 @@ fn wheel_key(ticks: i32) -> Key {
     if ticks > 0 { Key::Up } else { Key::Down }
 }
 
-pub(crate) fn wheel_rows(delta: MouseScrollDelta, cell_height: u32, history: bool) -> f64 {
+pub(crate) fn wheel_rows(delta: MouseScrollDelta, cell_height: u32, lines_per_notch: u16) -> f64 {
     match delta {
-        MouseScrollDelta::LineDelta(_, notches) => {
-            f64::from(notches) * if history { 3. } else { 1. }
-        }
+        MouseScrollDelta::LineDelta(_, notches) => f64::from(notches) * f64::from(lines_per_notch),
         MouseScrollDelta::PixelDelta(pixels) => pixels.y / f64::from(cell_height.max(1)),
     }
 }
@@ -105,6 +111,16 @@ pub(crate) fn classify_wheel_step(
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn configured_wheel_scale_is_used_only_in_history() {
+        for history in [1, 3, 9, 100] {
+            assert_eq!(wheel_lines_per_notch(WheelMode::History, history), history);
+            for mode in [WheelMode::Mouse, WheelMode::Alternate, WheelMode::Zoom] {
+                assert_eq!(wheel_lines_per_notch(mode, history), 1);
+            }
+        }
+    }
 
     #[test]
     fn integral_vertical_line_delta_is_the_only_animated_input() {

@@ -99,6 +99,13 @@ impl Terminal {
         self.native.used_text_sizing()
     }
 
+    pub(crate) fn set_terminal_settings(
+        &mut self,
+        settings: &laztty_terminal_api::TerminalSettings,
+    ) -> Result<()> {
+        self.native.set_terminal_settings(settings)
+    }
+
     pub(crate) fn set_kitty_graphics_options(
         &mut self,
         options: crate::KittyGraphicsOptions,

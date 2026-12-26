@@ -1062,3 +1062,40 @@ fn an_unused_tsx_beside_the_profile_is_not_a_link_change() {
     assert_eq!(options.font_size, 14.);
     assert!(options.config_is_unchanged());
 }
+
+#[test]
+fn preference_settings_survive_loading_and_reload_without_changing_defaults() {
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    std::fs::write(
+        path,
+        ts(r#"config({
+        history: {lines: 1234},
+        selection: {wordSeparators: " /"},
+        shell: {env: {JULIA_NUM_THREADS: "8"}},
+        clipboard: {copyOnSelect: false, write: "deny"},
+        mouse: {wheelScrollLines: 9},
+        font: {ligatures: false},
+        window: {motion: "off"}
+    });"#),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", path]).unwrap();
+    assert_eq!(options.terminal_settings.history_lines, 1234);
+    assert_eq!(
+        options.terminal_settings.word_separators.as_deref(),
+        Some(" /")
+    );
+    assert_eq!(options.shell_env["JULIA_NUM_THREADS"], "8");
+    assert!(!options.copy_on_select && !options.clipboard_write);
+    assert_eq!(options.wheel_scroll_lines, 9);
+    assert!(!options.ligatures && options.disable_motion);
+    std::fs::write(path, ts("config({});")).unwrap();
+    let defaults = options.reload().unwrap();
+    assert_eq!(defaults.terminal_settings.history_lines, 10_000);
+    assert_eq!(defaults.terminal_settings.word_separators, None);
+    assert!(defaults.shell_env.is_empty());
+    assert!(defaults.copy_on_select && defaults.clipboard_write);
+    assert_eq!(defaults.wheel_scroll_lines, 3);
+    assert!(defaults.ligatures && !defaults.disable_motion);
+}
