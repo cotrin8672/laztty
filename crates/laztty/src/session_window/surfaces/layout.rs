@@ -119,7 +119,7 @@ impl AttachedWindow {
         }
         let body = self.body_grid();
         let cell = self.visual.renderer.cell_size();
-        let chrome = self.visual.renderer.chrome_aperture_top();
+        let chrome = self.visual.renderer.chrome_overlay();
         for pane in &scene.panes {
             let pane_id = pane.placement.id;
             let pixels = PanePixels::displayed(split, pane.placement, body, cell);

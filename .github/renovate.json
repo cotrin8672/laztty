@@ -24,7 +24,8 @@
       ],
       "matchDepNames": [
         "rune",
-        "rune-gpu"
+        "rune-gpu",
+        "rune-psychoscript"
       ],
       "groupName": "Rune and renderer dependencies",
       "minimumGroupSize": 2,

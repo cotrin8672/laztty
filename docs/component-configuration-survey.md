@@ -48,7 +48,7 @@ Zebar のウィジェット設定に `"htmlPath": "./dist/index.html"` と書く
 
 ## laztty の設定設計への含意
 
-調査時点では QuickJS が TypeScript 設定を評価していた。現在は [Lua 設定 API](../guide/docs/config/index.md) を使用する。
+調査時点では QuickJS が TypeScript 設定を評価していた。現在は [TypeScript 設定 API](../guide/docs/customize/config.md) を使用する。
 
 | 目指す使い方 | laztty が提供するもの | UI を書く人が用意するもの |
 | --- | --- | --- |

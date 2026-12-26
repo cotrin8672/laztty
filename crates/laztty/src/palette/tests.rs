@@ -100,9 +100,11 @@ fn empty_and_single_cell_frames_have_no_partial_rows() {
 #[test]
 fn keymap_description_exposes_the_actual_mapping_in_the_palette() {
     let cfg = crate::config::evaluate(
-        std::path::Path::new("palette-keys.lua"),
-        "local set=require'laztty'.keymap.set; local opts={desc='Submit panel'}
-        set('resize','ab','X',opts); set('n','ab','<CR>',opts); return {}",
+        std::path::Path::new("palette-keys.ts"),
+        r#"import { keymap } from "laztty";
+        const opts = { desc: "Submit panel" };
+        keymap.set("resize", "ab", "X", opts);
+        keymap.set("n", "ab", "<CR>", opts);"#,
     )
     .unwrap();
     let palette = CommandPalette::new(&cfg.keymap);
