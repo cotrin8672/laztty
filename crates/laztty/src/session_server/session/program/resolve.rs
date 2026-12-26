@@ -1,7 +1,4 @@
-use crate::{
-    persistence::{CwdSource, ExitState, OwnerKind, Relationship, Resume},
-    session_wire::{ProgramArgument, ProgramRule},
-};
+use crate::persistence::{CwdSource, ExitState, OwnerKind, Relationship, Resume};
 use std::{
     fs::{File, OpenOptions},
     os::windows::{
@@ -296,30 +293,10 @@ impl Resolved {
         .then_some(image)
     }
 
-    pub fn allowed(&self, lookup: &Lookup, rules: &[ProgramRule]) -> bool {
-        let Some(image) = self.candidate_image(lookup) else {
-            return false;
-        };
-        let record = &lookup.record;
-        rules.iter().any(|rule| {
-            executable(Path::new(&rule.image)).as_ref() == Some(image)
-                && directory(Path::new(&rule.cwd_under))
-                    .is_some_and(|base| self.cwd.starts_with(base))
-                && record
-                    .argv
-                    .get(1..)
-                    .is_some_and(|args| matches_args(args, &rule.args))
-        })
+    /// Whether this candidate may run without a review once the policy asks
+    /// for it. There is no rule table: `"auto"` covers every candidate that
+    /// passes [`Self::candidate_image`], and a resume function filters the rest.
+    pub fn automatic(&self, lookup: &Lookup) -> bool {
+        self.candidate_image(lookup).is_some()
     }
-}
-
-fn matches_args(args: &[String], patterns: &[ProgramArgument]) -> bool {
-    args.len() == patterns.len()
-        && args
-            .iter()
-            .zip(patterns)
-            .all(|(arg, pattern)| match pattern {
-                ProgramArgument::Literal(expected) => arg == expected,
-                ProgramArgument::Uuid => arg.len() == 36 && uuid::Uuid::try_parse(arg).is_ok(),
-            })
 }

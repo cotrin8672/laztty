@@ -180,11 +180,10 @@ mod tests {
         );
         let request = recovery_launch(&options).unwrap();
         assert!(!request.program_resume);
-        for (setting, enabled) in [
-            ("\"off\"", false),
-            ("\"ask\"", true),
-            ("{mode:\"off\"}", false),
-            ("{mode:\"ask\"}", true),
+        for (setting, enabled, auto) in [
+            ("\"off\"", false, false),
+            ("\"ask\"", true, false),
+            ("\"auto\"", true, true),
         ] {
             std::fs::write(
                 config.path(),
@@ -193,10 +192,7 @@ mod tests {
             .unwrap();
             let recovery = recovery_launch(&parse_window().unwrap()).unwrap();
             assert_eq!(recovery.program_resume, enabled, "{setting}");
-            assert!(
-                recovery.resume_rules.is_empty(),
-                "{setting} is not approval"
-            );
+            assert_eq!(recovery.resume_auto, auto, "{setting}");
         }
         std::fs::write(
             config.path(),
@@ -209,7 +205,7 @@ mod tests {
             "normal window must not run the callback"
         );
         let recovery = recovery_launch(&options_with_filter).unwrap();
-        assert!(recovery.program_resume && recovery.resume_rules.is_empty());
+        assert!(recovery.program_resume && !recovery.resume_auto);
         assert!(
             options_with_filter
                 .shell_handlers

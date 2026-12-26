@@ -30,7 +30,8 @@ pub struct Options {
     pub shell_env: std::collections::BTreeMap<String, String>,
     pub terminal_settings: laztty_terminal_api::TerminalSettings,
     pub program_resume: bool,
-    pub resume_rules: Vec<crate::session_wire::ProgramRule>,
+    /// `shell.resume: "auto"`.
+    pub resume_auto: bool,
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
     pub launch_menu: Vec<config::LaunchCommand>,
@@ -259,7 +260,7 @@ impl Options {
             shell_env: cfg.shell_env,
             terminal_settings: cfg.terminal_settings,
             program_resume: cfg.program_resume.enabled,
-            resume_rules: cfg.program_resume.rules,
+            resume_auto: cfg.program_resume.auto,
             cwd,
             window_args,
             launch_menu: cfg.launch_menu,

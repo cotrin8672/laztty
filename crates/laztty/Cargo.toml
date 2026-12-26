@@ -34,7 +34,6 @@ server = [
     "laztty-session/runtime",
     "dep:constant_time_eq",
     "dep:laztty-core",
-    "dep:uuid",
 ]
 server-bin = ["server"]
 
@@ -144,4 +143,3 @@ windows-sys = { workspace = true, features = [
 ] }
 nucleo-matcher = { version = "0.3.1", optional = true }
 dunce = "1.0.5"
-uuid = { optional = true, version = "1.29.3", default-features = false }
