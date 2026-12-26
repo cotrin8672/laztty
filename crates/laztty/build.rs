@@ -1,12 +1,7 @@
 fn main() {
     if cfg!(any(not(feature = "server"), feature = "server-bin")) {
-        const FIXTURE: &str = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY";
-        println!("cargo:rerun-if-env-changed={FIXTURE}");
-        assert!(
-            std::env::var_os(FIXTURE).is_none()
-                || std::env::var("PROFILE").as_deref() == Ok("debug"),
-            "fixture trust requires the debug profile"
-        );
+        // src/session_pipe/build.rs rejects fixture trust without debug assertions at compile time.
+        println!("cargo:rerun-if-env-changed=LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY");
     }
     #[cfg(feature = "client")]
     embed_resources();

@@ -154,7 +154,8 @@ impl AttachedWindow {
         }
         let palette_changed = new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
-            || new.palette.ansi != self.options.palette.ansi;
+            || new.palette.ansi != self.options.palette.ansi
+            || new.palette.generate_extended != self.options.palette.generate_extended;
         if let Err(error) = self.apply_session_config(&new, palette_changed) {
             if old_acrylic != acrylic {
                 let _ = set_acrylic(hwnd, old_acrylic);
@@ -194,6 +195,28 @@ impl AttachedWindow {
         self.update_surface_shortcuts();
         self.displayed_layout = None;
         self.resize()
+    }
+
+    /// Follow a system light/dark switch when the theme is a light/dark pair.
+    /// The other window settings stay as they are.
+    pub(super) fn set_appearance(&mut self, appearance: crate::config::Appearance) -> Result<()> {
+        if self.options.appearance == appearance {
+            return Ok(());
+        }
+        self.options.appearance = appearance;
+        if !self.options.theme.follows_appearance() {
+            return Ok(());
+        }
+        self.options.palette = self.options.theme.theme(appearance).palette();
+        self.apply_session_config(&self.options, true)?;
+        apply_render_options(&mut self.visual.renderer, &self.options);
+        if let Some(scene) = &mut self.scene {
+            scene.clear_waiting();
+        }
+        self.cursor_color = None;
+        self.displayed_layout = None;
+        self.window.request_redraw();
+        Ok(())
     }
 
     fn apply_session_config(&self, new: &Options, palette_changed: bool) -> Result<()> {

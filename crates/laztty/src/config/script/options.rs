@@ -10,8 +10,8 @@ use serde::{
 
 use crate::{
     config::{
-        self, Backdrop, ClipboardReadPolicy, Colors, Config, CursorStyle, Decorations,
-        LaunchCommand, ProgramResume,
+        self, Backdrop, ClipboardReadPolicy, Config, CursorStyle, Decorations, LaunchCommand,
+        ProgramResume,
     },
     session_wire::{ProgramArgument, ProgramRule},
 };
@@ -379,7 +379,7 @@ struct ScriptConfig {
     shell: Option<ShellConfig>,
     font: Option<FontConfig>,
     window: Option<WindowConfig>,
-    colors: Option<ColorsConfig>,
+    theme: Option<super::theme::ThemeConfig>,
     cursor: Option<CursorConfig>,
     clipboard: Option<ClipboardConfig>,
     mouse: Option<MouseConfig>,
@@ -539,23 +539,6 @@ struct TitleBarConfig {
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct ColorsConfig {
-    foreground: Option<String>,
-    background: Option<String>,
-    split: Option<String>,
-    pane_focus_glow: Option<String>,
-    ansi: Option<Vec<String>>,
-    brights: Option<Vec<String>>,
-    cursor_fg: Option<String>,
-    cursor_bg: Option<String>,
-    cursor_border: Option<String>,
-    selection_fg: Option<String>,
-    selection_bg: Option<String>,
-    compose_cursor: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct CursorConfig {
     style: Option<String>,
     blink: Option<bool>,
@@ -628,7 +611,7 @@ pub(super) struct ConfigBuilder {
     shell: Option<ShellPatch>,
     font: Option<FontPatch>,
     window: Option<WindowPatch>,
-    colors: Option<Colors>,
+    theme: Option<config::ThemeChoice>,
     cursor: Option<CursorPatch>,
     clipboard: Option<ClipboardPatch>,
     mouse: Option<MousePatch>,
@@ -763,51 +746,6 @@ fn convert_resume(
         ResumeSetting::Rules(config) => convert_resume_rules(config)?,
     };
     Ok((Some(program_resume), None))
-}
-
-fn validate_color(value: Option<String>, field: &str) -> Result<Option<String>> {
-    if let Some(color) = &value {
-        config::parse_rgb(color).map_err(|error| anyhow::anyhow!("{field}: {error}"))?;
-    }
-    Ok(value)
-}
-
-fn validate_color_array(value: Option<Vec<String>>, name: &str) -> Result<Option<[String; 8]>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let len = value.len();
-    let value: [String; 8] = value
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("{name} must have 8 colors, got {len}"))?;
-    for (index, color) in value.iter().enumerate() {
-        config::parse_rgb(color).map_err(|error| anyhow::anyhow!("{name}[{index}]: {error}"))?;
-    }
-    Ok(Some(value))
-}
-
-fn convert_colors(config: ColorsConfig) -> Result<Colors> {
-    let mut colors = Colors::default();
-    colors.foreground =
-        validate_color(config.foreground, "colors.foreground")?.or(colors.foreground);
-    colors.background =
-        validate_color(config.background, "colors.background")?.or(colors.background);
-    colors.split = validate_color(config.split, "colors.split")?.or(colors.split);
-    colors.pane_focus_glow =
-        validate_color(config.pane_focus_glow, "colors.paneFocusGlow")?.or(colors.pane_focus_glow);
-    colors.ansi = validate_color_array(config.ansi, "colors.ansi")?.or(colors.ansi);
-    colors.brights = validate_color_array(config.brights, "colors.brights")?.or(colors.brights);
-    colors.cursor_fg = validate_color(config.cursor_fg, "colors.cursorFg")?.or(colors.cursor_fg);
-    colors.cursor_bg = validate_color(config.cursor_bg, "colors.cursorBg")?.or(colors.cursor_bg);
-    colors.cursor_border =
-        validate_color(config.cursor_border, "colors.cursorBorder")?.or(colors.cursor_border);
-    colors.selection_fg =
-        validate_color(config.selection_fg, "colors.selectionFg")?.or(colors.selection_fg);
-    colors.selection_bg =
-        validate_color(config.selection_bg, "colors.selectionBg")?.or(colors.selection_bg);
-    colors.compose_cursor =
-        validate_color(config.compose_cursor, "colors.composeCursor")?.or(colors.compose_cursor);
-    Ok(colors)
 }
 
 fn parse_title_bar(config: TitleBarConfig) -> Result<crate::status_line::StatusLineOptions> {
@@ -1011,8 +949,8 @@ impl ConfigBuilder {
         if let Some(window) = config.window {
             self.window = Some(convert_window(window)?);
         }
-        if let Some(colors) = config.colors {
-            self.colors = Some(convert_colors(colors)?);
+        if let Some(theme) = config.theme {
+            self.theme = Some(theme.into_choice()?);
         }
         if let Some(cursor) = config.cursor {
             self.cursor = Some(convert_cursor(cursor)?);
@@ -1095,8 +1033,8 @@ impl ConfigBuilder {
                 .title_bar
                 .unwrap_or_else(crate::status_line::StatusLineOptions::default);
         }
-        if let Some(colors) = self.colors {
-            config.colors = colors;
+        if let Some(theme) = self.theme {
+            config.theme = theme;
         }
         if let Some(cursor) = self.cursor {
             config.default_cursor_style = cursor.style;
