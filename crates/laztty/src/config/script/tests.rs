@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Appearance;
 use crate::{
     config::{Action, KeyResult, evaluate as evaluate_config},
     session_wire::{PaneEvent, ProgramPrompt},
@@ -10,7 +11,27 @@ fn evaluate(path: &Path, source: &str) -> Result<Config> {
 }
 
 fn ts(body: &str) -> String {
-    format!("import {{ action, config, keymap, on }} from \"laztty\";\n{body}\n")
+    format!("import {{ action, config, keymap, on, run }} from \"laztty\";\n{body}\n")
+}
+
+fn wait_script_text(cfg: &Config, name: &str) -> String {
+    // Returns as soon as the value arrives; the deadline only bounds a hang.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cfg.shell_handlers.poll(Instant::now());
+        let value = {
+            let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+            let runtime = runtime.borrow();
+            runtime.loaded.script.query(name, []).unwrap()
+        };
+        if let Some(text) = value.as_str()
+            && text != "pending"
+        {
+            return text.to_owned();
+        }
+        assert!(Instant::now() < deadline, "{name} stayed pending");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -210,6 +231,7 @@ fn typescript_profile_applies_settings_and_named_mode_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.ts");
     let source = ts(r##"
+import { lazttyDark } from "laztty/themes";
 config({
   shell: {
     program: ["cmd.exe"],
@@ -223,11 +245,10 @@ config({
     opacity: 0.625, toggleOpacity: 0.75,
     titleBar: { accent: '#123456' },
   },
-  colors: {
-    split: '#7b8496', paneFocusGlow: '#9dc7f4',
-    selectionFg: '#ffffff', selectionBg: '#3c4048', composeCursor: '#ffbd5e',
-    ansi: ['#101010', '#202020', '#303030', '#404040', '#505050', '#606060', '#707070', '#808080'],
-    brights: ['#909090', '#a0a0a0', '#b0b0b0', '#c0c0c0', '#d0d0d0', '#e0e0e0', '#f0f0f0', '#ffffff'],
+  theme: {
+    ...lazttyDark,
+    paneFocusGlow: '#9dc7f4',
+    palette: { ...lazttyDark.palette, black: '#101010', brightWhite: '#ffffff' },
   },
   cursor: { style: "bar", blink: false, blinkInterval: 420, jumpTrail: true },
   mouse: { reportUnmodifiedAuxiliaryButtons: false },
@@ -392,9 +413,10 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
     for (source, expected) in [
         (r#"config({ initial_row: 30 });"#, "unknown field"),
         (
-            r#"config({ colors: { split_line: '#ffffff' } });"#,
+            r#"config({ theme: { split_line: '#ffffff' } });"#,
             "unknown field",
         ),
+        (r#"config({ colors: {} });"#, "unknown field"),
         (
             r#"config({ window: { titleBar: { accent_tint: '#ffffff' } } });"#,
             "unknown field",
@@ -446,10 +468,6 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
             "handler function",
         ),
         (
-            r#"config({ sidebar: { width: 20, render: () => null } });"#,
-            "unknown field",
-        ),
-        (
             r#"config({ scroll: { historyLines: 100 } });"#,
             "unknown field",
         ),
@@ -467,13 +485,15 @@ fn typescript_profiles_still_reject_unknown_fields_and_invalid_values() {
 #[test]
 fn appearance_recipe_uses_the_terminal_config() {
     let source = ts(r##"
+import { lazttyDark } from "laztty/themes";
 config({
   font: { family: "Cascadia Mono", size: 13.5 },
   window: { backdrop: "acrylic", opacity: 0.85 },
   cursor: { style: "bar", blink: true, blinkInterval: 500, jumpTrail: true },
-  colors: {
+  theme: {
+    ...lazttyDark,
     foreground: '#e6e8eb', background: '#171a20',
-    cursorFg: '#171a20', cursorBg: '#ffd166', cursorBorder: '#ffd166',
+    cursorText: '#171a20', cursor: '#ffd166', cursorBorder: '#ffd166',
     paneFocusGlow: '#9dc7f4',
   },
 });
@@ -494,7 +514,7 @@ config({
     assert!(cfg.cursor_jump_trail);
     let bare = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
     assert!(!bare.cursor_jump_trail);
-    let palette = cfg.colors.palette().unwrap();
+    let palette = cfg.theme.theme(Appearance::Light).palette();
     let color = |hex| Some(crate::config::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, color("#e6e8eb"));
     assert_eq!(palette.background, color("#171a20"));
@@ -508,42 +528,182 @@ config({
 fn pane_focus_glow_defaults_and_requires_rgb() {
     let path = Path::new("laztty.ts");
     let cfg = evaluate(path, &ts("")).unwrap();
-    let palette = cfg.colors.palette().unwrap();
+    let palette = cfg.theme.theme(Appearance::Dark).palette();
     assert_eq!(
         palette.pane_focus_glow(),
         crate::config::parse_rgb("#8edbb4").unwrap()
     );
 
-    let source = "import { config } from \"laztty\";\nconfig({\n  colors: {\n    paneFocusGlow: '#1234',\n  },\n});\n";
-    let error = evaluate(path, source).err().unwrap();
+    let source = format!(
+        "{IMPORTS}\nconfig({{\n  theme: {{\n    ...lazttyDark, paneFocusGlow: '#1234',\n  }},\n}});\n"
+    );
+    let error = evaluate(path, &source).err().unwrap();
     let message = format!("{error:#}");
-    assert!(message.contains("colors.paneFocusGlow"), "{message}");
+    assert!(message.contains("theme.paneFocusGlow"), "{message}");
     assert!(message.contains("expected #RRGGBB"), "{message}");
     assert!(message.contains("laztty.ts:2"), "{message}");
 }
 
+/// One line, so that `config(` stays on line 2 for the location checks.
+const IMPORTS: &str =
+    "import { config } from \"laztty\"; import { lazttyDark, lazttyLight } from \"laztty/themes\";";
+
 #[test]
-fn color_values_are_validated_in_config_with_line_numbers() {
+fn theme_values_are_validated_in_config_with_line_numbers() {
     let path = Path::new("colors.ts");
-    for (field, source) in [
+    for (expected, theme) in [
         (
-            "colors.foreground",
-            "import { config } from \"laztty\";\nconfig({\n  colors: { foreground: '#1234' },\n});\n",
+            "theme.foreground: invalid color",
+            "{ ...lazttyDark, foreground: '#1234' }",
         ),
         (
-            "colors.ansi[1]",
-            "import { config } from \"laztty\";\nconfig({\n  colors: { ansi: ['#000000', 'bad', '#000000', '#000000', '#000000', '#000000', '#000000', '#000000'] },\n});\n",
+            "theme.palette.red: invalid color",
+            "{ ...lazttyDark, palette: { ...lazttyDark.palette, red: 'bad' } }",
         ),
         (
-            "colors.brights",
-            "import { config } from \"laztty\";\nconfig({\n  colors: { brights: ['#000000'] },\n});\n",
+            "theme.palette.brightCyan is required",
+            "{ ...lazttyDark, palette: { ...lazttyDark.palette, brightCyan: undefined } }",
+        ),
+        (
+            "theme.palette is required",
+            "{ foreground: '#000000', background: '#ffffff' }",
+        ),
+        (
+            "theme.background is required",
+            "{ ...lazttyDark, background: undefined }",
+        ),
+        (
+            "theme.selection.background is required",
+            "{ ...lazttyDark, selection: { foreground: '#000000' } }",
+        ),
+        (
+            "theme.dark.cursor: invalid color",
+            "{ light: lazttyLight, dark: { ...lazttyDark, cursor: 'white' } }",
+        ),
+        (
+            "theme.dark is required with theme.light",
+            "{ light: lazttyLight }",
+        ),
+        (
+            "theme.light is required with theme.dark",
+            "{ dark: lazttyDark }",
+        ),
+        (
+            "theme with light and dark takes no other fields",
+            "{ light: lazttyLight, dark: lazttyDark, background: '#000000' }",
+        ),
+        (
+            "theme.light cannot contain another light/dark pair",
+            "{ light: { light: lazttyLight, dark: lazttyDark }, dark: lazttyDark }",
+        ),
+        (
+            "unknown field",
+            "{ ...lazttyDark, palette: { ...lazttyDark.palette, orange: '#ff8800' } }",
         ),
     ] {
-        let error = evaluate(path, source).err().expect(field);
+        let source = format!("{IMPORTS}\nconfig({{\n  theme: {theme},\n}});\n");
+        let error = evaluate(path, &source).err().expect(expected);
         let message = format!("{error:#}");
-        assert!(message.contains(field), "{field}: {message}");
-        assert!(message.contains("colors.ts:2"), "{field}: {message}");
+        assert!(message.contains(expected), "{expected}: {message}");
+        assert!(message.contains("colors.ts:2"), "{expected}: {message}");
     }
+}
+
+#[test]
+fn extended_palette_is_xterm_unless_generate_is_chosen() {
+    use crate::config::ExtendedPalette;
+    let theme = |extended: &str| {
+        let source = format!("{IMPORTS}\nconfig({{ theme: {{ ...lazttyDark{extended} }} }});\n");
+        evaluate(Path::new("laztty.ts"), &source)
+    };
+    let extended = |cfg: Config| cfg.theme.theme(Appearance::Dark).extended;
+    assert_eq!(extended(theme("").unwrap()), ExtendedPalette::Xterm);
+    assert_eq!(
+        extended(theme(", extended: 'xterm'").unwrap()),
+        ExtendedPalette::Xterm
+    );
+    let generated = theme(", extended: 'generate'").unwrap();
+    assert!(
+        generated
+            .theme
+            .theme(Appearance::Dark)
+            .palette()
+            .generate_extended
+    );
+    let message = format!("{:#}", theme(", extended: 'cube'").err().unwrap());
+    assert!(
+        message.contains("theme.extended expects 'xterm' or 'generate'"),
+        "{message}"
+    );
+}
+
+#[test]
+fn built_in_laztty_themes_match_the_default_theme() {
+    // `laztty/themes` and the Rust defaults describe the same two themes.
+    let source =
+        format!("{IMPORTS}\nconfig({{ theme: {{ light: lazttyLight, dark: lazttyDark }} }});\n");
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    assert_eq!(cfg.theme, crate::config::ThemeChoice::default());
+    let bare = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
+    assert_eq!(bare.theme, crate::config::ThemeChoice::default());
+}
+
+#[test]
+fn every_built_in_theme_loads_and_light_themes_have_light_backgrounds() {
+    let names = [
+        ("lazttyDark", false),
+        ("lazttyLight", true),
+        ("catppuccinLatte", true),
+        ("catppuccinMocha", false),
+        ("tokyoNightDay", true),
+        ("tokyoNight", false),
+        ("gruvboxLight", true),
+        ("gruvboxDark", false),
+        ("githubLight", true),
+        ("githubDark", false),
+        ("rosePineDawn", true),
+        ("rosePine", false),
+    ];
+    let declared = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guide/docs/types/laztty.d.ts"),
+    )
+    .unwrap();
+    let module = &declared[declared.find("declare module \"laztty/themes\"").unwrap()..];
+    let module = &module[..module.find("\n}").unwrap()];
+    let exported: Vec<_> = module
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("export const "))
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(exported, names.map(|(name, _)| name));
+    let mut backgrounds = Vec::new();
+    for (name, light) in names {
+        let source = format!(
+            "import {{ config }} from \"laztty\";\nimport {{ {name} }} from \"laztty/themes\";\nconfig({{ theme: {name} }});\n"
+        );
+        let cfg =
+            evaluate(Path::new("laztty.ts"), &source).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let crate::config::ThemeChoice::Single(theme) = cfg.theme else {
+            panic!("{name} is not a single theme");
+        };
+        let luminance = |c: laztty_terminal_api::Rgb| {
+            (0.299 * f64::from(c.r) + 0.587 * f64::from(c.g) + 0.114 * f64::from(c.b)) / 255.
+        };
+        assert_eq!(luminance(theme.background) > 0.5, light, "{name}");
+        // Text must stand out from the background in every theme.
+        assert!(
+            (luminance(theme.foreground) - luminance(theme.background)).abs() > 0.4,
+            "{name}"
+        );
+        backgrounds.push(theme.background);
+    }
+    backgrounds.sort_by_key(|c| (c.r, c.g, c.b));
+    backgrounds.dedup();
+    assert_eq!(
+        backgrounds.len(),
+        names.len(),
+        "two themes share a background"
+    );
 }
 
 #[test]
@@ -695,10 +855,15 @@ off();
 }
 
 #[test]
-fn async_event_handler_is_rejected() {
+fn async_event_handler_is_accepted_and_uses_poll() {
     let source = ts(r#"
-on("commandFinished", async () => action.newTab());
-keymap.set("n", "a", action.newTab());
+let finished = false;
+on("commandFinished", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  finished = true;
+  run(action.newTab());
+});
+export function state() { return String(finished); }
 "#);
     let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
     let outcome = cfg.shell_handlers.dispatch(
@@ -708,9 +873,62 @@ keymap.set("n", "a", action.newTab());
         },
         &UserVars::default(),
     );
-    let error = outcome.error.unwrap();
-    assert!(outcome.actions.is_empty());
-    assert!(format!("{error:#}").contains("unsupported"), "{error:#}");
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(outcome.async_pending);
+    std::thread::sleep(Duration::from_millis(10));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut actions = outcome.actions;
+    while actions.is_empty() && Instant::now() < deadline {
+        let polled = cfg.shell_handlers.poll(Instant::now());
+        assert!(polled.error.is_none());
+        actions.extend(polled.actions);
+        if actions.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(matches!(actions.as_slice(), [Action::SpawnTab]));
+    let state = cfg.shell_handlers.0.as_ref().unwrap();
+    let state = state.borrow();
+    assert_eq!(
+        state.loaded.script.query("state", []).unwrap().as_str(),
+        Some("true")
+    );
+}
+
+#[test]
+fn top_level_exec_completion_survives_until_the_initial_poll() {
+    let source = ts(r#"
+import { exec } from "laztty";
+config({ script: { timeLimit: 1000 } });
+let output = "pending";
+export function result() { return output; }
+exec(["cmd.exe", "/d", "/c", "exit /b 0"]).then(() => { output = "done"; });
+"#);
+    let cfg = evaluate(Path::new("exec-top-level.ts"), &source).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut text = String::from("pending");
+    while text == "pending" && Instant::now() < deadline {
+        cfg.shell_handlers.poll(Instant::now());
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        text = runtime
+            .loaded
+            .script
+            .query("result", [])
+            .unwrap()
+            .as_str()
+            .unwrap_or("pending")
+            .to_owned();
+        if text == "pending" {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(text, "done");
 }
 
 #[test]
@@ -746,9 +964,10 @@ fn config_calls_replace_top_level_groups_and_keep_other_groups() {
     let cfg = evaluate(
         Path::new("merge.ts"),
         &ts(r#"
+import { lazttyDark } from "laztty/themes";
 config({
   font: { family: "First", size: 13 },
-  colors: { split: '#111111' },
+  theme: { ...lazttyDark, split: '#111111' },
 });
 config({ font: { size: 20 } });
 "#),
@@ -756,7 +975,10 @@ config({ font: { size: 20 } });
     .unwrap();
     assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
     assert_eq!(cfg.font_size, 20.);
-    assert_eq!(cfg.colors.split.as_deref(), Some("#111111"));
+    assert_eq!(
+        cfg.theme.theme(Appearance::Dark).split,
+        Some(crate::config::parse_rgb("#111111").unwrap())
+    );
 }
 
 #[test]
@@ -866,7 +1088,7 @@ fn defaults_match_the_documented_configuration_values() {
     assert_eq!(cfg.cursor_blink_rate, 500);
     assert!(!cfg.cursor_jump_trail);
 
-    let palette = cfg.colors.palette().unwrap();
+    let palette = cfg.theme.theme(Appearance::Dark).palette();
     let rgb = |hex| Some(crate::config::parse_rgb(hex).unwrap());
     assert_eq!(palette.foreground, rgb("#ffffff"));
     assert_eq!(palette.background, rgb("#16181a"));
@@ -905,7 +1127,7 @@ fn key_index(cfg: &Config, key: u8) -> usize {
 fn cyclic_and_oversized_values_are_rejected_for_config_actions_and_keymap_options() {
     let path = Path::new("cycles.ts");
     for source in [
-        r#"const o = {}; o.self = o; config({ colors: { foreground: o } });"#,
+        r#"const o = {}; o.self = o; config({ theme: { foreground: o } });"#,
         r#"const o = {}; o.self = o; action.newTab(o);"#,
         r#"const o = {}; o.self = o; keymap.set("n", "a", "x", o);"#,
     ] {
@@ -913,7 +1135,7 @@ fn cyclic_and_oversized_values_are_rejected_for_config_actions_and_keymap_option
     }
     for (source, expected) in [
         (
-            r#"let o = {}; const root = o; for (let i = 0; i < 70; i++) { o.next = {}; o = o.next; } config({ colors: { foreground: root } });"#,
+            r#"let o = {}; const root = o; for (let i = 0; i < 70; i++) { o.next = {}; o = o.next; } config({ theme: { foreground: root } });"#,
             "nested too deeply",
         ),
         (
@@ -1402,7 +1624,7 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
             "import { action, keymap } from \"laztty\";\nkeymap.set(\"n\", \"a\", () => action.newTab());\n",
         )
         .entry("laztty.ts");
-    let (loaded, _) = build_loaded(valid).unwrap();
+    let (loaded, _) = build_loaded(valid, None).unwrap();
     let invalid = Sources::new()
         .with("laztty.ts", "const = ;")
         .entry("laztty.ts");
@@ -1410,18 +1632,1235 @@ fn rebuild_failure_returns_an_error_without_calling_the_old_vm() {
         sources: invalid,
         loaded,
         needs_rebuild: true,
+        rebuild_failures: 0,
         resume_taken: false,
+        started: Instant::now(),
+        waker: None,
         clock: budget::thread_cpu,
     };
     let handlers = ShellHandlers::new(runtime);
+    for _ in 0..3 {
+        let error = handlers
+            .key(0, 5, &UserVars::default())
+            .err()
+            .expect("rebuild must fail");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("TypeScript key function") && message.contains("laztty.ts"),
+            "{message}"
+        );
+    }
     let error = handlers
         .key(0, 5, &UserVars::default())
         .err()
-        .expect("rebuild must fail");
-    let message = format!("{error:#}");
+        .expect("repeated rebuild failures must stop");
+    assert!(format!("{error:#}").contains("failed 3 times"), "{error:#}");
+}
+
+#[test]
+fn script_state_events_and_run_use_the_live_view_and_ordered_actions() {
+    use std::collections::BTreeMap;
+    let source = ts(r#"
+import { tabs, panes, session, window } from "laztty";
+import { DefaultSidebar, TabList } from "laztty/defaults";
+let checks = 0;
+config({ sidebar: { width: 18, render: DefaultSidebar } });
+if (typeof TabList !== "function") throw new Error("TabList");
+if (typeof DefaultSidebar !== "function") throw new Error("DefaultSidebar");
+if (typeof setTimeout !== "function" || typeof setInterval !== "function") throw new Error("timers");
+if (tabs.list().length !== 0) throw new Error("initially empty");
+on("focusChanged", (event) => {
+  checks += 1;
+  if (event.focused !== true) throw new Error("focused");
+  if (session.name !== "work") throw new Error("session " + session.name);
+  if (window.focused !== true || window.cols !== 100 || window.rows !== 30) throw new Error("window");
+  const list = tabs.list();
+  if (list.length !== 2) throw new Error("tabs");
+  if (list[0].id !== 7 || list[0].index !== 0 || !list[0].active || list[0].title !== "shell") throw new Error("tab0");
+  if (list[1].status !== "Working 41%") throw new Error("status");
+  if (!list[1].progress || list[1].progress.state !== "normal" || list[1].progress.percent !== 41) throw new Error("progress");
+  if (list[1].sshHost !== "lab") throw new Error("ssh");
+  const pane = panes.active();
+  if (!pane || pane.id !== 3 || pane.title !== "shell" || pane.cwd !== "C:/work" || pane.program !== "nu" || pane.userVars.IS_NVIM !== "true") throw new Error("pane");
+  list[0].activate();
+  run(action.search());
+  list[1].close({ confirm: false });
+  return action.newTab();
+});
+on("tabsChanged", (event) => {
+  if (event.tabs.length !== 2 || event.tabs[0].activate === undefined) throw new Error("tabs event");
+  return action.showLauncher();
+});
+"#);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    assert_eq!(cfg.sidebar_width, Some(18));
+    assert!(cfg.shell_handlers.sidebar_render().is_some());
+    let mut view = ScriptView {
+        session_name: "work".into(),
+        tabs: vec![
+            ScriptTab {
+                id: 7,
+                index: 0,
+                active: true,
+                title: "shell".into(),
+                cwd: "C:/work".into(),
+                program: "nu".into(),
+                ssh_host: None,
+                status: None,
+                progress: None,
+            },
+            ScriptTab {
+                id: 8,
+                index: 1,
+                active: false,
+                title: "lab".into(),
+                cwd: "C:/other".into(),
+                program: "ssh".into(),
+                ssh_host: Some("lab".into()),
+                status: Some("Working 41%".into()),
+                progress: Some(ScriptProgress {
+                    state: "normal",
+                    percent: Some(41),
+                }),
+            },
+        ],
+        active_tab: Some(0),
+        active_pane: Some(ScriptPane {
+            id: 3,
+            title: "shell".into(),
+            cwd: "C:/work".into(),
+            program: "nu".into(),
+            ssh_host: None,
+            user_vars: BTreeMap::from([("IS_NVIM".into(), "true".into())]),
+        }),
+        focused: true,
+        cols: 100,
+        rows: 30,
+    };
+    // First sync fakes the focus change from the default focused=false.
+    cfg.shell_handlers.set_view(view.clone());
+    let outcome = cfg.shell_handlers.dispatch_focus_changed(true);
     assert!(
-        message.contains("TypeScript key function") && message.contains("laztty.ts"),
-        "{message}"
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(matches!(
+        outcome.actions.as_slice(),
+        [
+            Action::ActivateTabById(7),
+            Action::Search,
+            Action::CloseTabById {
+                id: 8,
+                confirm: false
+            },
+            Action::SpawnTab
+        ]
+    ));
+    let outcome = cfg.shell_handlers.dispatch_tabs_changed();
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(matches!(outcome.actions.as_slice(), [Action::ShowLauncher]));
+    view.focused = false;
+    cfg.shell_handlers.set_view(view);
+}
+
+#[test]
+fn run_is_rejected_while_loading_the_configuration() {
+    let source = ts("run(action.newTab());");
+    let error = evaluate(Path::new("loading.ts"), &source).err().unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("loading"), "{message}");
+}
+
+#[test]
+fn exec_resolves_output_code_rejects_missing_and_times_out() {
+    use std::time::Instant;
+    let source = ts(r#"
+import { exec } from "laztty";
+let output = "pending";
+export function result() { return output; }
+exec(["cmd.exe", "/d", "/c", "echo hello & echo err 1>&2 & exit /b 3"]).then(
+  (r) => { output = r.code + "|" + r.stdout.trim() + "|" + r.stderr.trim(); },
+  (e) => { output = "rejected:" + e; },
+);
+"#);
+    let cfg = evaluate(Path::new("exec.ts"), &source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cfg.shell_handlers.poll(Instant::now());
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        let value = runtime.loaded.script.query("result", []).unwrap();
+        if let Some(text) = value.as_str()
+            && text != "pending"
+        {
+            assert!(text.starts_with("3|hello|err"), "{text}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "exec timed out in test");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    for (source, expected) in [
+        (
+            ts(r#"
+import { exec } from "laztty";
+let output = "pending";
+export function result() { return output; }
+exec(["definitely-missing-laztty-command.exe"]).catch((e) => { output = "missing:" + e; });
+"#),
+            "missing:",
+        ),
+        (
+            ts(r#"
+import { exec } from "laztty";
+let output = "pending";
+export function result() { return output; }
+exec(["cmd.exe", "/d", "/c", "ping -n 6 127.0.0.1 >nul"], { timeout: 100 }).catch((e) => { output = "timeout:" + e; });
+"#),
+            "timeout:",
+        ),
+    ] {
+        let cfg = evaluate(Path::new("exec-fail.ts"), &source).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cfg.shell_handlers.poll(Instant::now());
+            let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+            let runtime = runtime.borrow();
+            let value = runtime.loaded.script.query("result", []).unwrap();
+            if let Some(text) = value.as_str()
+                && text != "pending"
+            {
+                assert!(text.contains(expected), "{text}");
+                assert!(
+                    text.contains("timed out") || text.contains("missing"),
+                    "{text}"
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "loop timed out in test");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn timers_advance_from_poll_and_clear_their_deadline() {
+    let source = ts(r#"
+let output = "";
+export function result() { return output; }
+setTimeout(() => { output = "timeout"; }, 20);
+const id = setInterval(() => { clearInterval(id); }, 10000);
+"#);
+    let cfg = evaluate(Path::new("timers.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.deadline().is_some());
+    std::thread::sleep(Duration::from_millis(35));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(outcome.entered);
+    let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+    let value = runtime.borrow().loaded.script.query("result", []).unwrap();
+    assert_eq!(value.as_str(), Some("timeout"));
+    assert!(cfg.shell_handlers.deadline().is_some());
+    cfg.shell_handlers
+        .poll(Instant::now() + Duration::from_secs(20));
+    assert!(cfg.shell_handlers.deadline().is_none());
+}
+
+#[test]
+fn deadline_is_absent_while_a_rebuild_is_pending_or_non_finite() {
+    let now = Instant::now();
+    assert_eq!(
+        deadline_from(now, 0.5),
+        Some(now + Duration::from_millis(500))
+    );
+    assert_eq!(deadline_from(now, -1.0), Some(now));
+    assert_eq!(deadline_from(now, f64::NAN), None);
+    assert_eq!(deadline_from(now, f64::INFINITY), None);
+}
+
+#[test]
+fn fatal_timer_callback_clears_the_deadline_until_rebuild() {
+    let source = ts(r#"
+setTimeout(() => { while (true) {} }, 5);
+"#);
+    let cfg = evaluate(Path::new("fatal-timer.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.deadline().is_some());
+    std::thread::sleep(Duration::from_millis(15));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_some());
+    assert!(
+        cfg.shell_handlers.deadline().is_none(),
+        "a dead VM must not keep returning its old deadline"
+    );
+}
+
+#[test]
+fn sidebar_render_returns_ui_and_reports_render_errors() {
+    let source = ts(r#"
+import { DefaultSidebar } from "laztty/defaults";
+config({ sidebar: { render: DefaultSidebar } });
+"#);
+    let cfg = evaluate(Path::new("sidebar.tsx"), &source).unwrap();
+    for _ in 0..2 {
+        let rendered = cfg.shell_handlers.render_sidebar();
+        assert!(rendered.error.is_none(), "{:?}", rendered.error);
+        assert!(rendered.el.is_some());
+    }
+    let broken = ts(r#"
+config({ sidebar: { render: () => { throw new Error("boom"); } } });
+"#);
+    let cfg = evaluate(Path::new("broken-sidebar.tsx"), &broken).unwrap();
+    let rendered = cfg.shell_handlers.render_sidebar();
+    let message = rendered.error.unwrap();
+    assert!(message.contains("boom"), "{message}");
+    assert!(message.contains("broken-sidebar.tsx:"), "{message}");
+    assert!(!rendered.fatal);
+}
+
+#[test]
+fn sidebar_configuration_validates_width_and_render_function() {
+    let path = Path::new("sidebar-config.tsx");
+    let cfg = evaluate(
+        path,
+        &ts(r#"config({ sidebar: { width: 20, render: () => <col /> } });"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.sidebar_width, Some(20));
+    let cfg = evaluate(
+        path,
+        &ts(r#"config({ sidebar: { width: 8, render: () => <col /> } });"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.sidebar_width, Some(8));
+    let cfg = evaluate(
+        path,
+        &ts(r#"config({ sidebar: { render: () => <col /> } });"#),
+    )
+    .unwrap();
+    assert_eq!(cfg.sidebar_width, Some(24));
+    for (source, expected) in [
+        (
+            r#"config({ sidebar: { width: 0, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (
+            r#"config({ sidebar: { width: 7, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (
+            r#"config({ sidebar: { width: 65536, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (
+            r#"config({ sidebar: { width: 1.5, render: () => <col /> } });"#,
+            "sidebar.width",
+        ),
+        (r#"config({ sidebar: { width: 20 } });"#, "sidebar.render"),
+        (
+            r#"config({ sidebar: { width: 20, render: 1 } });"#,
+            "sidebar.render",
+        ),
+    ] {
+        let error = evaluate(path, &ts(source)).err().expect(source);
+        let message = format!("{error:#}");
+        assert!(message.contains(expected), "{source}: {message}");
+        if source.contains("width: 7") {
+            assert!(message.contains("sidebar-config.tsx:"), "{message}");
+        }
+    }
+    let cfg = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
+    assert_eq!(cfg.sidebar_width, None);
+}
+
+#[test]
+fn key_and_event_pane_matches_panes_active_shape() {
+    use std::collections::BTreeMap;
+    let cfg = evaluate(
+        Path::new("pane-shape.ts"),
+        &ts(r#"
+import { panes } from "laztty";
+on("userVarChanged", (event) => {
+  const active = panes.active();
+  for (const key of ["id", "title", "cwd", "program", "sshHost"]) {
+    if (event.pane[key] !== active[key]) throw new Error("event pane shape " + key);
+  }
+  if (Object.keys(active).length !== Object.keys(event.pane).length) throw new Error("field count");
+  if (event.pane.userVars.X !== active.userVars.X) throw new Error("userVars");
+  return action.search();
+});
+keymap.set("n", "a", (event) => {
+  if (event.pane.id !== 9 || event.pane.title !== "shell" || event.pane.cwd !== "C:/work"
+      || event.pane.program !== "nu" || event.pane.sshHost !== "lab" || event.pane.userVars.X !== "1") {
+    throw new Error("key pane shape");
+  }
+  return action.showLauncher();
+});
+"#),
+    )
+    .unwrap();
+    let view = ScriptView {
+        session_name: "s".into(),
+        tabs: Vec::new(),
+        active_tab: None,
+        active_pane: Some(ScriptPane {
+            id: 9,
+            title: "shell".into(),
+            cwd: "C:/work".into(),
+            program: "nu".into(),
+            ssh_host: Some("lab".into()),
+            user_vars: BTreeMap::from([("X".into(), "1".into())]),
+        }),
+        focused: true,
+        cols: 80,
+        rows: 25,
+    };
+    cfg.shell_handlers.set_view(view);
+    let vars = UserVars::from_entries([("X".into(), "1".into())]).unwrap();
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 9,
+            event: ShellEvent::UserVarSet {
+                name: "X".into(),
+                value: "1".into(),
+            },
+        },
+        &vars,
+    );
+    assert!(
+        outcome.error.is_none(),
+        "{:?}",
+        outcome.error.map(|e| format!("{e:#}"))
+    );
+    assert!(matches!(outcome.actions.as_slice(), [Action::Search]));
+    let index = key_index(&cfg, b'a');
+    let result = cfg.shell_handlers.key(index, 9, &vars).unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::ShowLauncher)));
+}
+
+fn measure_loop(iterations: u64) -> Option<Duration> {
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+keymap.set("n", "a", () => {{ let total = 0; for (let i = 0; i < {iterations}; i++) total += i; return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("calibrate.ts"), &source).unwrap();
+    let start = Instant::now();
+    let result = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default());
+    let elapsed = start.elapsed();
+    result.ok().map(|_| elapsed)
+}
+
+#[expect(clippy::cast_sign_loss, reason = "calibration ratio is positive")]
+fn busy_loop_count(target: Duration) -> u64 {
+    let _ = measure_loop(0);
+    let base = measure_loop(0).unwrap().min(measure_loop(0).unwrap());
+    let mut count = 10_000u64;
+    for _ in 0..8 {
+        match measure_loop(count) {
+            Some(elapsed) => {
+                let elapsed = elapsed.saturating_sub(base);
+                if elapsed >= target.mul_f64(0.8) && elapsed <= target.mul_f64(1.5) {
+                    return count;
+                }
+                let ratio = target.as_secs_f64() / elapsed.as_secs_f64().max(1e-9);
+                let next = ((count as f64) * ratio).ceil() as u64;
+                if next == count {
+                    return count;
+                }
+                count = next.clamp(1_000, 100_000_000);
+            }
+            None => {
+                count /= 2;
+                if count < 1_000 {
+                    return count;
+                }
+            }
+        }
+    }
+    count
+}
+
+fn busy_loop_body(count: u64) -> String {
+    format!("let total = 0; for (let i = 0; i < {count}; i++) total += i;")
+}
+
+#[test]
+fn script_time_limit_defaults_to_10ms() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"keymap.set("n", "a", () => {{ {body} return action.newTab(); }});"#
+    ));
+    let cfg = evaluate(Path::new("limit-default.ts"), &source).unwrap();
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default())
+        .err()
+        .expect("default limit must stop a 60 ms callback");
+    assert!(format!("{error:#}").contains("timed out"), "{error:#}");
+}
+
+#[test]
+fn script_time_limit_allows_longer_callbacks() {
+    let count = busy_loop_count(Duration::from_millis(60));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-1000.ts"), &source).unwrap();
+    let result = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default())
+        .unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+#[test]
+fn script_time_limit_lower_stops_callbacks() {
+    let count = busy_loop_count(Duration::from_millis(80));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 5 }} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-5.ts"), &source).unwrap();
+    let error = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &UserVars::default())
+        .err()
+        .expect("5 ms limit must stop an 80 ms callback");
+    assert!(format!("{error:#}").contains("timed out"), "{error:#}");
+}
+
+#[test]
+fn script_time_limit_accepts_minimum_5ms() {
+    let source = ts(r#"config({ script: { timeLimit: 5 } });"#);
+    let cfg = evaluate(Path::new("limit-min.ts"), &source).unwrap();
+    assert_eq!(cfg.font_size, 11.0);
+}
+
+#[test]
+fn script_time_limit_rejects_out_of_range_with_line_number() {
+    for value in ["4", "1001", "1.5", "\"100\""] {
+        let source = format!(
+            "import {{ config }} from \"laztty\";\nconfig({{\n  script: {{ timeLimit: {value} }},\n}});\n"
+        );
+        let error = evaluate(Path::new("limit-range.ts"), &source)
+            .err()
+            .unwrap_or_else(|| panic!("{value} must be rejected"));
+        let message = format!("{error:#}");
+        assert!(message.contains("script.timeLimit"), "{value}: {message}");
+        assert!(message.contains("limit-range.ts:2"), "{value}: {message}");
+    }
+}
+
+#[test]
+fn script_time_limit_applies_to_configuration_loading() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+{body}
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-load.ts"), &source);
+    assert!(cfg.is_ok(), "{:?}", cfg.err().map(|e| format!("{e:#}")));
+}
+
+#[test]
+fn script_loading_retries_at_500ms_and_warns() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || SharedWriter(Arc::clone(&writer_logs)))
+        .finish();
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ font: {{ size: 15 }} }});
+{body}
+"#
+    ));
+    tracing::subscriber::with_default(subscriber, || {
+        let cfg = evaluate(Path::new("limit-retry.ts"), &source).unwrap();
+        assert_eq!(cfg.font_size, 15.0);
+    });
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("exceeded script.timeLimit"),
+        "missing warning: {logs:?}"
+    );
+}
+
+fn capture_logs(f: impl FnOnce()) -> String {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || SharedWriter(Arc::clone(&writer_logs)))
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    String::from_utf8(logs.lock().unwrap().clone()).unwrap()
+}
+
+#[test]
+fn configured_time_limit_loads_without_retry_warning() {
+    let count = busy_loop_count(Duration::from_millis(60));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+{body}
+"#
+    ));
+    let logs = capture_logs(|| {
+        let cfg = evaluate(Path::new("limit-configured.ts"), &source).unwrap();
+        assert_eq!(cfg.font_size, 11.0);
+    });
+    assert!(
+        !logs.contains("exceeded script.timeLimit"),
+        "a configured larger limit must load normally without a warning: {logs:?}"
+    );
+}
+
+#[test]
+fn larger_time_limit_read_during_retry_rebuilds_with_that_limit() {
+    let preamble = busy_loop_body(busy_loop_count(Duration::from_millis(30)));
+    let heavy = busy_loop_body(busy_loop_count(Duration::from_millis(550)));
+    let source = ts(&format!(
+        r#"
+{{ {preamble} }}
+config({{ script: {{ timeLimit: 1000 }} }});
+{{ {heavy} }}
+"#
+    ));
+    let logs = capture_logs(|| {
+        let cfg = evaluate(Path::new("limit-retry-read.ts"), &source).unwrap();
+        assert_eq!(cfg.font_size, 11.0);
+    });
+    assert!(
+        !logs.contains("loaded with 500 ms"),
+        "the configured limit must be applied after it is first read in the 500 ms retry: {logs:?}"
+    );
+}
+
+#[test]
+fn timed_out_limit_is_not_evaluated_again_after_the_retry() {
+    assert_eq!(retry_configured_limit(100, 500, Some(100)), None);
+    assert_eq!(retry_configured_limit(10, 500, Some(100)), Some(100));
+    assert_eq!(retry_configured_limit(100, 500, Some(200)), Some(200));
+    assert_eq!(retry_configured_limit(100, 500, Some(500)), None);
+    assert_eq!(retry_configured_limit(100, 500, Some(10)), None);
+}
+
+#[test]
+fn retry_warning_reports_the_effective_time_limit() {
+    let preamble = busy_loop_body(busy_loop_count(Duration::from_millis(120)));
+    let source = ts(&format!(
+        r#"
+{{ {preamble} }}
+config({{ script: {{ timeLimit: 5 }} }});
+"#
+    ));
+    let logs = capture_logs(|| {
+        evaluate(Path::new("limit-warning.ts"), &source).unwrap();
+    });
+    assert!(
+        logs.contains("exceeded script.timeLimit (5 ms); loaded with 500 ms"),
+        "warning must report the limit read by the retry: {logs:?}"
+    );
+}
+
+#[test]
+fn take_ui_fatal_does_not_repeat_after_poll_requests_a_rebuild() {
+    let source = ts("setTimeout(() => { while (true) {} }, 5);");
+    let cfg = evaluate(Path::new("ui-fatal-poll.ts"), &source).unwrap();
+    std::thread::sleep(Duration::from_millis(15));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_some());
+    assert!(
+        !cfg.shell_handlers.take_ui_fatal(),
+        "a poll-reported fatal must not be reported again as a UI fatal"
+    );
+}
+
+#[test]
+fn script_time_limit_timeout_suggests_raising_it() {
+    let source = ts("while (true) {}");
+    let error = evaluate(Path::new("limit-hint.ts"), &source)
+        .err()
+        .expect("default limit must stop heavy loading");
+    let message = format!("{error:#}");
+    assert!(message.contains("timed out"), "{message}");
+    assert!(message.contains("raise script.timeLimit"), "{message}");
+}
+
+#[test]
+fn script_time_limit_discarded_evaluations_have_no_side_effects() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer_logs = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || SharedWriter(Arc::clone(&writer_logs)))
+        .finish();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("exec-count.txt");
+    let command = format!("echo x>>{}", marker.display());
+    let command_js = serde_json::to_string(&command).unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+console.log("top-level-console-once");
+setTimeout(() => console.log("top-level-timer-once"), 0);
+exec(["cmd.exe", "/d", "/c", {command_js}]).catch(() => {{}});
+"#
+    ));
+    tracing::subscriber::with_default(subscriber, || {
+        let cfg = evaluate(Path::new("limit-side-effects.ts"), &source).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "exec did not run");
+            cfg.shell_handlers.poll(Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        cfg.shell_handlers.poll(Instant::now());
+    });
+    let text = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logs.matches("top-level-console-once").count(),
+        1,
+        "{logs:?}"
+    );
+    assert_eq!(logs.matches("top-level-timer-once").count(), 1, "{logs:?}");
+}
+
+#[test]
+fn script_time_limit_survives_vm_rebuild() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+config({{ script: {{ timeLimit: 1000 }} }});
+keymap.set("n", "x", () => {{ while (true) {{}} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-rebuild.ts"), &source).unwrap();
+    let vars = UserVars::default();
+    assert!(
+        cfg.shell_handlers
+            .key(key_index(&cfg, b'x'), 5, &vars)
+            .is_err()
+    );
+    let result = cfg
+        .shell_handlers
+        .key(key_index(&cfg, b'a'), 5, &vars)
+        .unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+#[test]
+fn script_time_limit_reloads_from_saved_configuration() {
+    use crate::options::Options;
+
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    let source = |limit: u32| {
+        ts(&format!(
+            r#"
+config({{ script: {{ timeLimit: {limit} }} }});
+keymap.set("n", "a", () => {{ {body} return action.newTab(); }});
+"#
+        ))
+    };
+    let load = || {
+        Options::parse(["--config-file".to_owned(), path.display().to_string()].into_iter())
+            .unwrap()
+            .unwrap()
+    };
+    let key_index = |options: &Options| {
+        let vk = u16::from(b'A');
+        let Some(Action::KeyCallback(index)) = options.keys.lookup(vk, Default::default()) else {
+            panic!("function");
+        };
+        *index
+    };
+    std::fs::write(&path, source(5)).unwrap();
+    let options = load();
+    assert!(
+        options
+            .shell_handlers
+            .key(key_index(&options), 5, &UserVars::default())
+            .is_err()
+    );
+    std::fs::write(&path, source(1000)).unwrap();
+    let options = load();
+    let result = options
+        .shell_handlers
+        .key(key_index(&options), 5, &UserVars::default())
+        .unwrap();
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+}
+
+fn default_sidebar_el(view: ScriptView) -> laztty_render::El {
+    let cfg = evaluate(
+        Path::new("default-sidebar-content.tsx"),
+        &ts(r#"
+import { DefaultSidebar } from "laztty/defaults";
+config({ sidebar: { width: 24, render: DefaultSidebar } });
+"#),
+    )
+    .unwrap();
+    cfg.shell_handlers.set_view(view);
+    cfg.shell_handlers
+        .render_sidebar()
+        .el
+        .expect("DefaultSidebar renders")
+}
+
+fn el_texts(el: &laztty_render::El, out: &mut Vec<String>) {
+    if let Some(text) = &el.text {
+        out.push(text.content.as_str().to_owned());
+    }
+    for child in &el.children {
+        el_texts(child, out);
+    }
+}
+
+fn el_fill_count(el: &laztty_render::El, fill: laztty_render::Color) -> usize {
+    usize::from(el.vis.fill == fill)
+        + el.children
+            .iter()
+            .map(|child| el_fill_count(child, fill))
+            .sum::<usize>()
+}
+
+fn default_sidebar_tab(
+    id: u64,
+    index: usize,
+    program: &str,
+    cwd: &str,
+    ssh_host: Option<&str>,
+    status: Option<&str>,
+    progress: Option<(&'static str, Option<u8>)>,
+) -> ScriptTab {
+    ScriptTab {
+        id,
+        index,
+        active: index == 0,
+        title: program.into(),
+        cwd: cwd.into(),
+        program: program.into(),
+        ssh_host: ssh_host.map(str::to_owned),
+        status: status.map(str::to_owned),
+        progress: progress.map(|(state, percent)| ScriptProgress { state, percent }),
+    }
+}
+
+fn default_sidebar_view(tabs: Vec<ScriptTab>) -> ScriptView {
+    ScriptView {
+        session_name: "work".into(),
+        tabs,
+        active_tab: Some(0),
+        active_pane: None,
+        focused: true,
+        cols: 80,
+        rows: 25,
+    }
+}
+
+#[test]
+fn default_sidebar_numbers_duplicate_tabs_and_shows_ssh_targets() {
+    let duplicates = default_sidebar_el(default_sidebar_view(vec![
+        default_sidebar_tab(1, 0, "nu", "C:/work/laztty", None, None, None),
+        default_sidebar_tab(2, 1, "nu", "C:/work/laztty", None, None, None),
+        default_sidebar_tab(3, 4, "nvim", "C:/work/guide", None, None, None),
+    ]));
+    let mut texts = Vec::new();
+    el_texts(&duplicates, &mut texts);
+    assert_eq!(
+        texts,
+        ["1 · nu · laztty", "2 · nu · laztty", "nvim · guide",]
+    );
+
+    let ssh = default_sidebar_el(default_sidebar_view(vec![
+        default_sidebar_tab(
+            1,
+            0,
+            "ssh",
+            "C:/work/remote",
+            Some("lab.example"),
+            Some("Working 41%"),
+            None,
+        ),
+        default_sidebar_tab(
+            2,
+            1,
+            "ssh",
+            "C:/work/build",
+            Some("build.example"),
+            None,
+            None,
+        ),
+        default_sidebar_tab(3, 2, "nu", "C:/work/laztty", None, Some("Paused"), None),
+        default_sidebar_tab(4, 3, "cargo", "C:/work/demo/", None, None, None),
+    ]));
+    let mut texts = Vec::new();
+    el_texts(&ssh, &mut texts);
+    assert_eq!(
+        texts,
+        [
+            "lab.example · Working 41%",
+            "build.example",
+            "Paused",
+            "cargo · demo",
+        ]
+    );
+}
+
+#[test]
+fn default_sidebar_status_colors_follow_progress_and_status() {
+    let el = default_sidebar_el(default_sidebar_view(vec![
+        default_sidebar_tab(
+            1,
+            0,
+            "nu",
+            "C:/work",
+            None,
+            Some("Failed"),
+            Some(("normal", Some(10))),
+        ),
+        default_sidebar_tab(2, 1, "nu", "C:/work", None, None, Some(("paused", None))),
+        default_sidebar_tab(3, 2, "nu", "C:/work", None, None, Some(("error", None))),
+        default_sidebar_tab(4, 3, "nu", "C:/work", None, Some("build failed"), None),
+        default_sidebar_tab(5, 4, "nu", "C:/work", None, Some("Blocked"), None),
+        default_sidebar_tab(6, 5, "nu", "C:/work", None, Some("Running"), None),
+        default_sidebar_tab(7, 6, "nu", "C:/work", None, None, None),
+    ]));
+    let ok = laztty_render::Color::srgb_u8(0x8e, 0xdb, 0xb4);
+    let paused = laztty_render::Color::srgb_u8(0xf9, 0xe2, 0xaf);
+    let error = laztty_render::Color::srgb_u8(0xf3, 0x8b, 0xa8);
+    assert_eq!(el_fill_count(&el, ok), 2, "ok status dots");
+    assert_eq!(el_fill_count(&el, paused), 2, "paused status dots");
+    assert_eq!(el_fill_count(&el, error), 2, "error status dots");
+    let mut texts = Vec::new();
+    el_texts(&el, &mut texts);
+    assert_eq!(texts.len(), 7, "one title per tab");
+}
+
+#[test]
+fn strict_props_names_unknown_sidebar_prop() {
+    let source = ts(r#"
+config({ sidebar: { width: 24, render: () => <box bogus={1} /> } });
+"#);
+    let cfg = evaluate(Path::new("strict.tsx"), &source).unwrap();
+    let rendered = cfg.shell_handlers.render_sidebar();
+    let message = rendered.error.expect("unknown prop must fail");
+    assert!(message.contains("bogus"), "{message}");
+    assert!(!rendered.fatal);
+}
+
+#[test]
+fn repeated_timer_callbacks_do_not_accumulate_persistent_actions() {
+    let source = ts(r#"
+config({ script: { timeLimit: 1000 } });
+setInterval(() => { action.newTab(); run(action.search()); }, 5);
+"#);
+    let cfg = evaluate(Path::new("timer-actions.ts"), &source).unwrap();
+    let before = {
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        runtime.loaded.state.borrow().actions.len()
+    };
+    std::thread::sleep(Duration::from_millis(40));
+    let outcome = cfg.shell_handlers.poll(Instant::now());
+    assert!(outcome.error.is_none());
+    let after = {
+        let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+        let runtime = runtime.borrow();
+        runtime.loaded.state.borrow().actions.len()
+    };
+    assert_eq!(
+        after, before,
+        "callback actions must not enter the persistent table"
+    );
+}
+
+#[test]
+fn exec_uses_cwd_env_and_stdin() {
+    let dir = tempfile::Builder::new()
+        .prefix("laztty-exec")
+        .tempdir()
+        .unwrap();
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        "cd & echo %LAZTTY_TEST_ENV% & findstr /n .".to_owned(),
+    ])
+    .unwrap();
+    let cwd = serde_json::to_string(dir.path().to_str().unwrap()).unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let output = "pending";
+export function result() {{ return output; }}
+exec({command}, {{ cwd: {cwd}, env: {{ LAZTTY_TEST_ENV: "env-value" }}, stdin: "hello\r\n" }}).then(
+  (r) => {{ output = r.code + "|" + r.stdout + "|" + r.stderr; }},
+  (e) => {{ output = "error:" + e; }},
+);
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-options.ts"), &source).unwrap();
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.starts_with("0|"), "{text}");
+    assert!(text.contains("laztty-exec"), "{text}");
+    assert!(text.contains("env-value"), "{text}");
+    assert!(text.contains("1:hello"), "{text}");
+}
+
+const EXEC_OUTPUT_HELPER: &str = "LAZTTY_EXEC_OUTPUT_HELPER";
+
+/// Writes fixed bytes when this test binary is the child of an `exec` test.
+/// Starting it takes milliseconds, unlike a cold `powershell.exe`, so the
+/// tests below need neither a longer `exec` timeout nor a PowerShell.
+#[test]
+fn exec_output_helper() {
+    use std::io::Write;
+    let Ok(mode) = std::env::var(EXEC_OUTPUT_HELPER) else {
+        return;
+    };
+    let large = vec![b'x'; 1_100_000];
+    match mode.as_str() {
+        "invalid-utf8" => std::io::stdout().write_all(&[0xFF, 0x41]),
+        "large-stdout" => std::io::stdout().write_all(&large),
+        "large-stderr" => std::io::stderr().write_all(&large),
+        other => panic!("unknown exec helper mode {other}"),
+    }
+    .unwrap();
+}
+
+fn exec_helper_source(mode: &str) -> String {
+    let argv = serde_json::to_string(&[
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        "--exact",
+        "config::script::tests::exec_output_helper",
+        "--nocapture",
+    ])
+    .unwrap();
+    ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let output = "pending";
+export function result() {{ return output; }}
+exec({argv}, {{ env: {{ {EXEC_OUTPUT_HELPER}: "{mode}" }} }}).then(
+  (r) => {{ output = "ok:" + r.code + ":" + r.stdout; }},
+  (e) => {{ output = "error:" + e; }},
+);
+"#
+    ))
+}
+
+#[test]
+fn exec_replaces_invalid_utf8_and_limits_output() {
+    let cfg = evaluate(
+        Path::new("exec-utf8.ts"),
+        &exec_helper_source("invalid-utf8"),
+    )
+    .unwrap();
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.starts_with("ok:0:"), "{text:?}");
+    assert!(text.contains("\u{fffd}A"), "{text:?}");
+
+    for (mode, expected) in [
+        ("large-stdout", "stdout exceeded 1 MiB"),
+        ("large-stderr", "stderr exceeded 1 MiB"),
+    ] {
+        let cfg = evaluate(Path::new("exec-limit.ts"), &exec_helper_source(mode)).unwrap();
+        let text = wait_script_text(&cfg, "result");
+        assert!(text.contains(expected), "{mode}: {text}");
+    }
+}
+
+#[test]
+fn exec_rejects_when_the_queue_is_full() {
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        "ping -n 2 127.0.0.1 >nul".to_owned(),
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+let last = "pending";
+export function result() {{ return last; }}
+setTimeout(() => {{
+  for (let i = 0; i < 265; i++) {{
+    exec({command}).catch((e) => {{
+      if (String(e).includes("queue is full")) last = String(e);
+    }});
+  }}
+}}, 0);
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-queue.ts"), &source).unwrap();
+    assert!(cfg.shell_handlers.deadline().is_some());
+    std::thread::sleep(Duration::from_millis(20));
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.contains("queue is full"), "{text}");
+}
+
+#[test]
+fn closing_exec_terminates_running_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready.txt");
+    let finished = dir.path().join("finished.txt");
+    let command_line = format!(
+        "echo ready>{} & ping -n 3 127.0.0.1 >nul & echo done>{}",
+        ready.display(),
+        finished.display()
+    );
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        command_line,
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+exec({command}).catch(() => {{}});
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-close.ts"), &source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "child never started");
+        cfg.shell_handlers.poll(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cfg.shell_handlers.close_exec();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(
+        !finished.exists(),
+        "closing exec must terminate the running child"
+    );
+}
+
+#[test]
+fn dropping_configuration_terminates_running_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready.txt");
+    let finished = dir.path().join("finished.txt");
+    let command_line = format!(
+        "echo ready>{} & ping -n 3 127.0.0.1 >nul & echo done>{}",
+        ready.display(),
+        finished.display()
+    );
+    let command = serde_json::to_string(&[
+        "cmd.exe".to_owned(),
+        "/d".to_owned(),
+        "/c".to_owned(),
+        command_line,
+    ])
+    .unwrap();
+    let source = ts(&format!(
+        r#"
+import {{ exec }} from "laztty";
+config({{ script: {{ timeLimit: 1000 }} }});
+exec({command}).catch(() => {{}});
+"#
+    ));
+    let cfg = evaluate(Path::new("exec-drop.ts"), &source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "child never started");
+        cfg.shell_handlers.poll(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(cfg);
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(
+        !finished.exists(),
+        "dropping the configuration must terminate the running child"
     );
 }
 
@@ -1434,9 +2873,9 @@ for (let i = 0; i < 5; i++) on("commandFinished", () => action.newTab());
 "#),
     )
     .unwrap();
-    // Each read of the clock moves 40 ms: the first two handlers fit in the
-    // 100 ms limit, the third would start after it is used up.
-    budget::test_clock::set_step(Duration::from_millis(40));
+    // Each read of the clock moves 4 ms: the first two handlers fit in the
+    // default 10 ms limit, the third would start after it is used up.
+    budget::test_clock::set_step(Duration::from_millis(4));
     cfg.shell_handlers.set_clock(budget::test_clock::stepping);
     let outcome = cfg.shell_handlers.dispatch(
         &PaneEvent {
@@ -1454,7 +2893,7 @@ for (let i = 0; i < 5; i++) on("commandFinished", () => action.newTab());
         outcome.actions.len()
     );
     let error = outcome.error.expect("skipped handlers are reported");
-    assert!(format!("{error:#}").contains("100 ms"), "{error:#}");
+    assert!(format!("{error:#}").contains("10 ms"), "{error:#}");
 
     // Running out of the shared budget is not a VM timeout: the runtime stays
     // and the next event starts with a full budget.
@@ -1468,4 +2907,188 @@ for (let i = 0; i < 5; i++) on("commandFinished", () => action.newTab());
     );
     assert_eq!(outcome.actions.len(), 5);
     assert!(outcome.error.is_none());
+}
+
+fn runtime_with_vm_limit(source: &str, vm_limit: Duration) -> ShellHandlers {
+    let sources = Sources::new().with("laztty.ts", source).entry("laztty.ts");
+    let attempt = evaluate_attempt(sources.clone(), vm_limit);
+    let (loaded, _) = finish_loaded(attempt, None).unwrap();
+    loaded
+        .state
+        .borrow_mut()
+        .set_overrun_clock(budget::test_clock::stepping);
+    ShellHandlers::new(Runtime {
+        sources,
+        loaded,
+        needs_rebuild: false,
+        rebuild_failures: 0,
+        resume_taken: false,
+        started: Instant::now(),
+        waker: None,
+        clock: budget::thread_cpu,
+    })
+}
+
+fn loaded_state(handlers: &ShellHandlers) -> Rc<RefCell<State>> {
+    Rc::clone(&handlers.0.as_ref().unwrap().borrow().loaded.state)
+}
+
+#[test]
+fn a_vm_kept_from_the_500ms_retry_still_holds_callbacks_to_the_time_limit() {
+    // Loading needed the 500 ms retry, so the VM stops calls only at 500 ms.
+    // A 40 ms callback must still count as past the default 10 ms limit.
+    let handlers = runtime_with_vm_limit(
+        &ts(r#"keymap.set("n", "a", () => action.newTab());"#),
+        Duration::from_millis(u64::from(LOADING_RETRY_TIME_LIMIT_MS)),
+    );
+    budget::test_clock::set_step(Duration::from_millis(40));
+    let before = loaded_state(&handlers);
+    let result = handlers.key(0, 5, &UserVars::default()).unwrap();
+    // The call already ran; it cannot be taken back, only stopped from recurring.
+    assert!(matches!(result, KeyResult::Action(Action::SpawnTab)));
+    let errors = handlers.take_callback_errors();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("script.timeLimit (10 ms)")),
+        "{errors:?}"
+    );
+    // The next entry reloads the configuration instead of reusing that VM.
+    handlers.rebuild().unwrap();
+    assert!(!Rc::ptr_eq(&before, &loaded_state(&handlers)));
+}
+
+#[test]
+fn a_vm_built_with_the_time_limit_needs_no_second_watch() {
+    let handlers = runtime_with_vm_limit(
+        &ts(r#"keymap.set("n", "a", () => action.newTab());"#),
+        Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)),
+    );
+    budget::test_clock::set_step(Duration::from_millis(40));
+    let before = loaded_state(&handlers);
+    assert!(before.borrow().overrun_limit().is_none());
+    handlers.key(0, 5, &UserVars::default()).unwrap();
+    assert!(handlers.take_callback_errors().is_empty());
+    handlers.rebuild().unwrap();
+    assert!(Rc::ptr_eq(&before, &loaded_state(&handlers)));
+}
+
+#[test]
+fn loading_through_the_500ms_retry_measures_callbacks_against_the_time_limit() {
+    let count = busy_loop_count(Duration::from_millis(150));
+    let body = busy_loop_body(count);
+    let source = ts(&format!(
+        r#"
+keymap.set("n", "a", () => action.newTab());
+{body}
+"#
+    ));
+    let cfg = evaluate(Path::new("limit-retry-watch.ts"), &source).unwrap();
+    let limit = loaded_state(&cfg.shell_handlers).borrow().overrun_limit();
+    assert_eq!(
+        limit,
+        Some(Duration::from_millis(u64::from(DEFAULT_TIME_LIMIT_MS)))
+    );
+}
+
+const AWAITING_HANDLER: &str = r#"
+const waiting = [];
+on("commandFinished", async () => {
+  await new Promise((resolve) => waiting.push(resolve));
+  run(action.sendText("late"));
+});
+export function release() {
+  setTimeout(() => { for (const resolve of waiting.splice(0)) resolve(); }, 0);
+}
+export function later() {
+  setTimeout(() => run(action.newTab()), 0);
+}
+"#;
+
+fn finish_command(cfg: &Config, pane_id: u64) {
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id,
+            event: ShellEvent::CommandFinished { exit_code: 0 },
+        },
+        &UserVars::default(),
+    );
+    assert!(outcome.async_pending);
+    assert!(outcome.actions.is_empty());
+}
+
+fn call_export(cfg: &Config, name: &str) {
+    let runtime = cfg.shell_handlers.0.as_ref().unwrap();
+    runtime.borrow().loaded.script.query(name, []).unwrap();
+}
+
+#[test]
+fn actions_after_an_await_reach_the_pane_whose_event_started_the_handler() {
+    let cfg = evaluate(Path::new("origin.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    finish_command(&cfg, 7);
+    // The user moves to another pane while the handler awaits; the window
+    // would send unaddressed text to that pane, so the poll must name pane 7.
+    call_export(&cfg, "release");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(1));
+    assert!(polled.error.is_none(), "{:?}", polled.error);
+    assert!(
+        matches!(polled.actions.as_slice(), [Action::SendString(text)] if text == "late"),
+        "{} actions",
+        polled.actions.len()
+    );
+    assert_eq!(polled.source_pane, Some(7));
+
+    // Once the handler has finished, a timer's action is unaddressed again.
+    call_export(&cfg, "later");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(2));
+    assert!(matches!(polled.actions.as_slice(), [Action::SpawnTab]));
+    assert_eq!(polled.source_pane, None);
+}
+
+#[test]
+fn actions_after_awaits_from_several_panes_are_not_guessed() {
+    let cfg = evaluate(Path::new("origins.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    finish_command(&cfg, 7);
+    finish_command(&cfg, 8);
+    call_export(&cfg, "release");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(1));
+    assert!(
+        polled.actions.is_empty(),
+        "{} actions",
+        polled.actions.len()
+    );
+    let error = polled.error.expect("skipped actions are reported");
+    assert!(format!("{error:#}").contains("several panes"), "{error:#}");
+}
+
+#[test]
+fn a_rejected_awaiting_handler_releases_its_pane() {
+    let cfg = evaluate(
+        Path::new("origin-reject.ts"),
+        &ts(r#"
+let fail = () => {};
+on("commandFinished", async () => {
+  await new Promise((_, reject) => { fail = reject; });
+});
+export function reject() { setTimeout(() => fail(new Error("boom")), 0); }
+export function later() { setTimeout(() => run(action.newTab()), 0); }
+"#),
+    )
+    .unwrap();
+    finish_command(&cfg, 7);
+    call_export(&cfg, "reject");
+    cfg.shell_handlers
+        .poll(Instant::now() + Duration::from_secs(1));
+    call_export(&cfg, "later");
+    let polled = cfg
+        .shell_handlers
+        .poll(Instant::now() + Duration::from_secs(2));
+    assert!(matches!(polled.actions.as_slice(), [Action::SpawnTab]));
+    assert_eq!(polled.source_pane, None);
 }

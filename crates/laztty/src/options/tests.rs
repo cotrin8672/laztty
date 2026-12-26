@@ -327,24 +327,23 @@ fn same_defaults_with_missing_empty_or_disabled_lua() {
                 .is_none()
         );
     }
-    assert_eq!(
-        missing.palette.background,
-        Some(config::parse_rgb("#16181a").unwrap())
-    );
-    assert_eq!(missing.palette.ansi[0], missing.palette.background);
-    assert_eq!(
-        missing.palette.ansi[8],
-        Some(config::parse_rgb("#3c4048").unwrap())
-    );
+    // Without a theme the built-in pair follows the Windows app mode.
+    assert_eq!(missing.theme, config::ThemeChoice::default());
+    assert_eq!(missing.appearance, crate::options::system_appearance());
+    assert!(missing.palette == missing.theme.theme(missing.appearance).palette());
 }
 
 #[test]
-fn partial_palette_override_keeps_default_colors_and_ansi() {
+fn spread_theme_override_keeps_the_other_built_in_colors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.ts");
-    std::fs::write(&path, ts("config({ colors: { split: \"#a0b0c0\" } });")).unwrap();
+    std::fs::write(
+        &path,
+        ts("import { lazttyDark } from \"laztty/themes\";\nconfig({ theme: { ...lazttyDark, split: \"#a0b0c0\" } });"),
+    )
+    .unwrap();
     let options = parse(&["--config-file", path.to_str().unwrap()]).unwrap();
-    let mut expected = config::Config::default().colors.palette().unwrap();
+    let mut expected = config::LAZTTY_DARK.palette();
     expected.split = Some(config::parse_rgb("#a0b0c0").unwrap());
     assert!(options.palette == expected);
 }

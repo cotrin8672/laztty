@@ -97,12 +97,15 @@ def record(args):
         case = Path(directory)
         child_cmd = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
         (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 
 config({{
+
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{child_cmd}] }},
   font: {{ family: "Consolas", size: 12 }},
   window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
-  colors: {{ background: "#102033", foreground: "#e6ecf4" }},
+  theme: {{ ...lazttyDark, background: "#102033", foreground: "#e6ecf4" }},
 }});
 keymap.set("n", "<F9>", action.splitPane("right"));
 """, encoding="utf-8")

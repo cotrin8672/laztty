@@ -150,6 +150,8 @@ impl<T: TerminalSlot> Multiplexer<T> {
                         .ssh_host()
                         .map(SshHost::as_str)
                         .map(str::to_owned),
+                    id: Some(tab.id.get()),
+                    title: terminal.map(TerminalSession::title),
                 },
             }
         })

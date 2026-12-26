@@ -59,7 +59,7 @@ def main():
             installed = scoop_root / "apps" / "laztty" / "current"
             for name in ("conpty.dll", "OpenConsole.exe", "Noto-Emoji-LICENSE.txt", *manifest["bin"],
                          "Psychoscript-LICENSE.txt", "Oxc-LICENSE.txt",
-                         "types/laztty.d.ts", "types/tsconfig.json",
+                         "types/laztty.d.ts", "types/defaults.tsx", "types/tsconfig.json",
                          "integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
                 assert (installed / name).is_file(), name
             assert (scoop_root / "start-menu" / "laztty.lnk").is_file()

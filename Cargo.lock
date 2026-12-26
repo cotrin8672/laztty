@@ -1148,6 +1148,7 @@ dependencies = [
  "embed-resource",
  "getrandom",
  "hmac",
+ "image",
  "laztty-core",
  "laztty-geometry",
  "laztty-render",

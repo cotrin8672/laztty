@@ -60,6 +60,7 @@ loom = "0.7.2"
 proptest.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 laztty-win-ipc = { workspace = true, features = ["test-support"] }
 laztty-core = { workspace = true, features = ["test-support"] }
 laztty-wire = { workspace = true, features = ["test-support"] }

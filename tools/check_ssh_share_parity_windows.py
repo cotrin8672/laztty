@@ -95,12 +95,14 @@ def argv(folder, label, *args):
 def write_profile(path, command, background):
     values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
     path.write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 
 keymap.set("n", "<F9>", action.reloadConfig());
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{values}] }},
   window: {{ backdrop: "none", opacity: 1, startMaximized: false }},
-  colors: {{ background: {json.dumps(background)}, split: "#e46d29" }},
+  theme: {{ ...lazttyDark, background: {json.dumps(background)}, split: "#e46d29" }},
 }});
 """, encoding="utf-8")
 

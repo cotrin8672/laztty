@@ -138,6 +138,7 @@ keymap.set("n", "<F4>", action.newTab());
 keymap.set("n", "<F5>", action.activateTab(0));
 keymap.set("n", "<F6>", action.activateTab(1));
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{
     program: [{argv}],{resume}
   }},
