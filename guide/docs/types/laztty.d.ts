@@ -287,6 +287,14 @@ declare module "laztty" {
        */
       program?: readonly string[];
       /**
+       * ローカルペインの子プロセスに追加または上書きする環境変数。
+       * 端末の識別・TERM・COLORTERM・NO_COLOR などは上書きできない。明示的な SSH ペインには適用しない。
+       * @defaultValue {}
+       * 範囲: 256 項目まで、名前・値の合計 64 KiB まで、Windows で名前の大文字小文字を区別しない
+       * 反映: ホストの設定。新しいローカルペインから
+       */
+      env?: Readonly<Record<string, string>>;
+      /**
        * 端末出力の色方針。
        * @defaultValue `"always"`
        * 範囲: `"auto"` | `"always"` | `"never"`
@@ -349,6 +357,12 @@ declare module "laztty" {
        * 反映: 各ウィンドウの起動・再読み込み時
        */
       syntheticBold?: boolean;
+      /**
+       * 演算子の合字を使うか。無効にしても結合文字・絵文字の描画は変えない。
+       * @defaultValue true
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      ligatures?: boolean;
     };
 
     /**
@@ -377,6 +391,13 @@ declare module "laztty" {
        * 反映: 起動時のみ
        */
       startMaximized?: boolean;
+      /**
+       * 分割・カーソル・履歴スクロール・タイトルバーのアニメーション。
+       * "system" は Windows の設定に従う。"off" は laztty だけ無効にする。
+       * @defaultValue "system"
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      motion?: "system" | "off";
       /**
        * ウィンドウ枠。
        * @defaultValue `"resize"`
@@ -493,6 +514,19 @@ declare module "laztty" {
        * 反映: 各ウィンドウの起動・再読み込み時
        */
       read?: ClipboardReadPolicy;
+      /**
+       * OSC 52 による書き込み方針。手動コピーや Kitty のクリップボードプロトコルとは別。
+       * @defaultValue "allow"
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      write?: "allow" | "deny";
+      /**
+       * マウスで選択範囲を確定したときにコピーするか。
+       * false では範囲を保持し、手動コピーに任せる。
+       * @defaultValue true
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      copyOnSelect?: boolean;
     };
 
     /**
@@ -507,6 +541,36 @@ declare module "laztty" {
        * 反映: 各ウィンドウの起動・再読み込み時
        */
       reportUnmodifiedAuxiliaryButtons?: boolean;
+      /**
+       * 通常の履歴でホイール 1 目盛りにつき移動する行数。
+       * タッチパッドのピクセル入力、アプリへのマウス報告、ズームは変えない。
+       * @defaultValue 3
+       * 範囲: 整数 1〜100
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      wheelScrollLines?: number;
+    };
+
+    /** 履歴の設定。ホストの再読み込み後、新しいペインから反映。 */
+    history?: {
+      /**
+       * 1 ペインの履歴の物理行数の目安。端末エンジンのページ粒度で多少超過する。
+       * 大きくすると履歴のメモリ使用量が増える。
+       * @defaultValue 10000
+       * 範囲: 整数 1〜1000000
+       */
+      lines?: number;
+    };
+
+    /** マウスの単語選択の設定。ホストの再読み込み後、新しいペインから反映。 */
+    selection?: {
+      /**
+       * ダブルクリック等で単語を選択するときの区切り文字。
+       * 省略すると端末エンジンの既定を使用する。
+       * @defaultValue 未指定
+       * 範囲: NUL を含まない 1〜256 Unicode 文字
+       */
+      wordSeparators?: string;
     };
 
     /**

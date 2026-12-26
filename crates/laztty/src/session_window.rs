@@ -188,7 +188,7 @@ impl AttachedWindow {
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let mut state = Self {
-            animations_enabled: client_animations_enabled(),
+            animations_enabled: client_animations_enabled(options.disable_motion),
             frame_interval: crate::gui::monitor_interval(&window),
             split_transition: None,
             presented_split: None,
@@ -267,6 +267,7 @@ impl AttachedWindow {
                 self.set_appearance(crate::options::system_appearance())?;
                 if !crate::window_state::apply_setting_change(
                     &mut self.animations_enabled,
+                    self.options.disable_motion,
                     &mut self.split_transition,
                     &mut self.visual.renderer,
                 ) {
@@ -396,8 +397,9 @@ impl AttachedWindow {
 
     fn update_from_server(&mut self) -> Result<bool> {
         self.receive_link();
-        if let Some(text) = self.client.take_clipboard()
-            && self.window.has_focus()
+        if let Some(text) = self
+            .client
+            .take_clipboard(self.options.clipboard_write && self.window.has_focus())
         {
             crate::clipboard::write_from_terminal(hwnd(&self.window)?, &text);
         }

@@ -53,7 +53,7 @@ impl Links {
 }
 
 impl super::Pointer {
-    fn finish_link_selection(&mut self, current: Option<LinkPoint>) {
+    pub(super) fn finish_link_selection(&mut self, current: Option<LinkPoint>) {
         // End selection without discarding a click still waiting for the server.
         self.selection = None;
         self.links.clicked = self
@@ -75,7 +75,7 @@ impl AttachedWindow {
         }
     }
 
-    fn link_point(&self) -> Option<LinkPoint> {
+    pub(super) fn link_point(&self) -> Option<LinkPoint> {
         if self.modal.is_active() {
             return None;
         }
@@ -140,13 +140,7 @@ impl AttachedWindow {
         self.pointer.links.pressed = plain.then(|| self.link_point()).flatten();
     }
 
-    pub(super) fn finish_link_selection(&mut self) {
-        let point = self.link_point();
-        self.pointer.finish_link_selection(point);
-        self.open_clicked_link();
-    }
-
-    fn open_clicked_link(&mut self) {
+    pub(super) fn open_clicked_link(&mut self) {
         let point = self.link_point();
         if !self.window.has_focus() {
             self.pointer.links.cancel_click();
