@@ -109,7 +109,7 @@ jobs:
           digest=$(python tools/stage_split_release.py assemble target/release-stage target/signature/laztty-runtime.sig target/candidate "$VERSION")
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          printf 'Candidate `laztty-windows-x64.zip` SHA-256 `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Candidate laztty-windows-x64.zip SHA-256 %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate
@@ -200,9 +200,9 @@ jobs:
           if [[ "$PRERELEASE" == true ]]; then latest=false; fi
           gh release edit "v$VERSION" -R "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/laztty-windows-x64.zip"
-          for attempt in 1 2 3 4 5 6; do
+          for _ in 1 2 3 4 5 6; do
             if actual=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1) && [[ "$actual" == "$DIGEST" ]]; then
-              printf 'Published v%s (`%s`)\n' "$VERSION" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+              printf 'Published v%s (%s)\n' "$VERSION" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 10
