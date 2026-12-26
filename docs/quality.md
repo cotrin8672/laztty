@@ -13,6 +13,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | APC と PTY 読み取り | `cargo test --locked -p laztty-core --lib webview_placement::tests` | 同じ制御列を不均等に分割しても、後続文字・配置・イベントが仕様に合う |
 | Ghostty の APC とスナップショット | `cargo +nightly-2026-08-10 miri test --locked -p laztty-ghostty --lib checked_apc` と同コマンドの `bounded_writer` | 停止位置と消費バイトを検証し、スナップショット出力を上限以内に保つ |
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
+| ホイールの補間 | `cargo test --locked -p laztty-geometry wheel_curve` | サンプル間隔によらず同じ時刻に同じ位置になる。同じ方向の入力では速度が変わらず、目標を越えず逆にも動かない。毎秒 10 目盛り以上で回すと目盛りの合間も毎フレーム動く |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
 | WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
@@ -60,7 +61,7 @@ Windows のビルド環境で `python tools/check_windows_native.py` を実行�
 
 各 PR の Windows `check` はワークスペースの fmt・Clippy・通常テスト・履歴 workload と、配布 ZIP の Scoop インストールを確認する。Rust 品質ワークフローは差分から必要なジョブを選び、選んだジョブがすべて成功したことを `check` に返す。ガイドやそのビルド設定が変わる PR では、Pages 公開時と同じ Zensical ビルドを実行する。変更に必要なジョブがスキップされたときも検査は失敗する。広い探索や計装ビルドは別ジョブで実行する。
 
-Windows のホスト・端末・セッション・描画・WebView、配布ビルド、または実画面検証を変更する PR とマージキューでは、`Desktop E2E` も `check` に必要になる。実行するかどうかは Windows ワークフローの `Plan desktop E2E` が変更パスから決め、品質ワークフローの完了を待たずに `distribution` の直後に始まる。同じ実行の `windows-x64` から配布 ZIP を取得し、専用デスクトップでホイールと WebView のクリック座標を確認する。通常起動と既存セッションへの再接続では、左右にフォーカスを切り替えて、選んだペインの ConPTY 子プロセスだけがキーを受け取ることを照合する。結果と画像は `windows-desktop-e2e` 成果物に残る。
+Windows のホスト・端末・セッション・描画・WebView、配布ビルド、または実画面検証を変更する PR とマージキューでは、`Desktop E2E` も `check` に必要になる。実行するかどうかは Windows ワークフローの `Plan desktop E2E` が変更パスから決め、品質ワークフローの完了を待たずに `distribution` の直後に始まる。同じ実行の `windows-x64-fixture-not-release` から署名付きの分離版 ZIP を取得し、専用デスクトップでホイールと WebView のクリック座標を確認する。通常起動と既存セッションへの再接続では、左右にフォーカスを切り替えて、選んだペインの ConPTY 子プロセスだけがキーを受け取ることを照合する。結果と画像は `windows-desktop-e2e` 成果物に残る。
 
 ```powershell
 gh workflow run windows.yml --ref dev -f suite=windows
@@ -82,7 +83,7 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - [Orzma v2 の Windows 検査](../tools/check_orzma_apc_windows.py)では、配布用 ConPTY を通した APC 応答・描画・ページ内クリック・削除を検査する。共有サーバーでも同じ登録・配置・仮想配置で同じ WebView を受信することを、ローカルと SSH ブリッジの接続で比較する。端末内での親子配置・スクロール・代替画面は端末コアでも検査する。
 - Desktop E2E の CI は GitHub ホストの Windows ランナー専用。標準ユーザーを一時的に作成するため、自己ホストのランナーではアカウント作成前に復旧試験が失敗し、必須の `check` も通らない。手元の通常権限での検証には以下のスクリプトを使う。
 - Desktop E2E では `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe>` を実行する。CI では `--managed-server` で同じジョブ内にサーバーを起動し、PID とビルドを照合する。管理者権限のランナーでは `ask` と `off` の両方で実子に報告用の環境変数が渡らず、GUI 再接続後も同じ子に入力でき、保存データが作られず復旧を明示的に拒否することを確認する。通常権限の Windows では署名付き報告、削除、再登録、停止後の復旧、保留、キャンセル、明示的な破棄、シェルの応答まで実行する。実際に通った経路は `program-resume/*/result.json` に残る。管理者権限での成功は通常権限での復旧試験の代わりにはならない。
-- 通常権限の試験は同じ ZIP を使って 4 台で並列に実行する。1 台でスクロールとペイン入力、ワークスペース、通常起動、WebView、Neovim を検証し、残り 3 台でプログラム復旧の全ケースを分担する。管理者の検査も別途実行する。`check` では全ジョブの成否と結果ファイルを確認し、`windows-desktop-e2e` にまとめる。手元で再現するには `uv run --python 3.13 --script tools/check_session_e2e.py <展開したlaztty.exe> target/session-e2e` を使う。出力先には毎回新しいパスを指定する。手元では通常権限の端末から起動する。CI は GitHub ホストランナー内に試験用の標準ユーザーを作り、実行後に削除する。サーバーと同じ非昇格の判定を通らなければ失敗する。PowerShell と Nushell での再開とシェルへの復帰、再開の取り消し、混在レイアウト、通常起動、ワークスペース復旧、オフライン WebView の描画とページ内クリックを確認する。CI はサーバーを先に起動するため、GUI からのサーバー起動は手元で `--managed-server` なしで確認する。最後に配布 exe とは別に Neovim プラグイン単体を ConPTY で検査する。CI のログは `standard-user/run.log` に残る。
+- 通常権限の試験は同じ署名付きの分離版 ZIP を使って 4 台で並列に実行する。1 台でスクロールとペイン入力、ワークスペース、通常起動、WebView、Neovim を検証し、残り 3 台でプログラム復旧の全ケースを分担する。管理者の検査も別途実行する。`check` では全ジョブの成否と結果ファイルを確認し、`windows-desktop-e2e` にまとめる。手元で再現するには `uv run --python 3.13 --script tools/check_session_e2e.py <展開したlaztty.exe> target/session-e2e` を使う。出力先には毎回新しいパスを指定する。手元では通常権限の端末から起動する。CI は GitHub ホストランナー内に試験用の標準ユーザーを作り、実行後に削除する。サーバーと同じ非昇格の判定を通らなければ失敗する。PowerShell と Nushell での再開とシェルへの復帰、再開の取り消し、混在レイアウト、通常起動、ワークスペース復旧、オフライン WebView の描画とページ内クリックを確認する。CI はサーバーを先に起動するため、GUI からのサーバー起動は手元で `--managed-server` なしで確認する。最後に配布 exe とは別に Neovim プラグイン単体を ConPTY で検査する。CI のログは `standard-user/run.log` に残る。
 - 通常権限で `uv run --script tools/check_program_resume_windows.py --binary <展開したlaztty.exe> --case mixed` を実行すると、アプリと通常シェルが混在する 2 タブ・3 ペインをまとめて検査できる。サーバーを強制終了して復旧し、表示中のシェルにはすぐ入力でき、隣のアプリは承認後、非表示タブのシェルはタブ選択後にそれぞれ一度だけ起動することを確認する。分割、ペイン ID、作業ディレクトリと空文字・日本語を含む引数を照合する。
 - Windows の待機ペインでは、[通常ビルド](build.md)と同じ Ghostty 環境を準備し、`uv run tools/check_quality_mutants.py dormant --mode sample` を実行する。保存した作業先の有無、フォーカス通知、クリック先と文字入力の抑止を変える 5 件が対象。実際の子プロセスを使うため、対象は `laztty` のバイナリテスト。これはローカルの追加検査で、Ubuntu の既存の必須検査とは分ける。実ウィンドウでの確認は `uv run --script tools/check_dormant_window_windows.py` を使う。
 - [Runtime quality](../.github/workflows/runtime-quality.yml) は Loom、固定 corpus と時間・回数を制限した fuzz 探索、Rust 側を計装した ASan を扱う。ネイティブ版の実呼び出し・描画・ConPTY に関わる変更には Windows 検証も実行する。Miri が通った範囲は、そのテストで実行された Rust コードに限る。
@@ -108,7 +109,7 @@ python tools/quality_complexity.py . target/quality/complexity.json --compare ta
 
 Windows の `debug` は[テストの棚卸し](test-inventory.md)に従い、通常ビルドで列挙したテスト名と実行結果を照合する。実行対象と結果の一覧は `windows-test-execution` 成果物に保存する。
 
-Windows のカバレッジ検査では `cargo test --workspace`（統合テストを含む）が生成した通常の実行ファイルを使い、同じ計装でセッションとペイン入力の E2E を実行する。直接起動時とセッション再接続後に、右ペインへのホイールで左のキー入力先が変わらないこと、クリックで入力先が左右に切り替わることを、画面の表示と両方の ConPTY の受信内容で確認する。配布 ZIP の Desktop E2E でも同じ操作を行う。配布版の実行は計装の対象外。 短時間で終了する子プロセスが初期化途中の計測ファイルを残さないように、LLVM の連続記録では同じバイナリのカウンターを共有する（`%m`）。破損した記録があれば結合に失敗する。配布 ZIP は引き続き独立したリリースビルドで検証する。
+Windows のカバレッジ検査では `cargo test --workspace`（統合テストを含む）が生成した通常の実行ファイルを使い、同じ計装でセッションとペイン入力の E2E を実行する。直接起動時とセッション再接続後に、右ペインへのホイールで左のキー入力先が変わらないこと、クリックで入力先が左右に切り替わることを、画面の表示と両方の ConPTY の受信内容で確認する。配布 ZIP の Desktop E2E でも同じ操作を行う。配布版の実行は計装の対象外。 短時間で終了する子プロセスが初期化途中の計測ファイルを残さないように、LLVM の連続記録では同じバイナリのカウンターを共有する（`%m`）。破損した記録があれば結合に失敗する。配布 ZIP の Desktop E2E は、別の最適化した `fixture` ビルドを使う。
 
 PR とマージキューでは、ベースから追加・変更した Rust の実行可能行と LCOV を照合する。複雑度と同じ規則でテスト専用のファイルと領域を除く。クレートごとに判定し、別のクレートの通過行で相殺しない。下限はホストで 61%、描画で 71%（ペイン入力の E2E を含む実績 72.93%）、ほかはプロジェクト目標の 80%。1行で20ポイントを超えて変動する5行未満は報告だけ行う。未通過行は PR と成果物の `changed.json` で確認できる。
 
@@ -119,7 +120,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 ローカルでは計装版の `laztty.exe` と配布用 ConPTY を同じディレクトリに置き、Pillow と psutil を使える Windows 環境で `python tools/check_coverage_panes.py <ディレクトリ> --output target/quality/panes` を実行する。上記 2 件の複雑度レポートと検査対象の LCOV 出力を用意し、検査対象の HEAD で `python tools/check_changed_coverage.py coverage.info --base <SHA> --complexity-dir target/quality --output changed.json --enforce` を実行すると同じ下限を検査できる。
 
 - **PR:** `dev` の最新の記録と比べた差を PR コメントに書く。コメントは PR ごとに1件で、push のたびに書き換える。同じ表はジョブの要約にも残る。複雑度は PR の仮マージとその `dev` 側の親を同じ実行で計測し、上がった関数と新しく 15 を超えた関数を挙げる。書き込み権限を持つのは Windows ワークフローの `Post the quality summary` だけで、このジョブはリポジトリのコードを実行しない。フォークからの PR は読み取り専用のトークンになるため、コメントを書かずジョブの要約だけに残す。
-- **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。カバレッジと下限、複雑度の分布、変異テスト、依存関係、履歴検索の計測結果に加え、直近の Runtime quality の定期・手動実行を分けて ASan、Loom、corpus、fuzz 各検査の結果を表示する。最近の Windows 実行で実際に配布 ZIP を検査した Desktop E2E の結果も今回のジョブと区別して示す。未実行・スキップ・記録の取得失敗は合格扱いにしない。
+- **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。カバレッジと下限、複雑度の分布、変異テスト、Kani の証明ハーネス数、Miri のテスト件数、ソース内の proptest 性質数、依存関係、履歴検索の計測結果に加え、直近の Runtime quality の定期・手動実行を分けて ASan、Loom、corpus、fuzz の件数・実行回数・異常有無を表示する。最近の Windows 実行で実際に配布 ZIP を検査した Desktop E2E の結果も今回のジョブと区別して示す。未実行・スキップ・記録の取得失敗は合格扱いにしない。
 - **計測しなかった指標:** 差分から選ばれなかったカバレッジや変異のジョブは、前回の記録の値を引き継ぎ、計測したコミットを添えて表示する。`dev` への push では、マージした PR の記録を先に引き継ぐ。記録は `quality-summary` 成果物として 90 日保存する。
 - **複雑度:** [rust-code-analysis](https://github.com/mozilla/rust-code-analysis) の固定コミットを CI でビルドし、`crates/` のテスト以外の関数を数える。ビルド結果は `dev` と `main` でキャッシュする。ローカルでは `python tools/quality_complexity.py . out.json --cli path/to/rust-code-analysis-cli` で同じ集計ができる。
 - **プレビュー:** 各実行の `quality-page-preview` 成果物に、その実行の値で作ったページが入る。
@@ -130,7 +131,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 
 Cargo の互換性を保つ minor・patch 更新は1つの PR にまとめる。0.x の minor 更新や major 更新など、Cargo のバージョニング上で破壊的な更新は個別の PR で確認する。ただし `windows` と `windows-core` は WebView2 や Rune と共通の COM 型を使うため、破壊的な更新は Dependency Dashboard 上でまとめて承認待ちにする。
 
-Rune の更新では、Renovate が `rune` 本体とルート `Cargo.toml` の4件のパッチ（`wgpu-hal`、`naga`、`winit`、`parley_engine`）を5件揃ったときだけ1つの PR にまとめ、Cargo が `Cargo.lock` を更新する。レビューでは5件すべてが同じ `rev` を指し、`Cargo.lock` 上で4件とも Rune 由来で解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。
+Rune の更新では、Renovate が `rune` と `rune-gpu` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューでは両方が同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` はウィンドウ移行まで従来の Rune フォーク版（`0.30.13`）を `[patch.crates-io]` で固定し、独立した更新の対象にしない。
 
 Orzma（`orzma_webview_host`）は独立した更新 PR が作成される。レビューではローカルの `orzma_vt` アダプターとの互換性を確認する。
 
@@ -146,7 +147,7 @@ Rust の関連ファイルを変更した PR・統合および週次・手動の
 
 ## 配布候補
 
-Windows の `windows-x64` 成果物から ZIP と同じ run の Scoop manifest を取得し、対話デスクトップのある Windows 機で次を実行する。
+Windows の `windows-x64-fixture-not-release` 成果物から署名付きの分離版 ZIP と同じ run の Scoop manifest を取得し、対話デスクトップのある Windows 機で次を実行する。
 
 ```powershell
 uv run tools/check_distribution_desktop.py path/to/laztty-windows-x64.zip --manifest path/to/laztty.json

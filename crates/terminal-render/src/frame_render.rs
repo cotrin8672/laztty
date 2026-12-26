@@ -6,12 +6,12 @@ use super::{
     pane_cards::{CardStyle, PaneCards},
     rune_grid::{GridCursors, GridPane, RuneGrid},
 };
-use laztty_display::{Frame, ImageLayer, SmolStr};
+use laztty_display::{Frame, ImageLayer};
 use windows::core::Result;
 
 struct CellsPassContext<'a> {
     style: BackgroundStyle,
-    clear: wgpu::Color,
+    clear: rune_gpu::Color,
     layered: bool,
     has_images: bool,
     overlay_clips: &'a [[u32; 4]],
@@ -71,7 +71,7 @@ impl Renderer {
         &mut self,
         frame: &Frame,
         focused: bool,
-        view: &wgpu::TextureView,
+        view: &rune_gpu::TextureView,
     ) -> Result<()> {
         self.render_with_cursors(frame, focused, view, None, FrameOverlays::default())
     }
@@ -88,22 +88,17 @@ impl Renderer {
                 dpi: self.glyphs.dpi(),
                 glow: focused.then_some(self.pane_focus_glow),
                 inset: self.card_inset(),
-                bottom: self
-                    .size
-                    .1
-                    .saturating_sub(u32::from(self.status_line.is_some()) * self.cell_size().1),
                 chrome_overlay: self.chrome_overlay,
             }),
         }
     }
 
-    #[cfg(all(test, feature = "gpu-audit"))]
-    pub(super) fn render_with_cursors(
+    pub(crate) fn render_with_cursors(
         &mut self,
         frame: &Frame,
         focused: bool,
-        view: &wgpu::TextureView,
-        default_bg: Option<&wgpu::TextureView>,
+        view: &rune_gpu::TextureView,
+        default_bg: Option<&rune_gpu::TextureView>,
         overlays: FrameOverlays<'_>,
     ) -> Result<()> {
         let style = self.background_style(frame, focused);
@@ -117,13 +112,13 @@ impl Renderer {
         frame: &Frame,
         style: BackgroundStyle,
         focused: bool,
-        view: &wgpu::TextureView,
-        default_bg: Option<&wgpu::TextureView>,
+        view: &rune_gpu::TextureView,
+        default_bg: Option<&rune_gpu::TextureView>,
         overlays: FrameOverlays<'_>,
-    ) -> Result<wgpu::CommandEncoder> {
+    ) -> Result<rune_gpu::CommandEncoder> {
         let layered = self.surface.has_background();
         let clear = if layered {
-            wgpu::Color::TRANSPARENT
+            rune_gpu::Color::TRANSPARENT
         } else {
             style.clear_color()
         };
@@ -133,8 +128,8 @@ impl Renderer {
         let has_images = self.prepare_images(overlays.images);
         self.prepare_body(frame, style.placement, focused, &overlays)?;
         let overlay_clips = self.prepare_overlay_panes(style, focused, &overlays)?;
-        self.prepare_footer(style.cell_size)?;
         self.prepare_chrome(clear)?;
+        self.prepare_ui_layer(std::time::Instant::now());
 
         let mut encoder = self
             .surface
@@ -308,47 +303,7 @@ impl Renderer {
         Ok(clips)
     }
 
-    fn prepare_footer(&mut self, cell_size: (u32, u32)) -> Result<()> {
-        let (cw, ch) = cell_size;
-        let Some(row) = self.status_line.as_mut().filter(|row| !row.is_empty()) else {
-            self.footer = None;
-            return Ok(());
-        };
-        let footer = self.footer.get_or_insert_with(|| {
-            Box::new(RuneGrid::new(
-                &self.surface.device,
-                &self.surface.queue,
-                self.surface.format,
-            ))
-        });
-        // Paint the status background through the final partial column.
-        let cols = self.size.0.div_ceil(cw).min(u32::from(u16::MAX)) as u16;
-        let original_len = row.len();
-        if let Some(last) = row.last().filter(|_| original_len < usize::from(cols)) {
-            let mut fill = last.clone();
-            fill.text = SmolStr::default();
-            fill.underline = None;
-            fill.strikeout = false;
-            fill.wide = false;
-            fill.wide_spacer = false;
-            row.resize(usize::from(cols), fill);
-        }
-        let result = footer.prepare(
-            &mut self.glyphs,
-            row,
-            cols,
-            1,
-            GridPlacement {
-                viewport: self.size,
-                origin: (0, self.size.1.saturating_sub(ch) as i32),
-            },
-            GridCursors::default(),
-        );
-        row.truncate(original_len);
-        result
-    }
-
-    fn prepare_chrome(&mut self, clear: wgpu::Color) -> Result<()> {
+    fn prepare_chrome(&mut self, clear: rune_gpu::Color) -> Result<()> {
         let backdrop = [
             clear.r as f32,
             clear.g as f32,
@@ -409,8 +364,8 @@ impl Renderer {
 
     fn encode_background_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        encoder: &mut rune_gpu::CommandEncoder,
+        view: &rune_gpu::TextureView,
         style: BackgroundStyle,
         split: SplitLayers<'_>,
     ) {
@@ -435,27 +390,18 @@ impl Renderer {
 
     fn encode_cells_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        encoder: &mut rune_gpu::CommandEncoder,
+        view: &rune_gpu::TextureView,
         ctx: &CellsPassContext<'_>,
     ) {
-        let ch = ctx.style.cell_size.1;
-        // Terminal text stops at the footer.
-        let body_clip = [
-            0,
-            0,
-            self.size.0,
-            self.size
-                .1
-                .saturating_sub(u32::from(self.status_line.is_some()) * ch),
-        ];
+        let body_clip = [0, 0, self.size.0, self.size.1];
         let cards = ctx.style.cards.and(self.cards.as_deref());
         let images = ctx.has_images.then_some(self.images.as_deref()).flatten();
         let images_under_bg = images.is_some_and(ImageRenderer::draws_below_background);
         // A transparent intermediate preserves explicit fills while clipping every
         // terminal layer together, including images and positioned pane snapshots.
         let (target, ink_clear) = cards.map_or((view, ctx.clear), |cards| {
-            (cards.ink_view(), wgpu::Color::TRANSPARENT)
+            (cards.ink_view(), rune_gpu::Color::TRANSPARENT)
         });
         let mut pass = color_pass(encoder, "terminal cells", target, ink_clear);
         if !ctx.layered && cards.is_none() {
@@ -495,17 +441,15 @@ impl Renderer {
                 self.size,
                 &mut pass,
             );
-            if let Some(footer) = &mut self.footer {
-                footer.draw(&mut pass);
-            }
+            self.draw_ui_layer(&mut pass);
         }
     }
 
     fn encode_cards_composite_pass(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        clear: wgpu::Color,
+        encoder: &mut rune_gpu::CommandEncoder,
+        view: &rune_gpu::TextureView,
+        clear: rune_gpu::Color,
         layered: bool,
     ) {
         let Some(cards) = self.cards.as_deref() else {
@@ -519,9 +463,7 @@ impl Renderer {
             self.size,
             &mut pass,
         );
-        if let Some(footer) = &mut self.footer {
-            footer.draw(&mut pass);
-        }
+        self.draw_ui_layer(&mut pass);
     }
 }
 
@@ -529,7 +471,7 @@ fn draw_chrome(
     slots: &mut [ChromeSlot],
     shapes: Option<&ShapePipeline>,
     viewport: (u32, u32),
-    pass: &mut wgpu::RenderPass<'_>,
+    pass: &mut rune_gpu::RenderPass<'_>,
 ) {
     for slot in slots {
         let Some(placement) = slot.placement else {
@@ -568,20 +510,20 @@ fn intersect(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
 }
 
 fn color_pass<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
+    encoder: &'a mut rune_gpu::CommandEncoder,
     label: &str,
-    view: &wgpu::TextureView,
-    clear: wgpu::Color,
-) -> wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    view: &rune_gpu::TextureView,
+    clear: rune_gpu::Color,
+) -> rune_gpu::RenderPass<'a> {
+    encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
             view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
+            ops: rune_gpu::Operations {
+                load: rune_gpu::LoadOp::Clear(clear),
+                store: rune_gpu::StoreOp::Store,
             },
         })],
         ..Default::default()

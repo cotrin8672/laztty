@@ -72,6 +72,28 @@ def use_hosted_cursor_alignment(enabled):
             and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted")
 
 
+def align_cursor_with_retry(
+    set_pos,
+    get_pos,
+    target,
+    *,
+    deadline_s=1.0,
+    interval_s=0.02,
+    verify=None,
+    error_message="Windows cursor did not reach the target point",
+):
+    """Retry cursor placement briefly after SwitchDesktop until Windows applies it."""
+    deadline = time.monotonic() + deadline_s
+    while True:
+        set_pos(*target)
+        observed = get_pos()
+        if observed == target and (verify is None or verify(observed)):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{error_message} (expected {target}, observed {observed})")
+        time.sleep(interval_s)
+
+
 def verify_click(window, browser, before, results, name, point, expected, *, click=None):
     """Keep the last observed state without changing which gestures pass."""
     prior = before["pointerEvents"]

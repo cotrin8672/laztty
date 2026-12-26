@@ -32,14 +32,15 @@ def verify_capture(window, browser, rect, report):
                     or event["buttons"] != int(k == "mousedown")):
                 raise RuntimeError(f"Expected trusted {k} on {node!r} at {point}, got {event}")
 
-    def press(x, y):
+    def press(x, y, *, after_leave=False):
         window.require_owner()
-        # Keep the move and press consecutive on the test HWND's queue.
-        for msg in (WM_MOUSEMOVE, WM_LBUTTONDOWN):
+        # Windows can invalidate hover immediately before an in-bounds button-down.
+        moves = (WM_MOUSEMOVE, 0x02A3) if after_leave else (WM_MOUSEMOVE,)  # WM_MOUSELEAVE
+        for msg in (*moves, WM_LBUTTONDOWN):
             check(post(window.hwnd, msg, int(msg == WM_LBUTTONDOWN), location(x, y)))
         expect("mousedown", (x, y), "probe")
 
-    press(18, 10)
+    press(18, 10, after_leave=True)
     window.message(WM_MOUSEMOVE, 1, location(26, 14))  # Drag with the button held.
     window.message(0x02A3)  # WM_MOUSELEAVE invalidates the cached hover position.
     window.message(WM_LBUTTONUP, 0, location(30, 17))
@@ -50,7 +51,12 @@ def verify_capture(window, browser, rect, report):
     expect("mouseup", (-1, -1), "")
     window.message(WM_LBUTTONUP, 0, location(40, 13))
 
-    # A fresh click acts as a queue barrier and detects duplicate releases.
+    # Conversely, a stale in-page hover must not deliver an out-of-page press.
+    window.message(WM_MOUSEMOVE, 0, location(18, 10))
+    window.message(WM_LBUTTONDOWN, 1, location(-4, 10))
+    window.message(WM_LBUTTONUP, 0, location(-4, 10))
+
+    # A fresh click acts as a queue barrier and detects wrong or duplicate events.
     press(49, 18)
     window.message(WM_LBUTTONUP, 0, location(49, 18))
     expect("mouseup", (49, 18), "probe")

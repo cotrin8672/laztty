@@ -30,7 +30,7 @@ impl LaunchStyle {
 
     pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
         terminal.set_default_colors(self.foreground, self.background);
-        terminal.set_ansi_palette(self.ansi);
+        terminal.set_ansi_palette(self.ansi, self.generate_extended);
     }
 
     pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {
@@ -76,7 +76,8 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     launcher: Arc<Launcher>,
-    pub rules: Vec<crate::session_wire::ProgramRule>,
+    /// `resume: "auto"`: resume verified candidates without a review.
+    pub auto: bool,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
     pub shell_events: mpsc::Receiver<PaneEvent>,
@@ -98,9 +99,25 @@ struct Launcher {
     shell_event_input: mpsc::SyncSender<PaneEvent>,
 }
 
+struct PaneDefaults {
+    env: Vec<(String, String)>,
+    color: ColorOutput,
+    kitty_graphics: KittyGraphicsOptions,
+    terminal_settings: laztty_terminal_api::TerminalSettings,
+}
+
+pub(super) struct HostDefaults {
+    pub(super) command: Vec<String>,
+    pub(super) graphics: KittyGraphicsOptions,
+    pub(super) terminal: laztty_terminal_api::TerminalSettings,
+    pub(super) env: BTreeMap<String, String>,
+}
+
 struct Defaults {
     color: ColorOutput,
     kitty_graphics: KittyGraphicsOptions,
+    terminal_settings: laztty_terminal_api::TerminalSettings,
+    shell_env: BTreeMap<String, String>,
     style: Option<LaunchStyle>,
 }
 
@@ -123,11 +140,18 @@ impl SpawnContext {
         clipboard: Clipboard,
         dnd: DndOutbox,
         resume: Arc<super::resume::Policy>,
+        scope: crate::session_pipe::Scope,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
+        launch.terminal_settings.validate()?;
+        crate::session_wire::validate_shell_env(&launch.shell_env)?;
         let mut env = environment(launch.env)?;
         env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
         env.push(("LAZTTY_SESSION_ID".into(), id.into()));
+        env.push((
+            "LAZTTY_SESSION_SCOPE".into(),
+            scope.environment_name().into(),
+        ));
         if let Some(executable) =
             crate::session_pipe::role_path(crate::session_pipe::Role::Client)?.to_str()
         {
@@ -136,7 +160,7 @@ impl SpawnContext {
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
-                rules: launch.resume_rules,
+                auto: launch.program_resume && launch.resume_auto,
                 launcher: Arc::new(Launcher {
                     #[cfg(test)]
                     panic_next_shell: Default::default(),
@@ -148,6 +172,8 @@ impl SpawnContext {
                     defaults: RwLock::new(Defaults {
                         color: launch.color,
                         kitty_graphics: launch.kitty_graphics,
+                        terminal_settings: launch.terminal_settings,
+                        shell_env: launch.shell_env,
                         style: launch.style,
                     }),
                     shell_event_filter: Arc::default(),
@@ -163,7 +189,7 @@ impl SpawnContext {
         ))
     }
 
-    pub(super) fn path(&self) -> Option<&str> {
+    pub(super) fn path(&self) -> Option<String> {
         self.launcher.path()
     }
 
@@ -174,7 +200,7 @@ impl SpawnContext {
     pub(super) fn reload(
         &mut self,
         display: Option<(LaunchStyle, ColorOutput)>,
-        host: Option<(Vec<String>, KittyGraphicsOptions)>,
+        host: Option<HostDefaults>,
     ) {
         if display.is_none() && host.is_none() {
             return;
@@ -185,9 +211,11 @@ impl SpawnContext {
             defaults.color = color;
             defaults.style = Some(style);
         }
-        if let Some((command, graphics)) = host {
-            self.default_command = command;
-            defaults.kitty_graphics = graphics;
+        if let Some(host) = host {
+            self.default_command = host.command;
+            defaults.kitty_graphics = host.graphics;
+            defaults.terminal_settings = host.terminal;
+            defaults.shell_env = host.env;
         }
     }
 
@@ -341,11 +369,32 @@ enum Origin<'a> {
 }
 
 impl Launcher {
-    fn path(&self) -> Option<&str> {
-        self.env
+    fn path(&self) -> Option<String> {
+        let defaults = read_or_recover(&self.defaults);
+        defaults
+            .shell_env
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-            .map(|(_, value)| value.as_str())
+            .find_map(|(name, value)| name.eq_ignore_ascii_case("PATH").then_some(value))
+            .or_else(|| {
+                self.env
+                    .iter()
+                    .find_map(|(name, value)| name.eq_ignore_ascii_case("PATH").then_some(value))
+            })
+            .cloned()
+    }
+
+    fn pane_defaults(&self, local: bool) -> PaneDefaults {
+        let defaults = read_or_recover(&self.defaults);
+        let mut env = self.env.clone();
+        if local {
+            apply_env(&mut env, &defaults.shell_env);
+        }
+        PaneDefaults {
+            env,
+            color: defaults.color,
+            kitty_graphics: defaults.kitty_graphics,
+            terminal_settings: defaults.terminal_settings.clone(),
+        }
     }
 
     fn start(
@@ -364,26 +413,31 @@ impl Launcher {
             argv.iter().all(|arg| !arg.contains('\0')),
             "invalid command argument"
         );
+        let PaneDefaults {
+            mut env,
+            color,
+            kitty_graphics,
+            terminal_settings,
+        } = self.pane_defaults(ssh_host.is_none());
+        let path = env
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value.as_str());
         let pending = self.resume.prepare(ssh_host.is_none(), self.wake.clone());
         let shell = pending.as_ref().and_then(|_| match &origin {
-            Origin::Shell => ShellImage::configured(&argv, self.path()),
-            Origin::Hook(command, _) => ShellImage::configured(command, self.path()),
+            Origin::Shell => ShellImage::configured(&argv, path),
+            Origin::Hook(command, _) => ShellImage::configured(command, path),
             Origin::Program(_) | Origin::Command => None,
         });
         let resume = pending.as_ref().map(|item| item.inbox.clone());
         let wake = self.wake.clone();
         let shell_events = self.shell_event_input.clone();
         let shell_event_filter = self.shell_event_filter.clone();
-        let mut env = self.env.clone();
         env.push(("LAZTTY_PANE_ID".into(), pane.to_string()));
         let source = self.clipboard.source();
         let clipboard = source.clone();
         let backend = clipboard.backend();
         let dnd = self.dnd.clone();
-        let (color, kitty_graphics) = {
-            let defaults = read_or_recover(&self.defaults);
-            (defaults.color, defaults.kitty_graphics)
-        };
         let terminal = TerminalSession::spawn_from_launcher(
             argv,
             geometry.grid,
@@ -434,6 +488,7 @@ impl Launcher {
                 },
                 clipboard: backend,
                 kitty_graphics: kitty_graphics.for_local_pty(ssh_host.is_none()),
+                terminal_settings,
                 frame_mode: laztty_core::FrameMode::OnDemand,
                 offline_orzma_apc: true,
             },
@@ -451,6 +506,13 @@ impl Launcher {
         }
         let program = ssh_host.map_or(PaneProgram::Local(program), PaneProgram::Ssh);
         Ok((terminal, program, source))
+    }
+}
+
+fn apply_env(env: &mut Vec<(String, String)>, overrides: &BTreeMap<String, String>) {
+    for (name, value) in overrides {
+        env.retain(|(old, _)| !old.eq_ignore_ascii_case(name));
+        env.push((name.clone(), value.clone()));
     }
 }
 
@@ -495,12 +557,45 @@ mod tests {
     }
 
     #[test]
+    fn configured_environment_replaces_only_named_variables() {
+        let mut env = vec![
+            ("Path".into(), "old".into()),
+            ("OTHER".into(), "keep".into()),
+        ];
+        let overrides =
+            BTreeMap::from([("PATH".into(), "new".into()), ("EMPTY".into(), "".into())]);
+        crate::session_wire::validate_shell_env(&overrides).unwrap();
+        apply_env(&mut env, &overrides);
+        assert_eq!(
+            env,
+            vec![
+                ("OTHER".into(), "keep".into()),
+                ("EMPTY".into(), "".into()),
+                ("PATH".into(), "new".into())
+            ]
+        );
+        for name in crate::session_wire::NAMED_PANE_ENV.into_iter().chain([
+            "TERM",
+            "NO_COLOR",
+            "COLORTERM",
+            laztty_terminal_api::RESUME_TOKEN_ENV,
+        ]) {
+            let invalid = BTreeMap::from([(name.to_ascii_lowercase(), "invalid".into())]);
+            assert!(
+                crate::session_wire::validate_shell_env(&invalid).is_err(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn named_launch_drops_inherited_pane_variables_case_insensitively() {
         let inherited = [
             "laztty_exe",
             "laztty_session",
             "laztty_session_id",
             "laztty_pane_id",
+            "laztty_session_scope",
             "oSc7577_ToKeN",
         ]
         .into_iter()

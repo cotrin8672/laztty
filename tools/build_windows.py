@@ -13,7 +13,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from zipfile import ZipFile
-from package_windows import RUNTIME_MANIFEST, pe_machine, runtime_manifest
+from package_windows import RUNTIME_MANIFEST, pe_machine
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.25.261109001"
@@ -112,7 +112,7 @@ def main():
     artifact, = (item for item in artifacts if item.get("executable"))
     executable = Path(artifact["executable"])
     if executable.name != "laztty.exe" or set(artifact["features"]) != {"default", "client", "server"}:
-        raise RuntimeError("The legacy package requires the combined Windows image")
+        raise RuntimeError("Expected the combined development build")
     binary = executable.read_bytes()
     arch = binary_arch(binary)
     dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"
@@ -120,26 +120,27 @@ def main():
     print(dest / "laztty.exe")
 
 
-def stage_distribution(binary, arch, dest, *, write_runtime_manifest=True):
+def stage_distribution(binary, arch, dest):
     stage_conpty(dest, arch)
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())
     install(dest / "Orzma-LICENSE.txt", (ROOT / "tools" / "Orzma-LICENSE.txt").read_bytes())
     for name in ("Rune-LICENSE.txt", "Inter-LICENSE.txt", "Qwertty-Term-Sprite-LICENSE.txt",
-                 "Lua-LICENSE.txt", "mlua-LICENSE.txt", "Noto-Emoji-LICENSE.txt"):
+                 "Psychoscript-LICENSE.txt", "Oxc-LICENSE.txt", "Noto-Emoji-LICENSE.txt"):
         install(dest / name, (ROOT / "tools" / name).read_bytes())
     (dest / "types").mkdir(exist_ok=True)
-    install(dest / "types/laztty.lua", (ROOT / "guide/docs/types/laztty.lua").read_bytes())
+    install(dest / "types/laztty.d.ts", (ROOT / "guide/docs/types/laztty.d.ts").read_bytes())
+    install(dest / "types/defaults.tsx", (ROOT / "guide/docs/types/defaults.tsx").read_bytes())
+    install(dest / "types/tsconfig.json", (ROOT / "guide/docs/types/tsconfig.json").read_bytes())
     for name in ("integrations/neovim/README.md", "integrations/neovim/lua/laztty/smart_splits.lua", "integrations/neovim/lua/laztty/resume.lua"):
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
         install(path, (ROOT / name).read_bytes())
-    for obsolete in ("laztty-view.exe", "laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt", "SWC-LICENSE.txt",
-                     "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt"):
+    for obsolete in (RUNTIME_MANIFEST, "laztty-view.exe", "laztty.d.ts", "Rquickjs-LICENSE.txt", "QuickJS-NG-LICENSE.txt",
+                     "SWC-LICENSE.txt", "Sugarloaf-LICENSE.txt", "CascadiaCode-LICENSE.txt", "FreeType-LICENSE.txt",
+                     "types/laztty.lua", "Lua-LICENSE.txt", "mlua-LICENSE.txt"):
         (dest / obsolete).unlink(missing_ok=True)
     install(dest / "laztty.exe", binary)
-    if write_runtime_manifest:
-        install(dest / RUNTIME_MANIFEST, runtime_manifest(dest).encode("utf-8"))
 
 
 if __name__ == "__main__":

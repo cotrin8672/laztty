@@ -37,6 +37,7 @@ fn launch(
             },
             clipboard: None,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
             frame_mode: laztty_core::FrameMode::OnDemand,
             offline_orzma_apc: false,
         },

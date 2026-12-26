@@ -2,7 +2,7 @@ use super::{Attachment, Server, session::PollOutcome, view::ViewWake};
 use crate::lock_or_recover;
 use crate::{
     session_frame::{WireImageMetaCache, WireImageSent},
-    session_pipe::Pipe,
+    session_pipe::{Pipe, Scope},
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail};
@@ -38,7 +38,8 @@ struct Feedback {
 
 impl WindowReply {
     fn has_updates(&self) -> bool {
-        !self.dnd.is_empty()
+        self.view_action.is_some()
+            || !self.dnd.is_empty()
             || self.link.is_some()
             || self.clipboard.is_some()
             || self.copied.is_some()
@@ -71,6 +72,9 @@ impl Server {
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
         subscribe_webviews(pipe, &writer, codec, attachment)?;
+        if self.scope == Scope::Logon {
+            session.start_view_actions(id);
+        }
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
@@ -85,18 +89,15 @@ impl Server {
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
                     let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
-                        let outcome = session.poll_view(
-                            id,
-                            poll.capture_after(),
-                            Some(&confirmed_images),
-                            true,
-                        );
+                        let outcome =
+                            session.poll_view(id, poll.capture_after(), Some(&confirmed_images));
                         let Feedback {
                             copied,
                             notice,
                             link,
                         } = std::mem::take(&mut *lock_or_recover(&updates));
                         let mut reply = WindowReply {
+                            view_action: session.take_view_action(id),
                             link,
                             dnd: session.take_dnd(id),
                             view: Reply::Unchanged,
@@ -183,6 +184,12 @@ impl Server {
                     .session
                     .webview(attachment.id, request)
                     .map(|()| Reply::Ok),
+                Request::ViewActionResult { ticket, error } => {
+                    attachment
+                        .session
+                        .finish_view_action(attachment.id, ticket, error)?;
+                    continue;
+                }
                 Request::LinkAt(point) => {
                     let link = attachment.session.link_at(attachment.id, point);
                     lock_or_recover(feedback).link =
@@ -198,17 +205,13 @@ impl Server {
                         .context("session window poll queue is full")?;
                     continue;
                 }
-                Request::Scroll { layout, scroll, .. } => attachment
+                Request::Scroll { layout, scroll } => attachment
                     .session
                     .scroll(attachment.id, layout, scroll)
                     .map(|()| Reply::Ok),
-                Request::WindowFocus {
-                    focused,
-                    epoch,
-                    clipboard_transfer,
-                } => attachment
+                Request::WindowFocus { focused, epoch } => attachment
                     .session
-                    .focus_window(attachment.id, focused, epoch, clipboard_transfer)
+                    .focus_window(attachment.id, focused, epoch)
                     .map(|()| Reply::Ok),
                 Request::ClipboardReply { id, text, part } => {
                     let text = match text {
@@ -233,19 +236,25 @@ impl Server {
                     command:
                         wire::Command::DecideProgram {
                             id,
-                            action: wire::ProgramAction::Resume,
+                            action:
+                                action @ (wire::ProgramAction::Resume | wire::ProgramAction::Automatic),
                         },
                 } => {
                     let feedback = Arc::clone(feedback);
                     let wake = attachment.session.view_wake(attachment.id);
-                    attachment
-                        .session
-                        .resume_from_window(attachment.id, layout, id, move |error| {
+                    let automatic = action == wire::ProgramAction::Automatic;
+                    attachment.session.resume_from_window(
+                        attachment.id,
+                        layout,
+                        id,
+                        automatic,
+                        move |error| {
                             lock_or_recover(&feedback).notice = Some(format!("{error:#}"));
                             if let Some(wake) = wake {
                                 wake.notify();
                             }
-                        })
+                        },
+                    )
                 }
                 Request::Command { layout, command } => {
                     self.command(attachment, layout, None, command)

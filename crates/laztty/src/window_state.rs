@@ -26,14 +26,16 @@ pub(crate) fn reset_minimized_motion(
     *split_transition = None;
     *presented_split = None;
     renderer.reset_cursor_animation();
+    renderer.place_ui(None);
 }
 
 pub(crate) fn apply_setting_change(
     animations_enabled: &mut bool,
+    disable_motion: bool,
     split_transition: &mut Option<SplitTransition>,
     renderer: &mut Renderer,
 ) -> bool {
-    *animations_enabled = crate::host::motion::client_animations_enabled();
+    *animations_enabled = crate::host::motion::client_animations_enabled(disable_motion);
     if *animations_enabled {
         return true;
     }
@@ -78,7 +80,6 @@ pub(crate) fn chrome_maximize_hit(
 pub(crate) fn chrome_cursor_icon(hit: Option<ChromeHit>, covered: bool) -> Option<CursorIcon> {
     if let Some(hit) = hit {
         return Some(match hit {
-            ChromeHit::Tab(_) => CursorIcon::Pointer,
             ChromeHit::Button(_) => CursorIcon::Default,
         });
     }
@@ -105,7 +106,10 @@ pub(crate) fn tick_common_timers(
     renderer: &mut Renderer,
     cursor_in_client: impl FnOnce() -> Option<POINT>,
 ) -> bool {
-    tick_state_timers(
+    let ui_due = renderer
+        .ui_deadline()
+        .is_some_and(|deadline| now >= deadline);
+    let state_due = tick_state_timers(
         now,
         chrome,
         blink,
@@ -113,7 +117,8 @@ pub(crate) fn tick_common_timers(
         split_transition.as_mut().map(|motion| &mut motion.deadline),
         |at| renderer.cursor_animation_due(at),
         cursor_in_client,
-    )
+    );
+    ui_due || state_due
 }
 
 fn tick_state_timers(
@@ -148,8 +153,11 @@ pub(crate) fn min_common_deadline(
         chrome,
         blink,
         leader_deadline,
-        split_transition.and_then(|motion| motion.deadline),
-        renderer.cursor_animation_deadline(),
+        [
+            split_transition.and_then(|motion| motion.deadline),
+            renderer.cursor_animation_deadline(),
+            renderer.ui_deadline(),
+        ],
     )
 }
 
@@ -159,17 +167,15 @@ fn min_state_deadline(
     chrome: &WindowChrome,
     blink: &Blink,
     leader_deadline: Option<Instant>,
-    split_deadline: Option<Instant>,
-    cursor_deadline: Option<Instant>,
+    extra_deadlines: [Option<Instant>; 3],
 ) -> Option<Instant> {
     [
         chrome.deadline(now, interval),
         blink.next_deadline(),
         leader_deadline,
-        cursor_deadline,
-        split_deadline,
     ]
     .into_iter()
+    .chain(extra_deadlines)
     .flatten()
     .min()
 }
@@ -181,10 +187,6 @@ mod tests {
 
     #[test]
     fn chrome_cursor_icon_maps_hits_and_covered_overlay() {
-        assert_eq!(
-            chrome_cursor_icon(Some(ChromeHit::Tab(0)), true),
-            Some(CursorIcon::Pointer)
-        );
         assert_eq!(
             chrome_cursor_icon(Some(ChromeHit::Button(WindowButton::Close)), true),
             Some(CursorIcon::Default)
@@ -225,6 +227,7 @@ mod tests {
         let mut leader_deadline = Some(start + Duration::from_millis(25));
         let mut split_deadline = Some(start + Duration::from_millis(40));
         let cursor_deadline = Some(start + Duration::from_millis(10));
+        let ui_deadline = Some(start + Duration::from_millis(5));
         assert_eq!(
             min_state_deadline(
                 start,
@@ -232,10 +235,9 @@ mod tests {
                 &chrome,
                 &blink,
                 leader_deadline,
-                split_deadline,
-                cursor_deadline,
+                [split_deadline, cursor_deadline, ui_deadline],
             ),
-            cursor_deadline
+            ui_deadline
         );
         let due_at = start + Duration::from_millis(100);
         assert!(tick_state_timers(
@@ -250,5 +252,88 @@ mod tests {
         assert!(!blink.visible);
         assert_eq!(leader_deadline, None);
         assert_eq!(split_deadline, None);
+    }
+
+    fn animated_renderer() -> Renderer {
+        use laztty_render::{Color, Spring, UiPlacement, UiPointer, UiState};
+        let mut renderer = Renderer::new_offscreen(200, 120, 96, 0.0, 12.0).unwrap();
+        renderer.set_ui(Some(UiState::new((), |_, _| {
+            let motion = Spring::new(0.2, 0.0);
+            laztty_render::col()
+                .w(100.0)
+                .h(60.0)
+                .fill(Color::srgb_u8(20, 30, 40))
+                .hover(Color::srgb_u8(120, 160, 220))
+                .hover_motion(motion, motion)
+        })));
+        renderer.place_ui(Some(UiPlacement {
+            rect: [0, 0, 200, 120],
+            scale: 1.0,
+        }));
+        assert!(
+            renderer
+                .ui_pointer(UiPointer::Move { x: 10.0, y: 10.0 })
+                .consumed
+        );
+        renderer
+    }
+
+    #[test]
+    fn ui_deadline_is_due_at_its_reported_time() {
+        let mut renderer = animated_renderer();
+        let deadline = renderer.ui_deadline().expect("hover transition animating");
+        let mut chrome = WindowChrome::default();
+        let mut blink = Blink::default();
+        let mut leader_deadline = None;
+        let mut split_transition = None;
+        assert!(!tick_common_timers(
+            deadline - Duration::from_nanos(1),
+            &mut chrome,
+            &mut blink,
+            &mut leader_deadline,
+            &mut split_transition,
+            &mut renderer,
+            || None,
+        ));
+        assert!(tick_common_timers(
+            deadline,
+            &mut chrome,
+            &mut blink,
+            &mut leader_deadline,
+            &mut split_transition,
+            &mut renderer,
+            || None,
+        ));
+    }
+
+    #[test]
+    fn ui_due_still_advances_blink_and_leader_deadlines() {
+        let mut renderer = animated_renderer();
+        let deadline = renderer.ui_deadline().expect("hover transition animating");
+        let start = deadline
+            .checked_sub(Duration::from_millis(20))
+            .expect("deadline has room before it");
+        let mut chrome = WindowChrome::default();
+        let mut blink = Blink::default();
+        blink.sync(start, Some((1, 2)), 10);
+        let mut leader_deadline = Some(start + Duration::from_millis(5));
+        let mut split_transition = None;
+        assert!(tick_common_timers(
+            deadline + Duration::from_millis(1),
+            &mut chrome,
+            &mut blink,
+            &mut leader_deadline,
+            &mut split_transition,
+            &mut renderer,
+            || None,
+        ));
+        assert!(
+            !blink.visible,
+            "blink must advance even while the UI deadline is due"
+        );
+        assert_eq!(
+            leader_deadline, None,
+            "leader deadline must advance even while the UI deadline is due"
+        );
     }
 }

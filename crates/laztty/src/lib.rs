@@ -4,10 +4,16 @@ mod app_dir;
 mod cell_row;
 #[cfg(all(windows, feature = "client"))]
 mod chrome;
+#[cfg(all(windows, feature = "client"))]
+mod cli_console;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
+mod color;
 #[cfg(all(windows, feature = "client"))]
 mod config;
+#[cfg(all(windows, feature = "client"))]
+mod display_command;
 #[cfg(all(windows, feature = "client"))]
 mod dnd;
 #[cfg(all(windows, feature = "client"))]
@@ -99,7 +105,8 @@ pub mod client {
         if entry != Entry::ResumeJob {
             initialize();
         }
-        if entry != Entry::Server
+        // Window entries verify on the connection worker while the GUI initializes.
+        if !matches!(entry, Entry::Server | Entry::Window | Entry::SessionWindow)
             && let Err(err) = session_pipe::verify_runtime()
         {
             return report_service_result("runtime", Err(err));
@@ -109,6 +116,7 @@ pub mod client {
             Entry::Session => session_cli::run(args),
             Entry::SessionWindow => session_cli::launch::child(args),
             Entry::Test => test_command::run(args),
+            Entry::Display => display_command::run(args),
             #[cfg(feature = "server")]
             Entry::Server => run_server(args),
             #[cfg(not(feature = "server"))]
@@ -173,12 +181,20 @@ fn launch_window(args: impl Iterator<Item = String>) -> std::process::ExitCode {
 }
 
 #[cfg(all(windows, feature = "server"))]
-fn run_server(mut args: impl Iterator<Item = String>) -> std::process::ExitCode {
+fn run_server(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    let mut args = args.peekable();
+    let detached = args
+        .next_if(|arg| arg == session_pipe::SERVER_DETACHED_FLAG)
+        .is_some();
     let scope = match (args.next().as_deref(), args.next()) {
         (None, None) => session_pipe::Scope::Logon,
         (Some(session_pipe::SERVER_SSH_SHARE_FLAG), None) => session_pipe::Scope::SshShare,
         _ => return std::process::ExitCode::FAILURE,
     };
+    if detached && let Err(error) = session_pipe::check_detached_job() {
+        eprintln!("laztty session server: {error:#}");
+        return std::process::ExitCode::from(session_pipe::UNSUITABLE_JOB_EXIT);
+    }
     report_service_result(
         "server",
         session_pipe::verify_runtime().and_then(|()| session_server::run(scope)),
@@ -240,7 +256,8 @@ fn interactive_window_command() -> Option<std::process::Command> {
         }
         return None;
     }
-    let mut launch = Command::new(session_pipe::role_path(session_pipe::Role::Client).ok()?);
+    // The window process verifies the runtime itself. Do not hash it here as well.
+    let mut launch = Command::new(std::env::current_exe().ok()?);
     // The long-lived child uses its own stdio. In particular, retaining an
     // inherited copy of PowerShell's stderr pipe keeps a redirected command
     // waiting for EOF even after this launcher has exited.

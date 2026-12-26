@@ -25,7 +25,6 @@ pub(in crate::session_pipe::generations) fn signed_fixture()
     let package = PinnedRuntime::installed(&source.join(FILES[0]), Role::Client, pins())?;
     let registry = Registry::lock(
         source.join("runtimes"),
-        source.into(),
         package.manifest().generation().into(),
         "a".repeat(64),
     )?;
@@ -41,7 +40,7 @@ fn legacy_collector_cannot_select_split_dirs_or_change_wire_identity() -> Result
     assert_eq!(name, format!("split-v1-{GENERATION}"));
     // This is the complete directory-name gate used by released collectors.
     assert!(!valid_hash(name));
-    assert!(valid_hash(&runtime_name(GENERATION, false)));
+    assert!(valid_hash(GENERATION));
     let endpoint = Endpoint::new(Identity::current()?, registry.build.clone(), Scope::Logon)?;
     assert_eq!(endpoint.build, GENERATION);
     assert!(!endpoint.name.contains(SPLIT_PREFIX));
@@ -49,6 +48,11 @@ fn legacy_collector_cannot_select_split_dirs_or_change_wire_identity() -> Result
     assert_eq!(registry.staged_server(&staged)?, dir);
     // Same bytes are not enough: registration needs the actual pinned staged image.
     assert!(registry.staged_server(&source).is_err());
+    let entry = super::registration(&registry);
+    assert!(registry.register(&entry, &source).is_err());
+    assert!(!registry.instance_file(&dir).exists());
+    let _lease = registry.register(&entry, &staged)?;
+    assert!(registry.instance_file(&dir).is_file());
     Ok(())
 }
 
@@ -104,35 +108,28 @@ fn collection_leaves_split_files_until_the_exact_generation_can_be_retired() -> 
     let mut wrong = super::registration(&registry);
     wrong.owner.build = "0".repeat(64);
     atomic_write(&path, &serde_json::to_vec(&wrong)?)?;
-    assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
+    assert!(retire(&dir, &registry.build, true).is_err());
     atomic_write(&path, &serde_json::to_vec(&expected)?)?;
     let legacy_view = dir.join(LEGACY_VIEW);
     atomic_write(&legacy_view, b"legacy view")?;
-    assert!(retire(&dir, &registry.build, true, || Ok(false)).is_err());
+    assert!(retire(&dir, &registry.build, true).is_err());
     assert!(legacy_view.is_file() && path.is_file() && dir.join(SIGNATURE).is_file());
     fs::remove_file(legacy_view)?;
 
     let generation = registry.build.clone();
     registry.build = "0".repeat(64);
-    // A legacy process will not inspect or partially retire this signed directory.
-    assert!(registry.runtimes()?.is_empty());
+    // A generation still in use is never partially retired.
     let held = pin(&dir)?;
-    let runtime = registry.runtime(dir.clone(), &generation, true)?.unwrap();
-    #[cfg(feature = "client")]
-    {
-        assert!(runtime.split);
-        assert_eq!(runtime.build, generation);
-    }
-    drop(runtime);
-    drop(held);
-    assert!(retire(&dir, &generation, true, || Ok(true)).is_err());
+    registry.retire_others()?;
     for name in FILES
         .into_iter()
         .chain([MANIFEST, SIGNATURE, Role::Server.filename()])
     {
         assert!(dir.join(name).is_file(), "retirement removed {name}");
     }
-    retire(&dir, &generation, true, || Ok(false))?;
+    assert!(retire(&dir, &generation, true).is_err());
+    drop(held);
+    registry.retire_others()?;
     assert!(!dir.exists());
     Ok(())
 }

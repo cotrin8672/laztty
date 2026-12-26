@@ -5,6 +5,7 @@
 """Check terminal colors against desktop pixels, including an unmodified editor theme."""
 import argparse
 import colorsys
+import json
 from collections import Counter
 from pathlib import Path
 import subprocess
@@ -46,11 +47,17 @@ def draw():
 
 def get_screen(binary, child, check, destination):
     # Require sixteen distinct colors: the built-in theme intentionally repeats bright colors.
-    palette = destination.with_name("palette.lua").resolve()
-    def array(values):
-        return "{" + ",".join(f"'#{value:06x}'" for value in values) + "}"
-    palette.write_text(f"return {{ colors = {{ ansi={array(ANSI[:8])}, brights={array(ANSI[8:])} }} }}",
-                       encoding="utf-8")
+    palette = destination.with_name("palette.ts").resolve()
+    def palette_object(values):
+        names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+        names += ["bright" + name[0].upper() + name[1:] for name in names]
+        return json.dumps({name: f"#{value:06x}" for name, value in zip(names, values)})
+    palette.write_text(
+        'import { config } from "laztty";\n'
+        'import { lazttyDark } from "laztty/themes";\n'
+        f"config({{ script: {{ timeLimit: 1000 }}, theme: {{ ...lazttyDark, palette: {palette_object(ANSI)} }} }});\n",
+        encoding="utf-8",
+    )
     process = subprocess.Popen([str(binary), "--config-file", str(palette), "--background", "opaque",
                                 "--", *child], cwd=ROOT)
     hwnd = None

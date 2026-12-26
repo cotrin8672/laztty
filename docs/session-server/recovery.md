@@ -2,7 +2,7 @@
 
 ## PR 8 の分割案
 
-通常起動でもサーバーがセッションに名前を付ける。稼働中は `laztty session attach NAME` で同じ子に接続し、サーバー停止後は `laztty session recover --list` で名前を調べて[保存した配置を復旧](workspace-store.md#復旧の入口)する。[アプリの再開](osc7577.md#再開の判断)は既定で `off`。復旧時の `ask` は個別に確認し、`allowlist` は正常停止などの条件を満たして規則に一致した場合だけ確認を省略する。
+通常起動でもサーバーがセッションに名前を付ける。稼働中は `laztty session attach NAME` で同じ子に接続し、サーバー停止後は `laztty session recover --list` で名前を調べて[保存した配置を復旧](workspace-store.md#復旧の入口)する。[アプリの再開](osc7577.md#再開の判断)は既定で `off`。復旧時の `ask` は個別に確認し、`auto`（または関数の `"auto"`）は正常停止などの条件を満たす候補だけ確認を省略する。
 
 **利用者の操作。** `laztty session new work` でタブを二つ作り、一方を分割して Neovim を使う。GUI だけ閉じたら、従来の `session attach work` で未保存の編集を含め同じ PID に戻る。PC 再起動後は `session recover work` で位置と作業場所を戻し、画面上で選んだペインだけアプリが保存したセッションを開く。プロセスのメモリ、未保存バッファ、履歴、フォームの復元は保証しない。
 
@@ -57,12 +57,12 @@ PR 8 の完了判定では強制終了と OS 再起動を別に記録する。8d
 
 各生成要求には起動元の cwd、引数、環境を添える。特に PATH と仮想環境はサーバーの起動時点から変わり得る。異なる PATH を持つ二つのランチャーから同名コマンドを起動し、それぞれが意図した exe を解決することで検査する。GUI 内で新規ペインを作る際は該当セッションの起動環境と既存のディレクトリ継承規則を使う。[現在の子プロセス生成](../../crates/terminal-core/src/lib.rs)
 
-GUI のウィンドウを非表示にしても Windows の Job Object の寿命は変わらない。Explorer 起動と、親が kill-on-close の Job に入った状態の両方で GUI を終了し、サーバーと子の生存を検査する。後者で breakaway を親が許さない場合は、既に独立して起動したサーバーへ接続するか、起動条件を利用者に返す。配布更新では稼働中の exe・conpty.dll・OpenConsole.exe の組を保つ。版別ディレクトリの併存と回収を ZIP と Scoop の実機試験で確認する。[Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)・[生成フラグ](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)・[現行の配置処理](../../tools/build_windows.py)
+GUI のウィンドウを非表示にしても Windows の Job Object の寿命は変わらない。Explorer 起動と、親が kill-on-close の Job に入った状態の両方で GUI を終了し、サーバーと子の生存を検査する。後者で breakaway を親が許さない場合は、既に独立して起動したサーバーへ接続するか、起動条件を利用者に返す。自動起動したサーバーは、残った直属 Job が kill-on-close の場合や制限を照会できない場合は、接続を受け付ける前に終了する。他の直属 Job は許容するが、Windows の [Job 照会 API](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-queryinformationjobobject) ではさらに外側の Job の制限までは分からない。外側の管理プロセスによる終了後も確実に使いたい場合は、その Job の外で起動する。配布更新では稼働中の exe・conpty.dll・OpenConsole.exe の組を保つ。版別ディレクトリの併存と回収を ZIP と Scoop の実機試験で確認する。[Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)・[生成フラグ](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)・[現行の配置処理](../../tools/build_windows.py)
 ## 更新中の接続先
 
-ランチャーはユーザー・ログオン・権限レベルごとのサーバー一覧を取得する。一覧の変更はユーザー専用登録簿のロック内で行う。各世代の記録には build ID、対応 wire 版、実行ファイルセットの場所、ローカル endpoint とインスタンス ID を持たせる。接続前の Hello で生存と一致を確認する。新規作成先を新世代に切り替えても、旧セッションに接続するときは記録された互換 GUI と旧世代への経路を使う。Scoop の current を再解決して古いサーバーの DLL を選び直すことは避ける。停止した世代の回収は生存確認と排他の下で行い、同時起動で回収と接続が交差する場合は再探索する。
+ランチャーはユーザー・ログオン・権限レベルごとのサーバー一覧を取得する。一覧の変更はユーザー専用登録簿のロック内で行う。各世代の記録には build ID、対応 wire 版、実行ファイルセットの場所、ローカル endpoint とインスタンス ID を持たせる。接続前の Hello で生存と一致を確認する。Scoop の current を再解決して古いサーバーの DLL を選び直すことは避ける。停止した世代の回収は生存確認と排他の下で行い、同時起動で回収と接続が交差する場合は再探索する。
 
-保存を利用できない間に作られたセッションには、別の世代のセッションと同じ名前が付くことがある。`session list` では同名を一度だけ表示する。`attach`、`panes`、`control`、`close` などで稼働中の名前を指定すると、呼び出した実行ファイルと同じ世代が優先される。その世代に該当名がなく、別の世代にだけ見つかる場合は、その世代のクライアントに引き継ぐ。複数の転送先が該当するときは処理を中止する。操作したい世代を明示するには、その版の `laztty.exe` を使う。
+各ビルドの CLI と GUI は自分と同じ世代のサーバーだけに接続し、別世代のセッション一覧を合成したり別世代クライアントへ転送したりしない。更新前に旧世代サーバーで稼働しているセッションを引き継ぎたい場合は、新世代の `laztty session save-and-exit <generation>` で旧サーバーを保存終了し、現行世代の `laztty session recover <name>` で直接復旧する（旧版 `laztty.exe` を直接実行して操作・終了することもできる）。引き継ぎコミット後のワークスペースは、旧世代の厳格な `build_id` 一致検査しか持たない過去ビルドへ巻き戻しても読み込めない。
 
 ## 保存と再起動の意味
 

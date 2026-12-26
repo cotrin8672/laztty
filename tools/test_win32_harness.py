@@ -169,6 +169,37 @@ class Win32HarnessTests(unittest.TestCase):
                 window.until(lambda: None, "private window", timeout=0.01)
         self.assertNotIsInstance(exited.exception, win32_harness.ProbeTimeout)
 
+    @unittest.skipUnless(HAS_DESKTOP_DEPS, "Windows desktop test dependencies")
+    def test_terminate_preserves_a_real_error_but_allows_an_exiting_child_to_be_waited(self):
+        from check_session_server_windows import DesktopProcess
+        from distribution_desktop import window
+
+        for error, status, expected in ((5, 17, None), (5, 259, 5), (6, 17, 6)):
+            with self.subTest(error=error, exit_status=status):
+                proc = DesktopProcess.__new__(DesktopProcess)
+                proc.handle, proc.returncode = 123, None
+                def denied(*_):
+                    ctypes.set_last_error(error)
+                    return False
+
+                def exit_code(handle, out):
+                    self.assertEqual(handle, 123)
+                    out._obj.value = status
+                    ctypes.set_last_error(87)  # a later call must not change the diagnosis
+                    return True
+
+                with mock.patch.object(window, "wait_process", return_value=window.WAIT_TIMEOUT), \
+                     mock.patch.object(window, "terminate", side_effect=denied), \
+                     mock.patch.object(window, "get_exit_code", side_effect=exit_code):
+                    if expected is None:
+                        proc.terminate()
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            proc.wait(0)  # a not-yet-signaled handle still has to be waited
+                    else:
+                        with self.assertRaises(OSError) as exc:
+                            proc.terminate()
+                        self.assertEqual(exc.exception.winerror, expected)
+
     def test_wait_file_reads_utf8_bom_and_matches_expected_substring(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "out.txt"

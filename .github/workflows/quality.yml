@@ -142,11 +142,25 @@ jobs:
           persist-credentials: false
       - run: cargo install --locked --version 0.68.0 kani-verifier
       - run: cargo kani setup
-      - run: cargo metadata --locked --format-version 1 > /dev/null && cargo kani -p laztty-geometry
+      - name: Prove window geometry
+        run: |
+          mkdir -p target/quality/kani
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo kani -p laztty-geometry 2>&1 | tee target/quality/kani/geometry.log
       - name: Prove bounded key sequence and native input replay
-        run: kani --output-format terse crates/laztty/src/keyboard/replay.rs
+        run: kani --output-format terse crates/laztty/src/keyboard/replay.rs 2>&1 | tee target/quality/kani/keyboard-replay.log
       - name: Prove Orzma Unicode placeholder invariants
-        run: cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing
+        run: |
+          cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing 2>&1 |
+            tee target/quality/kani/orzma-placeholder.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: kani-results-${{ needs.source.outputs.sha }}
+          overwrite: true
+          path: target/quality/kani/
+          if-no-files-found: warn
+          retention-days: 14
 
   mutation:
     name: Scroll and APC mutations
@@ -193,6 +207,7 @@ jobs:
             target/quality/apc-mutation/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   geometry:
     name: Geometry mutations
@@ -220,6 +235,7 @@ jobs:
           path: target/quality/geometry-mutation/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   coverage:
     name: Core and session coverage
@@ -262,6 +278,7 @@ jobs:
           path: target/quality/coverage/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       - name: Replay the shared fixtures with pyte
         run: |
           python -m venv "$RUNNER_TEMP/vt-reference"
@@ -350,6 +367,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil==7.2.2 "cbor2>=5.6,<6" "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure native resize grips with and without a borrowed model
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP/coverage-env.ps1"
+          python tools/check_windows_native.py --coverage-grips $env:COVERAGE_STAGE
       - name: Measure session protocol coverage
         shell: pwsh
         run: |
@@ -455,6 +477,7 @@ jobs:
           path: target/quality/host-coverage/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -511,6 +534,7 @@ jobs:
           path: target/quality/dependencies.log
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   shear:
     name: Unused Cargo dependencies
@@ -559,9 +583,11 @@ jobs:
           cache-directories: ~/.cache/miri
       - name: Interpret laztty's APC boundary and snapshot tests
         run: |
-          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib checked_apc
-          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib bounded_writer
-          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib snapshot_parser
+          mkdir -p target/quality/miri
+          for filter in checked_apc bounded_writer snapshot_parser; do
+            cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p laztty-ghostty --lib "$filter" 2>&1 |
+              tee "target/quality/miri/laztty-ghostty-$filter.log"
+          done
       - name: Resolve the libghostty-rs revision
         id: upstream
         run: |
@@ -585,9 +611,18 @@ jobs:
       - name: Interpret the pinned upstream bindings and callback tests
         working-directory: target/libghostty-rs-src
         run: |
-          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt-sys --lib
-          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib alloc::tests::
-          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib miri_soundness
+          logs="$GITHUB_WORKSPACE/target/quality/miri"
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt-sys --lib 2>&1 | tee "$logs/libghostty-vt-sys.log"
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib alloc::tests:: 2>&1 | tee "$logs/libghostty-vt-alloc.log"
+          cargo +"$RUSTUP_TOOLCHAIN" miri test --locked -p libghostty-vt --lib miri_soundness 2>&1 | tee "$logs/libghostty-vt-soundness.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: miri-results-${{ needs.source.outputs.sha }}
+          overwrite: true
+          path: target/quality/miri/
+          if-no-files-found: warn
+          retention-days: 14
 
   actions:
     name: GitHub Actions lint
@@ -653,6 +688,7 @@ jobs:
             target/cargo-timings/*.html
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   complexity:
     name: Measure and check cognitive complexity
@@ -719,6 +755,7 @@ jobs:
           path: target/quality/*complexity.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Keep Windows instrumentation and Rust analysis parallel. Only their comparison needs both.
   changed-coverage:
@@ -775,6 +812,7 @@ jobs:
           path: target/quality/changed.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Publishing is independent of the mandatory comparisons.
   summary:
@@ -801,7 +839,7 @@ jobs:
       - name: Download this run's quality results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{complexity,rust-coverage,windows-workspace-coverage,changed-coverage,core-mutations,geometry-mutations,extended-mutations,dependency-policy,ubuntu-core-test-timings}-${{ needs.source.outputs.sha }}'
+          pattern: '{complexity,rust-coverage,windows-workspace-coverage,changed-coverage,core-mutations,geometry-mutations,extended-mutations,dependency-policy,ubuntu-core-test-timings,kani-results,miri-results}-${{ needs.source.outputs.sha }}'
           path: target/quality/inputs
       - name: Find the summary to compare with
         id: stream
@@ -859,6 +897,8 @@ jobs:
             --windows-unit-coverage "$inputs/windows-workspace-coverage-$SOURCE_SHA/unit-only-summary.json" \
             --dependency-log "$inputs/dependency-policy-$SOURCE_SHA" \
             --timings-log "$inputs/ubuntu-core-test-timings-$SOURCE_SHA" --checks "$NEEDS" \
+            --kani-log "$inputs/kani-results-$SOURCE_SHA" --miri-log "$inputs/miri-results-$SOURCE_SHA" \
+            --source-root . \
             --mutations "$inputs" --previous target/quality/previous/summary.json --output "$out/summary.json"
           python3 tools/quality_summary.py report "$out/summary.json" --base target/quality/previous/summary.json \
             --base-complexity "$complexity/base-complexity.json" --base-sha "$BASE_SHA" --base-label "$BASE_LABEL" \

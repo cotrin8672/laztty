@@ -29,7 +29,7 @@ from unittest.mock import patch
 
 from session_wire_probe import check_hello, with_fixture_bridge
 from build_windows import binary_arch, install, stage_conpty
-from distribution_desktop import bundle, fixture, pane_input
+from distribution_desktop import bundle, fixture, pane_input, server
 from distribution_desktop.orzma_geometry import complete_placements
 from distribution_desktop.pointer_evidence import record_fixture_click, use_hosted_cursor_alignment
 from distribution_desktop.window import (
@@ -159,6 +159,8 @@ def probe(windows, case, output, report, *, hosted, unicode):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
         frames = {}
+        reply_data = None
+        reply_path = case / f"reply-{phase}"
         for label, window in windows.items():
             def rendered():
                 require_no_modal(window)
@@ -166,12 +168,18 @@ def probe(windows, case, output, report, *, hosted, unicode):
                 if error.is_file():
                     raise RuntimeError(error.read_text(encoding="utf-8"))
                 frame = window.capture()
-                return frame if bounds(frame, MARKERS[phase]) and (case / f"reply-{phase}").is_file() else None
+                if not bounds(frame, MARKERS[phase]):
+                    return None
+                try:
+                    data = reply_path.read_bytes()
+                except (FileNotFoundError, PermissionError):
+                    return None
+                return frame, data
 
-            frame = window.until(rendered, f"{label} {name}: terminal output after APC")
+            frame, reply_data = window.until(rendered, f"{label} {name}: terminal output after APC")
             frame.save(output / f"{label}-{name}.png")
             frames[label] = frame
-        replies = json.loads((case / f"reply-{phase}").read_bytes())
+        replies = json.loads(reply_data)
         report.setdefault("pty_replies", {})[name] = replies
         if replies != expected:
             raise RuntimeError(f"{name}: expected Orzma replies {expected}, observed {replies}")
@@ -289,16 +297,34 @@ def application_parent_evidence(case):
     return evidence
 
 
+def wait_record(window, path, description, validate):
+    """Validate the first readable copy of a fixture's atomically published record."""
+    def ready():
+        try:
+            data = path.read_bytes()
+        except (FileNotFoundError, PermissionError):
+            # Windows can list the published name while it still denies a reader.
+            return False
+        validate(json.loads(data))
+        return True
+
+    window.until(ready, description)
+
+
 def run(args, output, case, report, *, ssh_share):
     data = args.binary.read_bytes()
-    binary = case / "stage" / "laztty.exe"
-    stage_conpty(binary.parent, binary_arch(data))
-    # The complete image identifies the pipe. Do not risk hitting an existing
-    # user's session even if running this fixture with the same release binary.
-    install(binary, data + secrets.token_bytes(32))
-    binaries = {name: {"path": str(binary.parent / name), "sha256": bundle.sha256(binary.parent / name)}
-                for name in bundle.RUNTIME}
-    build = binaries[binary.name]["sha256"]
+    source = args.binary.resolve()
+    if server.is_split(source):
+        (case / "stage").mkdir()
+        binary = server.copy_package(source, case / "stage")
+    else:
+        binary = case / "stage" / "laztty.exe"
+        stage_conpty(binary.parent, binary_arch(data))
+        # The complete image identifies the pipe. Do not risk hitting an existing
+        # user's session even if running this fixture with the same release binary.
+        install(binary, data + secrets.token_bytes(32))
+    binaries = server.images(binary)
+    build = server.build_id(binary)
     report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)
     if ssh_share:
         ssh = binary.with_name("ssh.exe")
@@ -310,13 +336,16 @@ def run(args, output, case, report, *, ssh_share):
     mode = "unicode" if args.unicode else "enabled"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
-    (case / "laztty.lua").write_text(f"""local l = require "laztty"
-l.keymap.set('n', '<F6>', l.action.release_webview_focus())
-l.keymap.set('n', 'jk', l.action.release_webview_focus())
-return {{
-  default_prog = {{ {launch} }},
-  font = 'Consolas', font_size = 12,
-}}
+    (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+config({{
+
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{launch}] }},
+  font: {{ family: "Consolas", size: 12 }},
+}});
+keymap.set("n", "<F6>", action.releaseWebviewFocus());
+keymap.set("n", "jk", action.releaseWebviewFocus());
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
     # Nothing leaves this fixture's process environment or private desktop.
@@ -329,7 +358,7 @@ return {{
         name = "orzma-apc-share" if ssh_share else None
         owner_args = ("session", "new", name, "--ssh-share") if name else ()
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
-                                       name=name, ssh_share=ssh_share) as (server, desktop):
+                                       name=name, ssh_share=ssh_share) as (server_pid, desktop):
             @patch.dict(os.environ, RUST_LOG=env["RUST_LOG"] + ",laztty::webview_input=debug")
             def open_window(label, arguments):
                 # One GUI per private input desktop, matching independent
@@ -351,19 +380,19 @@ return {{
 
             with ExitStack() as fixtures:
                 owner = open_window("owner", owner_args)
-                owner.until(lambda: (case / "ready").is_file(), "owned ConPTY child")
-                pane_input.require_children(server, [json.loads((case / "ready").read_bytes())])
-                report["runtime"] = bundle.loaded_runtime(server, binaries, localappdata=case)
+                wait_record(owner, case / "ready", "owned ConPTY child",
+                            lambda pane: pane_input.require_children(server_pid, [pane]))
+                report["runtime"] = bundle.loaded_runtime(server_pid, binaries)
                 windows = {"owner": owner}
                 if name:
                     windows["ssh_guest"] = open_window(
                         "ssh_guest", ("session", "attach", name, "--via-ssh", "fixture.invalid")
                     )
                     reply_file = binary.with_name("orzma-bridge-hello.json")
-                    windows["ssh_guest"].until(reply_file.is_file, "fixture-local SSH bridge Hello")
-                    check_hello(json.loads(reply_file.read_bytes()), build, server, host_desktop=False)
+                    wait_record(windows["ssh_guest"], reply_file, "fixture-local SSH bridge Hello",
+                                lambda reply: check_hello(reply, build, server_pid, host_desktop=False))
                     with (output / "ssh-role-stderr.log").open("wb") as errors:
-                        with_fixture_bridge(binary, case, env, errors, build, server,
+                        with_fixture_bridge(binary, case, env, errors, build, server_pid,
                                             lambda _send, _exchange, _read: None)
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"

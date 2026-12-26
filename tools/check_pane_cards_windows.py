@@ -92,20 +92,25 @@ def configure(case, focus_color, *, key_bindings=''):
                    foreground="#ffffff", background="#16181a")
     command = [sys.executable, str(Path(__file__).resolve()), "--child", str(case)]
     arguments = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
-    glow = f", pane_focus_glow={json.dumps(focus_color)}" if focus_color else ""
-    (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-local config = laztty.config_builder()
-config.default_prog = {{{arguments}}}
-config.start_maximized = false
-config.win32_system_backdrop = 'Acrylic'
-config.font = laztty.font({json.dumps(profile['font'])})
-config.font_size = {profile['font_size']}
-config.window_background_opacity = {profile['window_background_opacity']}
-config.colors = {{foreground={json.dumps(profile['foreground'])}, background={json.dumps(profile['background'])}{glow}}}
-laztty.keymap.set('n', '<F9>', laztty.action.split_pane({{direction='Left'}}))
-laztty.keymap.set('n', '<F10>', laztty.action.split_pane({{direction='Down'}}))
+    glow = f", paneFocusGlow: {json.dumps(focus_color)}" if focus_color else ""
+    (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
+
+config({{
+
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{arguments}] }},
+  font: {{ family: {json.dumps(profile['font'])}, size: {profile['font_size']} }},
+  window: {{ startMaximized: false, backdrop: "acrylic", opacity: {profile['window_background_opacity']} }},
+  theme: {{
+    ...lazttyDark,
+    foreground: {json.dumps(profile['foreground'])},
+    background: {json.dumps(profile['background'])}{glow},
+  }},
+}});
+keymap.set("n", "<F9>", action.splitPane("left"));
+keymap.set("n", "<F10>", action.splitPane("down"));
 {key_bindings}
-return config
 """, encoding="utf-8")
     return profile
 

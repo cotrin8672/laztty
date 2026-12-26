@@ -1,12 +1,10 @@
-use super::bounds::{BoundedText, BoundedVec};
+use super::bounds::BoundedVec;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD_NO_PAD};
 use laztty_display::{Image, ImageLayer, ImagePlacement, MAX_FRAME_IMAGE_BYTES};
 use lru::LruCache;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error, SeqAccess, Visitor},
-    ser::SerializeSeq,
+    de::{Error, Visitor},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -17,10 +15,6 @@ use std::{
 
 const MAX_PLACEMENTS: usize = 65_536;
 const MAX_WIRE_IMAGE_CACHE_COUNT: usize = 512;
-const LEGACY_RGBA_BYTES: usize = 48 << 20;
-const PIXEL_CHUNK_BYTES: usize = 48 << 10;
-const ENCODED_CHUNK_BYTES: usize = PIXEL_CHUNK_BYTES / 3 * 4;
-const MAX_PIXEL_CHUNKS: usize = MAX_FRAME_IMAGE_BYTES.div_ceil(PIXEL_CHUNK_BYTES);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct WireImageKey {
@@ -394,26 +388,12 @@ struct Rgba(Arc<[u8]>);
 
 impl Serialize for Rgba {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !serializer.is_human_readable() {
-            return serializer.serialize_bytes(&self.0);
+        if serializer.is_human_readable() {
+            return Err(serde::ser::Error::custom(
+                "screen pixels require binary encoding",
+            ));
         }
-        if self.0.len() <= LEGACY_RGBA_BYTES {
-            return RgbaChunk(&self.0).serialize(serializer);
-        }
-        let chunks = self.0.chunks(PIXEL_CHUNK_BYTES);
-        let mut seq = serializer.serialize_seq(Some(chunks.len()))?;
-        for bytes in chunks {
-            seq.serialize_element(&RgbaChunk(bytes))?;
-        }
-        seq.end()
-    }
-}
-
-struct RgbaChunk<'a>(&'a [u8]);
-
-impl Serialize for RgbaChunk<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&Base64Display::new(self.0, &STANDARD_NO_PAD))
+        serializer.serialize_bytes(&self.0)
     }
 }
 
@@ -432,45 +412,57 @@ impl<'de> Deserialize<'de> for Rgba {
                 }
                 Ok(Rgba(Arc::from(bytes)))
             }
-
-            fn visit_byte_buf<E: Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
-                if bytes.len() > MAX_FRAME_IMAGE_BYTES {
-                    return Err(E::invalid_length(bytes.len(), &self));
-                }
-                Ok(Rgba(Arc::from(bytes)))
-            }
-
-            fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
-                if text.len() > LEGACY_RGBA_BYTES / 3 * 4 {
-                    return Err(E::invalid_length(text.len(), &self));
-                }
-                let bytes = STANDARD_NO_PAD.decode(text).map_err(E::custom)?;
-                Ok(Rgba(Arc::from(bytes)))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut bytes = Vec::new();
-                let mut count = 0;
-                while let Some(BoundedText(chunk)) =
-                    seq.next_element::<BoundedText<ENCODED_CHUNK_BYTES>>()?
-                {
-                    count += 1;
-                    if count > MAX_PIXEL_CHUNKS || chunk.is_empty() {
-                        return Err(A::Error::custom("invalid number of terminal image chunks"));
-                    }
-                    let decoded = STANDARD_NO_PAD.decode(chunk).map_err(A::Error::custom)?;
-                    if decoded.len() > MAX_FRAME_IMAGE_BYTES - bytes.len() {
-                        return Err(A::Error::custom("terminal image data exceeds wire limit"));
-                    }
-                    bytes.extend(decoded);
-                }
-                Ok(Rgba(Arc::from(bytes)))
-            }
         }
         if deserializer.is_human_readable() {
-            deserializer.deserialize_any(ImageBytes)
-        } else {
-            deserializer.deserialize_byte_buf(ImageBytes)
+            return Err(D::Error::custom("screen pixels require binary encoding"));
         }
+        deserializer.deserialize_byte_buf(ImageBytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ciborium::Value;
+
+    #[test]
+    fn cbor_pixels_are_raw_bytes_not_strings_or_arrays() {
+        let pixels = Rgba(Arc::from([0, 255, 1, 254, 2, 253, 3, 252]));
+        let mut encoded = Vec::new();
+        ciborium::into_writer(&pixels, &mut encoded).unwrap();
+        assert_eq!(encoded, [0x48, 0, 255, 1, 254, 2, 253, 3, 252]);
+        assert_eq!(
+            ciborium::from_reader::<Rgba, _>(&encoded[..]).unwrap().0,
+            pixels.0
+        );
+        assert!(serde_json::to_vec(&pixels).is_err());
+        assert!(serde_json::from_str::<Rgba>(r#""AP8B/gL9A/w""#).is_err());
+        for wrong in [
+            Value::from("AP8B/gL9A/w"),
+            Value::Array(vec![Value::from("AP8B/gL9A/w")]),
+            Value::Array(vec![Value::from(42)]),
+        ] {
+            let mut data = Vec::new();
+            ciborium::into_writer(&wrong, &mut data).unwrap();
+            assert!(ciborium::from_reader::<Rgba, _>(&data[..]).is_err());
+        }
+    }
+
+    #[test]
+    fn image_decode_rejects_invalid_pixels_assets_and_clips() {
+        let frame = crate::frame::test_frame();
+        let images = || {
+            let mut budget = MAX_FRAME_IMAGE_BYTES;
+            FrameImages::encode(&frame.images, &mut budget, None, &mut Vec::new()).unwrap()
+        };
+        let mut invalid = images();
+        invalid.assets.0[0].rgba = Rgba(Arc::from([1]));
+        assert!(invalid.decode().is_err());
+        let mut invalid = images();
+        invalid.placements.0[0].asset = 1;
+        assert!(invalid.decode().is_err());
+        let mut invalid = images();
+        invalid.placements.0[0].source = [u32::MAX, 0, 1, 2];
+        assert!(invalid.decode().is_err());
     }
 }

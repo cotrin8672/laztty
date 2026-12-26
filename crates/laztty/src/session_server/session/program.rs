@@ -118,7 +118,7 @@ impl Live {
                 .paths
                 .get(&pane)
                 .cloned()
-                .unwrap_or_else(|| self.launch.path().map(str::to_owned)),
+                .unwrap_or_else(|| self.launch.path()),
             saved: self.mux.directory(pane)?,
             default: self.launch.directory.clone(),
         })
@@ -225,6 +225,7 @@ impl Session {
         view: u64,
         layout: Option<u64>,
         id: u64,
+        automatic: bool,
         failed: impl FnOnce(anyhow::Error) + Send + 'static,
     ) -> Result<Reply> {
         let mut guard = self.lock_live();
@@ -232,6 +233,12 @@ impl Session {
         ensure!(!self.frozen(), "session is shutting down");
         let plan = live.approved_program(view, layout, id)?;
         drop(guard);
+        // The function's "auto" is the window's word, not the user's: hold it
+        // to the same evidence as `resume: "auto"` before skipping the review.
+        ensure!(
+            !automatic || self.automatic_allowed(&plan),
+            "program needs a review before it can resume"
+        );
         if plan.lookup.record.owner_kind == OwnerKind::Job {
             let session = self.clone();
             std::thread::Builder::new()
@@ -272,12 +279,25 @@ impl Session {
                     self.use_shell(guard, view, layout, plan.pane)?;
                 } else {
                     drop(guard);
+                    ensure!(
+                        action != ProgramAction::Automatic || self.automatic_allowed(&plan),
+                        "program needs a review before it can resume"
+                    );
                     self.start_plan(Some(view), plan)?;
                 }
             }
             _ => unreachable!(),
         }
         Ok((Reply::Ok, false))
+    }
+
+    /// The gate shared by `resume: "auto"` and a resume function's `"auto"`:
+    /// a clean-shutdown save and a candidate whose recorded owner and verified
+    /// image match what would run. Anything else keeps the human review.
+    fn automatic_allowed(&self, plan: &Plan) -> bool {
+        self.active_policy.enabled()
+            && self.writer.as_ref().is_some_and(|w| w.was_clean())
+            && plan.resolved.automatic(&plan.lookup)
     }
 
     fn inspect(
@@ -314,8 +334,7 @@ impl Session {
             },
             lookup,
         };
-        let policy_eligible = self.writer.as_ref().is_some_and(|w| w.was_clean())
-            && plan.resolved.candidate_image(&plan.lookup).is_some();
+        let policy_eligible = self.automatic_allowed(&plan);
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(

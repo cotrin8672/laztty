@@ -75,7 +75,10 @@ pub(crate) fn role_path(role: Role) -> Result<PathBuf> {
 pub(crate) fn hook_peer(path: &Path, role: Role) -> bool {
     match split() {
         Ok(Some(package)) => package.require_local_image(path, role).is_ok(),
-        Ok(None) => std::env::current_exe().is_ok_and(|exe| exe == path),
+        // Peers report their image through this query; current_exe may be spelled differently.
+        Ok(None) => ProcessQuery::open(std::process::id())
+            .and_then(|process| process.image_path())
+            .is_ok_and(|image| Path::new(&image) == path),
         Err(_) => false,
     }
 }
@@ -84,22 +87,14 @@ pub(crate) fn build_id() -> Result<String> {
     if let Some(package) = split()? {
         return Ok(package.manifest().generation().to_owned());
     }
-    if let Some(id) = cached() {
+    if let Some(id) = BUILD_ID.get() {
         return Ok(id.clone());
     }
     let executable = std::env::current_exe().context("resolve the laztty executable")?;
     let file =
         File::open(executable).context("open the laztty executable for build identification")?;
     let id = sha256(file).context("calculate the laztty build ID")?;
-    Ok(remember(id).clone())
-}
-
-pub(super) fn cached() -> Option<&'static String> {
-    BUILD_ID.get()
-}
-
-pub(super) fn remember(digest: String) -> &'static String {
-    BUILD_ID.get_or_init(|| digest)
+    Ok(BUILD_ID.get_or_init(|| id).clone())
 }
 
 #[test]

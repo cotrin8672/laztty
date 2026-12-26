@@ -19,7 +19,7 @@ mod window;
 use crate::output_wake::{OutputWake, SessionKey, Wake};
 use crate::{
     session_pipe::{self, Access, Pipe, Scope},
-    session_wire::{self as wire, Command, Launch, Reply, Request, WheelScroll},
+    session_wire::{self as wire, Command, Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
 use laztty_core::TerminalSession;
@@ -116,7 +116,6 @@ fn optional_store(
 }
 
 pub(crate) fn run(scope: Scope) -> Result<()> {
-    let image = session_pipe::VerifiedImage::current(scope)?;
     let build = session_pipe::build_id()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let (output, ready) = mpsc::channel();
@@ -155,7 +154,6 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     session_pipe::listen(
         scope,
         &registration,
-        image,
         move || {
             shutdown
                 .as_ref()
@@ -260,11 +258,7 @@ impl Server {
             let reply = self
                 .request_as(&mut attachment, request, peer_pid, host_desktop)
                 .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
-            if matches!(reply, Reply::Snapshot(_)) {
-                wire::write_view_with(pipe, &reply, codec)?;
-            } else {
-                wire::write_with(pipe, &reply, codec)?;
-            }
+            wire::write_with(pipe, &reply, codec)?;
         }
     }
 
@@ -334,6 +328,9 @@ impl Server {
                 )?);
                 Ok(Reply::Ok)
             }
+            Request::ListViews { .. }
+            | Request::InvokeView { .. }
+            | Request::ViewActionResult { .. } => self.view_request(request, local_workspace),
             Request::AttachedSession => {
                 let session = &attachment.as_ref().context("no attached session")?.session;
                 Ok(Reply::AttachedSession {
@@ -382,20 +379,20 @@ impl Server {
                     session_id.as_deref().is_none_or(|id| id == session.id()),
                     "session {name:?} has been replaced"
                 );
-                Ok(Reply::Controlled(session.control(operation)?))
+                let reply = session.control(operation)?;
+                if matches!(
+                    reply,
+                    crate::session_wire::ControlReply::Closed {
+                        session_ended: true
+                    }
+                ) {
+                    self.remove(session.key());
+                }
+                Ok(Reply::Controlled(reply))
             }
-            Request::PollCells { after, resync } => attachment
-                .as_ref()
-                .context("attach to a session before polling")?
-                .poll(if resync { None } else { after }),
-            Request::Scroll {
-                after,
-                layout,
-                scroll,
-            } => attachment
-                .as_ref()
-                .context("attach to a session before scrolling")?
-                .scroll(after, layout, scroll),
+            Request::PollCells { .. } | Request::Scroll { .. } => {
+                bail!("start a session window before requesting a view")
+            }
             Request::Command { layout, command } => self.command(
                 attachment
                     .as_ref()
@@ -488,7 +485,7 @@ impl Server {
         let mut launch = launch;
         if self.store.is_none() {
             launch.program_resume = false;
-            launch.resume_rules.clear();
+            launch.resume_auto = false;
         }
         let automatic = matches!(name, NewName::Automatic);
         self.open_session(
@@ -535,6 +532,7 @@ impl Server {
                 id,
                 launch,
                 session::Services {
+                    scope: self.scope,
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
                 },
@@ -609,16 +607,6 @@ struct Attachment {
     id: u64,
     session: Arc<Session>,
     host_desktop: bool,
-}
-
-impl Attachment {
-    fn poll(&self, after: Option<u64>) -> Result<Reply> {
-        self.session.poll(self.id, after, None)
-    }
-
-    fn scroll(&self, after: Option<u64>, layout: u64, scroll: WheelScroll) -> Result<Reply> {
-        self.session.poll(self.id, after, Some((layout, scroll)))
-    }
 }
 
 impl Drop for Attachment {

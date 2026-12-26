@@ -1,8 +1,9 @@
-use super::{Screen, SmolStr, TerminalSession};
+use super::{Screen, TerminalSession};
 pub use laztty_display::{
     Cell, Cursor, CursorShape, Frame, Image, ImageLayer, ImagePlacement, MAX_FRAME_IMAGE_BYTES,
     Modes, PrecedingRow, Rgb, SizedText, SizedTextClip, Underline, UnderlineStyle,
 };
+use laztty_terminal_api::default_colors;
 use std::{sync::Arc, time::Instant};
 
 impl TerminalSession {
@@ -61,25 +62,28 @@ pub(crate) struct ConfiguredColors {
     pub(crate) foreground: Option<Rgb>,
     pub(crate) background: Option<Rgb>,
     pub(crate) cursor: Option<Rgb>,
-}
-
-const ANSI: [u32; 16] = [
-    0x17191d, 0xcd5555, 0x75b66e, 0xd5b86b, 0x648dd4, 0xb080c7, 0x67b7bc, 0xc5c8cc, 0x737780,
-    0xf07878, 0x9ad794, 0xf5d78a, 0x92b6f2, 0xd8a6e4, 0x97dde0, 0xf3f4f6,
-];
-
-fn rgb(n: u32) -> Rgb {
-    Rgb {
-        r: (n >> 16) as u8,
-        g: (n >> 8) as u8,
-        b: n as u8,
-    }
+    /// Interpolate indices 16–255 from the 16 colors instead of xterm's cube.
+    pub(crate) generate_extended: bool,
 }
 
 impl ConfiguredColors {
+    /// All 256 palette entries handed to the terminal.
+    pub(crate) fn palette_table(&self) -> [Rgb; 256] {
+        if self.generate_extended {
+            let base = std::array::from_fn(|i| self.palette(i));
+            laztty_ghostty::RenderColors::generated_palette(
+                &base,
+                self.background(),
+                self.foreground(),
+            )
+        } else {
+            std::array::from_fn(|i| self.palette(i))
+        }
+    }
+
     pub(crate) fn palette(&self, i: usize) -> Rgb {
         match i {
-            0..16 => self.ansi[i].unwrap_or_else(|| rgb(ANSI[i])),
+            0..16 => self.ansi[i].unwrap_or(default_colors::ANSI[i]),
             16..232 => {
                 let j = i - 16;
                 let v = [0, 95, 135, 175, 215, 255];
@@ -97,11 +101,11 @@ impl ConfiguredColors {
     }
 
     pub(crate) fn foreground(&self) -> Rgb {
-        self.foreground.unwrap_or_else(|| rgb(0xd8dbe1))
+        self.foreground.unwrap_or(default_colors::FOREGROUND)
     }
 
     pub(crate) fn background(&self) -> Rgb {
-        self.background.unwrap_or_else(|| rgb(0x14161a))
+        self.background.unwrap_or(default_colors::BACKGROUND)
     }
 }
 
@@ -146,18 +150,7 @@ impl Screen {
                 let default_fg = self.configured_colors.foreground();
                 let default_bg = self.configured_colors.background();
                 let cursor_bg = self.configured_colors.cursor.unwrap_or(default_fg);
-                let blank = Cell {
-                    text: SmolStr::default(),
-                    fg: default_fg,
-                    bg: default_bg,
-                    default_background: true,
-                    bold: false,
-                    italic: false,
-                    underline: None,
-                    strikeout: false,
-                    wide: false,
-                    wide_spacer: false,
-                };
+                let blank = Cell::blank(default_fg, default_bg, true);
                 Frame {
                     selection: Vec::new(),
                     cursor_fg: self.cursor_foreground.unwrap_or(default_bg),

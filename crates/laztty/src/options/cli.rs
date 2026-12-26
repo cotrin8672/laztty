@@ -6,11 +6,12 @@ use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
 Run laztty test [all|webview|kgp] to try the graphics features.
+Use laztty display --help to send PNG images and HTML to the current terminal.
 Use laztty session --help to create or reconnect to a server-owned terminal.
 Use laztty test --help for more options.
 
 Opaque always uses opacity 1; Acrylic and transparent use the configured opacity (default 0).
-Keyboard shortcuts are unbound until assigned in laztty.lua.
+Keyboard shortcuts are unbound until assigned in laztty.ts.
 Use Ctrl+Shift+left drag to move the window and Alt+left drag for block selection.
 Defaults: Nu, maximized, Acrylic and UDEV Gothic at 11 pt. If Windows cannot
 enable Acrylic, the window opens opaque. Missing Nu falls back to COMSPEC.
@@ -49,7 +50,7 @@ pub(crate) struct WindowArgs {
     /// Window frame (default: resize)
     #[arg(long, value_enum, overrides_with = "decorations")]
     pub(super) decorations: Option<Decorations>,
-    /// Load an explicit Lua configuration
+    /// Load an explicit TypeScript configuration
     #[arg(
         long,
         value_parser = parse_path,

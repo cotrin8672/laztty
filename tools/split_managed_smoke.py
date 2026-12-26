@@ -129,7 +129,7 @@ def verify_managed_pair(archive, expected_generation, *, stopping_archive=None,
             raise RuntimeError("Managed smoke did not extract the expected signed fixture")
         commands = Commands(root, desktop)
         env = fixture_env(commands.env, root)
-        profile = root / "XDG_CONFIG_HOME/laztty/laztty.lua"
+        profile = root / "XDG_CONFIG_HOME/laztty/laztty.ts"
         cwd = root / "pane"
         cwd.mkdir()
         client = package / "laztty.exe"

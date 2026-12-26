@@ -12,8 +12,19 @@ use laztty_display::{
 use rune::render::Instance;
 use std::rc::Rc;
 
-fn test_device() -> (wgpu::Device, wgpu::Queue) {
+fn test_device() -> (rune_gpu::Device, rune_gpu::Queue) {
     warp_device()
+}
+
+#[test]
+fn warp_grid_has_specialized_glyph_pipeline_before_first_draw() {
+    let (device, queue) = test_device();
+    let grid = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Bgra8Unorm);
+    let slots = grid.pipeline.pinned.as_deref().unwrap_or_default();
+    assert!(rune::render::DXBC_PINNED.iter().any(|spec| {
+        spec.kind == rune::render::Kind::Glyph.as_u32()
+            && slots.get(spec.slot).is_some_and(Option::is_some)
+    }));
 }
 
 fn cell(text: &str) -> Cell {
@@ -48,7 +59,7 @@ impl RuneGrid {
 #[test]
 fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
     let (device, queue) = test_device();
-    let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut cached = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
     let mut cached_font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
     cached.isolate_comparison_fonts(&cached_font);
     let (cw, ch) = cached_font.cell_size();
@@ -143,7 +154,7 @@ fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
 
     // Now step through: split ligature under caret (col 2), pane focus dimming, and 2 distinct scrolls.
     // `nocache` replays the same frame sequence with tile caching disabled so image/text atlases match bit-for-bit.
-    let mut nocache = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut nocache = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
     let mut nocache_font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
     nocache.isolate_comparison_fonts(&nocache_font);
     for seed in [Some((0, 0)), Some((5, 0))] {
@@ -243,7 +254,7 @@ fn cached_prepare_matches_cold_grid_and_preserves_unaffected_rows() {
 #[test]
 fn sized_text_skips_negative_columns_and_draws_visible_cells() {
     let (device, queue) = test_device();
-    let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut grid = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
     let mut font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
     let (cw, ch) = font.cell_size();
     let (cols, rows) = (4u16, 1u16);
@@ -284,7 +295,7 @@ fn sized_text_skips_negative_columns_and_draws_visible_cells() {
 #[test]
 fn sized_text_right_overflow_does_not_read_the_next_row() {
     let (device, queue) = test_device();
-    let mut grid = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut grid = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
     let mut font = RuneFont::new(96, Some("Consolas"), 11., true).unwrap();
     let (cw, ch) = font.cell_size();
     let (cols, rows) = (4u16, 2u16);
@@ -330,8 +341,8 @@ fn sized_text_right_overflow_does_not_read_the_next_row() {
 #[test]
 fn cached_tiles_invalidate_on_atlas_eviction() {
     let (device, queue) = test_device();
-    let mut cached = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let mut nocache = RuneGrid::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut cached = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
+    let mut nocache = RuneGrid::new(&device, &queue, rune_gpu::TextureFormat::Rgba8Unorm);
     let mut cached_font = RuneFont::new(96, Some("Consolas"), 64., true).unwrap();
     let mut nocache_font = RuneFont::new(96, Some("Consolas"), 64., true).unwrap();
     let (cw, ch) = cached_font.cell_size();

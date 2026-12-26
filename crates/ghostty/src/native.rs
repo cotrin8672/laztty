@@ -1,9 +1,12 @@
 mod clipboard;
+mod color_scheme;
 mod events;
 mod graphics;
 mod input;
 mod snapshot;
 
+#[cfg(test)]
+mod color_reports;
 #[cfg(test)]
 mod graphics_conformance;
 
@@ -23,7 +26,7 @@ pub use events::{NativeEvent, SemanticPrompt};
 pub use graphics::KittyGraphicsOptions;
 pub use snapshot::{SnapshotCell, TextSnapshot, TextSnapshotRow};
 
-pub const HISTORY_LINES: usize = 10_000;
+pub const HISTORY_LINES: usize = laztty_terminal_api::DEFAULT_HISTORY_LINES as usize;
 
 #[derive(Default)]
 struct Effects {
@@ -34,6 +37,7 @@ struct Effects {
     render_held: bool,
     win32_input: bool,
     events: Vec<NativeEvent>,
+    last_notification: Option<std::time::Instant>,
     clipboard_write: Option<String>,
     clipboard_backend: Option<Arc<dyn crate::ClipboardBackend>>,
     clipboard_command: Option<crate::ClipboardCommand>,
@@ -54,6 +58,7 @@ pub struct NativeTerminal {
     encoders: input::Encoders,
     applied_cell_size: (u32, u32),
     pub(crate) plain_cell: Option<crate::PackedCell>,
+    pub(crate) word_separators: Option<Vec<char>>,
     pub(crate) inner: Terminal<'static>,
     #[cfg(test)]
     fail_next_install_callbacks: Option<FailInstallCallbacks>,
@@ -67,6 +72,7 @@ impl NativeTerminal {
         (*INSTALLED.get_or_init(|| PNG_DECODER.install(&PNG)))?;
         let mut terminal = Self {
             plain_cell: None,
+            word_separators: None,
             render: RenderState::new()?,
             encoders: input::Encoders::default(),
             applied_cell_size: (0, 0),
@@ -125,8 +131,10 @@ impl NativeTerminal {
             .with_on_progress_report()?
             .with_on_semantic_prompt()?
             .with_on_reset()?
+            .with_on_desktop_notification()?
             .with_on_bell()?
-            .with_on_size()?;
+            .with_on_size()?
+            .with_on_color_scheme()?;
         #[cfg(test)]
         if matches!(fail, Some(FailInstallCallbacks::AfterRegister)) {
             anyhow::bail!("injected install_callbacks failure after register");
@@ -183,6 +191,20 @@ impl NativeTerminal {
         }
         self.effects_mut().capture_limit = bytes;
         true
+    }
+
+    pub fn set_terminal_settings(
+        &mut self,
+        settings: &laztty_terminal_api::TerminalSettings,
+    ) -> Result<()> {
+        settings.validate()?;
+        self.inner
+            .set_scrollback_max_lines(Some(settings.history_lines as usize))?;
+        self.word_separators = settings
+            .word_separators
+            .as_ref()
+            .map(|text| text.chars().collect());
+        Ok(())
     }
 
     pub fn clear_scrollback(&mut self) {

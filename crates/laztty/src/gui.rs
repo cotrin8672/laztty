@@ -28,6 +28,7 @@ const APP_ICON_RESOURCE: u16 = 1;
 #[derive(Clone, Copy)]
 pub(crate) enum Wake {
     Output,
+    Script,
     ConfigChanged,
     WebView,
     Exit,
@@ -45,8 +46,8 @@ pub(crate) enum WindowEvent {
     Message(u32, WPARAM, LPARAM),
     /// Pointer over the non-client area, in client coordinates.
     NonClientMove(POINT),
-    /// Win32 button-up carries its own client coordinates, even after CursorLeft.
-    MouseReleased(winit::event::MouseButton, POINT),
+    /// A native button event has its own client coordinates, even after CursorLeft.
+    MouseButtonAt(winit::event::ElementState, winit::event::MouseButton, POINT),
     NonClientLeave,
     /// A click released on the Maximize button reported as `HTMAXBUTTON`.
     MaximizeButton,
@@ -219,12 +220,12 @@ pub(crate) fn create_gui_window(
         )?
     };
     apply_render_options(&mut renderer, options);
-    let (cw, _) = renderer.cell_size();
+    let (cw, ch) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
     let terminal_width = cw * u32::from(cols) + 2 * renderer.card_inset();
     let _ = window.request_inner_size(PhysicalSize::new(
         terminal_width + renderer.sidebar_width_for(u32::MAX),
-        renderer.initial_client_height(rows) + 2 * renderer.card_inset(),
+        ch * u32::from(rows) + 2 * renderer.card_inset(),
     ));
     let (w, h) = window.inner_size().into();
     renderer.resize(w, h, dpi)?;
@@ -235,7 +236,8 @@ pub(crate) fn apply_render_options(renderer: &mut Renderer, options: &Options) {
     renderer.set_pane_cards(options.background == Background::Acrylic);
     renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
     renderer.set_synthetic_bold(options.synthetic_bold);
-    renderer.set_sidebar_columns(options.status_line.tab_max_width.get());
+    renderer.set_ligatures(options.ligatures);
+    renderer.set_sidebar_columns(options.sidebar_width.unwrap_or(0));
 }
 
 pub(crate) fn zoom_font(
@@ -289,6 +291,9 @@ impl<D: EventDispatcher, F> Application<D, F> {
                 .set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)),
             other => {
                 self.error = other.err();
+                if let Some(error) = &self.error {
+                    tracing::debug!(target: "laztty::window_lifetime", reason = "dispatch_error", %error);
+                }
                 self.state = None;
                 event_loop.exit();
             }

@@ -4,8 +4,6 @@ use crate::{
     ChromeCells, ChromeLayer, ChromePlacement, ChromeShape, GridPlacement, PaneFocus, Renderer,
     pane_cards::CardStyle,
 };
-#[cfg(all(test, feature = "gpu-audit"))]
-use laztty_display::Cell;
 use laztty_display::Rgb;
 
 /// Columns the terminal keeps before the sidebar narrows, and the narrowest sidebar shown.
@@ -45,20 +43,6 @@ impl Renderer {
         self.pane_focus = focus;
     }
 
-    #[cfg(all(test, feature = "gpu-audit"))]
-    pub fn show_status_line(&mut self, visible: bool) {
-        if visible {
-            self.status_line.get_or_insert_with(Vec::new);
-        } else {
-            self.status_line = None;
-        }
-    }
-
-    #[cfg(all(test, feature = "gpu-audit"))]
-    pub fn status_cells(&mut self) -> Option<&mut Vec<Cell>> {
-        self.status_line.as_mut()
-    }
-
     /// Widest tab sidebar, in cells.
     pub fn set_sidebar_columns(&mut self, cols: u16) {
         self.sidebar_cols = cols;
@@ -66,6 +50,9 @@ impl Renderer {
 
     /// Widen or narrow the displayed sidebar by `delta` columns.
     pub fn adjust_sidebar(&mut self, delta: i32, client_width: u32) -> bool {
+        if self.sidebar_cols == 0 {
+            return false;
+        }
         let shown = match self.sidebar_columns_for(client_width) {
             0 => self.sidebar_cols,
             cols => cols,
@@ -76,23 +63,29 @@ impl Renderer {
     /// Resize the sidebar to `cols`, within what `client_width` allows, and
     /// report whether the displayed width changed.
     pub fn resize_sidebar(&mut self, cols: i32, client_width: u32) -> bool {
+        if self.sidebar_cols == 0 {
+            return false;
+        }
         let before = self.sidebar_columns_for(client_width);
         let total = client_width.saturating_sub(3 * self.card_inset()) / self.cell_size().0.max(1);
         self.sidebar_cols = clamp_sidebar_columns(cols, total);
         self.sidebar_columns_for(client_width) != before
     }
 
-    /// Sidebar cells for a client width. The sidebar narrows before the
-    /// terminal drops below a usable width, then disappears.
+    /// Sidebar cells for a client width. A configured sidebar keeps its minimum
+    /// width until the window can no longer hold both it and the terminal.
     pub fn sidebar_columns_for(&self, client_width: u32) -> u16 {
+        let configured = u32::from(self.sidebar_cols);
+        if configured == 0 {
+            return 0;
+        }
         let cw = self.cell_size().0.max(1);
         let total = client_width.saturating_sub(3 * self.card_inset()) / cw;
-        let cols =
-            u32::from(self.sidebar_cols).min(total.saturating_sub(SIDEBAR_MIN_TERMINAL_COLS));
-        if cols < SIDEBAR_MIN_COLS {
+        let widest = total.saturating_sub(SIDEBAR_MIN_TERMINAL_COLS);
+        if widest < SIDEBAR_MIN_COLS {
             0
         } else {
-            cols as u16
+            configured.clamp(SIDEBAR_MIN_COLS, widest) as u16
         }
     }
 
@@ -116,21 +109,6 @@ impl Renderer {
 
     pub fn chrome_overlay(&self) -> u32 {
         self.chrome_overlay
-    }
-
-    /// Top clip of the pane-card aperture below the foreground chrome overlay,
-    /// in client pixels. Zero when the overlay is hidden.
-    pub fn chrome_aperture_top(&self) -> u32 {
-        if self.chrome_overlay == 0 {
-            return 0;
-        }
-        let gutter = if self.pane_cards_enabled {
-            self.card_inset()
-                .saturating_sub(CardStyle::margin(self.glyphs.dpi()))
-        } else {
-            0
-        };
-        self.chrome_overlay.saturating_add(gutter)
     }
 
     /// Replace a layer's cells. Call only when they change; the next frame
@@ -159,46 +137,11 @@ impl Renderer {
         self.chrome[layer as usize].placement = placement;
     }
 
-    pub fn set_fullscreen_layout(&mut self, fullscreen: bool) {
-        self.fullscreen_layout = fullscreen;
-    }
-
-    pub fn content_top(&self) -> u32 {
-        if self.status_line.is_some() && !self.fullscreen_layout {
-            self.glyphs.dpi().div_ceil(96)
-        } else {
-            0
-        }
-    }
-
-    pub fn reserved_height(&self) -> u32 {
-        if self.status_line.is_some() {
-            self.content_top() + self.cell_size().1
-        } else {
-            0
-        }
-    }
-
-    pub fn initial_client_height(&self, rows: u16) -> u32 {
-        // The restored profile window starts with a 12-DIP gap. A partial
-        // cell there becomes usable when a resize or zoom makes it fit.
-        let cell_height = self.cell_size().1;
-        let gap = if self.status_line.is_some() {
-            ((12 * self.glyphs.dpi() + 48) / 96).min(cell_height.saturating_sub(1))
-        } else {
-            0
-        };
-        u32::from(rows) * cell_height + self.reserved_height() + gap
-    }
-
     pub fn grid_placement(&self) -> GridPlacement {
         let inset = self.card_inset();
         GridPlacement {
             viewport: self.size,
-            origin: (
-                (self.sidebar_width() + inset) as i32,
-                (self.content_top() + inset) as i32,
-            ),
+            origin: ((self.sidebar_width() + inset) as i32, inset as i32),
         }
     }
 }
@@ -214,7 +157,7 @@ fn clamp_sidebar_columns(cols: i32, total_cols: u32) -> u16 {
 
 #[cfg(test)]
 mod sidebar_tests {
-    use super::clamp_sidebar_columns;
+    use super::{Renderer, clamp_sidebar_columns};
 
     #[test]
     fn resized_sidebar_keeps_its_minimum_and_a_usable_terminal() {
@@ -222,5 +165,16 @@ mod sidebar_tests {
         assert_eq!(clamp_sidebar_columns(30, 120), 30);
         assert_eq!(clamp_sidebar_columns(100, 120), 80);
         assert_eq!(clamp_sidebar_columns(20, 30), 8);
+    }
+
+    #[test]
+    fn sidebar_disabled_reports_zero_and_ignores_resizing() {
+        let mut renderer = Renderer::new_offscreen(800, 600, 96, 1.0, 11.0).unwrap();
+        renderer.set_sidebar_columns(0);
+        assert_eq!(renderer.sidebar_columns_for(1600), 0);
+        assert_eq!(renderer.sidebar_width_for(1600), 0);
+        assert!(!renderer.adjust_sidebar(4, 1600));
+        assert!(!renderer.resize_sidebar(30, 1600));
+        assert_eq!(renderer.sidebar_columns_for(1600), 0);
     }
 }

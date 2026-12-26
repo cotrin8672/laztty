@@ -66,10 +66,14 @@ jobs:
       - uses: ./.github/actions/windows-build
         id: build
         with:
-          build-cache-scope: distribution
-      - name: Build the Windows distribution
+          build-cache-scope: distribution-fixture
+      - name: Build the signed fixture package
         if: steps.build.outputs.build-cache-hit != 'true'
-        run: python tools/build_windows.py --output-dir target/distribution
+        shell: pwsh
+        run: |
+          python -m pip install cryptography==50.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build_split_fixture_windows.py --out target/package --one-generation
       - uses: ./.github/actions/windows-cargo-build-cache
         if: steps.build.outputs.build-cache-hit != 'true'
         with:

@@ -1,15 +1,30 @@
 name: Scoop autoupdate
 
 on:
-  workflow_run:
-    workflows: ['Windows']
-    types: [completed]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
         description: Optional explicit version (e.g. 0.3.0) to pass to checkver.ps1
         required: false
         type: string
+  # release.yml calls this after publishing: a release published with GITHUB_TOKEN
+  # does not start the `release` event above.
+  workflow_call:
+    inputs:
+      version:
+        description: Version that release.yml just published
+        required: true
+        type: string
+      merge:
+        description: Merge the bucket PR once the published assets have been checked
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      SCOOP_AUTOUPDATE_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -21,13 +36,7 @@ concurrency:
 jobs:
   autoupdate:
     name: Update Scoop manifest via checkver
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        startsWith(github.event.workflow_run.head_branch, 'v')
-      )
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -109,3 +118,19 @@ jobs:
             --head $branch `
             --title "Publish laztty v$env:VERSION to Scoop" `
             --body $body
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # check_scoop_release.py above already matched the manifest against the
+      # published ZIP and its attached manifest, and release.yml tried the same bytes
+      # with Scoop (install, update from the public release, rollback).
+      - name: Merge the checked bucket PR
+        if: steps.checkver.outputs.changed == 'true' && inputs.merge
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
+          VERSION: ${{ steps.checkver.outputs.version }}
+        run: |
+          $number = gh pr list --repo "$env:GITHUB_REPOSITORY" --base main --head "scoop/v$env:VERSION" --state open --json number --jq '.[0].number'
+          if (-not $number) { throw "No open bucket PR for v$env:VERSION" }
+          gh api -X PUT "repos/$env:GITHUB_REPOSITORY/pulls/$number/merge" -f merge_method=squash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

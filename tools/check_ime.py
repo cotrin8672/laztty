@@ -6,6 +6,7 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -124,6 +125,14 @@ def check_clauses(hwnd, server_file, evidence, wezterm):
 def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=False, clauses=False):
     previous_window = user.GetForegroundWindow()
     evidence.mkdir(parents=True, exist_ok=True)
+    def write_laztty_profile(size):
+        profile.write_text(
+            'import { config } from "laztty";\n'
+            'import { lazttyDark } from "laztty/themes";\n'
+            f"config({{ script: {{ timeLimit: 1000 }}, font: {{ family: {json.dumps('UDEV Gothic 35NFLG')}, size: {size} }}, "
+            f"theme: {{ ...lazttyDark, cursor: {json.dumps('#ffbd5e')} }} }});\n",
+            encoding="utf-8",
+        )
     with tempfile.TemporaryDirectory(prefix="laztty-ime-") as tmp:
         root = Path(tmp)
         filename = root / "edit.txt"
@@ -146,9 +155,8 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                 profile.write_text(settings + "return config\n", encoding="utf-8")
                 host[1:1] = ["--config-file", str(profile)]
             else:
-                profile = root / "profile.lua"
-                settings = "local config = {font = 'UDEV Gothic 35NFLG', font_size = 11, colors = {cursor_bg = '#ffbd5e'}}\n"
-                profile.write_text(settings + "return config\n", encoding="utf-8")
+                profile = root / "profile.ts"
+                write_laztty_profile(11)
                 host += ["--config-file", str(profile)]
         elif not wezterm and not personal:
             host += ["--no-config"]
@@ -183,7 +191,7 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                 if wezterm:
                     chord(hwnd, 0x11, 0x6b)  # Ctrl+numpad plus
                 else:
-                    profile.write_text(settings + "config.font_size = 12\nreturn config\n", encoding="utf-8")
+                    write_laztty_profile(12)
                     wait_until(lambda: geometry(hwnd, server_file)[2] != unzoomed[2], 6, "font size reload")
                 time.sleep(.3)
                 zoomed = geometry(hwnd, server_file)
@@ -237,7 +245,10 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
                     if name == "zoomed":
                         # A conversion window consumes Ctrl+numpad-plus. Reload the
                         # test window's own profile without sending a key to the IME.
-                        profile.write_text(settings + "config.font_size = 14\nreturn config\n", encoding="utf-8")
+                        if wezterm:
+                            profile.write_text(settings + "config.font_size = 14\nreturn config\n", encoding="utf-8")
+                        else:
+                            write_laztty_profile(14)
                         wait_until(lambda: geometry(hwnd, server_file)[2] != wrapped_grid,
                                    6, "font size reload")
                     time.sleep(.5)

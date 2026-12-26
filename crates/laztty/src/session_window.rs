@@ -10,7 +10,10 @@ mod palette;
 mod pointer;
 mod program;
 mod scene;
+mod script;
+mod sidebar;
 mod surfaces;
+mod view_control;
 mod wheel;
 
 use crate::host::{
@@ -107,6 +110,10 @@ pub(crate) struct AttachedWindow {
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
     resume_review: Option<crate::config::ResumeReview>,
+    script_view: crate::config::ScriptView,
+    session_name: Option<String>,
+    sidebar_shared: std::rc::Rc<std::cell::RefCell<sidebar::SidebarShared>>,
+    sidebar_active: bool,
 }
 
 impl AttachedWindow {
@@ -169,10 +176,20 @@ impl AttachedWindow {
         if focused {
             client.focus(true)?;
         }
+        let session_name = client.session_name().map(str::to_owned);
+        let sidebar_shared = std::rc::Rc::new(std::cell::RefCell::new(sidebar::SidebarShared {
+            handlers: options.shell_handlers.clone(),
+            failures: 0,
+            disabled: false,
+            error: None,
+            renders: 0,
+            config_path: options.config_path.clone(),
+            retry: None,
+        }));
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let mut state = Self {
-            animations_enabled: client_animations_enabled(),
+            animations_enabled: client_animations_enabled(options.disable_motion),
             frame_interval: crate::gui::monitor_interval(&window),
             split_transition: None,
             presented_split: None,
@@ -217,19 +234,28 @@ impl AttachedWindow {
             clipboard_reads: Default::default(),
             program_prompt: None,
             review_focus: program::ReviewFocus::default(),
+            script_view: Default::default(),
+            session_name,
+            sidebar_shared,
+            sidebar_active: false,
         };
+        let waker = Self::script_waker(proxy);
+        state.options.shell_handlers.set_waker(Some(waker));
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
         }
+        state.sync_sidebar_config(false);
         state.resize()?;
+        state.sync_script_state();
+        state.poll_script(Instant::now());
         Ok(state)
     }
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
         let taskbar = events::update_taskbar(&event);
         let ended = match event {
-            GuiEvent::MouseReleased(button, point) => {
-                self.release_at(button, point);
+            GuiEvent::MouseButtonAt(state, button, point) => {
+                self.mouse_button_at(state, button, point);
                 false
             }
             GuiEvent::Message(SESSION_CHANGED_MESSAGE, _, _) => {
@@ -237,8 +263,12 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
+                // The window keeps a dark frame, so winit sends no ThemeChanged.
+                // Read the app mode again instead.
+                self.set_appearance(crate::options::system_appearance())?;
                 if !crate::window_state::apply_setting_change(
                     &mut self.animations_enabled,
+                    self.options.disable_motion,
                     &mut self.split_transition,
                     &mut self.visual.renderer,
                 ) {
@@ -288,12 +318,17 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.apply_view_action()?;
                     self.receive_surfaces();
                     self.collect_program_prompt();
                     self.decide_clipboard_reads()?;
                     self.poll_shell_events();
                 }
                 ended
+            }
+            GuiEvent::Wake(Wake::Script) => {
+                self.poll_script(Instant::now());
+                false
             }
             GuiEvent::NonClientMove(point) => {
                 self.chrome_pointer(Some(point));
@@ -317,7 +352,10 @@ impl AttachedWindow {
                 self.handle_dnd_events();
                 false
             }
-            GuiEvent::Winit(WindowEvent::CloseRequested | WindowEvent::Destroyed) => true,
+            GuiEvent::Winit(event @ (WindowEvent::CloseRequested | WindowEvent::Destroyed)) => {
+                tracing::debug!(target: "laztty::window_lifetime", reason = "native_close", ?event);
+                true
+            }
             GuiEvent::Winit(event) => {
                 self.event(event)?;
                 false
@@ -361,8 +399,9 @@ impl AttachedWindow {
 
     fn update_from_server(&mut self) -> Result<bool> {
         self.receive_link();
-        if let Some(text) = self.client.take_clipboard()
-            && self.window.has_focus()
+        if let Some(text) = self
+            .client
+            .take_clipboard(self.options.clipboard_write && self.window.has_focus())
         {
             crate::clipboard::write_from_terminal(hwnd(&self.window)?, &text);
         }
@@ -378,6 +417,7 @@ impl AttachedWindow {
         let WindowUpdate::Snapshot(mut snapshot) =
             snapshot.context("connection to the session server was lost")?
         else {
+            tracing::debug!(target: "laztty::window_lifetime", reason = "session_ended");
             return Ok(true);
         };
         if self
@@ -387,12 +427,7 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
-        let remaining = SHELL_EVENT_QUEUE_CAPACITY - self.shell_events.len();
-        self.shell_events.extend(
-            std::mem::take(&mut snapshot.shell_events)
-                .into_iter()
-                .take(remaining),
-        );
+        self.receive_pane_events(std::mem::take(&mut snapshot.shell_events));
         let next = Scene::decode(snapshot, self.scene.as_mut())?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
@@ -436,8 +471,25 @@ impl AttachedWindow {
                 self.input(Input::Focus(true));
             }
         }
+        self.sync_script_state();
         self.window.request_redraw();
         Ok(false)
+    }
+
+    fn receive_pane_events(&mut self, events: Vec<PaneEvent>) {
+        for event in events {
+            match &event.event {
+                laztty_terminal_api::ShellEvent::DesktopNotification { title, body } => {
+                    if let Ok(handle) = hwnd(&self.window) {
+                        crate::host::notification::show(handle, title, body);
+                    }
+                }
+                _ if self.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY => {
+                    self.shell_events.push_back(event)
+                }
+                _ => {}
+            }
+        }
     }
 
     fn poll_shell_events(&mut self) {
@@ -451,15 +503,28 @@ impl AttachedWindow {
                 return;
             };
             if self.active_terminal() == Some(event.pane_id) {
-                let result = self
-                    .options
-                    .shell_handlers
-                    .dispatch(&event)
-                    .and_then(|action| {
-                        action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
-                    });
-                if let Err(error) = result {
+                let outcome = {
+                    let empty = laztty_terminal_api::UserVars::default();
+                    let vars = self
+                        .scene
+                        .as_ref()
+                        .and_then(|scene| scene.active_frame())
+                        .map_or(&empty, |frame| &frame.user_vars);
+                    self.options.shell_handlers.dispatch(&event, vars)
+                };
+                let error = outcome.error;
+                let async_pending = outcome.async_pending;
+                self.run_script_actions(
+                    outcome.actions,
+                    Some(event.pane_id),
+                    "Shell event handler",
+                );
+                if let Some(error) = error {
                     self.show_notice(format!("Shell event handler: {error:#}"));
+                }
+                self.script_state_changed();
+                if async_pending {
+                    self.poll_script(Instant::now());
                 }
             }
             if Instant::now() >= deadline {
@@ -511,6 +576,7 @@ impl AttachedWindow {
                     self.blink.stop();
                 }
                 self.input(input);
+                self.sync_script_state();
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -539,6 +605,7 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.hide_sidebar_ui();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
                 &mut self.blink,
@@ -549,9 +616,6 @@ impl AttachedWindow {
             return Ok(());
         }
         let dpi = dpi(&self.window);
-        self.visual
-            .renderer
-            .set_fullscreen_layout(self.window.fullscreen().is_some());
         if self.size != (w, h, dpi) {
             self.visual.renderer.resize(w, h, dpi)?;
             self.size = (w, h, dpi);
@@ -569,6 +633,8 @@ impl AttachedWindow {
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
         }
+        self.place_sidebar_ui();
+        self.sync_script_state();
         self.window.request_redraw();
         Ok(())
     }
@@ -683,6 +749,15 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         self.run_deferred_keys();
+        self.poll_sidebar_retry(now);
+        if self
+            .options
+            .shell_handlers
+            .deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.poll_script(now);
+        }
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,
@@ -710,6 +785,8 @@ impl AttachedWindow {
             self.software_retry,
             self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
+            self.sidebar_retry_at(),
+            self.options.shell_handlers.deadline(),
         ]
         .into_iter()
         .flatten()

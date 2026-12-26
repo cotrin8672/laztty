@@ -23,7 +23,7 @@ pub(super) fn append_cards(
     split: SplitLayers<'_>,
 ) {
     let (width, height) = style.placement.viewport;
-    let limit = [width, height.min(card_style.bottom)];
+    let limit = [width, height];
     let content_limit = limit.map(|v| v.saturating_sub(card_style.inset));
     let clipped_edges = |clip: ExtentRect| {
         let mut edges = clip.to_edges();
@@ -102,14 +102,13 @@ pub(super) fn append_cards(
         .collect();
     // The grid holds whole cells, so up to a cell less one pixel remains past its
     // last row and column. Cards on those edges absorb it, leaving the same
-    // backdrop gap at every outer edge instead of a band above the footer.
+    // backdrop gap at every outer edge.
     let grid_end = style
         .placement
         .clip_grid(style.grid_size, style.cell_size)
         .map(clipped_edges)
         .map(|edges| [edges.right, edges.bottom]);
     let outer_end = limit.map(|v| v.saturating_sub(card_style.top_gutter()));
-    let aperture_top = card_style.aperture_top();
     let radius = CardStyle::pixels(10, card_style.dpi) as f32;
     // Composite a balanced darker glass tint over each pane card so cards stand
     // out cleanly from the outer Acrylic bezel while keeping Acrylic open and airy.
@@ -144,11 +143,9 @@ pub(super) fn append_cards(
         // Derive corner_safe from the original outer bounds so advancing the top aperture
         // past content[1] does not produce a negative y_pad or collapse the card radius.
         let corner_safe = corner_safe_radius(original_bounds, content);
-        if aperture_top > 0 {
-            outer[1] = outer[1].max(aperture_top);
-            if outer[1] >= outer[3] {
-                continue;
-            }
+        outer[1] = outer[1].max(card_style.chrome_overlay);
+        if outer[1] >= outer[3] {
+            continue;
         }
         let bounds = outer.map(|v| v as f32);
         let half_side = 0.5 * (bounds[2] - bounds[0]).min(bounds[3] - bounds[1]);
@@ -198,7 +195,6 @@ mod tests {
 
     const CELL: (u32, u32) = (9, 19);
     const INSET: u32 = 14;
-    const FOOTER: u32 = 19;
 
     /// Four columns and three rows at 96 DPI, with spare pixels past the grid.
     fn cards_with_overlay(
@@ -208,7 +204,7 @@ mod tests {
         chrome_overlay: u32,
     ) -> Vec<Card> {
         let width = 2 * INSET + 4 * CELL.0 + extra.0;
-        let height = 1 + 2 * INSET + 3 * CELL.1 + FOOTER + extra.1;
+        let height = 1 + 2 * INSET + 3 * CELL.1 + extra.1;
         let style = BackgroundStyle {
             color: Rgb {
                 r: 10,
@@ -233,7 +229,6 @@ mod tests {
                 b: 255,
             }),
             inset: INSET,
-            bottom: height - FOOTER,
             chrome_overlay,
         };
         let mut cards = Vec::new();
@@ -252,11 +247,11 @@ mod tests {
         assert_eq!(exact[0].bounds, [8., 9., 56., 78.]);
         for extra in [(5, 7), (8, 18), (1, 1)] {
             let card = cards(extra, 15, None)[0];
-            let (width, footer_top) = (64 + extra.0, 86 + extra.1);
+            let (width, height) = (64 + extra.0, 86 + extra.1);
             // 8 px of backdrop on every side: left/top past the 1 px content top, right/bottom.
             assert_eq!(
                 card.bounds,
-                [8., 9., (width - 8) as f32, (footer_top - 8) as f32]
+                [8., 9., (width - 8) as f32, (height - 8) as f32]
             );
             assert_eq!(card.content, [14., 15., 50., 72.], "whole cells only");
         }
@@ -300,12 +295,11 @@ mod tests {
     fn chrome_overlay_moves_card_top_aperture_with_fixed_content_and_radius() {
         let closed = cards_with_overlay((5, 7), 15, None, 0)[0];
         let opened = cards_with_overlay((5, 7), 15, None, 26)[0];
-        // At 96 DPI, inset is 14 px and margin is 6 px, leaving an 8 px top gutter.
         assert_eq!(closed.bounds, [8., 9., 61., 85.]);
         assert_eq!(
             opened.bounds,
-            [8., 34., 61., 85.],
-            "only the top outline advances to overlay bottom (26) + top gutter (8)"
+            [8., 26., 61., 85.],
+            "the top outline meets the button band without an extra gutter"
         );
         assert_eq!(
             opened.content, closed.content,
@@ -325,7 +319,7 @@ mod tests {
             "NDC top moves down with the aperture"
         );
 
-        let covered = cards_with_overlay((5, 7), 15, None, 80);
+        let covered = cards_with_overlay((5, 7), 15, None, 85);
         assert!(covered.is_empty(), "completely covered card is skipped");
     }
 }

@@ -40,14 +40,7 @@ fn listing_recovery_and_discard_preserve_the_exact_generation() {
                 argv: vec![],
                 program_resume: true,
                 ssh_host: None,
-                resume_rules: vec![ProgramRule {
-                    image: r"C:\apps\editor.exe".into(),
-                    cwd_under: r"C:\work".into(),
-                    args: vec![
-                        ProgramArgument::Literal("--session".into()),
-                        ProgramArgument::Uuid,
-                    ],
-                }],
+                resume_auto: true,
                 default_command: vec!["pwsh".into(), "-NoLogo".into()],
                 cwd: r"C:\作業".into(),
                 env: vec![],
@@ -55,6 +48,8 @@ fn listing_recovery_and_discard_preserve_the_exact_generation() {
                 cell_px: (9, 18),
                 color: ColorOutput::Auto,
                 kitty_graphics: Default::default(),
+                terminal_settings: Default::default(),
+                shell_env: Default::default(),
                 style: None,
             },
         };
@@ -62,18 +57,11 @@ fn listing_recovery_and_discard_preserve_the_exact_generation() {
             panic!("expected recovery request");
         };
         assert_eq!(target, entry.target);
-        assert!(launch.program_resume);
-        assert_eq!(
-            launch.resume_rules[0].args,
-            [
-                ProgramArgument::Literal("--session".into()),
-                ProgramArgument::Uuid
-            ]
-        );
+        assert!(launch.program_resume && launch.resume_auto);
         launch.program_resume = false;
-        launch.resume_rules.clear();
+        launch.resume_auto = false;
         let legacy = decode::<serde_json::Value>(&launch, codec);
-        assert!(legacy.get("resume_rules").is_none());
+        assert!(legacy.get("resume_auto").is_none());
         assert!(legacy.get("program_resume").is_none());
         assert!(!decode::<Launch>(&legacy, codec).program_resume);
         assert_eq!(launch.default_command, ["pwsh", "-NoLogo"]);

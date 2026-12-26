@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn blank_cell_preserves_colors_and_is_an_unstyled_single_column() {
+    let fg = Rgb { r: 1, g: 2, b: 3 };
+    let bg = Rgb { r: 4, g: 5, b: 6 };
+    for default_background in [true, false] {
+        let cell = Cell::blank(fg, bg, default_background);
+        assert_eq!(
+            (cell.fg, cell.bg, cell.default_background),
+            (fg, bg, default_background)
+        );
+        assert!(cell.text.is_empty() && cell.underline.is_none());
+        assert!(!cell.bold && !cell.italic && !cell.strikeout);
+        assert!(!cell.wide && !cell.wide_spacer);
+    }
+}
+
+#[test]
 fn updating_user_vars_preserves_published_frames_and_rejects_unbounded_input() {
     let mut current = Arc::new(
         UserVars::from_entries((0..UserVars::MAX_KEYS).map(|i| (i.to_string(), "a".into())))

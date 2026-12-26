@@ -71,6 +71,7 @@ pub(crate) struct Display {
     pub progress: Option<TerminalProgress>,
     pub program_status: Option<String>,
     pub user_vars: Arc<UserVars>,
+    pub title: String,
 }
 
 impl Display {
@@ -83,20 +84,17 @@ impl Display {
             |frame| frame.scroll_offset,
         );
         let grid = frame.map_or_else(|| screen.ghostty.native().grid_size(), |f| (f.cols, f.rows));
-        let scroll_fraction = frame.map_or_else(
-            || {
-                if scroll_offset < scroll_limit {
-                    screen.scroll_fraction
-                } else {
-                    0.0
-                }
-            },
-            |f| f.scroll_fraction,
-        );
+        let fallback_scroll_fraction = if scroll_offset < scroll_limit {
+            screen.scroll_fraction
+        } else {
+            0.0
+        };
+        let scroll_fraction = frame.map_or(fallback_scroll_fraction, |f| f.scroll_fraction);
         let directory =
             frame.map_or_else(|| screen.directory.display.clone(), |f| f.directory.clone());
         let progress = frame.map_or_else(|| screen.displayed_progress(), |f| f.progress);
         let user_vars = frame.map_or_else(|| screen.user_vars.clone(), |f| f.user_vars.clone());
+        let title = frame.map_or_else(|| screen.title.clone(), |f| f.title.clone());
         Self {
             revision: screen.revision,
             grid,
@@ -108,6 +106,7 @@ impl Display {
             progress,
             program_status: screen.program_status.summary(),
             user_vars,
+            title,
         }
     }
 }

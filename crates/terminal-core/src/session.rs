@@ -18,6 +18,10 @@ impl TerminalSession {
         self.latest_display().user_vars.clone()
     }
 
+    pub fn title(&self) -> String {
+        self.latest_display().title.clone()
+    }
+
     /// Limit notifications during continuous PTY output to the host display's refresh rate.
     /// Consumers without a display continue receiving changes immediately.
     pub fn set_output_refresh_rate(&self, hz: u32) {
@@ -63,12 +67,22 @@ impl TerminalSession {
         });
     }
 
-    pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16]) {
+    /// Set the 16 configured colors. With `generate_extended`, indices
+    /// 16–255 are interpolated from them and the default colors.
+    pub fn set_ansi_palette(&self, palette: [Option<Rgb>; 16], generate_extended: bool) {
         self.worker.update(true, move |screen| {
             screen.configured_colors.ansi = palette;
+            screen.configured_colors.generate_extended = generate_extended;
             screen.apply_ghostty_colors();
             ((), true)
         });
+    }
+
+    /// Tell a program that asked for color updates (mode 2031) that the
+    /// configured colors changed. Programs re-query the colors they need.
+    pub fn report_color_scheme_change(&self) {
+        self.worker
+            .update_and_reply(|screen| screen.queue_color_scheme_change());
     }
 
     pub fn modes(&self) -> Modes {

@@ -19,6 +19,7 @@ fn display_reload(default_command: Vec<String>) -> Command {
             foreground: Some(COLOR),
             background: None,
             ansi: [None; 16],
+            generate_extended: false,
             cursor: CursorShape::Beam,
             cursor_blinking: false,
             cursor_foreground: None,
@@ -29,6 +30,8 @@ fn display_reload(default_command: Vec<String>) -> Command {
         palette_changed: true,
         color: ColorOutput::Auto,
         kitty_graphics: KittyGraphicsOptions::default(),
+        terminal_settings: Default::default(),
+        shell_env: Default::default(),
         filter: Default::default(),
     }))
 }
@@ -354,6 +357,7 @@ fn command_policy(command: &Command) -> Outcome {
         | Command::DecideProgram { .. }
         | Command::FocusDirection(_)
         | Command::FocusTab(_)
+        | Command::FocusTabById(_)
         | Command::RelativeTab(_)
         | Command::NewTab
         | Command::OpenSsh(_)
@@ -363,6 +367,7 @@ fn command_policy(command: &Command) -> Outcome {
         | Command::AdjustPane { .. }
         | Command::ClosePane(_)
         | Command::CloseTab { .. }
+        | Command::CloseTabById(_)
         | Command::TakeSize
         | Command::History { .. }
         | Command::CopyOutput { .. }
@@ -378,9 +383,12 @@ fn request_policy(request: &Request) -> Outcome {
         Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
             Outcome::Recovery
         }
-        Request::Create { .. } | Request::CreateAuto { .. } | Request::WatchView { .. } => {
-            Outcome::HostDesktop
-        }
+        Request::Create { .. }
+        | Request::CreateAuto { .. }
+        | Request::WatchView { .. }
+        | Request::ListViews { .. }
+        | Request::InvokeView { .. }
+        | Request::ViewActionResult { .. } => Outcome::HostDesktop,
         Request::Command { command, .. } | Request::PaneCommand { command, .. } => {
             command_policy(command)
         }
@@ -430,6 +438,27 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
         ));
         for (request, expected) in [
             (
+                Request::ListViews { name: NAME.into() },
+                "window control requires a local logon owner",
+            ),
+            (
+                Request::InvokeView {
+                    name: NAME.into(),
+                    session_id: "test".into(),
+                    view_id: 1,
+                    pane_id: None,
+                    action: wire::ViewAction::ResetFontSize,
+                },
+                "window control requires a local logon owner",
+            ),
+            (
+                Request::ViewActionResult {
+                    ticket: 1,
+                    error: None,
+                },
+                "window control requires a local logon owner",
+            ),
+            (
                 Request::WatchView { hwnd: 0 },
                 "watching a native window requires the host desktop",
             ),
@@ -457,6 +486,65 @@ fn bridge_cannot_create_a_session_or_publish_a_native_host_window() {
             control_request(&mut bridge, Request::Close { name: NAME.into() }),
             Reply::Ok
         ));
+    });
+}
+
+#[test]
+fn ssh_window_stream_cannot_acknowledge_local_view_actions() {
+    let mut h = Harness::new();
+    h.server.scope = Scope::SshShare;
+    let mut seed = None;
+    h.ok(
+        &mut seed,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    thread::scope(|tasks| {
+        let (mut listener, mut bridge) = window_test_pair();
+        let server = &h.server;
+        let serving = tasks.spawn(move || {
+            server.serve(
+                &mut listener,
+                Scope::SshShare,
+                Access::Owner,
+                std::process::id(),
+            )
+        });
+        connect(&mut bridge, true, false);
+        assert!(matches!(
+            control_request(&mut bridge, Request::Attach { name: NAME.into() }),
+            Reply::Ok
+        ));
+        assert!(matches!(
+            control_request(&mut bridge, Request::StartWindow),
+            Reply::Ok
+        ));
+        write_live(
+            &mut bridge,
+            Request::ViewActionResult {
+                ticket: 1,
+                error: None,
+            },
+        );
+        // The invalid acknowledgment must close the stream, not be ignored and permit a new view.
+        let result = wire::write_with(
+            &mut bridge,
+            &Request::PollCells {
+                after: None,
+                resync: true,
+            },
+            BINARY,
+        )
+        .and_then(|()| {
+            wire::WindowReader::default()
+                .read(&mut bridge, BINARY, |_| anyhow::bail!("unexpected push"))
+        });
+        drop(bridge);
+        assert!(result.is_err());
+        let error = serving.join().unwrap().err().unwrap();
+        assert!(error.to_string().contains("not a local native window"));
     });
 }
 
@@ -542,6 +630,7 @@ fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
     let watch = wire::ShellEventFilter {
         user_vars: BTreeSet::from(["status".to_owned()]),
         command_finished: true,
+        desktop_notifications: false,
     };
     assert!(matches!(
         control_request(pipe, Request::WatchShellEvents(watch)),
@@ -550,21 +639,20 @@ fn check_service_requests(pipe: &mut Pipe, peer: MatrixPeer, pane: u64) {
     let invalid = wire::ShellEventFilter {
         user_vars: BTreeSet::from([String::new()]),
         command_finished: false,
+        desktop_notifications: false,
     };
     expect_error(
         pipe,
         Request::WatchShellEvents(invalid),
         "invalid user variable name",
     );
-    write_live(
+    expect_error(
         pipe,
         Request::PollCells {
             after: None,
             resync: true,
         },
-    );
-    assert!(
-        matches!(laztty_wire::read_view_with::<Reply>(pipe, BINARY).unwrap(), Reply::Snapshot(s) if s.active == pane)
+        "start a session window before requesting a view",
     );
     match control_request(
         pipe,
@@ -713,14 +801,7 @@ impl MatrixWindow<'_> {
     }
 
     fn focus(&mut self, focused: bool, epoch: u64) {
-        write_live(
-            self.pipe,
-            Request::WindowFocus {
-                focused,
-                epoch,
-                clipboard_transfer: false,
-            },
-        );
+        write_live(self.pipe, Request::WindowFocus { focused, epoch });
         self.update(None);
     }
 
@@ -792,7 +873,6 @@ fn check_view_requests(window: &mut MatrixWindow<'_>) {
     write_live(
         window.pipe,
         Request::Scroll {
-            after: None,
             layout: window.view.layout_revision,
             scroll: wire::WheelScroll {
                 pane,
@@ -1046,9 +1126,12 @@ fn check_view_layout(window: &mut MatrixWindow<'_>) {
         window.view.labels[window.view.tab].ssh_host.as_deref(),
         Some(SSH_PROBE)
     );
+    let closing = window.view.labels[0].id.expect("tab IDs are reported");
+    window.command(Command::CloseTabById(closing), None);
+    assert_eq!(window.view.tabs, 2);
     assert_eq!(
         window.seen.len(),
-        24,
+        25,
         "every Command variant must have a live probe"
     );
 }

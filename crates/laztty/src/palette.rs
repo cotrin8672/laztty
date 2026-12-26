@@ -1,4 +1,4 @@
-use crate::cell_row::{blank, write_text};
+use crate::cell_row::write_text;
 use crate::config::{Action, KeyMap, LaunchCommand};
 use laztty_session::Direction;
 use laztty_terminal_api::{Cell, Cursor, CursorShape, Frame, Rgb, SmolStr};
@@ -344,8 +344,8 @@ impl CommandPalette {
                 },
             )
         };
-        let normal = blank(fg, bg, launcher);
-        let highlight = blank(bg, fg, false);
+        let normal = Cell::blank(fg, bg, launcher);
+        let highlight = Cell::blank(bg, fg, false);
         let cells = frame.cells_mut();
         if launcher {
             cells.fill(normal.clone());

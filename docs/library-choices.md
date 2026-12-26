@@ -2,7 +2,7 @@
 
 ## Rune の端末描画
 
-Rune の公開 API を既存の Windows ホストから使用する。端末のカーソル・選択・画像・フォーカスは laztty の状態を使い、Rune に書体・組版・GPU 描画を渡す。Rune が保守する依存パッチは Cargo で固定する。[依存定義](../Cargo.toml) · [描画経路](rendering.md)
+Rune の公開 API を既存の Windows ホストから使用する。端末のカーソル・選択・画像・フォーカスは laztty の状態を使い、Rune に書体・組版・DX12 描画を渡す。描画は `rune-gpu` の DX12 バックエンドと `rune-text` のテキスト API を使い、`wgpu` は使わない。`winit` はウィンドウ・入力管理に残す。[依存定義](../crates/terminal-render/Cargo.toml) · [描画経路](rendering.md)
 
 ## 以前の Sugarloaf 版の選定記録
 
@@ -61,6 +61,6 @@ WezTerm と同じ字形処理を使う案では `wezterm-font` の `blocking_sha
 
 Nushell 0.114.1 を実際の ConPTY で起動し、同じ入力を両エンコーダーで送った。比較時の laztty は `┌────┐🙂🙂🙂é𠮷👩🏽‍💻` をそのまま保存した。`termwiz::KeyCode::encode` の Win32 モードでは `🙂🙂🙂e𠮷👩🏽💻` になり、Shift+Enter でコマンドが即座に実行された。比較時の laztty の検索では、結合文字単体や絵文字列の一部からセル全体を選択できた。[Ghostty への移行と再検証](vt-engines.md)
 
-## Lua 設定
+## TypeScript 設定
 
-`mlua` の vendored Lua 5.4 と Serde を使い、設定用の Lua インストールを不要にしている。[設定 API](../guide/docs/config/index.md)
+`rune-psychoscript` と `oxc` の TypeScript パーサー、Serde を使い、設定用の Node.js などのインストールを不要にしている。[設定 API](../guide/docs/customize/config.md)

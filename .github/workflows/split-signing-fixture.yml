@@ -14,6 +14,10 @@ on:
       - 'crates/laztty/src/session_pipe/build.rs'
       - 'tools/release_version.py'
       - 'tools/stage_split_release.py'
+      - 'tools/release_candidate.py'
+      - 'tools/release_tag.py'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/scoop-autoupdate.yml'
 
 permissions:
   contents: read
@@ -21,15 +25,13 @@ permissions:
 jobs:
   fixture:
     runs-on: windows-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-build
         with:
-          build-cache-scope: split-fixture-debug
+          build-cache-scope: distribution-fixture
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ScoopInstaller/Scoop

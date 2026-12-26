@@ -25,7 +25,7 @@ from websocket import create_connection
 from distribution_desktop import fixture, pane_input
 from distribution_desktop.captured_release import verify_capture
 from distribution_desktop.bundle import (
-    RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_runtime_manifest,
+    RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_generation_manifest,
 )
 from distribution_desktop.pointer_evidence import POINTER_TRACE, use_hosted_cursor_alignment, verify_click
 from distribution_desktop.wheel_capture import visible_client
@@ -352,7 +352,7 @@ class Motion:
         if len(browsers) != 1:
             raise RuntimeError(f"Expected one local WebView2 browser for GUI {self.window.pid}, found {browsers}")
         self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=browsers[0],
-                           loaded_runtime=loaded_runtime(owner, binaries, localappdata=self.case))
+                           loaded_runtime=loaded_runtime(owner, binaries))
         browser = WebView(self.window, port)
         try:
             self.report["webview"] = browser.state()
@@ -387,7 +387,7 @@ class Motion:
 
 def run_motion(args, case, binaries, port, report, output, cols):
     binary = Path(binaries["laztty.exe"]["path"])
-    build = binaries["laztty.exe"]["sha256"]
+    build = report["runtime_identity"]["generation_id"]
     try:
         with pane_input.session_server(binary, case, output, build, "motion", port=port) as (owner, desktop):
             log = output / "webview-input.log"
@@ -422,9 +422,9 @@ def run(args, report, output):
     check(set_thread_dpi(ct.c_void_p(-4)))  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
     with TemporaryDirectory(prefix="laztty-desktop-") as directory:
         case = Path(directory)
-        binaries = extract(args.archive, case / "bundle")
+        binaries = extract(args.archive, case / "bundle", allow_split=True)
         report["binaries"] = binaries
-        report["runtime_identity"] = verify_runtime_manifest(case / "bundle", binaries)
+        report["runtime_identity"] = verify_generation_manifest(case / "bundle", binaries)
         cols = fixture.HOSTED_MOTION_COLS if use_hosted_cursor_alignment(args.configure_hosted_runner) else fixture.COLS
         fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards, cols=cols)
         with socket.socket() as reservation:

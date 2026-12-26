@@ -391,6 +391,7 @@ mod tests {
             assert!(matches!(
                 session
                     .control(Control::Split {
+                        select: false,
                         pane_id: pane,
                         direction: Direction::Right,
                         cwd: cwd.clone(),
@@ -402,6 +403,9 @@ mod tests {
             assert!(matches!(
                 session
                     .control(Control::NewTab {
+                        source_pane: None,
+                        select: false,
+                        ssh_host: None,
                         cwd,
                         argv: Vec::new()
                     })
@@ -509,7 +513,7 @@ mod tests {
             .store
             .as_ref()
             .unwrap()
-            .list_recoverable()
+            .list_saved()
             .unwrap();
         assert_eq!(entries.len(), 2);
         for entry in entries {

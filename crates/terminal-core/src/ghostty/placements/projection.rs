@@ -58,7 +58,6 @@ impl Anchor {
             parent_offset_x: inherited.0,
             parent_offset_y: inherited.1,
             viewport_fixed: origin.fixed,
-            interactive: Some(true),
         })
     }
 }

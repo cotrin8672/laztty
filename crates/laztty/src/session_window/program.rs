@@ -2,12 +2,25 @@
 mod dialog;
 
 use super::{AttachedWindow, hwnd};
-use crate::session_wire::{Command, Input, ProgramAction, ProgramPrompt};
+use crate::{
+    config::ResumeChoice,
+    session_wire::{Command, Input, ProgramAction, ProgramPrompt},
+};
 use std::fmt::Write;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus},
 };
+
+/// The answer a resume function gives without the dialog, if any. "auto"
+/// asks the server to run the candidate; the server re-checks it first.
+fn scripted_action(choice: ResumeChoice) -> Option<ProgramAction> {
+    match choice {
+        ResumeChoice::Ask => None,
+        ResumeChoice::Skip => Some(ProgramAction::Shell),
+        ResumeChoice::Auto => Some(ProgramAction::Automatic),
+    }
+}
 
 fn owns_focus(owner: HWND) -> bool {
     // winit also requires WM_NCACTIVATE, which a private desktop can omit
@@ -115,13 +128,13 @@ impl AttachedWindow {
         let action = if self.can_review(&prompt)
             && let Ok(owner) = hwnd(&self.window)
         {
-            if self
+            let choice = self
                 .resume_review
                 .as_mut()
-                .is_some_and(|r| r.skips(&prompt))
-            {
+                .map_or(ResumeChoice::Ask, |r| r.decide(&prompt));
+            if let Some(action) = scripted_action(choice) {
                 if owns_focus(owner) {
-                    ProgramAction::Shell
+                    action
                 } else {
                     ProgramAction::Cancel
                 }
@@ -208,10 +221,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_skip_and_auto_bypass_the_dialog_and_auto_never_means_resume() {
+        assert_eq!(scripted_action(ResumeChoice::Ask), None);
+        assert_eq!(
+            scripted_action(ResumeChoice::Skip),
+            Some(ProgramAction::Shell)
+        );
+        // `Resume` is the user's own answer and skips the server's gate.
+        assert_eq!(
+            scripted_action(ResumeChoice::Auto),
+            Some(ProgramAction::Automatic)
+        );
+    }
+
+    #[test]
     fn modal_blur_cannot_expire_a_decision_or_hide_a_real_focus_loss() {
         let mut focus = ReviewFocus::default();
         for action in [
             ProgramAction::Resume,
+            ProgramAction::Automatic,
             ProgramAction::Shell,
             ProgramAction::Cancel,
         ] {

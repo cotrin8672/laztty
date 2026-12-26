@@ -1,20 +1,13 @@
 use super::Action;
 use anyhow::{Context, Result, ensure};
 use laztty_terminal_api::KeyModifiers;
-use serde::Deserialize;
 use std::collections::HashMap;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyTableActivation {
     pub name: String,
-    #[serde(default = "default_true")]
     pub one_shot: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 type Chord = (u16, u8);
@@ -23,13 +16,13 @@ const ALT: u8 = 2;
 const CTRL: u8 = 4;
 const SUPER: u8 = 8;
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub(super) struct Binding {
-    keys: Vec<(String, u8)>,
+    pub(super) keys: Vec<(String, u8)>,
     pub(super) lhs: String,
     pub(super) action: Action,
     pub(super) desc: Option<String>,
+    pub(super) nowait: bool,
 }
 
 fn chord(key: &str, mask: u8) -> Result<Chord> {
@@ -87,8 +80,7 @@ pub(crate) fn chord_pressed(vk: u16, mods: KeyModifiers) -> Chord {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PrintableShortcut {
     pub vk: u16,
     pub shift: bool,
@@ -166,16 +158,22 @@ impl KeyMap {
         let Some(table) = self.tables.get(mode) else {
             return (None, false);
         };
-        let exact = table.get(keys).map(|b| &b.action);
-        let longer = table
-            .range::<[Chord], _>((Excluded(keys), Unbounded))
-            .next()
-            .is_some_and(|(k, _)| k.starts_with(keys));
+        let exact_binding = table.get(keys);
+        let exact = exact_binding.map(|binding| &binding.action);
+        let longer = !exact_binding.is_some_and(|binding| binding.nowait)
+            && table
+                .range::<[Chord], _>((Excluded(keys), Unbounded))
+                .next()
+                .is_some_and(|(k, _)| k.starts_with(keys));
         (exact, longer)
     }
     pub fn lookup(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.table_lookup("n", vk, mods)
     }
+    pub(crate) fn has_table(&self, name: &str) -> bool {
+        self.tables.contains_key(name)
+    }
+
     pub fn table_lookup(&self, name: &str, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.matching(name, &[chord_pressed(vk, mods)]).0
     }

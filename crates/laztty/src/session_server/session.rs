@@ -1,6 +1,8 @@
 use crate::lock_or_recover;
 mod command;
 mod control;
+mod view_control;
+pub(super) use view_control::ViewActions;
 pub(super) mod history;
 mod interaction;
 mod program;
@@ -89,6 +91,7 @@ struct Live {
 }
 
 pub(super) struct Services {
+    pub scope: crate::session_pipe::Scope,
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
 }
@@ -125,6 +128,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.scope,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -228,8 +232,19 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
+            reply,
+            ControlReply::Closed {
+                session_ended: true
+            }
+        ) {
+            self.finish_close(guard)?;
+            return Ok(reply);
+        }
+        if matches!(
             &reply,
-            ControlReply::Created { .. }
+            ControlReply::Closed { .. }
+                | ControlReply::Activated { moved: true }
+                | ControlReply::Created { .. }
                 | ControlReply::Focused { moved: true }
                 | ControlReply::Resized { resized: true }
         ) {
@@ -240,7 +255,13 @@ impl Session {
             {
                 window.notify();
             }
-            self.save_layout(guard, matches!(reply, ControlReply::Created { .. }))?;
+            self.save_layout(
+                guard,
+                matches!(
+                    reply,
+                    ControlReply::Created { .. } | ControlReply::Closed { .. }
+                ),
+            )?;
         }
         Ok(reply)
     }
@@ -317,7 +338,7 @@ impl Session {
         live.launch.surfaces.request(id, request, &live.mux)
     }
 
-    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64, transfer: bool) -> Result<()> {
+    pub fn focus_window(&self, id: u64, focused: bool, epoch: u64) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let view = live.views.get_mut(&id).context("attachment has ended")?;
@@ -328,7 +349,7 @@ impl Session {
         live.launch.notify_ready();
         live.programs.focus(id, focused);
         live.clipboard
-            .focus(id, view.location.pane, focused.then_some(epoch), transfer);
+            .focus(id, view.location.pane, focused.then_some(epoch));
         view.wake.notify();
         Ok(())
     }
@@ -495,50 +516,22 @@ impl Session {
         Ok((reply, ended))
     }
 
-    pub fn poll(
-        &self,
-        id: u64,
-        after: Option<u64>,
-        scroll: Option<(u64, WheelScroll)>,
-    ) -> Result<Reply> {
-        match self.poll_with_cache(id, after, scroll, None, false)? {
-            PollOutcome::Snapshot { snapshot, .. } => Ok(Reply::Snapshot(snapshot)),
-            PollOutcome::Unchanged { .. } => Ok(Reply::Unchanged),
-            PollOutcome::Ended => Ok(Reply::Ended),
-        }
-    }
-
     pub fn poll_view(
         &self,
         id: u64,
         after: Option<u64>,
         image_cache: Option<&WireImageMetaCache>,
-        cell_deltas: bool,
-    ) -> Result<PollOutcome> {
-        self.poll_with_cache(id, after, None, image_cache, cell_deltas)
-    }
-
-    fn poll_with_cache(
-        &self,
-        id: u64,
-        after: Option<u64>,
-        scroll: Option<(u64, WheelScroll)>,
-        image_cache: Option<&WireImageMetaCache>,
-        cell_deltas: bool,
     ) -> Result<PollOutcome> {
         let (capture, deadline) = {
             let mut guard = self.lock_live();
             let Some(live) = guard.as_mut() else {
                 return Ok(PollOutcome::Ended);
             };
-            if let Some((layout, scroll)) = scroll {
-                live.apply_scroll(id, layout, scroll)?;
-            }
             live.capture(id, after)?
         };
         match capture {
             Some(capture) => {
-                let (snapshot, sent_assets) = capture.encode(image_cache, after, cell_deltas)?;
+                let (snapshot, sent_assets) = capture.encode(image_cache, after)?;
                 Ok(PollOutcome::Snapshot {
                     snapshot,
                     sent_assets,
@@ -569,8 +562,19 @@ impl Live {
                 .user_vars
                 .extend(view.shell_event_filter.user_vars.iter().cloned());
             filter.command_finished |= view.shell_event_filter.command_finished;
+            filter.desktop_notifications |= view.shell_event_filter.desktop_notifications;
         }
         self.launch.watch_shell_events(filter);
+    }
+
+    fn shell_event_view(&self, event: &PaneEvent) -> Option<u64> {
+        if !matches!(
+            event.event,
+            laztty_terminal_api::ShellEvent::DesktopNotification { .. }
+        ) {
+            return self.focused_view(event.pane_id);
+        }
+        super::view::notification_recipient(&self.views, event.pane_id)
     }
 
     fn collect_shell_events(&mut self) -> Vec<u64> {
@@ -581,7 +585,7 @@ impl Live {
             .try_iter()
             .take(SHELL_EVENT_QUEUE_CAPACITY)
         {
-            if let Some(id) = self.focused_view(event.pane_id)
+            if let Some(id) = self.shell_event_view(&event)
                 && let Some(view) = self.views.get_mut(&id)
                 && view.shell_event_filter.accepts(&event.event)
                 && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY
@@ -979,6 +983,7 @@ fn sync_active_tab_label(
         return;
     };
     label.progress = frame.progress;
+    label.title = Some(frame.title.clone());
     if let Some(directory) = &frame.directory {
         label.directory = directory.to_string();
     }
@@ -998,6 +1003,8 @@ fn hash_tab_labels(labels: &[TabSummary]) -> u64 {
             .map(|p| (p.state as u8, p.percent))
             .hash(&mut hasher);
         tab.ssh_host.hash(&mut hasher);
+        tab.id.hash(&mut hasher);
+        tab.title.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -1030,7 +1037,6 @@ impl Capture {
         mut self,
         image_cache: Option<&WireImageMetaCache>,
         after: Option<u64>,
-        cell_deltas: bool,
     ) -> Result<(Snapshot, Vec<WireImageSent>)> {
         // This lock belongs to this attachment's encoding cache. The live
         // session lock is already released and other attachments can encode.
@@ -1042,12 +1048,11 @@ impl Capture {
             grid: self.grid,
         };
         let base = after.filter(|revision| {
-            cell_deltas
-                && cache.epoch
-                    == Some(CellEpoch {
-                        revision: *revision,
-                        ..epoch
-                    })
+            cache.epoch
+                == Some(CellEpoch {
+                    revision: *revision,
+                    ..epoch
+                })
         });
         let dormant = &self.dormant;
         let encode = |frames: &[(PanePlacement, Frame, FrameHistory)]| {
@@ -1077,11 +1082,11 @@ impl Capture {
                     previous.remove(&pane.id),
                     &mut remaining,
                 )?;
-                pane.frame.cache_cells = cell_deltas;
+                pane.frame.cache_cells = true;
                 Some((pane.id, cells))
             })
             .collect();
-        cache.epoch = cell_deltas.then_some(epoch);
+        cache.epoch = Some(epoch);
         Ok((
             Snapshot {
                 revision: self.revision,
@@ -1179,6 +1184,8 @@ mod tests {
             program_status: None,
             progress,
             ssh_host: None,
+            id: None,
+            title: None,
         }
     }
 
@@ -1232,7 +1239,7 @@ mod tests {
             shell_events: Vec::new(),
             surfaces: Vec::new(),
         };
-        let (snapshot, _) = capture.encode(None, None, false).unwrap();
+        let (snapshot, _) = capture.encode(None, None).unwrap();
         assert_eq!(snapshot.panes[0].frame.cell_count(), 6);
         assert!(crate::session_wire::fits_cell_limit(
             &snapshot.panes,
@@ -1260,26 +1267,23 @@ mod tests {
             surfaces: vec![],
         };
 
-        for (revision, after, layout, tab, offer_deltas, expected) in [
-            (5, None, 1, 0, true, None),
-            (6, Some(4), 1, 0, true, None),
-            (7, Some(6), 1, 0, true, Some(6)),
-            (8, Some(7), 2, 0, true, None),
-            (9, Some(8), 2, 1, true, None),
-            (10, Some(9), 2, 1, false, None),
-            (11, Some(10), 2, 1, true, None),
-            (12, Some(11), 2, 1, true, Some(11)),
+        for (revision, after, layout, tab, expected) in [
+            (5, None, 1, 0, None),
+            (6, Some(4), 1, 0, None),
+            (7, Some(6), 1, 0, Some(6)),
+            (8, Some(7), 2, 0, None),
+            (9, Some(8), 2, 1, None),
+            (10, Some(9), 2, 1, Some(9)),
+            (11, Some(10), 2, 1, Some(10)),
+            (12, Some(11), 2, 1, Some(11)),
         ] {
-            let (snapshot, _) = capture(revision, layout, tab)
-                .encode(None, after, offer_deltas)
-                .unwrap();
-            let value = serde_json::to_value(&snapshot.panes[0].frame).unwrap();
+            let (snapshot, _) = capture(revision, layout, tab).encode(None, after).unwrap();
             assert_eq!(
-                value["cell_delta"]["base"].as_u64(),
+                snapshot.panes[0].frame.cell_delta_base_for_test(),
                 expected,
                 "revision {revision}"
             );
-            assert_eq!(snapshot.panes[0].frame.cache_cells, offer_deltas);
+            assert!(snapshot.panes[0].frame.cache_cells);
         }
     }
 

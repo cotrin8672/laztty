@@ -29,11 +29,14 @@ PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE)
 def cargo_argv(binary, feature, image_version):
     if ROLES[feature][0] != binary:
         raise ValueError(f"{feature}: wrong binary target")
-    return ["cargo", "rustc", *split_options(feature), "--target", TARGET, "--bin", binary,
+    # Without --target, output goes to target/<dir>/fixture, covered by the existing Cargo cache globs target/cargo-ci/*/deps.
+    return ["cargo", "rustc", "--profile", "fixture", *split_options(feature), "--bin", binary,
             "--message-format=json-render-diagnostics", "--", "-C", f"link-arg=/VERSION:{image_version}"]
 
 
 def cargo_image(binary, feature, image_version, env):
+    if env.get("CARGO_BUILD_TARGET", TARGET) != TARGET:
+        raise ValueError(f"requires a native {TARGET} compiler")
     result = subprocess.run(cargo_argv(binary, feature, image_version), cwd=ROOT, env=env,
                             text=True, encoding="utf-8", stdout=subprocess.PIPE, check=True)
     return split_artifact(result.stdout, feature, debug_assertions=True).read_bytes()
@@ -49,7 +52,7 @@ def build_environment(key):
             "-Root", str(ROOT / "target/ghostty-native"), "-AsJson",
         ], cwd=ROOT, encoding="utf-8"))
         env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
-    env.update({FIXTURE_KEY: key, "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "true"})
+    env.update({FIXTURE_KEY: key})
     return env
 
 
@@ -85,7 +88,7 @@ def package_fixture(source, dest, signing_key):
             if machine != 0x8664:
                 raise RuntimeError(f"{name} must be a Windows x64 image")
     hashes = {name: sha256(source / name) for name in IMAGES}
-    body = encode_runtime_manifest(hashes, split=True).encode("utf-8")
+    body = encode_runtime_manifest(hashes).encode("utf-8")
     (source / RUNTIME_MANIFEST).write_bytes(body)
     (source / SIGNATURE).write_bytes(signing_key.sign(body))
     archive = dest / ARCHIVE
@@ -110,7 +113,7 @@ def build_fixture(dest, signing_key, image_version, env):
     server = cargo_image("laztty-server", "server-bin", image_version, env)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        stage_distribution(client, "x64", stage, write_runtime_manifest=False)
+        stage_distribution(client, "x64", stage)
         (stage / SERVER_IMAGE).write_bytes(server)
         return package_fixture(stage, dest, signing_key)
 
@@ -133,6 +136,14 @@ def scoop_smoke(archive):
     verify_installed(archive, scoop / "apps/laztty/current", scoop / "shims")
 
 
+def build_development(dest):
+    """Build a single non-publishable generation, reusing the signed fixture layout."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    return build_fixture(dest, key, "8.1", build_environment(key.public_key().public_bytes_raw().hex()))
+
+
 def run_native(legacy, a, b, legacy_sha256):
     harness = ROOT / "tools/check_session_generations_windows.py"
     a_sha256 = sha256(a)
@@ -150,6 +161,8 @@ def run_native(legacy, a, b, legacy_sha256):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="new directory for non-release fixtures")
+    parser.add_argument("--one-generation", action="store_true",
+                        help="build one signed development ZIP, not a rollout or two-generation test")
     parser.add_argument("--check-scoop", action="store_true", help="run the isolated, pinned Scoop checkout")
     parser.add_argument("--check-managed-connect", action="store_true",
                         help="verify a signed pair in an elevated, isolated hosted job only")
@@ -162,6 +175,8 @@ def main():
         parser.error("requires native x64 Windows and Rust MSVC")
     if (args.legacy_zip is None) != (args.legacy_sha256 is None):
         parser.error("--legacy-zip and --legacy-sha256 must be provided together")
+    if args.one_generation and args.legacy_zip is not None:
+        parser.error("--legacy-zip requires two generations")
     if args.check_managed_connect:
         if args.legacy_zip is not None or not args.expect_source or not args.expect_tree:
             parser.error("managed connect requires --expect-source and --expect-tree, without --legacy-zip")
@@ -180,6 +195,25 @@ def main():
             args.legacy_zip = verified_archive(args.legacy_zip, args.legacy_sha256)
         except (OSError, ValueError) as error:
             parser.error(str(error))
+
+    if args.one_generation:
+        dest = args.out.resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        archive, identity = build_development(dest)
+        if args.check_scoop:
+            scoop_smoke(archive)
+        if args.check_managed_connect:
+            proof = verify_managed_pair(archive, identity["generation_id"])
+            verify_source(ROOT, args.expect_source, args.expect_tree)
+            report = proof | dict(
+                fixture_only=True,
+                generation_id=identity["generation_id"],
+                source_sha=args.expect_source,
+                source_tree=args.expect_tree,
+            )
+            (dest / "smoke.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"{archive} ({identity['generation_id']})")
+        return
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 

@@ -35,6 +35,8 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
             program_status: None,
             progress: None,
             ssh_host: None,
+            id: None,
+            title: None,
         }],
         panes,
         surfaces: Vec::new(),
@@ -46,7 +48,11 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
 
 #[test]
 fn running_only_snapshot_omits_dormant_and_accepts_an_older_sender() {
-    let value = serde_json::to_value(snapshot(1, "running")).unwrap();
+    let mut snapshot = snapshot(1, "running");
+    for pane in &mut snapshot.panes {
+        pane.frame.omit_images();
+    }
+    let value = serde_json::to_value(snapshot).unwrap();
     assert!(value.get("dormant").is_none());
     let decoded: Snapshot = serde_json::from_value(value).unwrap();
     assert!(decoded.dormant.is_empty());
@@ -231,14 +237,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     assert_eq!(text, "Waiting");
     assert_eq!(scene.chrome_foreground(&palette), frame.default_fg);
     assert!(frame.cursor.is_none() && frame.input_position.is_none());
-    assert_eq!(
-        frame.default_bg,
-        Rgb {
-            r: 0x14,
-            g: 0x16,
-            b: 0x1a
-        }
-    );
+    assert_eq!(frame.default_bg, WAITING_BG);
     let cells = frame.cells.clone();
     assert!(std::sync::Arc::ptr_eq(
         &cells,
@@ -411,6 +410,7 @@ fn retains_previous_scene_on_error_and_moves_equal_cell_buffers_on_success() {
     let leading = old.preceding.as_ref().unwrap().cells.as_ptr();
 
     let mut invalid = snapshot(8, "invalid");
+    invalid.panes[1].frame.omit_images();
     let mut wire = serde_json::to_value(&invalid.panes[1].frame).unwrap();
     wire["cells"]["dictionary"][0][3] = json!(128);
     invalid.panes[1].frame = serde_json::from_value(wire).unwrap();

@@ -16,7 +16,9 @@ import winreg
 from PIL import Image, ImageChops
 import psutil
 
-from distribution_desktop.pointer_evidence import enable_native_pointer_log, use_hosted_cursor_alignment
+from distribution_desktop.pointer_evidence import (
+    align_cursor_with_retry, enable_native_pointer_log, use_hosted_cursor_alignment,
+)
 from win32_harness import ProbeTimeout, timeout_scale
 
 
@@ -318,7 +320,7 @@ class PrivateWindow:
                    if environment is None else dict(environment))
             if input_trace is not None:
                 enable_native_pointer_log(env, input_trace, base_filter=trace_filter)
-            launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
+            launch = [str(binary), *arguments, "--config-file", str(case / "laztty.ts")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
             self.thread_id = check(owner(self.hwnd, None))
@@ -439,18 +441,26 @@ class PrivateWindow:
             active = True
             self.focus_terminal()
 
+            def read_cursor():
+                cursor = wt.POINT()
+                check(get_cursor(ct.byref(cursor)))
+                return (cursor.x, cursor.y)
+
             def align_and_post(point):
                 check(set_thread_desktop(self.desktop))
                 check(set_thread_dpi(ct.c_void_p(-4)))
                 self.require_owner()
-                screen, cursor = wt.POINT(*point), wt.POINT()
+                screen = wt.POINT(*point)
                 check(client_to_screen(self.hwnd, ct.byref(screen)))
                 if input_desktop_name() != self.desktop_name or root(from_point(screen), 2) != self.hwnd:
                     raise RuntimeError("Cursor alignment target is not the owned window on the test input desktop")
-                check(set_cursor(screen.x, screen.y))
-                check(get_cursor(ct.byref(cursor)))
-                if (cursor.x, cursor.y) != (screen.x, screen.y) or root(from_point(cursor), 2) != self.hwnd:
-                    raise RuntimeError("Windows cursor did not reach the owned test point")
+                align_cursor_with_retry(
+                    lambda x, y: check(set_cursor(x, y)),
+                    read_cursor,
+                    (screen.x, screen.y),
+                    verify=lambda pos: root(from_point(wt.POINT(*pos)), 2) == self.hwnd,
+                    error_message="Windows cursor did not reach the owned test point",
+                )
                 # Keep the original native button path. A fake move on a
                 # non-input desktop can let WM_MOUSELEAVE beat the press.
                 print(f"Aligned hosted cursor to owned window at {point}", flush=True)
@@ -468,16 +478,12 @@ class PrivateWindow:
                     check(switch(original))
                     if input_desktop_name() != original_name:
                         raise RuntimeError("The original Windows input desktop was not restored")
-                    deadline = time.monotonic() + 1.0
-                    while True:
-                        check(set_cursor(previous.x, previous.y))
-                        restored = wt.POINT()
-                        check(get_cursor(ct.byref(restored)))
-                        if (restored.x, restored.y) == (previous.x, previous.y):
-                            break
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError("The original Windows cursor position was not restored")
-                        time.sleep(.02)
+                    align_cursor_with_retry(
+                        lambda x, y: check(set_cursor(x, y)),
+                        read_cursor,
+                        (previous.x, previous.y),
+                        error_message="The original Windows cursor position was not restored",
+                    )
                     print("Restored hosted input desktop and cursor", flush=True)
             finally:
                 try:

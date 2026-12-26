@@ -63,9 +63,20 @@ impl Owner {
         mut self,
         current: &Self,
         state: &super::Workspace,
+        prior: Option<&super::Workspace>,
     ) -> Result<()> {
-        ensure!(self.build == state.build_id, "inconsistent workspace owner");
-        if let Some(start) = self.restoring.take() {
+        let handoff_interrupted = prior.is_some_and(|prev| {
+            self.build == prev.build_id
+                && prev.last_run_epoch.checked_add(1) == Some(state.last_run_epoch)
+                && state.shutdown_state == super::ShutdownState::Running
+        });
+        ensure!(
+            self.build == state.build_id || handoff_interrupted,
+            "inconsistent workspace owner"
+        );
+        if self.build == state.build_id
+            && let Some(start) = self.restoring.take()
+        {
             ensure!(
                 start.id == state.workspace_id
                     && (1..=state.last_run_epoch).contains(&start.epoch)

@@ -35,7 +35,13 @@ impl<'terminal> SelectionSnapshot<'terminal> {
         kind: SelectionKind,
     ) -> Option<Self> {
         let inner = match kind {
-            SelectionKind::Word => terminal.inner.select_word(grid.inner).finish(),
+            SelectionKind::Word => {
+                let select = terminal.inner.select_word(grid.inner);
+                match terminal.word_separators.as_deref() {
+                    Some(separators) => select.with_boundary_codepoints(separators).finish(),
+                    None => select.finish(),
+                }
+            }
             SelectionKind::Line => terminal.inner.select_line(grid.inner).finish(),
             _ => return None,
         }
@@ -90,5 +96,57 @@ impl Terminal {
         let cell = self.grid_ref(GridSpace::Screen, col, row)?;
         let selection = self.inner.select_output(cell.inner).ok()??;
         self.selection_bytes(&SelectionSnapshot::new(self, selection))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laztty_terminal_api::TerminalSettings;
+
+    #[test]
+    fn custom_word_separators_change_native_selection() {
+        let mut terminal = Terminal::new(20, 4).unwrap();
+        terminal.write(b"ab:cd xyz");
+        let point = GridPoint { x: 4, y: 0 };
+        for (separators, selected) in [(" ", "ab:cd"), (" :", "cd")] {
+            terminal
+                .set_terminal_settings(&TerminalSettings {
+                    word_separators: Some(separators.into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            let range = terminal
+                .expanded_selection(point, point, SelectionKind::Word)
+                .unwrap();
+            assert!(terminal.set_selection(Some(range)));
+            let selection = terminal.native_selection().unwrap();
+            assert_eq!(
+                terminal.selection_bytes(&selection).unwrap(),
+                selected.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn configured_history_limit_is_retained_when_clearing_history() {
+        let mut roomy = Terminal::new(40, 4).unwrap();
+        let mut compact = Terminal::new(40, 4).unwrap();
+        compact
+            .set_terminal_settings(&TerminalSettings {
+                history_lines: 20,
+                ..Default::default()
+            })
+            .unwrap();
+        let text = b"line\r\n".repeat(2000);
+        roomy.write(&text);
+        compact.write(&text);
+        assert_eq!(compact.inner.scrollback_max_lines().unwrap(), Some(20));
+        assert_eq!(roomy.inner.scrollback_max_lines().unwrap(), Some(10_000));
+        assert!(compact.scrollbar().total < roomy.scrollbar().total / 2);
+        compact.clear_scrollback();
+        assert_eq!(compact.inner.scrollback_max_lines().unwrap(), Some(20));
+        compact.write(&text);
+        assert!(compact.scrollbar().total < roomy.scrollbar().total / 2);
     }
 }

@@ -1,6 +1,6 @@
 # Windows 分離版の配布検証
 
-この手順は GUI/CLI とサーバーを分離するための検証用です。通常の Windows CI、ZIP、Scoop の配布先は変更しません。生成する ZIP は **debug のテスト専用** です。リリースへの添付、実環境へのインストール、鍵や信頼設定の再利用はしないでください。
+この手順は GUI/CLI とサーバーを分離するための検証用です。CI の画面テストも同じ作り方の ZIP を使います。生成する ZIP は **テスト専用** です。リリースへの添付、実環境へのインストール、鍵や信頼設定の再利用はしないでください。
 
 ## PR での Scoop 更新・巻き戻し
 
@@ -18,7 +18,7 @@ Scoop は隔離された固定版で、B の ZIP をインストールします�
 
 用意済みの隔離 Windows x64 VM に、管理者グループに所属しないローカルユーザーとして対話サインインし、通常の PowerShell を使います。既存の Laztty がない使い捨ての環境で、レビュー済みソース、`uv`、Python と依存パッケージ（Pillow・psutil）を用意します。Scoop、Rust MSVC、Zig、秘密鍵は検証する VM には不要です。
 
-入力は **信頼した単一 EXE の旧 ZIP** と、**同じ一時公開鍵でビルドした、世代 ID の異なる署名済み debug ZIP A/B** の3本です。レビュー済みのビルドから未変更の ZIP と各 SHA-256 を受け取り、3本とも照合してから実行します。ZIP は既存のインストール先へ上書きしません。接続 smoke が出す JSON は ZIP の代替になりません。
+入力は **信頼した単一 EXE の旧 ZIP** と、**同じ一時公開鍵でビルドした、世代 ID の異なる署名済みテスト ZIP A/B** の3本です。レビュー済みのビルドから未変更の ZIP と各 SHA-256 を受け取り、3本とも照合してから実行します。ZIP は既存のインストール先へ上書きしません。接続 smoke が出す JSON は ZIP の代替になりません。
 
 ```powershell
 $legacy = 'C:/fixtures/legacy/laztty-windows-x64.zip'
@@ -38,11 +38,11 @@ uv run --script tools/check_session_generations_windows.py --save-and-exit --res
 if ($LASTEXITCODE -ne 0) { throw 'Save-and-exit acceptance failed' }
 ```
 
-旧→A、A→B はそれぞれ新しい一時プロファイルと private desktop で実行されます。検証スクリプトは非管理者・Medium integrity・Job Object 外であることと ZIP の SHA-256 を起動前に確かめます。どちらも公開の `laztty session` だけで起動・接続し、実際のプロセスとハッシュ、旧セッションの継続、ロールバック、強制停止後の復元、不要ランタイムの削除を確認します。両方が終了コード 0 で `ZIP upgrade, rollback, recovery and runtime cleanup passed` を返すまで合格にはしません。互換性の証跡には使ったソース・3 ZIP のハッシュ・2 ケースの成否を残し、テスト後は VM を破棄または復元します。
+旧→A、A→B はそれぞれ新しい一時プロファイルと private desktop で実行されます。検証スクリプトは非管理者・Medium integrity・Job Object 外であることと ZIP の SHA-256 を起動前に確かめます。どちらも公開の `laztty session` だけで起動・接続し、実際のプロセスとハッシュ、世代間の分離（別世代の一覧を合成・転送しないこと）、停止後の現行世代による直接復旧、不要ランタイムの削除を確認します。両方が終了コード 0 で `ZIP upgrade, rollback, recovery and runtime cleanup passed` を返すまで合格にはしません。互換性の証跡には使ったソース・3 ZIP のハッシュ・2 ケースの成否を残し、テスト後は VM を破棄または復元します。
 
 `--save-and-exit` は **B から A を保存終了し、A で復元する** 検査です。2 タブ・3 ペインの配置と作業ディレクトリ、B が終了しないことを確認します。成功しても、新版 B が旧ワークスペースを引き継いだ証拠ではありません。
 
-**世代間転送を廃止する前の追加条件:** 同じ使い捨て標準ユーザー VM と上記の A/B を使い、別の一時プロファイルで次を実行します。転送が残っている版では失敗するのが正しい結果です。
+**B による直接復旧の検証:** 同じ使い捨て標準ユーザー VM と上記の A/B を使い、別の一時プロファイルで次を実行します。
 
 ```powershell
 uv run --script tools/check_session_generations_windows.py --save-and-exit --recover-on-current --result-json B-restores-A.json `
@@ -50,11 +50,11 @@ uv run --script tools/check_session_generations_windows.py --save-and-exit --rec
 if ($LASTEXITCODE -ne 0) { throw 'B did not restore the workspace from A' }
 ```
 
-B 自身の GUI と、起動済み B サーバーによる元と同じワークスペースの所有を、PID・実行ファイル・保存先から確かめます。A への転送、同名の別ワークスペース、空のサーバーの停止だけでは合格になりません。最後の JSON の `cross_generation_restore_checked: true`、保存元／復元先の世代 ID、3 ペインの復元結果を、両 ZIP のハッシュとともに記録してください。この試験は既存の `save-and-exit` を直接使います。将来の `stop-previous` による旧世代の選別や、Scoop の更新・巻き戻しは別の検査です。
+B 自身の GUI と、起動済み B サーバーによる元と同じワークスペースの所有を、PID・実行ファイル・保存先から確かめます。同名の別ワークスペースや空のサーバーの停止だけでは合格になりません。最後の JSON の `cross_generation_restore_checked: true`、保存元／復元先の世代 ID、3 ペインの復元結果を、両 ZIP のハッシュとともに記録してください。この試験は既存の `save-and-exit` を直接使います。将来の `stop-previous` による旧世代の選別や、Scoop の更新・巻き戻しは別の検査です。
 
-項目 4 の各実装 PR には、その head のフィクスチャで取得した両方の実機結果 JSON と commit SHA を添付します。合格は両方が `status: passed` で、B 復元側が `gui_is_invoked_client: true`、`cross_generation_restore_checked: true` を満たす場合だけです。`clean shutdown` は **A が正常保存した状態**であり、動作中の B が終了したという意味ではありません。強制停止を検査する別のシナリオにはこの条件を使いません。
+各実装 PR には、その head のフィクスチャで取得した両方の実機結果 JSON と commit SHA を添付します。合格は両方が `status: passed` で、B 復元側が `gui_is_invoked_client: true`、`cross_generation_restore_checked: true` を満たす場合だけです。`clean shutdown` は **A が正常保存した状態**であり、動作中の B が終了したという意味ではありません。強制停止を検査する別のシナリオにはこの条件を使いません。
 
-転送を残した基準版でも B 復元を一度試し、その SHA と失敗 JSON を別名で保存します。`stage: preflight` の失敗だけでは実装の違いの証拠になりません。`list-saved-workspace` なら一覧の理由、`restore-gui` なら実際に起動した GUI の一致を確認し、どこまで進んだかを区別します。失敗時の `error` には例外の種類、検査コードのファイル名と行番号（該当する場合）、OS またはプロセスのエラー番号を残します。コマンド、端末の出力、絶対パスを含み得る例外メッセージは転載しません。結果ファイルは上書きしません。CI の緑や空サーバーの停止結果を、この VM の JSON の代わりには使いません。
+失敗時の `error` には例外の種類、検査コードのファイル名と行番号（該当する場合）、OS またはプロセスのエラー番号を残します。コマンド、端末の出力、絶対パスを含み得る例外メッセージは転載しません。結果ファイルは上書きしません。CI の緑や空サーバーの停止結果を、この VM の JSON の代わりには使いません。
 
 ### 隔離 VM 内で ZIP も作る場合
 

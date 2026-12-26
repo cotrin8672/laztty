@@ -68,13 +68,23 @@ def frame_rects(hwnd):
 
 
 def frame_geometry(hwnd, rects=None):
+    from distribution_desktop.window import send
+
     outer, client, frame = rects if rects is not None else frame_rects(hwnd)
 
     def insets(rect):
         return client[0] - rect[0], client[1] - rect[1], rect[2] - client[2], rect[3] - client[3]
 
     def hit(x, y):
-        return user.SendMessageW(hwnd, 0x84, 0, ((y & 0xffff) << 16) | (x & 0xffff))  # WM_NCHITTEST
+        # HTNOWHERE (0) is a valid reply, not evidence that delivery succeeded.
+        result = ctypes.c_size_t()
+        point = ((y & 0xffff) << 16) | (x & 0xffff)
+        ctypes.set_last_error(0)
+        if not send(hwnd, 0x84, 0, point, 0x22, 5000, ctypes.byref(result)):  # ABORTIFHUNG | ERRORONEXIT
+            error = ctypes.get_last_error()
+            raise RuntimeError(f"WM_NCHITTEST delivery failed at {(x, y)}: hwnd={hwnd}, "
+                               f"winerror={error}, live={bool(user.IsWindow(hwnd))}")
+        return ctypes.c_ssize_t(result.value).value
 
     left, top, right, bottom = client
     x = (left + right) // 2
@@ -96,7 +106,7 @@ def check_restored_grips(hwnd, label, record, send):
     scale = timeout_scale()
     deadline = started + 5 * scale
     restore = bool(user.IsZoomed(hwnd))
-    delivered = None
+    delivered = restore_error = None
     first = previous = None
     samples = 0
 
@@ -123,14 +133,20 @@ def check_restored_grips(hwnd, label, record, send):
             budget_ms = int((deadline - time.monotonic()) * 1000)
             # SendMessageTimeoutW dispatches SC_RESTORE in the window thread.
             # Delivery alone does not mean the restored geometry is observable.
-            delivered = budget_ms > 0 and bool(send(hwnd, 0x0112, 0xF120, 0, 2, budget_ms, None))
+            # Past queue inactivity (SMTO_ABORTIFHUNG) is not this request's timeout.
+            # Send just once with our remaining deadline; a disappearing HWND is a failure.
+            if sys.platform == "win32":
+                ctypes.set_last_error(0)
+            delivered = budget_ms > 0 and bool(send(hwnd, 0x0112, 0xF120, 0, 0x20, budget_ms, None))  # ERRORONEXIT
             if not delivered:
-                raise ProbeTimeout(f"{label} did not acknowledge SC_RESTORE")
+                if budget_ms > 0 and sys.platform == "win32":
+                    restore_error = ctypes.get_last_error()  # zero means Windows supplied no reason
+                raise ProbeTimeout(f"{label} did not acknowledge SC_RESTORE (winerror={restore_error})")
         rects = wait_until(settled, max(0, deadline - time.monotonic()) / scale,
                            f"{label} restored frame coordinates")
     finally:
         record("resize frame readiness", label=label, restore_requested=restore,
-               restore_acknowledged=delivered, samples=samples,
+               restore_acknowledged=delivered, restore_winerror=restore_error, samples=samples,
                elapsed_ms=round(1000 * (time.monotonic() - started)), first=first, last=previous)
     geometry = frame_geometry(hwnd, rects)
     assert geometry["top hit tests"][1] == 12, (label, geometry)  # HTTOP

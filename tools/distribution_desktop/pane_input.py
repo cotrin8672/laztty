@@ -1,6 +1,6 @@
 """Check which visible pane receives Win32 keyboard input before and after attaching."""
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
@@ -11,10 +11,9 @@ from uuid import uuid4
 
 import psutil
 
-from check_session_protocol_windows import Wire, endpoint, sessions
 from check_session_server_windows import DesktopProcess
-from win32_harness import pane_keys_complete, wait_until
-from . import fixture
+from win32_harness import pane_keys_complete
+from . import fixture, server
 from .bundle import loaded_runtime
 from .window import (
     DESKTOP_RIGHTS, PrivateWindow, api, bounds, check, child_processes, close_desktop, create_desktop,
@@ -88,48 +87,34 @@ def gui(binary, case, output, desktop, label, *arguments):
 def session_server(binary, case, output, build, label, *, name=None, port=None, ssh_share=False):
     # Hosted runners disallow job breakaway. Start the staged server in
     # this job, on the same non-input desktop as the clients and surface host.
+    if ssh_share and not name:
+        raise ValueError("An SSH-share fixture needs a named session")
     desktop = f"laztty_verification_{uuid4().hex}"
     handle = check(create_desktop(desktop, None, None, 0, DESKTOP_RIGHTS, None))
     args = ["__session-server", "--ssh-share"] if ssh_share else ["__session-server"]
     env = private_environment(case, port)
     try:
-        server = DesktopProcess(desktop, binary, args, case, env, output / f"{label}-server.log")
+        image = server.server_image(binary, env, build, ssh_share=ssh_share)
+        server.require_no_server(build, ssh_share=ssh_share)
+        process = DesktopProcess(desktop, image, args, case, env, output / f"{label}-server.log")
         try:
+            server.wait_listening(process, build, ssh_share=ssh_share)
+            yield process.pid, desktop
             if ssh_share:
-                from _winapi import WaitNamedPipe
-
-                if not name:
-                    raise ValueError("An SSH-share fixture needs a named session")
-                pipe = endpoint(build, ssh_share=True)
-
-                def listening():
-                    if server.poll() is not None:
-                        raise RuntimeError(f"SSH-share server exited with {server.returncode}")
-                    try:
-                        WaitNamedPipe(pipe, 100)
-                        return True
-                    except FileNotFoundError:
-                        return False
-
-                # The SSH-share pipe accepts the Laztty image, not a Python
-                # wire client. Let the real CLI create and close the session.
-                wait_until(listening, 15, "SSH-shared server pipe")
-                yield server.pid, desktop
                 subprocess.run([str(binary), "session", "close", name, "--ssh-share"],
                                cwd=case, env=env, check=True, timeout=15)
             else:
-                # The pipe is keyed by the EXE hash and logon. Reject any other owner.
-                with closing(Wire(endpoint(build), {server.pid})) as control:
-                    control.handshake(build)
-                    yield server.pid, desktop
-                    running = sessions(control)
-                    if len(running) != 1 or (name is not None and running != [name]):
-                        raise RuntimeError(f"Unexpected sessions after {label}: {running}")
-                    control.ok({"Close": {"name": running[0]}})
+                result = subprocess.run([str(binary), "session", "list"], cwd=case, env=env,
+                                        check=True, timeout=15, capture_output=True)
+                running = json.loads(result.stdout)
+                if len(running) != 1 or (name is not None and running != [name]):
+                    raise RuntimeError(f"Unexpected sessions after {label}: {running}")
+                subprocess.run([str(binary), "session", "close", running[0]],
+                               cwd=case, env=env, check=True, timeout=15)
         finally:
-            children = set(child_processes(server.pid)) | private_webviews(case)
-            server.kill()
-            server.wait(timeout=8)
+            children = set(child_processes(process.pid)) | private_webviews(case)
+            process.kill()
+            process.wait(timeout=8)
             reap(children)
     finally:
         close_desktop(handle)
@@ -271,7 +256,7 @@ def run(case, entry, binaries, output, report):
     binary = Path(binaries["laztty.exe"]["path"])
     report["direct"] = {}
     direct = Routing(case / "direct", entry, output, report["direct"])
-    build = binaries["laztty.exe"]["sha256"]
+    build = server.build_id(binary)
     with (session_server(binary, direct.case, output, build, "direct") as (owner, desktop),
           gui(binary, direct.case, output, desktop, "direct") as first):
         left = direct.ready(first, "left")
@@ -281,7 +266,7 @@ def run(case, entry, binaries, output, report):
         right = direct.split(first)
         require_children(owner, (left, right))
         direct.report.update(children=[left, right], server_pid=owner, original_gui=first.pid,
-                             loaded_runtime=loaded_runtime(owner, binaries, localappdata=direct.case))
+                             loaded_runtime=loaded_runtime(owner, binaries))
         direct.switch_and_press(first)
         direct.click_and_press(first)
     print("Direct launch: keys reached only the selected pane", flush=True)
@@ -296,7 +281,7 @@ def run(case, entry, binaries, output, report):
             right = attached.split(original)
             require_children(owner, (left, right))
             attached.report.update(children=[left, right], original_gui=original.pid, server_pid=owner,
-                                   loaded_runtime=loaded_runtime(owner, binaries, localappdata=attached.case))
+                                   loaded_runtime=loaded_runtime(owner, binaries))
         with gui(binary, attached.case, output, desktop, "session-attach", "session", "attach", name) as reopened:
             attached.report["reattached_gui"] = reopened.pid
             if reopened.pid == original.pid:

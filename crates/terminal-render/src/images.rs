@@ -95,7 +95,7 @@ pub(crate) struct ImageRenderer {
 }
 
 impl ImageRenderer {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(device: &rune_gpu::Device, format: rune_gpu::TextureFormat) -> Self {
         let gpu = rune::render::Renderer::new(device, format);
         let mut scene = Runtime::new(
             ImageScene::default(),
@@ -136,8 +136,8 @@ impl ImageRenderer {
 
     pub(crate) fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &rune_gpu::Device,
+        queue: &rune_gpu::Queue,
         viewport: (u32, u32),
         images: &[PaneImage],
     ) {
@@ -194,7 +194,7 @@ impl ImageRenderer {
         self.next_draws = draws;
     }
 
-    fn prepare_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn prepare_scene(&mut self, device: &rune_gpu::Device, queue: &rune_gpu::Queue) {
         let viewport = (self.viewport.0 as f32, self.viewport.1 as f32);
         self.scene.set_viewport(viewport, 1.);
         self.scene.update(|scene, tx| {
@@ -261,7 +261,7 @@ impl ImageRenderer {
 
     pub(crate) fn draw(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         viewport: (u32, u32),
         layer: ImageLayer,
     ) {

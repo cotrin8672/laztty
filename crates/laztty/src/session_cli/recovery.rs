@@ -8,16 +8,10 @@ pub(super) fn run(
     window_args: Vec<String>,
 ) -> Result<()> {
     let mut client = SessionClient::connect(Scope::Logon, true)?;
-    let Reply::Recoverable(mut entries) = client.request(Request::ListRecoverable)? else {
+    let Reply::Recoverable(entries) = client.request(Request::ListRecoverable)? else {
         bail!("unexpected workspace recovery list response");
     };
     let Some(name) = name else {
-        let compatible: Vec<_> = generations::Catalog::load(true).entries().collect();
-        // The same saved tree may be visible both to this server and to
-        // its original runtime. Keep the original runtime's recovery status.
-        entries.retain(|entry| !compatible.iter().any(|other| other.target == entry.target));
-        entries.extend(compatible);
-        entries.sort_by(|a, b| a.target.name.cmp(&b.target.name));
         attach_cli(STD_OUTPUT_HANDLE);
         println!("{}", listing(&entries));
         return Ok(());
@@ -29,7 +23,6 @@ pub(super) fn run(
             attach_hint(error, &name, client.request(Request::List))
         }
     })?;
-    generations::check_target(&target)?;
     if discard {
         return client.execute(Request::Discard { target });
     }
@@ -155,12 +148,16 @@ mod tests {
         assert_eq!(select(vec![entry.clone()], "work").unwrap(), entry.target);
     }
 
+    fn ts(body: &str) -> String {
+        format!("import {{ config }} from \"laztty\";\n{body}\n")
+    }
+
     #[test]
     fn recovery_only_passes_the_current_default_command() {
-        let config = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+        let config = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
         std::fs::write(
             config.path(),
-            r#"return { default_prog = { "pwsh.exe", "-NoLogo" } }"#,
+            ts(r#"config({ shell: { program: ["pwsh.exe", "-NoLogo"] } });"#),
         )
         .unwrap();
         let path = config.path().to_str().unwrap();
@@ -183,27 +180,23 @@ mod tests {
         );
         let request = recovery_launch(&options).unwrap();
         assert!(!request.program_resume);
-        for (setting, enabled) in [
-            ("'off'", false),
-            ("'ask'", true),
-            ("{mode='off'}", false),
-            ("{mode='ask'}", true),
+        for (setting, enabled, auto) in [
+            ("\"off\"", false, false),
+            ("\"ask\"", true, false),
+            ("\"auto\"", true, true),
         ] {
             std::fs::write(
                 config.path(),
-                format!("return {{program_resume={setting}}}"),
+                ts(&format!("config({{ shell: {{ resume: {setting} }} }});")),
             )
             .unwrap();
             let recovery = recovery_launch(&parse_window().unwrap()).unwrap();
             assert_eq!(recovery.program_resume, enabled, "{setting}");
-            assert!(
-                recovery.resume_rules.is_empty(),
-                "{setting} is not approval"
-            );
+            assert_eq!(recovery.resume_auto, auto, "{setting}");
         }
         std::fs::write(
             config.path(),
-            "return {program_resume=function(p) return 'skip' end}",
+            ts(r#"config({ shell: { resume: (p) => "skip" } });"#),
         )
         .unwrap();
         let mut options_with_filter = parse_window().unwrap();
@@ -212,7 +205,7 @@ mod tests {
             "normal window must not run the callback"
         );
         let recovery = recovery_launch(&options_with_filter).unwrap();
-        assert!(recovery.program_resume && recovery.resume_rules.is_empty());
+        assert!(recovery.program_resume && !recovery.resume_auto);
         assert!(
             options_with_filter
                 .shell_handlers
@@ -223,7 +216,7 @@ mod tests {
         assert!(request.argv.is_empty() && request.ssh_host.is_none());
         options.default_command.push("bad\0argument".into());
         assert!(recovery_launch(&options).is_err());
-        std::fs::write(config.path(), "return {").unwrap();
+        std::fs::write(config.path(), ts("config({")).unwrap();
         assert!(parse_window().is_err());
     }
 }

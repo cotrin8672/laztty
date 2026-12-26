@@ -22,15 +22,16 @@ from e2e_retry import retry_timeout
 GPU_TESTS = (
     "pane_cards::tests::single_card_corners_alpha_and_explicit_cells",
     "pane_cards::tests::layered_split_cards_keep_tight_two_dip_gutters_and_dual_outlines",
-    "pane_cards::tests::material::acrylic_layers_transmit_patterned_backplates_up_to_the_footer",
+    "pane_cards::tests::material::acrylic_layers_transmit_patterned_backplates_below_chrome",
     "images::tests::kitty_layers_and_clipped_source_pixels",
     "images::tests::kitty_filter_preserves_native_pixels_and_tile_edges",
     "images::tests::kitty_texture_cache_reuses_generations_within_limits",
 )
+NATIVE_GRIP_TEST = "host::dropped_files::tests::native_ole_routes_drops_to_the_release_pane"
 HOST_TESTS = (
     RESUME_RECEIVER_TEST,
     "host::clipboard_test::private_station_unicode_copy_and_repeated_paste",
-    "host::dropped_files::tests::native_ole_routes_drops_to_the_release_pane",
+    NATIVE_GRIP_TEST,
 )
 EXTERNAL_TESTS = (
     "neovim_receives_alt_letter_and_control_space",
@@ -125,7 +126,18 @@ def host_environment(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--external", action="store_true", help="also test pinned Neovim, Nushell and bat")
+    parser.add_argument("--coverage-grips", type=Path, metavar="STAGE",
+                        help="exercise real borrowed-model hit tests with the instrumented workspace host")
     args = parser.parse_args()
+    if args.coverage_grips:
+        # Reuse the staged runtime and already instrumented binary. This fixture checks
+        # actual native dispatch, not a duplicate of the geometry calculation.
+        host = select_binary(test_binaries("--workspace"), "lib", "laztty")
+        with conpty_directory("laztty-grip-coverage-") as directory:
+            for name in ("conpty.dll", "OpenConsole.exe"):
+                shutil.copy2(args.coverage_grips / name, directory)
+            run_tests(shutil.copy2(host, directory), (NATIVE_GRIP_TEST,), host_environment(directory))
+        return
     gpu = test_binaries("-p", "laztty-render", "-p", "laztty", "--lib", "--features", "laztty-render/gpu-audit")
     workspace = test_binaries("--workspace")
     failures = []

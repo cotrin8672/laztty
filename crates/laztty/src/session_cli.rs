@@ -3,7 +3,7 @@ use crate::{
     options::{self, ChildArgs, Options, WindowArgs},
     session_bridge,
     session_client::SessionClient,
-    session_pipe::{Scope, generations},
+    session_pipe::Scope,
     session_wire::{Launch, Reply, Request},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -11,7 +11,7 @@ use clap::{
     ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
     error::{ContextKind, ContextValue, ErrorKind},
 };
-use laztty_session::{Direction, SshDestination};
+use laztty_session::{SshDestination, SshHost};
 use std::{ffi::OsString, process::ExitCode};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
@@ -20,6 +20,7 @@ pub(crate) mod launch;
 mod recovery;
 #[cfg(test)]
 mod tests;
+mod view_control;
 
 const SESSION_AFTER_HELP: &str =
     "Closing the window detaches. To terminate the session and its children, use session close.";
@@ -46,10 +47,6 @@ struct RemoteTargetArgs {
 }
 
 impl RemoteTargetArgs {
-    fn is_logon(&self) -> bool {
-        self.via_ssh.is_none() && !self.ssh_share
-    }
-
     fn into_target(self) -> Target {
         if let Some(host) = self.via_ssh {
             Target::Ssh(host)
@@ -115,49 +112,106 @@ enum SessionCommand {
     /// Save every workspace and stop the selected signed local runtime.
     #[command(hide = true)]
     SaveAndExit { generation: String },
+    /// List or invoke actions on an explicit local GUI view.
+    View(view_control::ViewArgs),
     /// List the session's panes as JSON.
     Panes {
-        name: String,
         #[command(flatten)]
-        target: RemoteTargetArgs,
+        target: control::ControlTarget,
     },
     /// Split an existing pane and print the new tab and pane IDs as JSON.
-    #[command(group(ArgGroup::new("direction").required(true).args(["left", "right", "up", "down"])))]
     Split {
-        name: String,
         #[command(flatten)]
-        target: RemoteTargetArgs,
+        target: control::ControlTarget,
         #[arg(long, value_name = "ID")]
-        pane_id: u64,
+        pane_id: Option<u64>,
+        #[command(flatten)]
+        direction: control::DirectionArgs,
         #[arg(long)]
-        left: bool,
-        #[arg(long)]
-        right: bool,
-        #[arg(long)]
-        up: bool,
-        #[arg(long)]
-        down: bool,
+        select: bool,
         #[command(flatten)]
         launch: control::LaunchArgs,
     },
     /// Open a tab and print its tab and pane IDs as JSON.
     NewTab {
-        name: String,
         #[command(flatten)]
-        target: RemoteTargetArgs,
+        target: control::ControlTarget,
+        #[arg(long)]
+        pane_id: Option<u64>,
+        #[arg(long)]
+        select: bool,
+        /// Open an SSH pane on the host using its configured OpenSSH alias.
+        #[arg(long = "ssh-host", conflicts_with = "argv")]
+        ssh_host: Option<SshHost>,
         #[command(flatten)]
         launch: control::LaunchArgs,
     },
+    /// Move the view focused on this pane to a neighboring pane.
+    Focus {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[command(flatten)]
+        direction: control::DirectionArgs,
+    },
+    /// Move the divider next to a pane by the specified positive cell count.
+    Resize {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[command(flatten)]
+        direction: control::DirectionArgs,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+        cells: i32,
+    },
+    /// Select a tab in the uniquely focused view of the source pane.
+    #[command(group(ArgGroup::new("tab_target").required(true).args(["tab_id", "offset"])))]
+    ActivateTab {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long)]
+        tab_id: Option<u64>,
+        #[arg(long, allow_hyphen_values = true)]
+        offset: Option<i32>,
+    },
+    /// Close a pane, terminating its child.
+    ClosePane {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+    /// Close the tab containing this pane.
+    CloseTab {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+    /// Clear this pane's scrollback, without clearing its live screen.
+    ClearScrollback {
+        #[command(flatten)]
+        target: control::PaneTarget,
+    },
+    /// Send literal text to a pane's terminal input (not display output).
+    SendText {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        #[arg(long)]
+        text: String,
+    },
+    /// Return recent physical terminal rows as JSON without moving any view.
+    GetText {
+        #[command(flatten)]
+        target: control::PaneTarget,
+        /// Total rows from the end of history and live screen; omit for live screen only.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10000))]
+        lines: Option<u32>,
+    },
     /// Exchange newline-delimited UTF-8 JSON over stdin and stdout.
     Control {
-        name: String,
         #[command(flatten)]
-        target: RemoteTargetArgs,
+        target: control::ControlTarget,
         #[arg(long, required = true)]
         stdio: bool,
-        /// Bind the requests to a specific instance of the named session.
-        #[arg(long, value_name = "ID")]
-        session_id: Option<String>,
     },
 }
 
@@ -225,22 +279,6 @@ fn parse(args: impl Iterator<Item = String>) -> std::result::Result<ParsedSessio
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
-    let mut args = args.peekable();
-    if args.next_if(|arg| arg == "__generation-list").is_some() {
-        return match (args.next(), args.next()) {
-            (Some(binding), None) if generations::generation_list(&binding).is_ok() => {
-                ExitCode::SUCCESS
-            }
-            _ => ExitCode::from(2),
-        };
-    }
-    if args.next_if(|arg| arg == "__generation").is_some()
-        && args
-            .next()
-            .is_none_or(|binding| generations::routed(&binding).is_err())
-    {
-        return ExitCode::from(2);
-    }
     let (command, window_args) = match parse(args) {
         Ok(ParsedSession::Help(help)) => {
             attach_cli(STD_OUTPUT_HANDLE);
@@ -280,46 +318,16 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-fn destination(command: &SessionCommand) -> Option<generations::Destination<'_>> {
-    let name = match command {
-        SessionCommand::Attach { name, target, .. }
-        | SessionCommand::Close { name, target }
-        | SessionCommand::Panes { name, target }
-        | SessionCommand::Split { name, target, .. }
-        | SessionCommand::NewTab { name, target, .. }
-        | SessionCommand::Control { name, target, .. }
-            if target.is_logon() =>
-        {
-            name
-        }
-        SessionCommand::Recover {
-            name: Some(name), ..
-        } => {
-            return Some(generations::Destination::Saved(name));
-        }
-        _ => return None,
-    };
-    Some(generations::Destination::Running(name))
-}
-
-fn route_before_dispatch(
+fn detach_before_dispatch(
     command: &SessionCommand,
     pending: bool,
     detach: impl FnOnce() -> Option<Result<()>>,
-    forward: impl FnOnce(Option<generations::Destination<'_>>, bool) -> Result<bool>,
-    notify_forwarded: impl FnOnce(),
 ) -> Result<bool> {
     if opens_window(command)
         && !pending
         && let Some(result) = detach()
     {
         result?;
-        return Ok(true);
-    }
-    if forward(destination(command), pending)? {
-        if pending {
-            notify_forwarded();
-        }
         return Ok(true);
     }
     Ok(false)
@@ -332,17 +340,9 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             "workspace storage requires medium integrity. Run session recover without elevation."
         );
     }
-    if route_before_dispatch(
-        &command,
-        launch::pending(),
-        || crate::interactive_window_command().map(launch::start),
-        |dest, detached| {
-            generations::forward_existing(dest, detached, || Target::Local(Scope::Logon).list())
-        },
-        || {
-            launch::notify(Ok(()));
-        },
-    )? {
+    if detach_before_dispatch(&command, launch::pending(), || {
+        crate::interactive_window_command().map(launch::start)
+    })? {
         return Ok(());
     }
     match command {
@@ -356,11 +356,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             ..
         } => recovery::run(name, discard, window, window_args),
         SessionCommand::List { target } => {
-            let target = target.into_target();
-            let mut names = target.list()?;
-            if matches!(target, Target::Local(Scope::Logon)) {
-                generations::Catalog::load(false).merge_names(&mut names);
-            }
+            let names = target.into_target().list()?;
             attach_cli(STD_OUTPUT_HANDLE);
             println!("{}", serde_json::to_string(&names)?);
             Ok(())
@@ -395,39 +391,70 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let request = Request::Attach { name };
             open_session_window(target.into_target(), request, options, false, take_size)
         }
-        SessionCommand::Panes { name, target } => control::panes(target.into_target(), name),
+        SessionCommand::View(args) => view_control::run(args),
+        command => execute_control(command),
+    }
+}
+
+fn execute_control(command: SessionCommand) -> Result<()> {
+    use crate::session_wire::Control;
+    match command {
+        SessionCommand::Panes { target } => target.resolve()?.request(Control::Panes {}),
         SessionCommand::Split {
-            name,
             target,
             pane_id,
-            left,
-            right,
-            up,
-            down: _,
+            direction,
+            select,
             launch,
-        } => {
-            let direction = if left {
-                Direction::Left
-            } else if right {
-                Direction::Right
-            } else if up {
-                Direction::Above
-            } else {
-                Direction::Below
-            };
-            control::split(target.into_target(), name, pane_id, direction, launch)
-        }
+        } => target
+            .resolve()?
+            .split(pane_id, direction.into_direction(), select, launch),
         SessionCommand::NewTab {
-            name,
             target,
+            pane_id,
+            select,
+            ssh_host,
             launch,
-        } => control::new_tab(target.into_target(), name, launch),
-        SessionCommand::Control {
-            name,
+        } => target.resolve()?.new_tab(pane_id, select, ssh_host, launch),
+        SessionCommand::Focus { target, direction } => target.request(|pane_id| Control::Focus {
+            pane_id,
+            direction: direction.into_direction(),
+        }),
+        SessionCommand::Resize {
             target,
-            session_id,
-            ..
-        } => control::run_stdio(target.into_target(), name, session_id),
+            direction,
+            cells,
+        } => target.request(|pane_id| Control::Resize {
+            pane_id,
+            direction: direction.into_direction(),
+            cells,
+        }),
+        SessionCommand::ActivateTab {
+            target,
+            tab_id,
+            offset,
+        } => target.request(|pane_id| match (tab_id, offset) {
+            (Some(tab_id), _) => Control::ActivateTab { pane_id, tab_id },
+            (_, Some(offset)) => Control::ActivateTabRelative { pane_id, offset },
+            _ => unreachable!("clap requires a tab selector"),
+        }),
+        SessionCommand::ClosePane { target, .. } => {
+            target.request(|pane_id| Control::ClosePane { pane_id })
+        }
+        SessionCommand::CloseTab { target, .. } => {
+            target.request(|pane_id| Control::CloseTab { pane_id })
+        }
+        SessionCommand::ClearScrollback { target } => {
+            target.request(|pane_id| Control::ClearScrollback { pane_id })
+        }
+        SessionCommand::SendText { target, text } => {
+            target.request(|pane_id| Control::SendText { pane_id, text })
+        }
+        SessionCommand::GetText { target, lines } => {
+            target.request(|pane_id| Control::GetText { pane_id, lines })
+        }
+        SessionCommand::Control { target, .. } => target.resolve()?.stdio(),
+        _ => unreachable!("non-control command"),
     }
 }
 
@@ -473,9 +500,13 @@ fn open_session_window(
     start: bool,
     take_size: bool,
 ) -> Result<()> {
-    let filter = options.shell_handlers.filter();
+    let mut filter = options.shell_handlers.filter();
+    filter.desktop_notifications = true;
     let ssh = matches!(target, Target::Ssh(_));
     host::run_connecting(options, move || {
+        // Hashing the runtime is slow. Overlap it with GUI startup, but finish it
+        // before contacting or starting any server.
+        crate::session_pipe::verify_runtime()?;
         target.with_connection(start, move |mut client| {
             attach_window(&mut client, request, filter)?;
             if take_size {
@@ -573,7 +604,7 @@ fn new_launch(
     // would discard saved candidates. Keep server compatibility checks intact.
     if launch.program_resume && !can_persist()? {
         launch.program_resume = false;
-        launch.resume_rules.clear();
+        launch.resume_auto = false;
     }
     Ok(launch)
 }
@@ -585,11 +616,7 @@ fn launch(options: &Options, scope: Scope) -> Result<Launch> {
         ssh_host: options.ssh_host.clone(),
         default_command: options.default_command.clone(),
         program_resume: scope == Scope::Logon && options.program_resume,
-        resume_rules: if scope == Scope::Logon {
-            options.resume_rules.clone()
-        } else {
-            Vec::new()
-        },
+        resume_auto: scope == Scope::Logon && options.program_resume && options.resume_auto,
         cwd: options
             .cwd
             .to_str()
@@ -600,6 +627,8 @@ fn launch(options: &Options, scope: Scope) -> Result<Launch> {
         cell_px: (8, 16),
         color: options.color_output,
         kitty_graphics: options.kitty_graphics,
+        terminal_settings: options.terminal_settings.clone(),
+        shell_env: options.shell_env.clone(),
         style: Some(options.launch_style()),
     })
 }

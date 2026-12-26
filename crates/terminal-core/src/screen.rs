@@ -128,7 +128,17 @@ impl Screen {
                     }
                 }
             }
+            NativeEvent::DesktopNotification { title, body } => self
+                .shell_events
+                .push(ShellEvent::DesktopNotification { title, body }),
             NativeEvent::Bell => {}
+        }
+    }
+
+    /// Queue the dark/light report for a program that enabled mode 2031.
+    pub(crate) fn queue_color_scheme_change(&mut self) {
+        if let Some(report) = self.ghostty.native().color_scheme_change_report() {
+            self.pty_replies.push(report);
         }
     }
 

@@ -15,7 +15,7 @@ fn copy_exe(path: &Path) {
     fs::copy(system.join("System32/whoami.exe"), path).unwrap();
 }
 
-fn fixture(root: &Path) -> (Lookup, ProgramRule) {
+fn fixture(root: &Path) -> (Lookup, PathBuf) {
     let image = root.join("tool.exe");
     copy_exe(&image);
     let cwd = root.join("project");
@@ -44,15 +44,7 @@ fn fixture(root: &Path) -> (Lookup, ProgramRule) {
         default: root.to_owned(),
         path: Some(root.to_str().unwrap().into()),
     };
-    let rule = ProgramRule {
-        image: image.to_str().unwrap().into(),
-        cwd_under: root.to_str().unwrap().into(),
-        args: vec![
-            ProgramArgument::Literal("resume".into()),
-            ProgramArgument::Uuid,
-        ],
-    };
-    (lookup, rule)
+    (lookup, image)
 }
 
 #[test]
@@ -71,11 +63,11 @@ fn shell_image_requires_a_supported_interactive_command_and_an_explicit_search_d
 #[test]
 fn bare_name_uses_only_the_supplied_absolute_path_in_order() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut lookup, rule) = fixture(tmp.path());
+    let (mut lookup, image) = fixture(tmp.path());
     let alternate = lookup.saved.join("tool.exe");
     copy_exe(&alternate);
     let first = lookup.resolve();
-    assert_eq!(first.image, canonical(Path::new(&rule.image)));
+    assert_eq!(first.image, canonical(&image));
     assert!(first.unchanged(&lookup));
     lookup.path = Some(format!(
         ";.;relative;{};{}",
@@ -84,15 +76,12 @@ fn bare_name_uses_only_the_supplied_absolute_path_in_order() {
     ));
     assert_eq!(lookup.resolve().image, canonical(&alternate));
     assert!(!first.unchanged(&lookup));
-    assert!(
-        !lookup
-            .resolve()
-            .allowed(&lookup, std::slice::from_ref(&rule))
-    );
+    // Another image on the search path never passes the automatic gate.
+    assert!(!lookup.resolve().automatic(&lookup));
     lookup.path = Some(";.;relative".into());
     assert!(lookup.resolve().image.is_none());
     lookup.path = None;
-    Arc::make_mut(&mut lookup.record).argv[0] = rule.image;
+    Arc::make_mut(&mut lookup.record).argv[0] = image.to_str().unwrap().into();
     assert!(lookup.resolve().image.is_some());
     lookup.path = Some(tmp.path().display().to_string());
     fs::write(tmp.path().join("fake.exe"), "not a binary").unwrap();
@@ -134,19 +123,14 @@ fn reported_directory_never_falls_back_and_other_sources_do() {
 #[test]
 fn rechecks_file_and_directory_identity_even_at_the_same_path() {
     let tmp = tempfile::tempdir().unwrap();
-    let (lookup, rule) = fixture(tmp.path());
+    let (lookup, image) = fixture(tmp.path());
     let before = lookup.resolve();
     assert!(before.unchanged(&lookup));
-    assert!(fs::rename(&rule.image, tmp.path().join("old.exe")).is_err());
-    assert!(
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&rule.image)
-            .is_err()
-    );
+    assert!(fs::rename(&image, tmp.path().join("old.exe")).is_err());
+    assert!(fs::OpenOptions::new().write(true).open(&image).is_err());
     drop(before);
-    fs::rename(&rule.image, tmp.path().join("old.exe")).unwrap();
-    copy_exe(Path::new(&rule.image));
+    fs::rename(&image, tmp.path().join("old.exe")).unwrap();
+    copy_exe(&image);
     let replaced = lookup.resolve();
     assert!(replaced.unchanged(&lookup));
     fs::rename(&lookup.saved, tmp.path().join("old-project")).unwrap();
@@ -162,7 +146,7 @@ fn paused_job(root: &Path) -> (Session, Plan) {
     let resolved = lookup.resolve();
     let session = paused();
     session.attach(1, true, true).unwrap();
-    session.focus_window(1, true, 1, false).unwrap();
+    session.focus_window(1, true, 1).unwrap();
     let plan = {
         let mut guard = session.lock_live();
         let live = guard.as_mut().unwrap();
@@ -224,7 +208,7 @@ fn cancellation_after_hook_arrival_drops_the_job_and_allows_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
     session.attach(2, true, true).unwrap();
-    session.focus_window(2, true, 1, false).unwrap();
+    session.focus_window(2, true, 1).unwrap();
     let (hook, peer) = mpsc::channel::<()>();
     let prepared = session
         .prepare_program(Some(1), &mut plan, |_, plan, active| {
@@ -264,7 +248,7 @@ fn approved_job_survives_resize_and_split_in_its_window() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, mut plan) = paused_job(tmp.path());
     session.attach(2, true, true).unwrap();
-    session.focus_window(2, true, 1, false).unwrap();
+    session.focus_window(2, true, 1).unwrap();
 
     let prepared = session
         .prepare_program(Some(1), &mut plan, |_, _, active| {
@@ -295,7 +279,7 @@ fn approved_job_survives_resize_and_split_in_its_window() {
     assert!(!current());
     command(&session, Command::FocusTab(0));
     assert!(current());
-    session.focus_window(1, false, 2, false).unwrap();
+    session.focus_window(1, false, 2).unwrap();
     assert!(!current());
     session.close().unwrap();
 }
@@ -329,38 +313,35 @@ fn resizing_expires_an_unanswered_offer_but_not_automatic_recovery() {
 }
 
 #[test]
-fn automatic_resume_requires_matching_evidence_boundary_and_exact_arguments() {
+fn automatic_resume_requires_verified_owner_clean_shutdown_and_the_same_image() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut lookup, mut rule) = fixture(tmp.path());
-    let allowed = |lookup: &Lookup, rule: &ProgramRule| {
-        lookup.resolve().allowed(lookup, std::slice::from_ref(rule))
-    };
-    assert!(allowed(&lookup, &rule));
-    let sibling = tmp.path().join("proj");
-    fs::create_dir(&sibling).unwrap();
-    rule.cwd_under = sibling.to_str().unwrap().into();
-    assert!(!allowed(&lookup, &rule));
-    rule.cwd_under = lookup.saved.to_str().unwrap().into();
-    assert!(allowed(&lookup, &rule));
-    // Ask has no rules: even an otherwise fully verified candidate needs consent.
-    assert!(!lookup.resolve().allowed(&lookup, &[]));
+    let (mut lookup, _) = fixture(tmp.path());
+    let automatic = |lookup: &Lookup| lookup.resolve().automatic(lookup);
+    assert!(automatic(&lookup));
     let record = Arc::make_mut(&mut lookup.record);
     record.owner_kind = OwnerKind::Job;
     record.verification_summary.relationship = Relationship::DirectShellChild;
-    assert!(allowed(&lookup, &rule));
+    assert!(automatic(&lookup));
     for change in [
         (|r: &mut Resume| r.confirm = true) as fn(&mut Resume),
         |r| r.exit_state = ExitState::ExitPending,
         |r| r.verification_summary.relationship = Relationship::Other,
         |r| r.verification_summary.image = PathBuf::from("tool.exe"),
-        |r| r.argv.push("--extra".into()),
+    ] {
+        let mut changed = lookup.clone();
+        change(Arc::make_mut(&mut changed.record));
+        assert!(!automatic(&changed));
+    }
+    // There is no argument or folder rule any more: "auto" covers every
+    // verified candidate, and a resume function is the place to filter.
+    for change in [
+        (|r: &mut Resume| r.argv.push("--extra".into())) as fn(&mut Resume),
         |r| r.argv.swap(1, 2),
-        |r| r.argv[2] = "invalid".into(),
         |r| r.argv[2] = "a".repeat(32),
     ] {
         let mut changed = lookup.clone();
         change(Arc::make_mut(&mut changed.record));
-        assert!(!allowed(&changed, &rule));
+        assert!(automatic(&changed));
     }
 }
 
@@ -370,10 +351,9 @@ fn approval_never_overrides_recorded_owner_or_shutdown_evidence() {
     use OwnerKind::{Job, Root};
     use Relationship::{DirectShellChild, Other, Root as RootRelation};
     let dir = tempfile::tempdir().unwrap();
-    let (mut lookup, rule) = fixture(dir.path());
-    let rules = std::slice::from_ref(&rule);
+    let (mut lookup, _) = fixture(dir.path());
     let resolved = lookup.resolve();
-    // This only compares evidence against a rule: the fixture is never launched.
+    // This only compares evidence: the fixture is never launched.
     for (owner, relation, pair_ok) in [
         (Root, RootRelation, true),
         (Root, DirectShellChild, false),
@@ -396,37 +376,32 @@ fn approval_never_overrides_recorded_owner_or_shutdown_evidence() {
             assert_eq!(
                 resolved.candidate_image(&lookup).is_some(),
                 pair_ok && clean_record,
-                "a Lua callback must not receive an unverified candidate"
+                "a resume function must not receive an unverified candidate"
             );
             assert_eq!(
-                resolved.allowed(&lookup, rules),
+                resolved.automatic(&lookup),
                 pair_ok && clean_record,
                 "{owner:?}/{relation:?} confirm={confirm} {exit:?}"
-            );
-            assert!(
-                !resolved.allowed(&lookup, &[]),
-                "ask never authorizes a launch"
             );
         }
     }
 }
 
 #[test]
-fn matching_rule_does_not_approve_another_image_or_a_missing_reported_directory() {
+fn automatic_resume_does_not_approve_another_image_or_a_missing_reported_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut lookup, rule) = fixture(dir.path());
-    let rules = std::slice::from_ref(&rule);
+    let (mut lookup, _) = fixture(dir.path());
     let sibling = dir.path().join("another");
     fs::create_dir(&sibling).unwrap();
     let same_basename = sibling.join("tool.exe");
     copy_exe(&same_basename);
-    assert!(lookup.resolve().allowed(&lookup, rules));
+    assert!(lookup.resolve().automatic(&lookup));
     let original = lookup.record.verification_summary.image.clone();
     Arc::make_mut(&mut lookup.record).verification_summary.image = same_basename;
-    assert!(!lookup.resolve().allowed(&lookup, rules));
+    assert!(!lookup.resolve().automatic(&lookup));
     let record = Arc::make_mut(&mut lookup.record);
     record.verification_summary.image = original;
     record.cwd_source = CwdSource::Reported;
     record.cwd = Some(dir.path().join("missing"));
-    assert!(!lookup.resolve().allowed(&lookup, rules));
+    assert!(!lookup.resolve().automatic(&lookup));
 }

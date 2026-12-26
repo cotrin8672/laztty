@@ -19,10 +19,6 @@ on:
         type: choice
         default: windows
         options: [windows, quality, runtime]
-      scoop_050:
-        description: Test public Scoop 0.4.0 to the staged monolithic 0.5.0 (Windows suite)
-        type: boolean
-        default: false
       quality_check:
         description: Check to select when suite is quality
         type: choice
@@ -233,8 +229,20 @@ jobs:
           }
           $values = cargo +stable tree --locked -p laztty-terminal-api -p laztty-session --no-default-features --edges 'normal,build' --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit) ') {
+          if ($values -match '^(laztty-(core|ghostty|render)|libghostty-vt(-sys)?|portable-pty|webview2-com|winit|wgpu(-hal)?|naga|parley_engine|rune(-[a-z0-9-]+)?) ') {
             throw 'Terminal values and client-side session metadata must not depend on either runtime.'
+          }
+          $metadataRaw = cargo +stable metadata --locked --format-version 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metadata = $metadataRaw | ConvertFrom-Json
+          $forbidden = @('wgpu', 'wgpu-hal', 'naga', 'parley_engine')
+          if ($metadata.packages | Where-Object { $forbidden -contains $_.name }) {
+            throw 'cargo metadata contains a replaced graphics/window crate.'
+          }
+          $legacy = cargo +stable tree --locked --workspace --edges all --prefix none --format '{p}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($legacy -match '^(wgpu|wgpu-hal|naga|parley_engine) ') {
+            throw 'The workspace must not retain the replaced GPU or Parley crates.'
           }
           $wire = cargo +stable tree --locked -p laztty-wire --edges 'normal,build' --prefix none --format '{p}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -254,6 +262,7 @@ jobs:
           path: target/quality/test-execution.json
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: Verify DX12 readback, native clipboard, OLE drops and applicable ConPTY applications
         timeout-minutes: 15
         env:
@@ -272,6 +281,7 @@ jobs:
           path: target/native-e2e/
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
       - name: Compile the ABI assertions with the linked Ghostty build's C headers
         id: abi
         if: steps.ghostty_abi.outputs.changed == 'true'
@@ -321,6 +331,7 @@ jobs:
           path: target/quality/retention-mutation/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: List changed Windows-host mutation candidates without running them
         id: host-mutation-discovery
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -343,6 +354,7 @@ jobs:
           path: target/quality/windows-mutation-exploration/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: Check pending program recovery and durable discard mutations
         id: resume-mutations
         env:
@@ -355,6 +367,7 @@ jobs:
           path: target/quality/program-resume-mutation/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -368,40 +381,14 @@ jobs:
   distribution:
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows')
     runs-on: windows-latest
-    outputs:
-      publish-legacy: ${{ steps.candidate.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-build
         id: build
-      - name: Build the Windows distribution
-        run: python tools/build_windows.py --output-dir target/distribution
-      - name: Exercise the bundled session server and mux control
-        run: |
-          python -m pip install psutil==7.2.2 "cbor2>=5.6,<6"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tools -p test_session_wire_probe.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_session_protocol_windows.py --binary target/distribution/laztty.exe
-      - name: Select the release channel
-        id: candidate
-        run: python tools/release_version.py
-      - name: Package release and Scoop manifest
-        shell: pwsh
-        env:
-          CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
-        run: |
-          python -m pip install cryptography==50.0.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tools -p test_stage_split_release.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tools -p test_package_windows.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = $env:CANDIDATE_VERSION
-          $base = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v$version"
-          python tools/package_windows.py target/distribution target/package --version $version --download-base $base
+        with:
+          build-cache-scope: distribution-fixture
       - name: Prepare isolated Scoop installation
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -409,13 +396,33 @@ jobs:
           ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
           path: target/scoop/apps/scoop/current
           persist-credentials: false
-      - name: Install ZIP with Scoop and run installed shim
-        run: python tools/test_scoop_package.py target/package target/scoop/apps/scoop/current/bin/scoop.ps1
+      - name: Verify the packaging tools
+        shell: pwsh
+        run: |
+          python -m pip install cryptography==50.0.0 psutil==7.2.2 "pillow>=11.2" "cbor2>=5.6,<6"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in 'test_session_wire_probe.py', 'test_stage_split_release.py', 'test_package_windows.py', 'test_split_fixture_windows.py', 'test_split_managed_smoke.py') {
+            python -m unittest discover -s tools -p $test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build and exercise the signed package
+        shell: pwsh
+        run: |
+          python tools/build_split_fixture_windows.py --out target/package --one-generation --check-scoop --check-managed-connect --expect-source (git rev-parse HEAD) --expect-tree (git rev-parse 'HEAD^{tree}')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify explicit GUI actions on two isolated windows
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw target/package/laztty.json | ConvertFrom-Json
+          python tools/check_view_control_windows.py --managed-server --zip target/package/laztty-windows-x64.zip --sha256 $manifest.architecture.'64bit'.hash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-x64
+          name: windows-x64-fixture-not-release
           path: target/package/
+          retention-days: 7
           if-no-files-found: error
+          overwrite: true
       # A PR's cache is visible only to that PR. dev and main caches come from windows-build-cache.yml and main pushes.
       - uses: ./.github/actions/windows-cargo-build-cache
         if: |
@@ -424,15 +431,6 @@ jobs:
         with:
           key: ${{ steps.build.outputs.build-cache-key }}
           save: 'true'
-
-  scoop-rollout:
-    needs: distribution
-    if: |
-      (github.event_name == 'pull_request' && (github.event.pull_request.number == 212 ||
-         (github.base_ref == 'main' && contains(github.event.pull_request.title, '0.5.0')))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.suite == 'windows' && inputs.scoop_050) ||
-      (github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0')
-    uses: ./.github/workflows/public-scoop-rollout-windows.yml
 
   desktop:
     name: Desktop E2E (${{ matrix.shard }})
@@ -452,7 +450,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-x64
+          name: windows-x64-fixture-not-release
           path: target/package
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -499,8 +497,14 @@ jobs:
           # Hard links retain the private ACL of the runner administrator’s uv cache.
           uv pip install --link-mode copy --python $python -r tools/check_session_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:SHARD -eq 'resume-2') {
+            & $python -m unittest discover -s tools -p test_quality_resize_grips.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           $bridge = ''
           if ($env:SHARD -eq 'session') {
+            & $python -m unittest discover -s tools -p test_orzma_fixture_ready.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             rustc +stable --edition=2024 tools/distribution_desktop/orzma_ssh_fixture.rs -o "$dir\orzma-ssh-fixture.exe"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $bridge = ' --orzma-bridge-fixture orzma-ssh-fixture.exe'
@@ -552,10 +556,11 @@ jobs:
           name: windows-desktop-e2e-${{ matrix.shard }}
           path: target/desktop-e2e/
           if-no-files-found: error
+          overwrite: true
 
   check:
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'windows') }}
-    needs: [debug, distribution, quality, runtime, desktop-plan, desktop, scoop-rollout]
+    needs: [debug, distribution, quality, runtime, desktop-plan, desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -587,13 +592,13 @@ jobs:
           name: windows-desktop-e2e
           path: desktop-e2e/
           if-no-files-found: error
+          overwrite: true
       - name: Require Windows tests, distribution, and applicable quality checks
         if: always()
         shell: bash
         env:
           DEBUG_RESULT: ${{ needs.debug.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
-          SCOOP_RESULT: ${{ needs.scoop-rollout.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           QUALITY_PASSED: ${{ needs.quality.outputs.passed }}
@@ -607,7 +612,6 @@ jobs:
           printf 'Windows debug: %s\nWindows distribution: %s\n' "$DEBUG_RESULT" "$DISTRIBUTION_RESULT"
           test "$DEBUG_RESULT" = success
           test "$DISTRIBUTION_RESULT" = success
-          case "$SCOOP_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$ABI_REQUIRED" in
             true) test "$ABI_RESULT" = success ;;
             false) ;;
@@ -629,29 +633,3 @@ jobs:
               *) echo '::error::Missing desktop E2E check decision.'; exit 1 ;;
             esac
           fi
-
-  release:
-    # Tag runs skip quality and runtime. The aggregate check handles those skips.
-    if: ${{ !cancelled() && needs.check.result == 'success' && github.ref_type == 'tag' && github.event_name == 'push' && needs.distribution.outputs.publish-legacy == 'true' }}
-    needs: [check, distribution]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-x64
-          path: package
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: github.ref == 'refs/tags/v0.5.0'
-        with:
-          path: release-source
-          persist-credentials: false
-          sparse-checkout: docs/releases
-      - name: Publish tested ZIP and manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          notes=(--generate-notes)
-          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then notes=(--notes-file release-source/docs/releases/0.5.0.md); fi
-          gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag "${notes[@]}"

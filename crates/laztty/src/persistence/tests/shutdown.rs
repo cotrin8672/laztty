@@ -36,7 +36,7 @@ fn clean_snapshot_supersedes_pending_changes_and_retains_pending_exit() {
     assert_eq!(pane.data.resume.as_ref(), Some(records[&0].as_ref()));
 
     mark_departed(&store, &store.lookup(NAME).unwrap().unwrap());
-    let entry = store.list_recoverable().unwrap().remove(0);
+    let entry = store.list_saved().unwrap().remove(0);
     assert_eq!(entry.reason, "clean shutdown");
     let (_, mut recovered) = store.recover_session(&entry.target).unwrap();
     assert!(recovered.was_clean());

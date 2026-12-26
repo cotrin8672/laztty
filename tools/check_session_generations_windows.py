@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -27,7 +26,7 @@ from distribution_desktop.bundle import (
     RUNTIME, SERVER_IMAGE, SIGNATURE, extract, loaded_runtime, sha256, verify_archive,
     verify_generation_manifest,
 )
-from package_windows import RUNTIME_MANIFEST, runtime_manifest
+from package_windows import RUNTIME_MANIFEST
 from win32_harness import find_window, wait_until
 from windows_rollout_preflight import check_native_runner, native_result, require_assertions, verified_archive
 
@@ -44,25 +43,10 @@ def archived_generation(archive, directory, expected=None):
     return binaries, record
 
 
-def generations(root, archive, previous=None, *, previous_sha256=None, sha256_pin=None):
+def generations(root, archive, previous, *, previous_sha256=None, sha256_pin=None):
     original, upgraded = root / "original", root / "upgrade"
-    if previous is not None:
-        old_binaries, old_archive = archived_generation(previous, original, previous_sha256)
-        new_binaries, new_archive = archived_generation(archive, upgraded, sha256_pin)
-    else:
-        old_binaries, old_archive = archived_generation(archive, original)
-        if SERVER_IMAGE in old_binaries:
-            raise RuntimeError("Signed split runtime requires --previous-zip")
-        # Only the legacy synthetic mode rewrites an extracted fixture.
-        shutil.copytree(original, upgraded)
-        with (upgraded / "laztty.exe").open("ab") as stream:
-            stream.write(secrets.token_bytes(32))
-        (upgraded / RUNTIME_MANIFEST).write_text(runtime_manifest(upgraded), encoding="utf-8")
-        new_binaries = {
-            name: {"path": str(upgraded / name), "sha256": sha256(upgraded / name)}
-            for name in old_binaries
-        }
-        new_archive = None
+    old_binaries, old_archive = archived_generation(previous, original, previous_sha256)
+    new_binaries, new_archive = archived_generation(archive, upgraded, sha256_pin)
 
     def generation(directory, binaries, source):
         identity = verify_generation_manifest(directory, binaries)
@@ -88,7 +72,7 @@ def generations(root, archive, previous=None, *, previous_sha256=None, sha256_pi
     for process in psutil.process_iter(["name"]):
         try:
             fingerprints = images.get((process.info["name"] or "").casefold())
-            if fingerprints and process.cmdline()[1:] == ["__session-server"] and (
+            if fingerprints and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]) and (
                 sha256(Path(process.exe())) in fingerprints
             ):
                 raise RuntimeError(f"The ZIP build already has a session server: PID {process.pid}")
@@ -108,10 +92,14 @@ class Commands:
         for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
             (root / key).mkdir()
             self.env[key] = str(root / key)
-        profile = root / "XDG_CONFIG_HOME/laztty/laztty.lua"
+        profile = root / "XDG_CONFIG_HOME/laztty/laztty.ts"
         profile.parent.mkdir()
         shell = json.dumps(str(SHELL), ensure_ascii=False)
-        profile.write_text(f'return {{ default_prog = {{ {shell}, "/d", "/q" }} }}', encoding="utf-8")
+        profile.write_text(
+            'import { config } from "laztty";\n'
+            f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ program: [{shell}, \"/d\", \"/q\"] }} }});\n",
+            encoding="utf-8",
+        )
 
     @contextmanager
     def launch(self, version, args):
@@ -132,15 +120,6 @@ class Commands:
                 raise RuntimeError(f"session {args} failed with {proc.returncode}")
         except Exception:
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
-            if proc.poll() is None:
-                for child in psutil.Process(proc.pid).children(recursive=True):
-                    try:
-                        if (Path(child.exe()).is_relative_to(version.root)
-                                and child.cmdline()[1:3] == ["session", "__generation"]):
-                            child.kill()
-                            child.wait(10)
-                    except psutil.NoSuchProcess:
-                        pass
             raise
         finally:
             if proc.poll() is None:
@@ -201,7 +180,9 @@ def scenario(commands, a, b):
     _, volatile, transient = commands.gui(a, a, "new", new, volatile=True)
     blocker.unlink()
     blocker.parent.rmdir()
-    assert commands.cli(b, "list") == [new]
+    # Cross-generation forwarding and listing aggregation are retired: B sees
+    # only its own generation's live sessions.
+    assert commands.cli(b, "list") == []
     current = commands.gui(b, b, "new", new)
     _, second, other = current
     assert commands.gui(b, b, "attach", new) == current
@@ -216,41 +197,35 @@ def scenario(commands, a, b):
 
     directory, first, shell = commands.gui(a, a, "new", old)
     assert first != second and shell != other
-    assert sorted(commands.cli(b, "list")) == sorted([old, new])
-    # Legacy clients cannot understand signed split generations. Rollback must
-    # preserve both, not grant the old CLI new cross-role access.
-    assert sorted(commands.cli(a, "list")) == sorted([old] if b.split and not a.split else [old, new])
-    assert commands.gui(b, a, "attach", old) == (directory, first, shell)
+    assert commands.cli(b, "list") == [new]
+    assert commands.cli(a, "list") == [old]
     assert commands.gui(a, a, "attach", old) == (directory, first, shell)
-    if a.split:
-        assert commands.gui(a, b, "attach", new) == current
     assert commands.gui(b, b, "attach", new) == current
-    panes = commands.cli(b, "panes", old)
+    panes = commands.cli(a, "panes", old)
     assert len(panes) == 1 and Path(panes[0]["cwd"]).samefile(a.cli.parent)
-    assert commands.cli(b, "control", old, "--stdio") == {"result": "panes", "panes": panes}
+    assert commands.cli(a, "control", old, "--stdio") == {"result": "panes", "panes": panes}
     wait_until(lambda: (directory / "index.json").exists(), 10, "committed workspace")
     stop_server(a, first)
     wait_until(lambda: not shell.is_running(), 10, "old shell exit")
     # Deny access to the runtime registry without changing the saved workspace.
-    # Local commands should still work while compatible clients are unavailable.
+    # Local commands and direct recovery should still work without the registry.
     lock = b.binary.parent.parent / "registry.lock"
     handle = CreateFile(str(lock), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0)
     try:
         assert commands.cli(b, "list") == [new]
         assert commands.gui(b, b, "attach", new) == current
         saved, = commands.cli(b, "recover", "--list")
-        assert saved["name"] == old and saved["reason"].startswith("different build")
+        assert saved["name"] == old and saved["reason"] == "unclean shutdown"
     finally:
         CloseHandle(handle)
     candidate, = commands.cli(b, "recover", "--list")
     assert candidate["name"] == old and candidate["reason"] == "unclean shutdown"
-    restored, restarted, replacement = commands.gui(b, a, "recover", old)
-    assert restored == directory and restarted != first and replacement != shell
+    # Direct cross-build recovery runs on B's own GUI and running B server.
+    restored, restarted, replacement = commands.gui(b, b, "recover", old)
+    assert restored == directory and restarted == second and replacement != shell
     assert commands.cli(b, "recover", "--list") == []
     commands.cli(b, "close", old)
     wait_until(lambda: not replacement.is_running(), 10, "restored shell exit")
-    if restarted.is_running():
-        stop_server(a, restarted)
     assert commands.cli(b, "list") == [new]
     wait_until(lambda: not a.binary.parent.exists(), 10, "obsolete runtime removal")
     assert second.is_running() and other.is_running() and b.binary.exists()
@@ -333,10 +308,10 @@ def save_and_exit_scenario(commands, a, b, result, *, recover_on_current=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
-    parser.add_argument("--previous-zip", type=Path,
-                        help="previous release ZIP; use both ZIPs without rewriting their binaries")
-    parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
-    parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
+    parser.add_argument("--previous-zip", type=Path, required=True,
+                        help="previous release ZIP, verified against --previous-sha256")
+    parser.add_argument("--previous-sha256", required=True, help="expected SHA-256 of --previous-zip")
+    parser.add_argument("--sha256", required=True, help="expected SHA-256 of --zip")
     parser.add_argument("--save-and-exit", action="store_true", help="test the fixed local control path with two signed split fixtures")
     parser.add_argument("--recover-on-current", action="store_true",
                         help="with --save-and-exit, require B itself to restore A (no forwarding)")
@@ -346,13 +321,6 @@ def main():
         parser.error("--result-json requires --save-and-exit")
     if args.recover_on_current and not args.save_and_exit:
         parser.error("--recover-on-current requires --save-and-exit")
-    if args.save_and_exit and args.previous_zip is None:
-        parser.error("--save-and-exit requires two signed split fixture ZIPs")
-    if args.previous_zip is not None:
-        if args.previous_sha256 is None or args.sha256 is None:
-            parser.error("--previous-zip requires both --previous-sha256 and --sha256")
-    elif args.previous_sha256 is not None or args.sha256 is not None:
-        parser.error("SHA-256 pins require --previous-zip")
     mode = "B-restores-A" if args.recover_on_current else "A-restores-A"
     with native_result(args.result_json, mode) as result:
         run(args, result)
@@ -362,12 +330,9 @@ def main():
 
 def run(args, result):
     require_assertions()
-    if args.previous_zip is not None:
-        check_native_runner()
-        args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
-        args.zip = verified_archive(args.zip, args.sha256)
-    elif ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
+    check_native_runner()
+    args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
+    args.zip = verified_archive(args.zip, args.sha256)
     with TemporaryDirectory(prefix="laztty-generation-") as tmp, private_desktop() as (desktop, _):
         root = Path(tmp).resolve()
         result["stage"] = "prepare-fixtures"

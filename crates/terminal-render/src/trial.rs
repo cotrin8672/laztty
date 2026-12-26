@@ -271,12 +271,11 @@ fn split_pane_cursor_pixels() -> Result<()> {
 
 #[test]
 #[ignore = "requires a Windows composition device"]
-fn rune_body_and_status_pixels() -> Result<()> {
+fn rune_body_and_chrome_pixels() -> Result<()> {
     let window = HiddenWindow::with_size(w!("laztty grid readback"), 360, 120)?;
     // SAFETY: `window` is a live `HiddenWindow` that outlives `renderer`.
     let mut renderer =
         unsafe { Renderer::new(window.0.0 as isize, 96, 0., Some("UDEV Gothic 35NFLG"), 11.)? };
-    renderer.show_status_line(true);
     let (w, h) = renderer.cell_size();
     let (width, height) = (24 * w + 3, 5 * h + 7);
     renderer.resize(width, height, 96)?;
@@ -303,8 +302,7 @@ fn rune_body_and_status_pixels() -> Result<()> {
         b: 160,
     };
     blank.default_background = false;
-    renderer.status_cells().unwrap().resize(24, blank.clone());
-    let body_y = renderer.content_top();
+    crate::test_support::place_chrome_row(&mut renderer, blank, width, height - h);
     for bg in [
         Rgb {
             r: 180,
@@ -322,16 +320,16 @@ fn rune_body_and_status_pixels() -> Result<()> {
         renderer.draw_cells(&frame)?;
         let pixels = read_pixels(&renderer)?;
         let at = |x, y| pixel(&pixels, width, x, y);
-        assert_eq!(at(w, body_y + h), bgra(bg), "updated body background");
+        assert_eq!(at(w, h), bgra(bg), "updated body background");
         assert_eq!(
             at(width - 1, height - 1),
             [160, 80, 40, 255],
-            "partial status column"
+            "partial chrome column"
         );
         assert_eq!(at(width - 1, height - h - 1)[3], 0, "transparent gap");
         for (left, right) in [(0, w), (2 * w, 4 * w)] {
             assert!(
-                (body_y..body_y + h).any(|y| (left..right).any(|x| at(x, y)[3] > 0)),
+                (0..h).any(|y| (left..right).any(|x| at(x, y)[3] > 0)),
                 "missing glyph"
             );
         }
@@ -505,7 +503,7 @@ fn render_trial() -> Result<()> {
     }
     samples.sort_unstable();
     println!(
-        "Rune/wgpu {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
+        "Rune/GPU {w}x{h}px cells, 120x36, draw + present: p50 {} us, p95 {} us",
         samples[49], samples[94]
     );
     // Read real GPU-produced BGRA, including the translucent clear and an explicit

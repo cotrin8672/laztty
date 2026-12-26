@@ -117,7 +117,7 @@ class DesktopProcess:
             if status == window.WAIT_TIMEOUT:
                 raise subprocess.TimeoutExpired("private desktop client", timeout)
             if status != 0:
-                raise ctypes.WinError()
+                raise ctypes.WinError(ctypes.get_last_error())
             code = wintypes.DWORD()
             window.check(window.get_exit_code(self.handle, ctypes.byref(code)))
             self.returncode = code.value
@@ -139,10 +139,20 @@ class DesktopProcess:
             return None
 
     def terminate(self):
+        from _winapi import ERROR_ACCESS_DENIED, STILL_ACTIVE
         from distribution_desktop import window
 
-        if self.poll() is None and not window.terminate(self.handle, 1) and self.poll() is None:
-            raise ctypes.WinError()
+        if self.poll() is not None or window.terminate(self.handle, 1):
+            return
+        # use_last_error=True: save TerminateProcess's error before another Win32 call.
+        error = ctypes.get_last_error()
+        code = wintypes.DWORD()
+        # As in subprocess.Popen.terminate, ACCESS_DENIED can mean the process
+        # has exited. Its handle need not be signaled yet. Leave it open for wait().
+        if (error == ERROR_ACCESS_DENIED and window.get_exit_code(self.handle, ctypes.byref(code))
+                and code.value != STILL_ACTIVE):
+            return
+        raise ctypes.WinError(error)
 
     kill = terminate
 
@@ -212,19 +222,23 @@ class Check:
         }
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(root / "xdg"))
         fixture = [sys.executable, str(Path(__file__).resolve()), "--fixture", str(root)]
-        self.profile = root / "test.lua"
+        self.profile = root / "test.ts"
         argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
-        self.profile.write_text(f"""local l = require 'laztty'
-local act, map = l.action, l.keymap
-map.set('n', '<F2>', act.split_pane {{ direction = 'Right' }})
-map.set('n', '<F4>', act.spawn_tab())
-map.set('n', '<F5>', act.activate_tab(0))
-map.set('n', '<F6>', act.activate_tab(1))
-map.set('n', '<F7>', act.scroll_by_line(-30))
-map.set('n', '<F8>', act.scroll_by_line(30))
-return {{
-  default_prog = {{ {argv} }}, font = 'Cascadia Mono', font_size = 12,
-}}
+        self.profile.write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ DefaultSidebar }} from "laztty/defaults";
+
+keymap.set("n", "<F2>", action.splitPane("right"));
+keymap.set("n", "<F4>", action.newTab());
+keymap.set("n", "<F5>", action.activateTab(0));
+keymap.set("n", "<F6>", action.activateTab(1));
+keymap.set("n", "<F7>", action.scrollLines(-30));
+keymap.set("n", "<F8>", action.scrollLines(30));
+config({{
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{argv}] }},
+  font: {{ family: "Cascadia Mono", size: 12 }},
+  sidebar: {{ render: DefaultSidebar }},
+}});
 """, encoding="utf-8")
 
     def record(self, stage, **data):
@@ -234,12 +248,18 @@ return {{
     def open(self, label, args, cwd, *, foreground=True, desktop=None):
         log = self.output / f"{label}-stderr.txt"
         desktop = desktop or self.desktop
+        env = self.env
+        if desktop and self.report.get("managed_server"):
+            # A window can disappear before the process finishes. Retain its
+            # exit decision even when the normal GUI exit status will be zero.
+            env = dict(env, RUST_LOG="warn,laztty::window_lifetime=debug",
+                       LAZTTY_LOG_FILE=str(self.output / f"{label}-lifetime.log"))
         if desktop is None:
             with log.open("wb") as err:
-                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=self.env,
+                process = subprocess.Popen([self.binary, *args], cwd=cwd, env=env,
                                            stdout=subprocess.DEVNULL, stderr=err)
         else:
-            process = DesktopProcess(desktop, self.binary, args, cwd, self.env, log)
+            process = DesktopProcess(desktop, self.binary, args, cwd, env, log)
         self.launches.append(Client(process, 0))
 
         def window():
@@ -264,6 +284,29 @@ return {{
         old_context = check(set_thread_dpi(ctypes.c_void_p(-4)))  # Per-monitor DPI aware v2
         try:
             check_restored_grips(hwnd, label, self.record, send)
+        except (AssertionError, OSError, RuntimeError):
+            # Capture process state before finish()/cleanup closes our clients.
+            status = process.poll()
+            live = bool(USER.IsWindow(hwnd))
+            settled_status = status
+            if not live and status is None:
+                # Post-failure only: never retry a hit or change its expectation.
+                try:
+                    settled_status = process.wait(1)
+                except subprocess.TimeoutExpired:
+                    pass
+            servers = []
+            for c in self.launches:
+                if not c.hwnd and c.process.poll() is None:
+                    try:
+                        peers = psutil.Process(c.process.pid).children(recursive=True)
+                        servers.append((c.process.pid, [(p.pid, p.name()) for p in peers]))
+                    except psutil.Error:
+                        servers.append((c.process.pid, None))
+            self.record("resize grip failure", label=label, hwnd=hwnd, pid=process.pid,
+                        client_exit=status, settled_client_exit=settled_status,
+                        hwnd_live=live, live_managed_server_children=servers)
+            raise
         finally:
             check(set_thread_dpi(old_context))
         return client
@@ -359,17 +402,26 @@ return {{
 
 
 def isolated_check(source, root, output):
-    # session_pipe/build.rs hashes the entire image. A plain copy would share
-    # the user's pipe even with a different LOCALAPPDATA and a random name.
-    image = source.read_bytes()
-    binary = root / "laztty.exe"
-    binary.write_bytes(image + secrets.token_bytes(32))
-    stage_conpty(root, binary_arch(image))
-    check = Check(binary, root, output)
-    original = hashlib.sha256(image).hexdigest()
-    if check.report["sha256"] == original:
-        raise RuntimeError("Failed to isolate the fixture's session pipe")
-    check.record("isolated binary", source_sha256=original, conpty=VERSION)
+    from distribution_desktop import server
+
+    if server.is_split(source):
+        binary = server.copy_package(source, root)
+        check = Check(binary, root, output)
+        check.report["sha256"] = server.build_id(binary)
+        check.record("isolated package", source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                     conpty=VERSION)
+    else:
+        # session_pipe/build.rs hashes the entire image. A plain copy would share
+        # the user's pipe even with a different LOCALAPPDATA and a random name.
+        image = source.read_bytes()
+        binary = root / "laztty.exe"
+        binary.write_bytes(image + secrets.token_bytes(32))
+        stage_conpty(root, binary_arch(image))
+        check = Check(binary, root, output)
+        original = hashlib.sha256(image).hexdigest()
+        if check.report["sha256"] == original:
+            raise RuntimeError("Failed to isolate the fixture's session pipe")
+        check.record("isolated binary", source_sha256=original, conpty=VERSION)
     for key in list(check.env):
         if key.upper().startswith("LAZTTY_") or key.upper() == "OSC7577_TOKEN":
             del check.env[key]
@@ -377,6 +429,7 @@ def isolated_check(source, root, output):
         directory = root / key
         directory.mkdir()
         check.env[key] = str(directory)
+    check.servers = server.server_images(binary, check.env, check.report["sha256"])
     return check
 
 
@@ -384,43 +437,31 @@ def start_managed_server(check, desktop, label, *, ssh_share=False):
     """Hosted runners forbid job breakaway. Keep the real server in the test job."""
     if not check.report.get("managed_server"):
         return
-    from check_session_protocol_windows import Wire, endpoint
+    from distribution_desktop import server
 
     args = ["__session-server"]
     if ssh_share:
         args.append("--ssh-share")
-    server = DesktopProcess(desktop, check.binary, args, check.root,
-                            check.env, check.output / f"{label}-server.txt")
-    check.launches.append(Client(server, 0))
     build = check.report["sha256"]
-    if ssh_share:
-        # A shared pipe accepts only this build of laztty. Wait for it to
-        # listen, then let the real GUI establish the first connection.
-        import _winapi
-        pipe = endpoint(build, ssh_share=True)
+    image = server.server_image(check.binary, check.env, build, ssh_share=ssh_share)
+    server.require_no_server(build, ssh_share=ssh_share)
+    process = DesktopProcess(desktop, image, args, check.root,
+                             check.env, check.output / f"{label}-server.txt")
+    check.launches.append(Client(process, 0))
+    server.wait_listening(process, build, ssh_share=ssh_share)
+    check.record("managed server ready on isolated pipe", pid=process.pid, label=label)
 
-        def listening():
-            if server.poll() is not None:
-                raise RuntimeError(f"shared server exited with {server.returncode}")
-            try:
-                _winapi.WaitNamedPipe(pipe, 100)
-                return True
-            except FileNotFoundError:
-                return False
 
-        wait_until(listening, 15, "SSH-shared server pipe")
-    else:
-        wire = Wire(endpoint(build), {server.pid})
-        try:
-            wire.handshake(build)
-        finally:
-            wire.close()
-    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
+def serves(check, exe):
+    from distribution_desktop import server
+
+    images = getattr(check, "servers", (check.binary,))
+    return any(server.same_image(exe, image) for image in images)
 
 
 def fixture_server(process, check):
-    return (Path(process.exe()) == check.binary
-            and process.cmdline()[1:] == ["__session-server"])
+    return (serves(check, process.exe())
+            and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]))
 
 
 def stop_server(check, process):
@@ -432,8 +473,10 @@ def stop_server(check, process):
 
 def cleanup_servers(check):
     # A CLI command can auto-start a server before any workspace is published.
+    names = {Path(image).name.casefold() for image in getattr(check, "servers", (check.binary,))}
     for process in psutil.process_iter(["exe"]):
-        if process.info["exe"] and Path(process.info["exe"]) == check.binary:
+        if (process.info["exe"] and Path(process.info["exe"]).name.casefold() in names
+                and serves(check, process.info["exe"])):
             try:
                 if fixture_server(process, check):
                     stop_server(check, process)
@@ -638,7 +681,7 @@ def ordinary(check, *, baseline=False):
         assert name and primary.environ()["LAZTTY_SESSION"] == name
         check.report.update(session=name, session_started=True)
         # The first GUI may itself have started the independent server.
-        owner = next(parent for parent in primary.parents() if Path(parent.exe()) == check.binary)
+        owner = next(parent for parent in primary.parents() if serves(check, parent.exe()))
         assert fixture_server(owner, check) and owner.pid != client.process.pid
     show_color(client, READY["D"], "initial pane")
     check.next_pane("E")

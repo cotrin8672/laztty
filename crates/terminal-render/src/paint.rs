@@ -85,9 +85,6 @@ impl<'a> PaintRequest<'a> {
 impl Renderer {
     fn clear_glyph_caches(&mut self) {
         self.body.clear_cache();
-        if let Some(footer) = &mut self.footer {
-            footer.clear_cache();
-        }
         for pane in &mut self.scrolled {
             pane.clear_cache();
         }
@@ -106,6 +103,13 @@ impl Renderer {
         }
     }
 
+    pub fn set_ligatures(&mut self, enabled: bool) {
+        if self.glyphs.ligatures() != enabled {
+            self.glyphs.set_ligatures(enabled);
+            self.clear_glyph_caches();
+        }
+    }
+
     pub fn reconfigure(
         &mut self,
         dpi: u32,
@@ -120,7 +124,9 @@ impl Renderer {
             || family != self.font_family.as_deref()
             || points != self.font_points
         {
+            let ligatures = self.glyphs.ligatures();
             self.glyphs = RuneFont::new(dpi, family, points, self.glyphs.synthetic_bold())?;
+            self.glyphs.set_ligatures(ligatures);
             self.font_family = family.map(str::to_owned);
             self.font_points = points;
             self.clear_glyph_caches();
@@ -131,12 +137,14 @@ impl Renderer {
 
     pub fn resize(&mut self, width: u32, height: u32, dpi: u32) -> Result<()> {
         if dpi != self.glyphs.dpi() {
+            let ligatures = self.glyphs.ligatures();
             self.glyphs = RuneFont::new(
                 dpi,
                 self.font_family.as_deref(),
                 self.font_points,
                 self.glyphs.synthetic_bold(),
             )?;
+            self.glyphs.set_ligatures(ligatures);
             self.clear_glyph_caches();
         }
         let size = (width, height);
@@ -287,13 +295,13 @@ impl Renderer {
         self.background = WindowBackground::default();
         self.images = None;
         self.cards = None;
+        self.recover_ui_state();
         self.surface.rebuild()?;
         *self.body = RuneGrid::new(
             &self.surface.device,
             &self.surface.queue,
             self.surface.format,
         );
-        self.footer = None;
         self.scrolled.clear();
         self.chrome_shapes = None;
         for slot in &mut self.chrome {

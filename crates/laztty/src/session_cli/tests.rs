@@ -31,16 +31,12 @@ fn ordinary_launch_preserves_the_callers_directory_command_and_window_args() {
     assert_eq!(options.window_args, ["--no-config"]);
     let mut options = options;
     options.program_resume = true;
-    options.resume_rules.push(crate::session_wire::ProgramRule {
-        image: "C:/app.exe".into(),
-        cwd_under: "C:/".into(),
-        args: vec![],
-    });
+    options.resume_auto = true;
     let Request::CreateAuto { launch: elevated } = ordinary_request(&options, false).unwrap()
     else {
         panic!("missing ordinary request")
     };
-    assert!(!elevated.program_resume && elevated.resume_rules.is_empty());
+    assert!(!elevated.program_resume && !elevated.resume_auto);
     assert_eq!(elevated.argv, request.argv);
     assert_eq!(elevated.cwd, request.cwd);
     assert_eq!(elevated.env, request.env);
@@ -86,96 +82,31 @@ fn only_an_absent_local_pipe_counts_as_an_empty_current_list() {
 }
 
 #[test]
-fn generation_routing_excludes_creation_remote_and_ssh_shared_requests() {
-    use generations::Destination::{Running, Saved};
-    for (args, expected) in [
-        (&["new", "work"][..], None),
-        (&["new", "work", "--ssh-share"], None),
-        (&["list"], None),
-        (&["recover", "--list"], None),
-        (&["attach", "work", "--via-ssh", "user@desktop"], None),
-        (&["attach", "work", "--ssh-share"], None),
-        (&["close", "work", "--ssh-share"], None),
-        (&["attach", "work", "--take-size"], Some(Running("work"))),
-        (&["close", "work"], Some(Running("work"))),
-        (&["panes", "work"], Some(Running("work"))),
-        (
-            &["split", "work", "--pane-id", "1", "--left"],
-            Some(Running("work")),
-        ),
-        (&["new-tab", "work"], Some(Running("work"))),
-        (&["control", "work", "--stdio"], Some(Running("work"))),
-        (&["recover", "work"], Some(Saved("work"))),
-        (&["recover", "work", "--discard"], Some(Saved("work"))),
-    ] {
-        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
-            panic!("expected command for {args:?}");
-        };
-        assert_eq!(destination(&command), expected, "{args:?}");
-    }
-}
-
-#[test]
-fn interactive_window_detach_runs_before_generation_forwarding() {
-    use generations::Destination::{Running, Saved};
+fn interactive_window_detach_only_runs_for_outer_window_commands() {
     use std::cell::RefCell;
 
-    // Interactive attach/recover must detach before checking other generations,
-    // so forwarding neither runs twice nor blocks the calling console.
     for args in [&["attach", "work"][..], &["recover", "work"][..]] {
         let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
             panic!("expected command for {args:?}");
         };
         let events = RefCell::new(Vec::new());
-        let handled = route_before_dispatch(
-            &command,
-            false,
-            || {
-                events.borrow_mut().push("detach");
-                Some(Ok(()))
-            },
-            |_, _| {
-                events.borrow_mut().push("forward");
-                Ok(true)
-            },
-            || events.borrow_mut().push("notify"),
-        )
+        let handled = detach_before_dispatch(&command, false, || {
+            events.borrow_mut().push("detach");
+            Some(Ok(()))
+        })
         .unwrap();
         assert!(handled);
         assert_eq!(*events.borrow(), ["detach"], "{args:?}");
-    }
 
-    // Inside the detached child (`pending = true`), forwarding runs once in
-    // detached mode and notifies the waiting launcher on handoff.
-    for (args, expected) in [
-        (&["attach", "work"][..], Some(Running("work"))),
-        (&["recover", "work"][..], Some(Saved("work"))),
-    ] {
-        let ParsedSession::Command { command, .. } = parse_args(args).unwrap() else {
-            panic!("expected command for {args:?}");
-        };
-        let events = RefCell::new(Vec::new());
-        let handled = route_before_dispatch(
-            &command,
-            true,
-            || {
-                events.borrow_mut().push("detach");
-                Some(Ok(()))
-            },
-            |dest, detached| {
-                assert_eq!(dest, expected);
-                assert!(detached);
-                events.borrow_mut().push("forward");
-                Ok(true)
-            },
-            || events.borrow_mut().push("notify"),
-        )
+        let handled = detach_before_dispatch(&command, true, || {
+            events.borrow_mut().push("unexpected");
+            Some(Ok(()))
+        })
         .unwrap();
-        assert!(handled);
-        assert_eq!(*events.borrow(), ["forward", "notify"], "{args:?}");
+        assert!(!handled);
+        assert_eq!(*events.borrow(), ["detach"], "{args:?}");
     }
 
-    // Non-window commands bypass detach and forward synchronously.
     for args in [
         &["close", "work"][..],
         &["recover", "work", "--discard"][..],
@@ -184,38 +115,36 @@ fn interactive_window_detach_runs_before_generation_forwarding() {
             panic!("expected command for {args:?}");
         };
         let events = RefCell::new(Vec::new());
-        let handled = route_before_dispatch(
-            &command,
-            false,
-            || {
-                events.borrow_mut().push("detach");
-                Some(Ok(()))
-            },
-            |_, detached| {
-                assert!(!detached);
-                events.borrow_mut().push("forward");
-                Ok(true)
-            },
-            || events.borrow_mut().push("notify"),
-        )
+        let handled = detach_before_dispatch(&command, false, || {
+            events.borrow_mut().push("detach");
+            Some(Ok(()))
+        })
         .unwrap();
-        assert!(handled);
-        assert_eq!(*events.borrow(), ["forward"], "{args:?}");
+        assert!(!handled);
+        assert!(events.borrow().is_empty(), "{args:?}");
     }
 }
 
 #[test]
-fn only_explicit_ask_reaches_a_local_logon_launch() {
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+fn only_explicit_ask_or_auto_reaches_a_local_logon_launch() {
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
-    for (setting, expected) in [
-        ("", false),
-        ("program_resume='off'", false),
-        ("program_resume='ask'", true),
-        ("program_resume={mode='off'}", false),
-        ("program_resume={mode='ask'}", true),
+    for (setting, expected, auto) in [
+        ("config({});", false, false),
+        (r#"config({ shell: { resume: "off" } });"#, false, false),
+        (r#"config({ shell: { resume: "ask" } });"#, true, false),
+        (r#"config({ shell: { resume: "auto" } });"#, true, true),
+        (
+            r#"config({ shell: { resume: () => "auto" } });"#,
+            true,
+            false,
+        ),
     ] {
-        std::fs::write(path, format!("return {{ {setting} }}")).unwrap();
+        std::fs::write(
+            path,
+            format!("import {{ config }} from \"laztty\";\n{setting}"),
+        )
+        .unwrap();
         let ParsedSession::Command {
             command:
                 SessionCommand::New {
@@ -240,9 +169,10 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
                 request.program_resume, enabled,
                 "{setting} {scope:?} {can_persist}"
             );
-            assert!(
-                request.resume_rules.is_empty(),
-                "off/ask cannot authorize an automatic launch"
+            assert_eq!(
+                request.resume_auto,
+                auto && enabled,
+                "only \"auto\" on a persistent local Logon launch skips the review: {setting} {scope:?}"
             );
         }
     }
@@ -284,7 +214,7 @@ fn recovery_requires_one_local_target_and_explicit_discard() {
             "work",
             "--discard",
             "--config-file",
-            "invalid.lua",
+            "invalid.ts",
         ],
         &["recover", "work", "--cwd", "."],
         &["recover", "work", "--ssh-share"],
@@ -319,8 +249,8 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
     let ParsedSession::Command {
         command:
             SessionCommand::Split {
-                pane_id: 4,
-                right: true,
+                pane_id: Some(4),
+                direction,
                 launch,
                 ..
             },
@@ -329,8 +259,72 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
     else {
         panic!("expected split");
     };
+    assert_eq!(direction.into_direction(), laztty_session::Direction::Right);
     assert_eq!(launch.argv, argv);
     assert!(window_args.is_empty());
+}
+
+#[test]
+fn control_commands_accept_current_target_and_reject_invalid_directions_or_resize() {
+    for args in [
+        &["panes"][..],
+        &["split", "--left"],
+        &["new-tab"],
+        &["control", "--stdio"],
+        &["focus", "--down"],
+        &["resize", "--up", "--cells", "1"],
+        &[
+            "resize",
+            "other",
+            "--pane-id",
+            "0",
+            "--session-id",
+            "id",
+            "--right",
+            "--cells",
+            "3",
+        ],
+    ] {
+        assert!(parse_args(args).is_ok(), "{args:?}");
+    }
+    for args in [
+        &["focus"][..],
+        &["focus", "--left", "--right"],
+        &["resize", "--left"],
+        &["resize", "--left", "--cells", "0"],
+        &["resize", "--left", "--cells=-1"],
+        &["resize", "--left", "--cells", "2147483648"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn shared_actions_require_explicit_destructive_confirmation_and_unambiguous_tab_target() {
+    for args in [
+        &["activate-tab", "--tab-id", "2"][..],
+        &["activate-tab", "--offset=-1"],
+        &["close-pane", "--yes"],
+        &["close-tab", "work", "--pane-id", "3", "--yes"],
+        &["get-text", "--lines", "120"],
+        &["clear-scrollback"],
+        &["send-text", "--text", "hello 日本語"],
+        &["new-tab", "--ssh-host", "lab", "--select"],
+        &["split", "--right", "--select"],
+    ] {
+        assert!(parse_args(args).is_ok(), "{args:?}");
+    }
+    for args in [
+        &["activate-tab"][..],
+        &["activate-tab", "--tab-id", "2", "--offset", "1"],
+        &["close-pane"],
+        &["close-tab"],
+        &["get-text", "--lines", "0"],
+        &["get-text", "--lines", "10001"],
+        &["new-tab", "--ssh-host", "lab", "--", "cmd.exe"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
 }
 
 #[test]
@@ -448,17 +442,18 @@ fn shared_control_commands_route_to_the_explicit_host_without_generation_forward
             else {
                 panic!("expected command for {args:?}");
             };
-            assert!(destination(&command).is_none(), "{args:?}");
             assert!(window_args.is_empty());
             let target = match command {
-                SessionCommand::Close { target, .. }
-                | SessionCommand::Panes { target, .. }
+                SessionCommand::Close { target, .. } => target.into_target(),
+                SessionCommand::Panes { target, .. }
                 | SessionCommand::Split { target, .. }
                 | SessionCommand::NewTab { target, .. }
-                | SessionCommand::Control { target, .. } => target,
+                | SessionCommand::Control { target, .. } => {
+                    target.resolve_with(|_| None).unwrap().target
+                }
                 _ => panic!("unexpected command for {args:?}"),
             };
-            assert_eq!(&target.into_target(), expected, "{args:?}");
+            assert_eq!(&target, expected, "{args:?}");
         }
         for bad in [
             &["--ssh-share", "--via-ssh", "host"][..],
@@ -582,11 +577,11 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
 
 #[test]
 fn attach_window_args_and_config_precedence_exclude_session_flags() {
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
     std::fs::write(
         path,
-        "return { font_size = 18, window_background_opacity = 0.7 }",
+        "import { config } from \"laztty\";\nconfig({ font: { size: 18 }, window: { opacity: 0.7 } });",
     )
     .unwrap();
 
@@ -644,6 +639,8 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
         &["close", "--help"],
         &["panes", "--help"],
         &["split", "--help"],
+        &["focus", "--help"],
+        &["resize", "--help"],
         &["new-tab", "--help"],
         &["control", "--help"],
     ] {
@@ -664,15 +661,15 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
 }
 
 #[test]
-fn legacy_cli_rejects_internal_split_probes_before_attempting_a_session() {
+fn retired_internal_generation_subcommands_are_rejected() {
     for args in [
         vec!["__generation-list".to_owned()],
         vec!["__generation-list".to_owned(), "{}".to_owned()],
-        vec!["__generation-list".to_owned(), " ".repeat(4097)],
         vec![
-            "__generation-list".to_owned(),
+            "__generation".to_owned(),
             "{}".to_owned(),
-            "extra".to_owned(),
+            "attach".to_owned(),
+            "work".to_owned(),
         ],
     ] {
         assert_eq!(run(args.into_iter()), ExitCode::from(2));

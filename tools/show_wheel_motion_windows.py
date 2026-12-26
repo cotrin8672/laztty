@@ -96,17 +96,18 @@ def record(args):
     with TemporaryDirectory(prefix="laztty-wheel-show-") as directory:
         case = Path(directory)
         child_cmd = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
-        (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-local config = laztty.config_builder()
-config.default_prog = {{{child_cmd}}}
-config.font = laztty.font('Consolas')
-config.font_size = 12
-config.start_maximized = false
-config.win32_system_backdrop = 'Disable'
-config.window_background_opacity = 1
-config.colors = {{background='#102033', foreground='#e6ecf4'}}
-laztty.keymap.set('n', '<F9>', laztty.action.split_pane({{direction='Right'}}))
-return config
+        (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
+
+config({{
+
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{child_cmd}] }},
+  font: {{ family: "Consolas", size: 12 }},
+  window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
+  theme: {{ ...lazttyDark, background: "#102033", foreground: "#e6ecf4" }},
+}});
+keymap.set("n", "<F9>", action.splitPane("right"));
 """, encoding="utf-8")
         window = PrivateWindow(binary, case, output / "process.log", 0)
         try:

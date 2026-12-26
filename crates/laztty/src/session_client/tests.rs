@@ -127,6 +127,38 @@ fn external_stream_never_grants_host_desktop() {
 }
 
 #[test]
+fn ssh_shared_connection_reports_the_attached_session_name() {
+    let (client, mut server) = test_connection(Some(Scope::SshShare), false);
+    let (release, held) = mpsc::channel();
+    let mock = thread::spawn(move || {
+        assert!(matches!(
+            read_request(&mut server).unwrap(),
+            Request::AttachedSession
+        ));
+        wire::write_with(
+            &mut server,
+            &Reply::AttachedSession {
+                name: "shared-name".into(),
+                id: "test-1".into(),
+                ssh_share: true,
+            },
+            WireCodec::Binary,
+        )
+        .unwrap();
+        assert!(matches!(
+            read_request(&mut server).unwrap(),
+            Request::StartWindow
+        ));
+        wire::write_with(&mut server, &Reply::Ok, WireCodec::Binary).unwrap();
+        let _ = held.recv_timeout(TIMEOUT);
+    });
+    let (window, _ready) = start_window(client);
+    assert_eq!(window.session_name(), Some("shared-name"));
+    let _ = release.send(());
+    mock.join().unwrap();
+}
+
+#[test]
 fn client_refuses_a_mismatched_version_or_build_before_writing_commands() {
     use std::io::Read;
     for (version, build, why) in [
@@ -212,7 +244,6 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
             Request::WindowFocus {
                 focused: true,
                 epoch: 1,
-                clipboard_transfer: true,
             }
         ));
         for expected in ["first", "second"] {
@@ -236,6 +267,7 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         write_reply(
             &mut server,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Unchanged,
@@ -288,8 +320,8 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
     window.send_from_pane(7, Command::NewTab).unwrap();
     sent.recv_timeout(TIMEOUT).unwrap();
     next.recv_timeout(TIMEOUT).unwrap();
-    assert_eq!(window.take_clipboard().as_deref(), Some("osc52"));
-    assert!(window.take_clipboard().is_none());
+    assert_eq!(window.take_clipboard(true).as_deref(), Some("osc52"));
+    assert!(window.take_clipboard(true).is_none());
 
     release.send(()).unwrap();
     next.recv_timeout(TIMEOUT).unwrap();
@@ -342,6 +374,7 @@ fn coalesced_window_snapshots_keep_bounded_ordered_shell_events() {
         write_reply(
             &mut server,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snapshot),
@@ -402,6 +435,49 @@ fn attached_window(
 }
 
 #[test]
+fn denied_osc52_write_is_drained_but_manual_copy_is_retained() {
+    let (peer, mut server) = connected_streams();
+    let (window, ready) = attached_window(peer, &mut server);
+    window.focus(true).unwrap();
+    for allow in [false, true] {
+        loop {
+            match read_request(&mut server).unwrap() {
+                Request::PollCells { .. } => break,
+                Request::WindowFocus { focused, epoch } => assert_eq!((focused, epoch), (true, 1)),
+                _ => panic!("unexpected request"),
+            }
+        }
+        write_reply(
+            &mut server,
+            &WindowReply {
+                link: None,
+                dnd: Vec::new(),
+                view: Reply::Unchanged,
+                clipboard: Some(ClipboardWrite {
+                    text: "osc52 text".into(),
+                    epoch: 1,
+                    part: None,
+                }),
+                copied: Some("manual copy".into()),
+                notice: None,
+                clipboard_read: None,
+                program_prompt: None,
+                view_action: None,
+            },
+        )
+        .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(
+            window.take_clipboard(allow).as_deref(),
+            allow.then_some("osc52 text")
+        );
+        // If the policy is later changed, an old denied write must not appear.
+        assert!(window.take_clipboard(true).is_none());
+        assert_eq!(window.take_copied_output().as_deref(), Some("manual copy"));
+    }
+}
+
+#[test]
 fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     use crate::session_wire::{ClipboardParts, ClipboardReadPrompt, clipboard_part};
     let (peer, mut server) = connected_streams();
@@ -412,9 +488,7 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
         loop {
             match read_request(&mut server).unwrap() {
                 Request::PollCells { .. } => break,
-                Request::WindowFocus {
-                    clipboard_transfer, ..
-                } => assert!(clipboard_transfer),
+                Request::WindowFocus { focused, epoch } => assert_eq!((focused, epoch), (true, 1)),
                 _ => panic!("unexpected request"),
             }
         }
@@ -437,18 +511,21 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     };
     let (_, first) = clipboard_part(1, &text, 0);
     reply(write(1, 0), None);
-    assert!(window.take_clipboard().is_none(), "only part of the text");
+    assert!(
+        window.take_clipboard(true).is_none(),
+        "only part of the text"
+    );
     // A part of a different text is an error; the incomplete text is dropped.
     reply(write(2, first.len()), None);
     reply(write(1, first.len()), None);
-    assert!(window.take_clipboard().is_none());
+    assert!(window.take_clipboard(true).is_none());
     let mut offset = 0;
     while offset < text.len() {
         let (_, slice) = clipboard_part(3, &text, offset);
         reply(write(3, offset), None);
         offset += slice.len();
     }
-    assert_eq!(window.take_clipboard().as_deref(), Some(text.as_str()));
+    assert_eq!(window.take_clipboard(true).as_deref(), Some(text.as_str()));
 
     let prompt = ClipboardReadPrompt { id: 9, pane: 7 };
     reply(None, Some(prompt));
@@ -506,6 +583,7 @@ fn selection_stays_pending_until_a_poll_written_after_it_replies() {
         shell_events: Vec::new(),
     };
     let reply = |view| WindowReply {
+        view_action: None,
         link: None,
         dnd: Vec::new(),
         view,
@@ -667,6 +745,7 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
     write_reply(
         &mut server,
         &WindowReply {
+            view_action: None,
             link: None,
             dnd: Vec::new(),
             view: Reply::Unchanged,
@@ -683,7 +762,7 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
     )
     .unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
-    assert!(window.take_clipboard().is_none());
+    assert!(window.take_clipboard(true).is_none());
 
     resume.send(()).unwrap();
     assert!(matches!(
@@ -691,7 +770,6 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
         Request::WindowFocus {
             focused: true,
             epoch: 3,
-            clipboard_transfer: true,
         }
     ));
     let mut index = 0;
@@ -845,6 +923,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             WireCodec::Binary,
             wire::Lane::View,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap1),
@@ -903,6 +982,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             WireCodec::Binary,
             wire::Lane::View,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Snapshot(snap2),
@@ -927,6 +1007,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             WireCodec::Binary,
             wire::Lane::View,
             &WindowReply {
+                view_action: None,
                 link: None,
                 dnd: Vec::new(),
                 view: Reply::Ended,
@@ -998,4 +1079,74 @@ fn fixed_binary_stream_hydrates_cached_images() {
         Some(Ok(WindowUpdate::Ended))
     ));
     mock.join().unwrap();
+}
+
+#[test]
+fn local_view_control_is_delivered_and_acknowledged_but_remote_injection_is_rejected() {
+    for (scope, claimed_host, allowed) in [
+        (Some(Scope::Logon), true, true),
+        (Some(Scope::Logon), false, false),
+        (Some(Scope::SshShare), true, false),
+        (None, true, false),
+    ] {
+        let (mut client, mut server) = test_connection(scope, claimed_host);
+        write_control(&mut server, &Reply::Ok).unwrap();
+        client.prepare_window().unwrap();
+        assert!(matches!(
+            read_request(&mut server).unwrap(),
+            Request::StartWindow
+        ));
+        let (window, ready) = start_window(client);
+        loop {
+            match read_request(&mut server).unwrap() {
+                Request::PollCells { .. } => break,
+                Request::WindowFocus { .. } => (),
+                _ => panic!("unexpected request before view"),
+            }
+        }
+        write_reply(
+            &mut server,
+            &WindowReply {
+                view_action: Some(wire::ViewInvocation {
+                    ticket: 9,
+                    pane_id: None,
+                    expires_at_ms: u64::MAX,
+                    action: wire::ViewAction::IncreaseFontSize,
+                }),
+                link: None,
+                dnd: Vec::new(),
+                view: Reply::Unchanged,
+                clipboard: None,
+                copied: None,
+                notice: None,
+                clipboard_read: None,
+                program_prompt: None,
+            },
+        )
+        .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        if allowed {
+            assert_eq!(window.take_view_action().unwrap().ticket, 9);
+            assert!(window.take_view_action().is_none());
+            window
+                .finish_view_action(9, Some("fixture error".into()))
+                .unwrap();
+            loop {
+                match read_request(&mut server).unwrap() {
+                    Request::ViewActionResult { ticket, error } => {
+                        assert_eq!(ticket, 9);
+                        assert_eq!(error.as_deref(), Some("fixture error"));
+                        break;
+                    }
+                    Request::PollCells { .. } | Request::WindowFocus { .. } => {}
+                    _ => panic!("unexpected response"),
+                }
+            }
+        } else {
+            assert!(window.take_view_action().is_none());
+            assert!(
+                matches!(window.take_update(), Some(Err(error)) if error.to_string().contains("remote window action"))
+            );
+        }
+    }
 }

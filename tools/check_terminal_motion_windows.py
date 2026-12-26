@@ -105,20 +105,28 @@ def run(binary, case, output, report):
     if not animations.value:
         raise RuntimeError("Windows animation effects must be enabled to measure moving frames")
     launch = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in [sys.executable, str(Path(__file__).resolve()), "--child", str(case)])
-    (case / "laztty.lua").write_text(f"""local laztty = require 'laztty'
-local config = laztty.config_builder()
-config.default_prog = {{{launch}}}
-config.font = laztty.font('Consolas')
-config.font_size = 12
-config.start_maximized = false
-config.win32_system_backdrop = 'Disable'
-config.window_background_opacity = 1
-config.default_cursor_style = 'SteadyBlock'
-config.colors = {{background='#17283f',foreground='#efefef',cursor_bg='#fd3fa9',
-    cursor_border='#fd3fa9'}}
-laztty.keymap.set('n', '<F9>', laztty.action.split_pane({{ direction='{"Left" if mirror else "Right"}' }}))
-laztty.keymap.set('n', '<F10>', laztty.action.split_pane({{ direction='{"Up" if mirror else "Down"}' }}))
-return config
+    split = "left" if mirror else "right"
+    second_split = "up" if mirror else "down"
+    (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
+
+config({{
+
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{launch}] }},
+  font: {{ family: "Consolas", size: 12 }},
+  window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
+  cursor: {{ style: "block", blink: false }},
+  theme: {{
+    ...lazttyDark,
+    background: "#17283f",
+    foreground: "#efefef",
+    cursor: "#fd3fa9",
+    cursorBorder: "#fd3fa9",
+  }},
+}});
+keymap.set("n", "<F9>", action.splitPane({json.dumps(split)}));
+keymap.set("n", "<F10>", action.splitPane({json.dumps(second_split)}));
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
     before = input_desktop_name()

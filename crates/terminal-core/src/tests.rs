@@ -374,3 +374,91 @@ fn input_respects_negotiated_modes() {
     controls.advance(&mut mode, b"\x1b[?9001h\x1bc\x1b[?9001$p");
     assert_eq!(mode.take_replies(), [b"\x1b[?9001;2$y"]);
 }
+
+#[test]
+fn generated_extended_palette_replaces_the_xterm_cube() {
+    let background = Rgb {
+        r: 0x1e,
+        g: 0x1e,
+        b: 0x2e,
+    };
+    let foreground = Rgb {
+        r: 0xcd,
+        g: 0xd6,
+        b: 0xf4,
+    };
+    let mut screen = Screen::new(Size::new(4, 1).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    screen.configured_colors.background = Some(background);
+    screen.configured_colors.foreground = Some(foreground);
+    screen.apply_ghostty_colors();
+    controls.advance(&mut screen, b"\x1b[38;5;16mA\x1b[38;5;231mB\x1b[38;5;1mC");
+    let xterm = screen.frame();
+    assert_eq!(xterm.cells[0].fg, Rgb { r: 0, g: 0, b: 0 });
+    assert_eq!(
+        xterm.cells[1].fg,
+        Rgb {
+            r: 255,
+            g: 255,
+            b: 255
+        }
+    );
+
+    screen.configured_colors.generate_extended = true;
+    screen.apply_ghostty_colors();
+    let generated = screen.frame();
+    assert_eq!(generated.cells[0].fg, background);
+    assert_eq!(generated.cells[1].fg, foreground);
+    // The 16 base colors stay as configured.
+    assert_eq!(generated.cells[2].fg, xterm.cells[2].fg);
+    // An OSC 4 override of a cube entry still wins over the generated value.
+    controls.advance(&mut screen, b"\x1b]4;16;#010203\x07");
+    assert_eq!(screen.frame().cells[0].fg, Rgb { r: 1, g: 2, b: 3 });
+}
+
+#[test]
+fn color_scheme_change_reaches_only_programs_that_enabled_mode_2031() {
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    let (write, reads) = crossbeam_channel::bounded(4);
+    let (replies, received) = mpsc::channel();
+    let session = TerminalSession::test_session(
+        || Screen::new(Size::new(8, 2).unwrap()).unwrap(),
+        |_| {},
+        reads,
+        replies,
+    );
+    let light = Rgb {
+        r: 0xf8,
+        g: 0xf8,
+        b: 0xf2,
+    };
+    // Without mode 2031 the change is silent.
+    session.set_default_colors(None, Some(light));
+    session.report_color_scheme_change();
+    write.send(b"\x1b[5n".to_vec()).unwrap();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[0n");
+
+    write.send(b"\x1b[?2031h\x1b[5n".to_vec()).unwrap();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[0n");
+    // The report goes out at once, after the new defaults are applied.
+    session.report_color_scheme_change();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[?997;2n");
+    session.set_default_colors(None, None);
+    session.report_color_scheme_change();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[?997;1n");
+    assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
+#[test]
+fn a_terminal_without_config_uses_the_built_in_colors() {
+    use laztty_terminal_api::default_colors as d;
+    let mut screen = Screen::new(Size::new(4, 1).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    controls.advance(&mut screen, b"\x1b[31mA\x1b[90mB\x1b[0mC");
+    let frame = screen.frame();
+    assert_eq!(frame.default_fg, d::FOREGROUND);
+    assert_eq!(frame.default_bg, d::BACKGROUND);
+    assert_eq!(frame.cells[0].fg, d::ANSI[1]);
+    assert_eq!(frame.cells[1].fg, d::ANSI[8]);
+    assert_eq!(frame.cells[2].fg, d::FOREGROUND);
+}

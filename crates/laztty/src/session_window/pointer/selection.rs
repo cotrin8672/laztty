@@ -1,5 +1,8 @@
 use super::{AttachedWindow, Command, Hit, Input, PanePixels, Pointer, shifted_row};
-use crate::{host::pointer::drag_scroll, session_wire::HistoryAction};
+use crate::{
+    host::pointer::drag_scroll,
+    session_wire::{HistoryAction, LinkPoint},
+};
 use laztty_terminal_api::{Modifiers, SelectionGesture as Gesture, SelectionHit, SelectionKind};
 use std::time::{Duration, Instant};
 
@@ -19,6 +22,19 @@ impl Pointer {
             self.selection = None;
             self.links.cancel_click();
         }
+    }
+
+    fn finish_selection(
+        &mut self,
+        pane: u64,
+        copy_on_select: bool,
+        link: Option<LinkPoint>,
+    ) -> Option<Command> {
+        self.finish_link_selection(link);
+        copy_on_select.then_some(Command::History {
+            pane,
+            action: HistoryAction::Copy,
+        })
     }
 
     fn selection_scroll(
@@ -81,7 +97,7 @@ impl Pointer {
 
 impl AttachedWindow {
     pub(super) fn start_selection(&mut self, hit: Hit, mods: Modifiers) {
-        if !self.client.history || self.history_active() {
+        if self.history_active() {
             return;
         }
         let Some(gesture) = self
@@ -126,12 +142,16 @@ impl AttachedWindow {
             self.pointer.links.cancel_click();
         }
         if release {
-            self.release_link();
-            self.pointer.stop_selection(pane);
-            self.send(Command::History {
-                pane,
-                action: HistoryAction::Copy,
-            });
+            // Ending the drag keeps a link click that is still waiting for
+            // the server (#314); only the copy depends on `copy_on_select`.
+            let point = self.link_point();
+            let copy = self
+                .pointer
+                .finish_selection(pane, self.options.copy_on_select, point);
+            self.open_clicked_link();
+            if let Some(command) = copy {
+                self.send(command);
+            }
         }
         true
     }
@@ -168,7 +188,7 @@ impl AttachedWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drag, Target, mouse_pixels};
+    use super::super::{Drag, Target, mouse_pixels, pointer_target, wheel_reaches_terminal};
     use super::*;
     use crate::window_state::report_mouse_press;
     use laztty_terminal_api::MouseButton;
@@ -269,6 +289,26 @@ mod tests {
     }
 
     #[test]
+    fn selection_release_respects_copy_on_select_without_leaving_a_drag() {
+        for copy_on_select in [false, true] {
+            let mut pointer = selecting(Instant::now());
+            let command = pointer.finish_selection(7, copy_on_select, None);
+            assert_eq!(pointer.selection_pane(), None);
+            if copy_on_select {
+                assert!(matches!(
+                    command,
+                    Some(Command::History {
+                        pane: 7,
+                        action: HistoryAction::Copy,
+                    })
+                ));
+            } else {
+                assert!(command.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn copied_selection_stops_the_timer_without_clearing_a_different_pane() {
         let now = Instant::now();
         let mut pointer = selecting(now);
@@ -287,6 +327,121 @@ mod tests {
         assert_eq!(tick(&mut pointer, due), Some((next, -1)));
         pointer.stop_selection(7);
         assert_eq!(tick(&mut pointer, next), None);
+    }
+
+    #[test]
+    fn pointer_priority_orders_drag_terminal_chrome_sidebar_body() {
+        let mut pointer = Pointer {
+            drag: Some(Drag::Sidebar(3)),
+            ..Default::default()
+        };
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || panic!("divider"),
+                || panic!("sidebar"),
+                false,
+                false
+            ),
+            Target::Divider
+        );
+        pointer.drag = None;
+        pointer.press = Some((
+            MouseButton::Left,
+            Hit {
+                pane: 7,
+                col: 0,
+                row: 0,
+                pixels: mouse_pixels((0, 0), (10, 20)),
+                modes: Default::default(),
+            },
+        ));
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || panic!("divider"),
+                || panic!("sidebar"),
+                false,
+                false
+            ),
+            Target::Terminal
+        );
+        pointer.press = None;
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || true,
+                || panic!("divider"),
+                || panic!("sidebar"),
+                false,
+                false
+            ),
+            Target::Chrome
+        );
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || true, false, false),
+            Target::Sidebar
+        );
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || false, false, false),
+            Target::Body
+        );
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || false,
+                || true,
+                true,
+                false
+            ),
+            Target::Body,
+            "WebView capture outranks chrome, sidebar, and divider"
+        );
+        assert_eq!(
+            pointer_target(
+                &pointer,
+                || panic!("chrome"),
+                || false,
+                || true,
+                false,
+                true
+            ),
+            Target::Body,
+            "modal input outranks chrome and sidebar"
+        );
+    }
+
+    #[test]
+    fn sidebar_wheel_and_right_click_do_not_reach_the_terminal() {
+        let pointer = Pointer {
+            position: Some(POINT { x: 8, y: 9 }),
+            ..Default::default()
+        };
+        let target = pointer_target(&pointer, || false, || false, || true, false, false);
+        assert_eq!(target, Target::Sidebar);
+        assert!(!wheel_reaches_terminal(target));
+        assert!(!target.web(|| panic!("sidebar must not reach web content")));
+        assert_ne!(target, Target::Terminal);
+    }
+
+    #[test]
+    fn selection_started_in_terminal_still_ends_when_released_over_sidebar() {
+        let now = Instant::now();
+        let mut pointer = selecting(now);
+        pointer.position = Some(POINT { x: 8, y: 9 });
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || true, false, false),
+            Target::Terminal
+        );
+        pointer.stop_selection(7);
+        assert!(pointer.selection_pane().is_none());
+        assert_eq!(
+            pointer_target(&pointer, || false, || false, || true, false, false),
+            Target::Sidebar
+        );
     }
 
     #[test]

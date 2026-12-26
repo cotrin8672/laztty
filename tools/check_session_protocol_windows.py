@@ -216,16 +216,20 @@ class Wire:
         if layout is None and self.last is not None:
             layout = self.last["layout_revision"]
         request = {"Command": {"layout": layout, "command": command}}
+        self.send(request)
         if expected_error:
-            require_error(self.exchange(request), expected_error)
-        else:
-            self.ok(request)
+            reply = self.view_reply()
+            assert expected_error in (reply.get("notice") or ""), reply
+
+    def view_reply(self, deadline=None):
+        if not self.window:
+            self.ok("StartWindow")
+        return self.exchange(RESYNC, deadline=deadline)
 
     def snapshot(self, deadline=None):
-        reply = self.exchange(RESYNC, deadline=deadline)
-        if not isinstance(reply, dict) or "Snapshot" not in reply:
-            raise AssertionError(f"expected a snapshot: {reply!r}")
-        self.last = reply["Snapshot"]
+        reply = self.view_reply(deadline)
+        assert not reply.get("notice"), reply
+        self.last = reply["view"]["Snapshot"]
         return self.last
 
 
@@ -353,6 +357,19 @@ def fixture(label: str, folder: Path):
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["cli-context"]:
+            result = subprocess.run([os.environ["LAZTTY_EXE"], "session", "panes"],
+                                    capture_output=True, encoding="utf-8", timeout=TIMEOUT)
+            proof = folder / f"context-{label}.json"
+            temporary = proof.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"scope": os.environ["LAZTTY_SESSION_SCOPE"],
+                                             "pane": os.environ["LAZTTY_PANE_ID"],
+                                             "session": os.environ["LAZTTY_SESSION"],
+                                             "id": os.environ["LAZTTY_SESSION_ID"],
+                                             "exit": result.returncode, "stdout": result.stdout,
+                                             "stderr": result.stderr}), encoding="utf-8")
+            temporary.rename(proof)
+            continue
         if parts == ["text-sizing"]:
             text_sizing_probe()
             continue
@@ -550,12 +567,39 @@ def check_control_cli(binary, working, submit, admin, stack):
 
     first = submit({"Create": {"name": name, "launch": launch(working, "CLI")}})
     second = submit({"Attach": {"name": name}})
-    a, _ = ready(first, "CLI")
+    # A message-only window lets the regular distribution test check the wakeup
+    # without a foreground window or a wall-clock latency assertion.
+    hwnd_message = wt.HWND(-3)
+    hwnd = create_window(0, "Static", None, 0, 0, 0, 0, 0, hwnd_message, None, None, None)
+    checked(hwnd)
+    stack.callback(destroy_window, hwnd)
+    require_error(first.exchange({"WatchView": {"hwnd": 0}}), "update window")
+    first.ok({"WatchView": {"hwnd": hwnd}})
+
+    def update_posted():
+        message = wt.MSG()
+        return peek_message(ct.byref(message), hwnd, SESSION_CHANGED_MESSAGE, SESSION_CHANGED_MESSAGE, 1)
+
+    require_error(first.exchange({"WatchShellEvents": {"user_vars": ["bad;name"]}}), "invalid user variable name")
+    for attachment in (first, second):
+        attachment.ok({"WatchShellEvents": {"user_vars": ["repeat"], "command_finished": True}})
+    a, cli_pid = ready(first, "CLI")
     assert name in cli_json("list")
     initial, = cli_json("panes", name)
     assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
     assert Path(initial["cwd"]).samefile(working), initial
     assert Path(initial["program"]).samefile(sys._base_executable), initial
+
+    write_line(first, a, "cli-context")
+    proof_path = working / "context-CLI.json"
+    proof = wait_until(lambda _: json.loads(proof_path.read_text(encoding="utf-8")) if proof_path.exists() else None,
+                       lambda value: value is not None, "current-pane CLI")
+    assert proof["scope"] == "logon" and proof["pane"] == str(a) and proof["session"] == name, proof
+    assert proof["exit"] == 0 and json.loads(proof["stdout"]) == [initial], proof
+    assert cli_json("panes", name, "--session-id", proof["id"]) == [initial]
+    assert cli("panes", name, "--session-id", "stale").returncode == 1
+    # No view is focused yet; a non-action reports false, not a guessed target.
+    assert cli_json("focus", name, "--pane-id", str(a), "--right") == {"result": "focused", "moved": False}
 
     split_cwd = caller_cwd / "pane 日本語"
     split_cwd.mkdir()
@@ -569,18 +613,12 @@ def check_control_cli(binary, working, submit, admin, stack):
         require_focus(attached, a)
         assert attached.last["tab"] == 0 and attached.last["tabs"] == 2, snapshot_summary(attached.last)
 
-    # A message-only window lets the regular distribution test check the wakeup
-    # without a foreground window or a wall-clock latency assertion.
-    hwnd_message = wt.HWND(-3)
-    hwnd = create_window(0, "Static", None, 0, 0, 0, 0, 0, hwnd_message, None, None, None)
-    checked(hwnd)
-    stack.callback(destroy_window, hwnd)
-    require_error(first.exchange({"WatchView": {"hwnd": 0}}), "update window")
-    first.ok({"WatchView": {"hwnd": hwnd}})
-
-    def update_posted():
-        message = wt.MSG()
-        return peek_message(ct.byref(message), hwnd, SESSION_CHANGED_MESSAGE, SESSION_CHANGED_MESSAGE, 1)
+    assert cli_json("resize", name, "--pane-id", str(a), "--right", "--cells", "1") == {
+        "result": "resized", "resized": True,
+    }
+    assert cli_json("resize", name, "--pane-id", str(a), "--left", "--cells", "1") == {
+        "result": "resized", "resized": True,
+    }
 
     missing = (1 << 64) - 1
     rejected = cli("split", name, "--pane-id", str(missing), "--left")
@@ -599,9 +637,6 @@ def check_control_cli(binary, working, submit, admin, stack):
         cwd=working, input='{"op":"panes"}\n', capture_output=True, encoding="utf-8", timeout=TIMEOUT,
     )
     assert stale.returncode == 0 and "has been replaced" in json.loads(stale.stdout)["error"], stale
-    require_error(first.exchange({"WatchShellEvents": {"user_vars": ["bad;name"]}}), "invalid user variable name")
-    for attachment in (first, second):
-        attachment.ok({"WatchShellEvents": {"user_vars": ["repeat"], "command_finished": True}})
     first.command({"Input": {"pane": a, "input": {"Focus": True}}})
 
     # Unregistered names cannot crowd out repeated notifications for a registered name.
@@ -623,8 +658,29 @@ def check_control_cli(binary, working, submit, admin, stack):
     assert not first.snapshot().get("shell_events"), "poll must not replay consumed events"
     assert not second.snapshot().get("shell_events"), "OSC must target the focused attachment"
     denied_source = {"PaneCommand": {"pane_id": a, "command": {"FocusDirection": "Right"}}}
-    second.ok(denied_source)
+    second.send(denied_source)
     require_focus(second, a)
+
+    # Control must target the intended pane even when another tab is selected.
+    assert cli_json("send-text", name, "--pane-id", str(a), "--text", "history\r") == {"result": "sent"}
+    snapshot_until(first, lambda snap: contains_line(snap, a, f"WVIEWPORT CLI {cli_pid} !"), "CLI input delivery")
+    content = cli_json("get-text", name, "--pane-id", str(a), "--lines", "128")
+    assert content["result"] == "text" and "WVIEWPORT CLI" in content["text"], content
+    assert "WLOG CLI 000" in content["text"], content
+    assert cli_json("get-text", name, "--pane-id", str(b))["result"] == "text"
+    assert cli_json("clear-scrollback", name, "--pane-id", str(a)) == {"result": "cleared"}
+    cleared = cli_json("get-text", name, "--pane-id", str(a), "--lines", "128")
+    # The old marker is outside the live screen after 96 lines.
+    assert "WLOG CLI 000" not in cleared["text"], cleared
+    assert cli_json("activate-tab", name, "--pane-id", str(a), "--tab-id", str(tab["tab_id"])) == {
+        "result": "activated", "moved": True,
+    }
+    require_focus(first, tab["pane_id"])
+    require_focus(second, a)
+    assert cli_json("activate-tab", name, "--pane-id", str(tab["pane_id"]), "--offset=-1") == {
+        "result": "activated", "moved": True,
+    }
+    require_focus(first, a)
 
     with ThreadPoolExecutor(max_workers=1) as reader, start_control(binary, working, name) as bridge:
         def exchange(operation):
@@ -643,10 +699,14 @@ def check_control_cli(binary, working, submit, admin, stack):
             assert f"pane {missing}" in error.get("error", ""), error
             move_right = {"op": "focus", "pane_id": a, "direction": "Right"}
             move_left = {"op": "focus", "pane_id": b, "direction": "Left"}
+            while update_posted():  # Discard setup notifications before testing focus delivery.
+                pass
             second.command({"Input": {"pane": a, "input": {"Focus": True}}})
+            second.snapshot()  # The input channel has no per-command acknowledgement.
             assert exchange(move_right) == {"result": "focused", "moved": False}
             assert not update_posted(), "a refusal should not trigger a GUI wake"
             second.command({"Input": {"pane": a, "input": {"Focus": False}}})
+            second.snapshot()  # The input channel has no per-command acknowledgement.
             assert exchange(move_right) == {
                 "result": "focused", "moved": True,
             }
@@ -665,7 +725,7 @@ def check_control_cli(binary, working, submit, admin, stack):
                 "result": "focused", "moved": True,
             }
             require_focus(first, a)
-            first.ok(denied_source)
+            first.send(denied_source)
             require_focus(first, b)
             assert exchange({"op": "resize", "pane_id": a, "direction": "Right", "cells": 3}) == {
                 "result": "resized", "resized": True,
@@ -675,6 +735,29 @@ def check_control_cli(binary, working, submit, admin, stack):
             before = by_id[b]["rect"][0]
             after = next(pane["rect"][0] for pane in first.last["panes"] if pane["id"] == b)
             assert after == before + 3, (before, after)
+
+            # Exercise the added operations through the same live JSONL
+            # client too. The existing single-shot checks above remain.
+            assert exchange({"op": "activate-tab", "pane_id": b, "tab_id": initial["tab_id"]}) == {
+                "result": "activated", "moved": False,
+            }
+            require_focus(first, b)
+            require_focus(second, a)
+            assert exchange({"op": "activate-tab-relative", "pane_id": b, "offset": 1}) == {
+                "result": "activated", "moved": True,
+            }
+            require_focus(first, tab["pane_id"])
+            require_focus(second, a)
+            assert exchange({"op": "activate-tab-relative", "pane_id": tab["pane_id"], "offset": -1}) == {
+                "result": "activated", "moved": True,
+            }
+            require_focus(first, b)
+            assert exchange({"op": "send-text", "pane_id": a, "text": "history\r"}) == {"result": "sent"}
+            text = wait_until(lambda _: exchange({"op": "get-text", "pane_id": a, "lines": 128}),
+                              lambda reply: "WLOG CLI 000" in reply.get("text", ""), "JSONL terminal text")
+            assert text["result"] == "text", text
+            assert exchange({"op": "clear-scrollback", "pane_id": a}) == {"result": "cleared"}
+            assert "WLOG CLI 000" not in exchange({"op": "get-text", "pane_id": a, "lines": 128})["text"]
 
             first.close()
             second.close()
@@ -686,6 +769,13 @@ def check_control_cli(binary, working, submit, admin, stack):
             detached_panes = {pane["pane_id"]: pane for pane in exchange({"op": "panes"})["panes"]}
             assert detached_panes.keys() == {a, b, tab["pane_id"], detached["pane_id"]}, detached_panes
             assert Path(detached_panes[detached["pane_id"]]["cwd"]).samefile(caller_cwd)
+            assert exchange({"op": "close-pane", "pane_id": b}) == {
+                "result": "closed", "session_ended": False,
+            }
+            assert b not in {item["pane_id"] for item in exchange({"op": "panes"})["panes"]}
+            assert exchange({"op": "close-tab", "pane_id": tab["pane_id"]}) == {
+                "result": "closed", "session_ended": False,
+            }
             bridge.stdin.close()
             assert bridge.wait(TIMEOUT) == 0, bridge.stderr.read()
             assert not bridge.stdout.read(), "extra reply on EOF"
@@ -694,7 +784,14 @@ def check_control_cli(binary, working, submit, admin, stack):
                 bridge.kill()
             bridge.wait(TIMEOUT)
 
-    admin.ok({"Close": {"name": name}})
+    # Finish the detached layout through the single-shot commands, including the last pane.
+    assert cli_json("close-tab", name, "--pane-id", str(detached["pane_id"]), "--yes") == {
+        "result": "closed", "session_ended": False,
+    }
+    assert cli_json("close-pane", name, "--pane-id", str(a), "--yes") == {
+        "result": "closed", "session_ended": True,
+    }
+    assert name not in cli_json("list")
     return {"split": split, "new_tab": tab, "detached_tab": detached,
             "divider": [before, after], "stdio_pid": bridge.pid}
 
@@ -794,13 +891,14 @@ def run_checks(binary: Path, working: Path, report: dict):
                 progress = {"state": "Normal", "percent": 42}
                 assert frame.get("progress") == progress, frame.get("progress")
                 assert snap["labels"][snap["tab"]].get("progress") == progress
-                reply = client.exchange({"Command": {"layout": snap["layout_revision"],
+                client.send({"Command": {"layout": snap["layout_revision"],
                     "command": {"CopyOutput": {
                         "pane": a, "col": 2, "row": lines.index("semantic-output"),
                         "scroll_offset": frame["scroll_offset"],
                         "screen_revision": pane["screen_revision"],
                     }}}})
-                assert reply == {"CopiedOutput": "semantic-output"}, reply
+                reply = client.view_reply()
+                assert not reply.get("notice") and reply.get("copied") == "semantic-output", reply
             record("ConPTY progress, output copy and user variables retained on attach")
 
             write_line(first, a, "text-sizing")
@@ -839,10 +937,11 @@ def run_checks(binary: Path, working: Path, report: dict):
                                     "history output completed")
             assert bottom["panes"][0]["frame"].get("progress") is None
             assert bottom["labels"][bottom["tab"]].get("progress") is None
-            history = first.exchange({"Scroll": {
-                "after": None, "layout": bottom["layout_revision"],
+            first.send({"Scroll": {
+                "layout": bottom["layout_revision"],
                 "scroll": {"pane": a, "rows": 8.0, "shift": True, "serial": 1},
-            }})["Snapshot"]
+            }})
+            history = first.snapshot()
             assert history["scroll_ack"] == {"serial": 1, "moved": True}, history["scroll_ack"]
             assert history["panes"][0]["frame"]["scroll_offset"] > 0
             assert bottom_marker not in frame_lines(history["panes"][0])
@@ -872,7 +971,6 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("concurrent attach, independent focus and tab labels, and stale layout rejected",
                    panes=[a, b], children=[a_pid, b_pid, n_pid])
 
-            third.ok("StartWindow")
             third.send({"WindowFocus": {"focused": True, "epoch": 1}})
             copies = []
             window_snapshot(third, copies)
@@ -900,14 +998,15 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("OSC 52 delivered once to a focused view; detached writes were not replayed")
 
             resize(second, [96, 30])
+            assert second.snapshot()["grid"] == START_GRID
             assert first.snapshot()["grid"] == START_GRID
             resize(first, [84, 26])
             require_grid(second, [84, 26])
             second.command("TakeSize")
             require_grid(first, [96, 30])
             resize(first, [88, 28])
-            assert second.snapshot()["grid"] == [96, 30]
             assert first.snapshot()["grid"] == [96, 30]
+            assert second.snapshot()["grid"] == [96, 30]
             sizes = [measure(second, a, "A", a_pid, "1"), measure(first, b, "B", b_pid, "2")]
             second.close()
             require_grid(first, [88, 28])
@@ -930,7 +1029,7 @@ def run_checks(binary: Path, working: Path, report: dict):
             record("detached child exits reconcile pane tree and session list", survivor_pid=a_pid)
 
             admin.ok({"Close": {"name": "main"}})
-            assert again.exchange(RESYNC) == "Ended"
+            assert again.view_reply()["view"] == "Ended"
             assert sessions(admin) == []
             wait_exit(a_process)
             record("explicit close ends the attached view and its child")

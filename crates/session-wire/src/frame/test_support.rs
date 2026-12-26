@@ -125,3 +125,29 @@ pub fn frame() -> Frame {
         next_image_frame: Some(Instant::now()),
     }
 }
+
+impl WireFrame {
+    pub fn cell_delta_base_for_test(&self) -> Option<u64> {
+        self.cell_delta.as_ref().map(|delta| delta.base)
+    }
+}
+
+/// Drive the production view lane for frame fixtures without any page pushes.
+pub fn write_test_view(
+    out: &mut impl std::io::Write,
+    value: &impl serde::Serialize,
+    codec: crate::WireCodec,
+) -> anyhow::Result<()> {
+    crate::write_window(&std::sync::Mutex::new(out), codec, crate::Lane::View, value)
+}
+pub fn read_test_view<T: serde::de::DeserializeOwned>(
+    input: &mut impl std::io::Read,
+    codec: crate::WireCodec,
+) -> anyhow::Result<T> {
+    crate::WindowReader::default().read::<T, ()>(
+        input,
+        codec,
+        |_| false,
+        |_| anyhow::bail!("unexpected push in frame fixture"),
+    )
+}

@@ -282,7 +282,7 @@ fn animated_cursor_pixels() -> TestResult {
         &colored,
         cols,
         GridCursors::default(),
-        wgpu::Color::TRANSPARENT,
+        rune_gpu::Color::TRANSPARENT,
     )?;
     let baseline = baseline.as_chunks::<4>().0;
     let painted = painted.as_chunks::<4>().0;

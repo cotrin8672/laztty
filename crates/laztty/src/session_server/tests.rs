@@ -5,8 +5,9 @@ mod parity;
 mod recovery;
 mod saved_workspace;
 
+use super::session::PollOutcome;
 use super::*;
-use crate::session_wire::{Command, Input, Physical, Snapshot};
+use crate::session_wire::{Command, Input, Physical, Snapshot, WheelScroll};
 use laztty_core::{ColorOutput, Key, KeyAction, KeyModifiers, Modifiers, PhysicalKey};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -17,6 +18,7 @@ const SSH_PROBE_ENV: &str = "LAZTTY_TEST_SSH_PROFILE_PROBE";
 const PTY_PROBE: &str = "session_server::tests::pty_probe_child";
 const PTY_PROBE_ENV: &str = "LAZTTY_TEST_SESSION_PTY_PROBE";
 const ROUTING_TRACE: &str = "LAZTTY_TEST_ROUTING_TRACE";
+const CONFIG_ENV: &str = "LAZTTY_TEST_CONFIG_ENV";
 
 #[test]
 fn ordinary_launch_reserves_a_free_name_and_reports_its_identity_to_the_owner() {
@@ -165,18 +167,24 @@ fn configured_style_matches_direct_and_named_sessions() {
     use laztty_core::{CursorShape, Frame, Rgb, TerminalEvent, TerminalHooks, TerminalSession};
 
     let config_dir = tempfile::tempdir().unwrap();
-    let path = config_dir.path().join("laztty.lua");
+    let path = config_dir.path().join("laztty.ts");
     std::fs::write(
         &path,
-        r##"return {
-            default_cursor_style = "SteadyBar",
-            colors = {
-                foreground = "#132f47", background = "#0d161a",
-                cursor_fg = "#225588", cursor_bg = "#648cc8", cursor_border = "#aa7733",
-                ansi = {"#000000", "#2468ac", "#020202", "#030303",
-                        "#040404", "#050505", "#060606", "#070707"},
+        r##"import { config } from "laztty";
+        import { lazttyDark } from "laztty/themes";
+        config({
+            cursor: { style: "bar", blink: false },
+            theme: {
+                ...lazttyDark,
+                foreground: "#132f47", background: "#0d161a",
+                cursorText: "#225588", cursor: "#648cc8", cursorBorder: "#aa7733",
+                palette: {
+                    ...lazttyDark.palette,
+                    black: "#000000", red: "#2468ac", green: "#020202", yellow: "#030303",
+                    blue: "#040404", magenta: "#050505", cyan: "#060606", white: "#070707",
+                },
             },
-        }"##,
+        });"##,
     )
     .unwrap();
     let options =
@@ -201,6 +209,7 @@ fn configured_style_matches_direct_and_named_sessions() {
             },
             clipboard: None,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
             frame_mode: laztty_core::FrameMode::Cache,
             offline_orzma_apc: false,
         },
@@ -323,6 +332,8 @@ fn configured_style_matches_direct_and_named_sessions() {
             palette_changed: change_palette,
             color: options.color_output,
             kitty_graphics: options.kitty_graphics,
+            terminal_settings: options.terminal_settings.clone(),
+            shell_env: options.shell_env.clone(),
             filter: Default::default(),
         }))
     };
@@ -417,10 +428,24 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     launch
         .env
         .retain(|(key, _)| !key.eq_ignore_ascii_case("PATH"));
+    let inherited_path = path.into_string().unwrap();
+    launch.env.push(("PATH".into(), inherited_path.clone()));
     launch
         .env
-        .push(("PATH".into(), path.into_string().unwrap()));
+        .push(("LAZTTY_TEST_SSH_INHERITED_PATH".into(), inherited_path));
     launch.env.push((SSH_PROBE_ENV.into(), "1".into()));
+    launch.env.push((CONFIG_ENV.into(), "inherited".into()));
+    launch
+        .shell_env
+        .insert(CONFIG_ENV.into(), "configured".into());
+    launch.shell_env.insert(
+        "PATH".into(),
+        directory
+            .path()
+            .join("absent")
+            .to_string_lossy()
+            .into_owned(),
+    );
     launch.ssh_host = Some(SSH_PROBE.parse().unwrap());
 
     let harness = Harness::new();
@@ -456,6 +481,13 @@ fn ssh_profile_remains_on_split_and_local_tabs_keep_the_default_shell() {
     let local_tab = harness.snapshot(&mut view);
     assert_eq!(local_tab.tabs, 2);
     assert_eq!(local_tab.labels[1].ssh_host, None);
+    harness.enter_line(&mut view, local_tab.active, "REPORT_CONFIG_ENV");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "CONFIG-ENV=configured")
+            .then_some(())
+    });
     harness.command(
         &mut view,
         Some(local_tab.layout_revision),
@@ -473,6 +505,11 @@ fn ssh_profile_probe_child() {
         return;
     }
     assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), [SSH_PROBE],);
+    assert_eq!(std::env::var(CONFIG_ENV).as_deref(), Ok("inherited"));
+    assert_eq!(
+        std::env::var_os("PATH"),
+        std::env::var_os("LAZTTY_TEST_SSH_INHERITED_PATH")
+    );
     // The test binary also serves as ssh.exe in the parent test. Write the
     // marker directly to the redirected console to bypass libtest capture.
     writeln!(std::io::stdout(), "\nSSH_READY={}", std::process::id()).unwrap();
@@ -551,6 +588,10 @@ fn pty_probe_child() {
             if line == b"STYLE" {
                 write!(output, "\x1b[31m§\x1b[0m\r\n").unwrap();
             }
+            if line == b"REPORT_CONFIG_ENV" {
+                let value = std::env::var(CONFIG_ENV).unwrap_or_default();
+                write!(output, "CONFIG-ENV={value}\r\n").unwrap();
+            }
             if line == b"PROGRESS" {
                 write!(output, "\x1b]9;4;1;75\x07").unwrap();
             }
@@ -573,6 +614,57 @@ fn pty_probe_child() {
             line.clear();
         }
     }
+}
+
+#[test]
+fn shell_environment_reload_only_changes_new_pty_processes() {
+    let harness = Harness::new();
+    let mut view = None;
+    let mut launch = fixture();
+    launch.env.push((CONFIG_ENV.into(), "inherited".into()));
+    launch.shell_env.insert(CONFIG_ENV.into(), "before".into());
+    let command = launch.default_command.clone();
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch,
+        },
+    );
+    let previous_pid = harness.wait(&mut view, ready_pid);
+    let opts = crate::options::Options::parse(["--no-config".to_string()].into_iter())
+        .unwrap()
+        .unwrap();
+    let reload = wire::Reload {
+        default_command: command,
+        style: opts.launch_style(),
+        palette_changed: false,
+        color: opts.color_output,
+        kitty_graphics: opts.kitty_graphics,
+        terminal_settings: opts.terminal_settings.clone(),
+        shell_env: std::collections::BTreeMap::from([(CONFIG_ENV.into(), "after".into())]),
+        filter: Default::default(),
+    };
+    harness.command(&mut view, None, Command::Reload(Box::new(reload)));
+    let old = harness.snapshot(&mut view);
+    harness.enter_line(&mut view, old.active, "REPORT_CONFIG_ENV");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "CONFIG-ENV=before")
+            .then_some(())
+    });
+    harness.command(&mut view, Some(old.layout_revision), Command::NewTab);
+    assert_ne!(harness.wait(&mut view, ready_pid), previous_pid);
+    let new = harness.snapshot(&mut view);
+    harness.enter_line(&mut view, new.active, "REPORT_CONFIG_ENV");
+    harness.wait(&mut view, |snapshot| {
+        screen(snapshot)
+            .iter()
+            .any(|line| line == "CONFIG-ENV=after")
+            .then_some(())
+    });
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
 #[test]
@@ -599,19 +691,8 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     });
     // A forced refresh still returns every field but shares the cells of the
     // previously captured view. The wheel steps below then change those cells.
-    let mut refresh = || {
-        let Reply::Snapshot(snapshot) = harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: None,
-                },
-                std::process::id(),
-            )
-            .unwrap()
-        else {
+    let refresh = || {
+        let PollOutcome::Snapshot { snapshot, .. } = poll_view(&view, None) else {
             panic!("expected a full view");
         };
         snapshot.panes.into_iter().find(|p| p.id == pane).unwrap()
@@ -620,22 +701,21 @@ fn wheel_poll_carries_fractional_history_and_rejects_stale_or_replayed_steps() {
     let second = refresh();
     assert!(first.frame.shares_encoded_cells(&second.frame));
 
-    let mut step = |after, layout, serial, rows, moved| {
-        let input = Request::Scroll {
-            after,
-            layout,
-            scroll: WheelScroll {
-                pane,
-                rows,
-                shift: false,
-                serial: Some(serial),
-            },
-        };
-        let Reply::Snapshot(snapshot) = harness
-            .server
-            .request(&mut view, input, std::process::id())
-            .unwrap()
-        else {
+    let step = |after, layout, serial, rows, moved| {
+        let a = view.as_ref().unwrap();
+        a.session
+            .scroll(
+                a.id,
+                layout,
+                WheelScroll {
+                    pane,
+                    rows,
+                    shift: false,
+                    serial: Some(serial),
+                },
+            )
+            .unwrap();
+        let PollOutcome::Snapshot { snapshot, .. } = poll_view(&view, after) else {
             panic!("expected the updated viewport in the wheel poll");
         };
         let ack = snapshot.scroll_ack.unwrap();
@@ -760,6 +840,108 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
 }
 
 #[test]
+fn tab_labels_report_ids_and_titles_and_close_by_id_closes_a_hidden_tab() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    let first = harness.snapshot(&mut view);
+    assert_eq!(first.labels.len(), 1);
+    assert!(first.labels[0].id.is_some());
+    assert!(first.labels[0].title.is_some());
+    let first_id = first.labels[0].id.unwrap();
+    harness.command(&mut view, Some(first.layout_revision), Command::NewTab);
+    harness.wait(&mut view, ready_pid);
+    let second = harness.snapshot(&mut view);
+    assert_eq!(second.labels.len(), 2);
+    assert_eq!(second.labels[0].id, Some(first_id));
+    assert_ne!(second.labels[1].id, Some(first_id));
+    assert!(second.labels[1].title.is_some());
+    // Tab 0 is hidden now; closing it by ID must still close that tab.
+    harness.command(
+        &mut view,
+        Some(second.layout_revision),
+        Command::CloseTabById(first_id),
+    );
+    let after = harness.snapshot(&mut view);
+    assert_eq!(after.tabs, 1);
+    assert_eq!(after.labels.len(), 1);
+    assert_ne!(after.labels[0].id, Some(first_id));
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn focus_by_id_selects_that_tab_after_an_earlier_tab_closes() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    for _ in 0..2 {
+        let layout = harness.snapshot(&mut view).layout_revision;
+        harness.command(&mut view, Some(layout), Command::NewTab);
+        harness.wait(&mut view, ready_pid);
+    }
+    let listed = harness.snapshot(&mut view);
+    let ids: Vec<u64> = listed
+        .labels
+        .iter()
+        .map(|label| label.id.unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    // Another connection closes the first tab after this list was taken.
+    harness.command(
+        &mut view,
+        Some(listed.layout_revision),
+        Command::CloseTabById(ids[0]),
+    );
+    // The list still puts the middle tab at index 1, which now names the
+    // last tab. An index from that list is refused as stale...
+    assert!(
+        harness
+            .server
+            .request(
+                &mut view,
+                Request::Command {
+                    layout: Some(listed.layout_revision),
+                    command: Command::FocusTab(1),
+                },
+                std::process::id(),
+            )
+            .is_err()
+    );
+    // ...while the ID still names the middle tab.
+    harness.command(
+        &mut view,
+        Some(listed.layout_revision),
+        Command::FocusTabById(ids[1]),
+    );
+    let after = harness.snapshot(&mut view);
+    assert_eq!(after.tabs, 2);
+    let active = after
+        .labels
+        .iter()
+        .position(|label| label.id == Some(ids[1]))
+        .expect("the middle tab is still open");
+    assert_eq!(after.tab, active);
+    // A tab that is gone is ignored rather than mapped to another index.
+    harness.command(&mut view, None, Command::FocusTabById(ids[0]));
+    assert_eq!(harness.snapshot(&mut view).tab, active);
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
 fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let harness = Harness::new();
     let mut view = None;
@@ -815,18 +997,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
 
     assert_eq!(wake.seq(), wake_seq);
     assert!(matches!(
-        harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: Some(fg_rev)
-                },
-                std::process::id(),
-            )
-            .unwrap(),
-        Reply::Unchanged
+        poll_view(&view, Some(fg_rev)),
+        PollOutcome::Unchanged { .. }
     ));
 
     // Switching to Tab 0 shows that the background pane processed its PTY output.
@@ -871,17 +1043,8 @@ fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
             harness.snapshot(&mut view).labels,
             diagnostics()
         );
-        if let Reply::Snapshot(snapshot) = harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: Some(fg_after_switch.revision),
-                },
-                std::process::id(),
-            )
-            .unwrap()
+        if let PollOutcome::Snapshot { snapshot, .. } =
+            poll_view(&view, Some(fg_after_switch.revision))
             && snapshot
                 .labels
                 .first()
@@ -941,7 +1104,7 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     };
     let session_wake = session.view_wake(attach_id).unwrap();
     let seq0 = session_wake.seq();
-    session.focus_window(attach_id, true, 1, true).unwrap();
+    session.focus_window(attach_id, true, 1).unwrap();
     assert!(session_wake.seq() > seq0);
 
     // Simulated output_ready wakes for pending DnD without bumping view revision.
@@ -951,18 +1114,8 @@ fn view_wake_long_poll_wakes_on_notify_close_and_sideband() {
     session.output_ready();
     assert!(session_wake.seq() > seq1);
     assert!(matches!(
-        harness
-            .server
-            .request(
-                &mut view,
-                Request::PollCells {
-                    resync: false,
-                    after: Some(rev_before),
-                },
-                std::process::id(),
-            )
-            .unwrap(),
-        Reply::Unchanged
+        poll_view(&view, Some(rev_before)),
+        PollOutcome::Unchanged { .. }
     ));
     assert!(!session.take_dnd(attach_id).is_empty());
 
@@ -1003,9 +1156,11 @@ pub(super) fn fixture() -> Launch {
 pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         program_resume: false,
-        resume_rules: Vec::new(),
+        resume_auto: false,
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
+        terminal_settings: Default::default(),
+        shell_env: Default::default(),
         argv,
         ssh_host: None,
         cwd: std::env::current_dir()
@@ -1027,6 +1182,11 @@ mod persistence;
 pub(super) struct Harness {
     pub(super) server: Server,
     ready: mpsc::Receiver<Arc<OutputWake>>,
+}
+
+fn poll_view(view: &Option<Attachment>, after: Option<u64>) -> PollOutcome {
+    let a = view.as_ref().unwrap();
+    a.session.poll_view(a.id, after, None).unwrap()
 }
 
 impl Harness {
@@ -1068,19 +1228,8 @@ impl Harness {
     }
 
     pub(super) fn snapshot(&self, view: &mut Option<Attachment>) -> Snapshot {
-        match self
-            .server
-            .request(
-                view,
-                Request::PollCells {
-                    resync: false,
-                    after: None,
-                },
-                std::process::id(),
-            )
-            .unwrap()
-        {
-            Reply::Snapshot(snapshot) => snapshot,
+        match poll_view(view, None) {
+            PollOutcome::Snapshot { snapshot, .. } => snapshot,
             _ => panic!("expected live session snapshot"),
         }
     }
@@ -1219,27 +1368,200 @@ pub(crate) fn drop_fixture(
         name: NAME.into(),
         launch,
     })?;
-    let Reply::Snapshot(before) = client.request(Request::PollCells {
-        resync: false,
-        after: None,
-    })?
-    else {
-        bail!("initial pane missing")
+    let control = |client: &mut crate::session_client::SessionClient, operation| {
+        client.request(Request::Control {
+            name: NAME.into(),
+            session_id: None,
+            operation,
+        })
     };
-    client.execute(Request::Command {
-        layout: Some(before.layout_revision),
-        command: Command::Open {
-            split: Some(laztty_session::Direction::Right),
+    let Reply::Controlled(wire::ControlReply::Panes { panes }) =
+        control(&mut client, wire::Control::Panes {})?
+    else {
+        bail!("missing initial pane list");
+    };
+    let [left_pane] = panes.as_slice() else {
+        bail!("expected one initial pane");
+    };
+    let left_id = left_pane.pane_id;
+    let Reply::Controlled(wire::ControlReply::Created {
+        pane_id: right_id, ..
+    }) = control(
+        &mut client,
+        wire::Control::Split {
+            select: false,
+            pane_id: left_id,
+            direction: laztty_session::Direction::Right,
             argv: command,
             cwd: Some(right.to_string_lossy().into_owned()),
         },
-    })?;
-    let Reply::Snapshot(after) = client.request(Request::PollCells {
-        resync: false,
-        after: None,
-    })?
+    )?
     else {
-        bail!("split pane missing")
+        bail!("split pane missing");
     };
-    Ok((client, before.active, after.active))
+    client.execute(Request::Command {
+        layout: None,
+        command: wire::Command::FocusPane(right_id),
+    })?;
+    Ok((client, left_id, right_id))
+}
+
+#[test]
+fn view_control_requires_current_session_and_registered_native_window() {
+    let mut h = Harness::new();
+    let mut attached = None;
+    h.ok(
+        &mut attached,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    let mut controller = None;
+    let list = |h: &Harness, controller: &mut Option<Attachment>| {
+        h.server.request(
+            controller,
+            Request::ListViews { name: NAME.into() },
+            std::process::id(),
+        )
+    };
+    let Reply::Views(listing) = list(&h, &mut controller).unwrap() else {
+        panic!("views")
+    };
+    assert!(listing.views.is_empty()); // Attach alone is neither an authenticated HWND nor a running window.
+    let ask = |session_id: String| Request::InvokeView {
+        name: NAME.into(),
+        session_id,
+        view_id: attached.as_ref().unwrap().id,
+        pane_id: None,
+        action: wire::ViewAction::ResetFontSize,
+    };
+    for (session_id, expected) in [
+        (String::from("stale"), "replaced"),
+        (listing.session_id, "unknown local window view"),
+    ] {
+        assert!(
+            h.server
+                .request(&mut controller, ask(session_id), std::process::id())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(expected)
+        );
+    }
+    h.server.scope = Scope::SshShare;
+    assert!(list(&h, &mut controller).is_err());
+    h.ok(&mut attached, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn view_control_routes_to_one_registered_native_window_without_cross_view_ack() {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+    };
+    struct HiddenWindow(HWND);
+    impl HiddenWindow {
+        fn new() -> Self {
+            // SAFETY: STATIC is a system predefined class; all pointers not used are null.
+            // The hidden window is owned and destroyed on this test thread.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    windows_sys::w!("STATIC"),
+                    windows_sys::w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            Self(hwnd)
+        }
+    }
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            // SAFETY: only this owned native window is destroyed, on its creating thread.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+    let h = Harness::new();
+    let mut first = None;
+    let mut second = None;
+    h.ok(
+        &mut first,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    h.ok(&mut second, Request::Attach { name: NAME.into() });
+    let a = first.as_ref().unwrap();
+    let b = second.as_ref().unwrap();
+    let windows = [HiddenWindow::new(), HiddenWindow::new()];
+    let session = &a.session;
+    for (view, hwnd) in [(a, &windows[0]), (b, &windows[1])] {
+        session
+            .watch_view(view.id, hwnd.0 as usize as u64, std::process::id())
+            .unwrap();
+        session.start_view_actions(view.id);
+    }
+    let listing = session.list_views().unwrap();
+    assert_eq!(
+        listing
+            .views
+            .iter()
+            .map(|view| view.view_id)
+            .collect::<Vec<_>>(),
+        [a.id, b.id]
+    );
+    let mut controller = None;
+    let bad = Request::InvokeView {
+        name: NAME.into(),
+        session_id: session.id().into(),
+        view_id: b.id,
+        pane_id: None,
+        action: wire::ViewAction::SetCursorColor {
+            color: Some("#123".into()),
+        },
+    };
+    let error = h
+        .server
+        .request(&mut controller, bad, std::process::id())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("expected #RRGGBB"));
+    assert!(session.take_view_action(b.id).is_none());
+    std::thread::scope(|tasks| {
+        let response =
+            tasks.spawn(|| session.invoke_view(b.id, None, wire::ViewAction::IncreaseFontSize));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let wake = session.view_wake(b.id).unwrap();
+        let command = loop {
+            let seq = wake.seq();
+            if let Some(command) = session.take_view_action(b.id) {
+                break command;
+            }
+            assert!(Instant::now() < deadline, "view never received invocation");
+            wake.wait_timeout(seq, deadline.saturating_duration_since(Instant::now()));
+        };
+        assert_eq!(command.action, wire::ViewAction::IncreaseFontSize);
+        assert!(session.take_view_action(a.id).is_none());
+        session
+            .finish_view_action(a.id, command.ticket, Some("unrelated".into()))
+            .unwrap();
+        assert!(!response.is_finished());
+        session
+            .finish_view_action(b.id, command.ticket, None)
+            .unwrap();
+        response.join().unwrap().unwrap();
+    });
+    drop(second);
+    h.ok(&mut first, Request::Close { name: NAME.into() });
 }

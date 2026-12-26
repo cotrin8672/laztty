@@ -28,6 +28,7 @@ pub(in crate::session_server::session) fn paused() -> Session {
         "test".into(),
         launch,
         crate::session_server::session::Services {
+            scope: crate::session_pipe::Scope::Logon,
             clipboard: Default::default(),
             resume: crate::session_server::resume::Policy::with_elevation(
                 crate::session_pipe::Scope::Logon,

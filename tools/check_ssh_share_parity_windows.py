@@ -23,12 +23,13 @@ from check_session_server_windows import USER, for_json, isolated_check, show_co
 from distribution_desktop import link_trace
 from distribution_desktop.fixture import Console
 from distribution_desktop.pane_input import require_children, session_server
-from distribution_desktop.window import PrivateWindow, bounds, child_processes, pack_point, reap
+from distribution_desktop.window import PrivateWindow, bounds, child_processes, owner, pack_point, reap
 from win32_harness import ProbeTimeout, wait_until
 
 ENTRY = Path(__file__).resolve()
 REMOTE = ("--via-ssh", "fixture.invalid")
 SHARED = ("--ssh-share",)
+INITIAL_PALETTE = (37, 55, 75)  # #25374b in the fixture profile below
 PALETTE = (57, 88, 121)
 DIVIDER = (228, 109, 41)
 LINK = (230, 251, 103)
@@ -78,7 +79,10 @@ def fixture_child(folder, label, *args):
         f"\x1b]8;;{LINK_URL}\x1b\\" + "W" * LINK_CELLS +
         "\x1b]8;;\x1b\\" "\x1b[0m"
     )
-    proof = {"cwd": os.getcwd(), "argv": list(args)}
+    proof = {"cwd": os.getcwd(), "argv": list(args),
+             "context": {key: os.environ[key] for key in (
+                 "LAZTTY_EXE", "LAZTTY_SESSION", "LAZTTY_SESSION_ID",
+                 "LAZTTY_PANE_ID", "LAZTTY_SESSION_SCOPE")}}
     marker = folder / f"{label}-{os.getpid()}.json"
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(json.dumps(proof), encoding="utf-8")
@@ -91,17 +95,18 @@ def argv(folder, label, *args):
     return [sys.executable, str(ENTRY), "--fixture", str(folder), label, *args]
 
 
-def lua(path, command, background):
+def write_profile(path, command, background):
     values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
-    path.write_text(f"""local l = require 'laztty'
-l.keymap.set('n', '<F9>', l.action.reload_configuration())
-return {{
-    default_prog = {{ {values} }},
-    -- The pixel probe checks the exact shared background, not an Acrylic composite.
-    win32_system_backdrop = "Disable", window_background_opacity = 1,
-    start_maximized = false,
-    colors = {{ background = "{background}", split = "#e46d29" }},
-}}
+    path.write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
+
+keymap.set("n", "<F9>", action.reloadConfig());
+config({{
+  script: {{ timeLimit: 1000 }},
+  shell: {{ program: [{values}] }},
+  window: {{ backdrop: "none", opacity: 1, startMaximized: false }},
+  theme: {{ ...lazttyDark, background: {json.dumps(background)}, split: "#e46d29" }},
+}});
 """, encoding="utf-8")
 
 
@@ -256,7 +261,7 @@ def session_window(test, desktop, label, arguments, *, foreground=True):
 
 
 def new_session(test, desktop, name, proof_dir):
-    lua(test.profile, argv(proof_dir, "host"), "#25374b")
+    write_profile(test.profile, argv(proof_dir, "host"), "#25374b")
     with session_window(test, desktop, f"new-{name}", [
         "session", "new", name, *SHARED, "--config-file", test.profile, "--cwd", test.cwd,
     ]):
@@ -276,6 +281,20 @@ def cli_scenario(test, desktop, proof_dir):
     name = "ssh-parity-cli"
     try:
         pane = new_session(test, desktop, name, proof_dir)
+        proof = child_proof(proof_dir, "host")
+        context = proof["context"]
+        assert context["LAZTTY_SESSION_SCOPE"] == "ssh-share", context
+        assert context["LAZTTY_SESSION"] == name and context["LAZTTY_PANE_ID"] == str(pane), context
+        resolved = subprocess.run([context["LAZTTY_EXE"], "session", "panes"],
+                                  env=dict(test.env, **context), cwd=test.cwd,
+                                  capture_output=True, encoding="utf-8", timeout=15)
+        assert resolved.returncode == 0, resolved
+        assert json.loads(resolved.stdout) == cli_json(test, "panes", name, *SHARED)
+        stale = dict(context, LAZTTY_SESSION_ID="stale")
+        rejected = subprocess.run([context["LAZTTY_EXE"], "session", "panes"],
+                                  env=dict(test.env, **stale), cwd=test.cwd,
+                                  capture_output=True, encoding="utf-8", timeout=15)
+        assert rejected.returncode == 1 and "has been replaced" in rejected.stderr, rejected
         cwd = test.cwd / "relative directory"
         cwd.mkdir()
         for command, label, flags in (
@@ -287,8 +306,24 @@ def cli_scenario(test, desktop, proof_dir):
             proof = child_proof(proof_dir, label)
             assert created["result"] == "created", created
             assert Path(proof["cwd"]).samefile(cwd) and proof["argv"] == ARGS, proof
+        markers = set(test.root.glob("ssh-pane-*"))
+        ssh = cli_json(test, "new-tab", name, *REMOTE, "--ssh-host", PANE_HOST)
+        marker = wait_until(lambda: next(iter(set(test.root.glob("ssh-pane-*")) - markers), None),
+                            12, "SSH host from control CLI")
+        assert marker.read_text(encoding="utf-8") == PANE_HOST
+        assert ssh["result"] == "created" and ssh["pane_id"] != pane
         test.record("SSH split and new tab preserved argv and resolved cwd on host")
         before = cli_json(test, "panes", name, *SHARED)
+        # Focus/resize now share PaneTarget with the new actions. Exercise
+        # their actual explicit remote resolution without selecting any GUI.
+        assert cli_json(test, "focus", name, *REMOTE, "--pane-id", str(pane), "--right") == {
+            "result": "focused", "moved": False,
+        }
+        assert cli_json(test, "resize", name, *REMOTE, "--pane-id", str(pane),
+                        "--right", "--cells", "1") == {"result": "resized", "resized": True}
+        resized = cli_json(test, "panes", name, *SHARED)
+        assert resized != before
+        before = resized
         replies = exchange(test, name, [
             {"op": "panes"},
             {"op": "resize", "pane_id": pane, "direction": "right", "cells": 1},
@@ -311,8 +346,8 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
     pane = new_session(test, desktop, name, proof_dir)
     profile_dir = test.root / "remote"
     profile_dir.mkdir()
-    profile = profile_dir / "laztty.lua"
-    lua(profile, ["not-the-host-default.exe"], "#25374b")
+    profile = profile_dir / "laztty.ts"
+    write_profile(profile, ["not-the-host-default.exe"], "#25374b")
     trace = test.output / "link-trace"
     trace.mkdir()
     environment = dict(test.env, LAZTTY_TEST_LINK_TRACE=str(trace),
@@ -337,7 +372,10 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
         with session_window(test, desktop, "local-observer", [
             "session", "attach", name, *SHARED, "--config-file", test.profile,
         ], foreground=False) as observer:
-            lua(profile, ["not-the-host-default.exe"], "#395879")
+            # A valid HWND and resize grips do not prove the observer has painted yet.
+            show_color(observer, INITIAL_PALETTE, "local observer rendered the original shared palette")
+            test.record("local observer rendered the original shared palette")
+            write_profile(profile, ["not-the-host-default.exe"], "#395879")
             remote.focus_terminal()
             remote.key(0x78)  # F9: ReloadConfiguration
             show_color(observer, PALETTE, "SSH reload reached the shared palette")
@@ -351,11 +389,15 @@ def gui_scenario(test, desktop, proof_dir, server_pid):
                    "host default after an SSH settings reload")
         test.record("SSH reload left the host's default program intact")
     finally:
+        # Do not mask the original assertion or skip cleanup if its HWND disappeared.
+        hwnd, pid = remote.hwnd, remote.pid
+        hwnd_thread = owner(hwnd, None)
         children = child_processes(remote.pid)
         exit_code = remote.close()
         reap(children)
         observed = link_trace.evidence(trace)
-        test.record("SSH GUI LinkAt wire evidence", **observed)
+        test.record("SSH GUI LinkAt wire evidence", **observed, pid=pid, hwnd=hwnd,
+                    hwnd_thread_before_close=hwnd_thread, exit_code_after_close=exit_code)
     assert any(event.get("connected") for event in observed["response"]), "trace did not see StartWindow"
     assert not any("error" in event for event in observed["request"]), observed["request"]
     assert exit_code == 0, exit_code

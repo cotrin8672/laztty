@@ -88,10 +88,8 @@ fn check_duplex(scope: Scope) {
     let mut client = endpoint.open().unwrap();
     assert!(connected(&server).unwrap());
     endpoint.server(&client).unwrap();
-    assert_eq!(
-        endpoint.client(&server).unwrap(),
-        (Access::Owner, std::process::id())
-    );
+    let (access, pid, _image) = endpoint.client(&server).unwrap();
+    assert_eq!((access, pid), (Access::Owner, std::process::id()));
 
     client.write_all(b"hello").unwrap();
     let mut bytes = [0; 5];

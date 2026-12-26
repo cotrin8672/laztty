@@ -189,6 +189,23 @@ pub struct Cell {
     pub wide_spacer: bool,
 }
 
+impl Cell {
+    pub fn blank(fg: Rgb, bg: Rgb, default_background: bool) -> Self {
+        Self {
+            text: SmolStr::default(),
+            fg,
+            bg,
+            default_background,
+            bold: false,
+            italic: false,
+            underline: None,
+            strikeout: false,
+            wide: false,
+            wide_spacer: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Underline {
     pub style: UnderlineStyle,

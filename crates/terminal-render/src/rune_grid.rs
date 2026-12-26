@@ -105,9 +105,9 @@ fn view(s: &Scene, _: &mut Cx<Scene>) -> El {
 pub(crate) struct RuneGrid {
     runtime: Runtime<Scene>,
     pipeline: Renderer,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    format: wgpu::TextureFormat,
+    device: rune_gpu::Device,
+    queue: rune_gpu::Queue,
+    format: rune_gpu::TextureFormat,
     rows: rows::Cache,
     configure_font: bool,
     viewport: (u32, u32),
@@ -121,13 +121,19 @@ pub(crate) struct RuneGrid {
 
 impl RuneGrid {
     pub(crate) fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
+        device: &rune_gpu::Device,
+        queue: &rune_gpu::Queue,
+        format: rune_gpu::TextureFormat,
     ) -> Self {
         let mut runtime = Runtime::new(Scene::default(), view, (1., 1.), Env::new(true, 1.));
         runtime.set_transparent(true);
-        let pipeline = Renderer::new(device, format);
+        let mut pipeline = Renderer::new(device, format);
+        // The generic shader can occupy WARP for seconds on its first grid.
+        // Prepare Rune's specialized shaders before submitting that frame.
+        if device.adapter_info().device_type == rune_gpu::DeviceType::Cpu {
+            pipeline.start_pinned(device);
+            pipeline.wait_pinned();
+        }
         pipeline.attach_text(&mut runtime.text.atlas);
         Self {
             runtime,
@@ -166,30 +172,31 @@ impl RuneGrid {
         )
     }
 
-    pub(crate) fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_background(pass);
-        self.draw_text(pass, None);
-    }
-
-    pub(crate) fn draw_background(&mut self, pass: &mut wgpu::RenderPass<'_>) {
+    #[cfg(test)]
+    pub(crate) fn draw(&mut self, pass: &mut rune_gpu::RenderPass<'_>) {
         self.draw_background_over(pass, None);
+        self.draw_text(pass, None);
     }
 
     pub(crate) fn draw_background_over(
         &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         clip: Option<[u32; 4]>,
     ) {
         self.draw_range(pass, clip, self.background.clone());
     }
 
-    pub(crate) fn draw_text(&mut self, pass: &mut wgpu::RenderPass<'_>, clip: Option<[u32; 4]>) {
+    pub(crate) fn draw_text(
+        &mut self,
+        pass: &mut rune_gpu::RenderPass<'_>,
+        clip: Option<[u32; 4]>,
+    ) {
         self.draw_range(pass, clip, self.foreground.clone());
     }
 
     fn draw_range(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut rune_gpu::RenderPass<'_>,
         clip: Option<[u32; 4]>,
         range: Range<u32>,
     ) {

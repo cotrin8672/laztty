@@ -24,7 +24,9 @@ import time
 
 
 PYTHON = Path(sys._base_executable).resolve()
-DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
+# "auto" resumes after a clean shutdown, "callback-auto" does so through the
+# recovering window's function, and "auto-crash" still needs a person's Resume.
+DEFAULT_CASES = ("ask", "off", "auto", "callback-auto", "auto-crash",
                  "job-pwsh", "job-nu", "job-nu-path", "job-pwsh-repeat", "job-nu-repeat")
 ALL_CASES = (*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel", "callback-skip")
 
@@ -273,7 +275,7 @@ def decide(check, client, action, image=PYTHON, *, left_split=False, follow_up=F
     if not send(edit, 0x0D, len(details), ctypes.addressof(details), 2, 3000, None):  # WM_GETTEXT
         raise ctypes.WinError(ctypes.get_last_error())
     assert USER.GetDlgItem(dialog, 1001), "Resume missing on an eligible server"
-    assert f"Executable = {lua(image)}\r\n" in details.value, "incorrect executable in resume dialog"
+    assert f"Executable = {ts_string(image)}\r\n" in details.value, "incorrect executable in resume dialog"
     for index, value in enumerate(reported_argv()):
         if index == 3:  # The path may contain user-specific escaped Unicode.
             continue
@@ -462,34 +464,18 @@ def retry_with_resize(check, client, server, shell, name):
 
 
 def job_parents(check, process, shell):
+    from distribution_desktop import server
+
     helper = process.parent()
     parent = helper.parent()
-    assert Path(helper.exe()).samefile(check.binary) and helper.cmdline()[1] == "__resume-job"
+    assert (any(server.same_image(helper.exe(), image.with_name(check.binary.name))
+                for image in check.servers)
+            and helper.cmdline()[1] == "__resume-job")
     assert Path(parent.exe()).samefile(shell[0])
     return helper, parent
 
 
-def wait_for_powershell_prompt(check, server, name):
-    # The helper can exit before PowerShell is ready to read its first key.
-    # Sending "$PID" in that interval can leave "PID" on the command line.
-    from check_session_protocol_windows import Wire, endpoint, frame_lines
-
-    build = check.report["sha256"]
-    wire = Wire(endpoint(build), {server.pid})
-    try:
-        wire.handshake(build)
-        wire.ok({"Attach": {"name": name}})
-
-        def prompt():
-            pane, = wire.snapshot()["panes"]
-            return "".join(frame_lines(pane)).endswith("work>")
-
-        wait_until(prompt, 10, "PowerShell prompt after job exit", interval=.05)
-    finally:
-        wire.close()
-
-
-def verify_job_return(check, mode, client, process, shell, server, name):
+def verify_job_return(check, mode, client, process, shell):
     import psutil
 
     helper, parent = job_parents(check, process, shell)
@@ -521,11 +507,23 @@ def verify_job_return(check, mode, client, process, shell, server, name):
     # A newly spawned fallback shell must not pass this check.
     prompt = ("$PID | Set-Content -Encoding ascii returned.txt" if mode == "job-pwsh"
               else "$nu.pid | into string | save returned.txt")
+    returned = check.cwd / "復旧 work/returned.txt"
     try:
         if mode == "job-pwsh":
-            wait_for_powershell_prompt(check, server, name)
-        command(client.hwnd, prompt)
-        assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+            # A key sent before PSReadLine reads can be lost, so retry until the file appears.
+            for _ in range(4):
+                tap(client.hwnd, 0x1B)  # Escape clears a partly received line.
+                # Escape directly followed by a key reads as Alt+key in VT input.
+                time.sleep(.15)
+                command(client.hwnd, prompt)
+                deadline = time.monotonic() + 3
+                while not returned.exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                if returned.exists():
+                    break
+        else:
+            command(client.hwnd, prompt)
+        assert int(wait_file(returned)) == parent.pid
     except (RuntimeError, AssertionError):
         capture_client(client.hwnd).save(check.output / "failed-return.png")
         raise
@@ -533,29 +531,32 @@ def verify_job_return(check, mode, client, process, shell, server, name):
     return parent
 
 
-def lua(value):
+def ts_string(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
 def policy_config(mode, cwd):
     if mode in ("ask", "off"):
-        return lua(mode)
+        return ts_string(mode)
+    if mode in ("auto", "auto-crash"):
+        return ts_string("auto")
+    if mode == "callback-auto":
+        # The window answers "auto"; the server still checks the clean-shutdown
+        # record, owner and image before it runs anything.
+        return """(p) => {
+          if (p.owner !== "root" || typeof p.executable !== "string" || typeof p.cwd !== "string") throw new Error("candidate");
+          if (p.argv[4] !== "--resumed" || p.argv[5] !== "" || p.argv[6] !== "日本語") throw new Error("argv");
+          return "auto";
+        }"""
     if mode == "callback-skip":
         # Exercise the distribution's config, local recovery window and decision channel.
         # Nothing is clicked. Asking instead of skipping leaves the candidate pending.
-        return """function(p)
-          assert(p.owner == 'root' and type(p.executable) == 'string' and type(p.cwd) == 'string')
-          assert(p.argv[5] == '--resumed' and p.argv[6] == '' and p.argv[7] == '日本語')
-          return 'skip'
-        end"""
-    args = reported_argv()[1:-1]
-    if mode == "allowlist-mismatch":
-        args[5] = "different"
-    literals = ", ".join(map(lua, args))
-    return f"""{{ mode = "allowlist", rules = {{ {{
-    executable = {lua(PYTHON)}, cwd_under = {lua(cwd)},
-    args = {{ {literals}, {{ type = "uuid" }} }},
-  }} }} }}"""
+        return """(p) => {
+          if (p.owner !== "root" || typeof p.executable !== "string" || typeof p.cwd !== "string") throw new Error("candidate");
+          if (p.argv[4] !== "--resumed" || p.argv[5] !== "" || p.argv[6] !== "日本語") throw new Error("argv");
+          return "skip";
+        }"""
+    raise ValueError(f"no resume policy for {mode}")
 
 
 def elevated():
@@ -575,15 +576,25 @@ def volatile_session(check, mode, desktop):
     """An elevated server or unavailable storage must still allow live sessions."""
     blocked = mode == "storage-unavailable"
     if blocked:
+        from distribution_desktop import server
+
+        # The obstacle must block only the store, not the private parent directory.
+        server.server_image(check.binary, check.env, check.report["sha256"])
         # A regular file where the store expects its private v1 directory.
         obstacle = check.root / "LOCALAPPDATA/laztty/workspaces/v1"
+        if obstacle.is_dir():
+            shutil.rmtree(obstacle)
         obstacle.parent.mkdir(parents=True, exist_ok=True)
         obstacle.write_bytes(b"preserve me")
     name = f"volatile-{mode}-{secrets.token_hex(6)}"
-    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
+    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.ts"
     profile.parent.mkdir(exist_ok=True)
     policy = "ask" if blocked else mode
-    profile.write_text(f'return {{program_resume = {{mode = "{policy}"}}}}', encoding="utf-8")
+    profile.write_text(
+        'import { config } from "laztty";\n'
+        f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ resume: {json.dumps(policy)} }} }});\n",
+        encoding="utf-8",
+    )
     start_managed_server(check, desktop, f"new-{mode}")
     client = check.open(f"new-{mode}", [
         "session", "new", name, "--cwd", check.cwd, "--",
@@ -637,7 +648,7 @@ def initial_report(check, mode, desktop, name, initial):
     assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
     assert Path(record["verification_summary"]["image"]).samefile(child.exe())
     check.record("signed report, clear and detached replacement committed", mode=mode, pid=child.pid)
-    if mode in ("allowlist", "allowlist-mismatch", "callback-skip"):
+    if mode in ("auto", "callback-auto", "callback-skip"):
         clean_shutdown(check, server, directory)
     if server.is_running():
         stop_server(check, server)
@@ -680,7 +691,7 @@ def repeat_job(check, client, server, directory, child, item, shell, recover):
         wait_until(lambda: not child.is_running(), 10, "job to exit after shutdown")
         assert saved(directory, True, "Clean")["data"]["resume"] == record
         assert relationship == "DirectShellChild", relationship
-        client, server = recover("allowlist", f"automatic-{cycle}", shell)
+        client, server = recover("auto", f"automatic-{cycle}", shell)
         child = verify_resumed(check, client, server, directory, item, PYTHON)
         check.record("job resumed automatically", cycle=cycle, child=child.pid)
     job_parents(check, child, shell)
@@ -713,7 +724,7 @@ def mixed(check, desktop, name, shell, initial):
 def scenario(check, mode, desktop):
     name = f"resume-{mode}-{secrets.token_hex(6)}"
     shell = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
-    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
+    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.ts"
     profile.parent.mkdir(exist_ok=True)
     (check.cwd / "復旧 work").mkdir()
     check.env["PATH"] = str(PYTHON.parent) + os.pathsep + check.env["PATH"]
@@ -738,10 +749,14 @@ def scenario(check, mode, desktop):
         return mixed(check, desktop, name, shell, initial)
 
     def configure(policy, program):
-        profile.write_text(f"""return {{
-  default_prog = {{ {", ".join(map(lua, program))} }},
-  program_resume = {policy_config(policy, check.cwd)},
-}}
+        profile.write_text(f"""import {{ config }} from "laztty";
+config({{
+  script: {{ timeLimit: 1000 }},
+  shell: {{
+    program: [{', '.join(map(ts_string, program))}],
+    resume: {policy_config(policy, check.cwd)},
+  }},
+}});
 """, encoding="utf-8")
 
     configure("ask", default)
@@ -783,7 +798,7 @@ def scenario(check, mode, desktop):
         check.record("request discarded and default shell opened without a click",
                      mode=mode, pid=previous.pid)
     else:
-        if mode != "allowlist":
+        if mode not in ("auto", "callback-auto"):
             pending(check, restored, server, directory, record, mode)
             decide(check, restored, "resume")
             check.record("explicit approval required", mode=mode)
@@ -820,7 +835,7 @@ def scenario(check, mode, desktop):
                 check, restored, server, directory, previous, item, job_shell, recover
             )
         elif job:
-            previous = verify_job_return(check, mode, restored, previous, job_shell, server, name)
+            previous = verify_job_return(check, mode, restored, previous, job_shell)
             if preparing is not None:
                 assert previous == preparing, "resize replaced the approved shell"
 
@@ -839,7 +854,7 @@ def scenario(check, mode, desktop):
     check.detach(restored)
     check.cli("close", name)
     wait_until(lambda: not process.is_running(), 10, "shell to exit")
-    assert len(list(check.cwd.glob("resumed-*.json"))) == int(job or mode.startswith("allowlist"))
+    assert len(list(check.cwd.glob("resumed-*.json"))) == int(job or mode in ("auto", "callback-auto", "auto-crash"))
 
 
 def main():
@@ -864,15 +879,34 @@ def main():
                     prefix="laztty-program-resume-") as root:
                 check = isolated_check(args.binary, Path(root).resolve(), path)
                 check.report["managed_server"] = args.managed_server
-                try:
+
+                def exercise():
                     run = volatile_session if admin or mode == "storage-unavailable" else scenario
-                    check.finish(lambda: run(check, mode, desktop))
-                except Exception:
-                    error = check.cwd / "fixture-error"
-                    if error.exists():
-                        print(error.read_text(encoding="utf-8"), flush=True)
-                    print("child reported", (check.cwd / "reported").exists(), flush=True)
-                    raise
+                    try:
+                        run(check, mode, desktop)
+                    except Exception:
+                        import psutil
+
+                        # Capture the receipt while the owned fixture is still live, not after cleanup.
+                        marker = check.cwd / "reported"
+                        pid = marker.read_text(encoding="ascii") if marker.exists() else ""
+                        error = check.cwd / "fixture-error"
+                        receipts = {}
+                        for pattern in ("receipt-*.json", "resumed-*.json"):
+                            for path in check.cwd.glob(pattern):
+                                try:
+                                    child = json.loads(path.read_bytes())["pid"]
+                                    receipts[path.name] = {"pid": child, "live": psutil.pid_exists(child)}
+                                except (KeyError, TypeError, ValueError, OSError):
+                                    receipts[path.name] = "unreadable"
+                        check.record("resume fixture at failure", initial_report_pid=pid or None,
+                                     initial_pid_live=psutil.pid_exists(int(pid)) if pid.isdecimal() else None,
+                                     recovery_receipts=receipts,
+                                     fixture_error=error.read_text(encoding="utf-8") if error.exists() else None)
+                        raise
+
+                try:
+                    check.finish(exercise)
                 finally:
                     cleanup_servers(check)
 

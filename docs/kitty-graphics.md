@@ -1,6 +1,6 @@
 # Kitty Graphics Protocol の対応状況
 
-配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Rune の端末グリッドと同じ wgpu 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/ghostty/src/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
+配布用 ConPTY が受け取った KGP の APC を libghostty-vt が処理し、配置を Rune の端末グリッドと同じ DX12 描画先に合成する。通常画面と代替画面は独立した画像ストレージを持ち、上限はそれぞれ 64 MiB。転送媒体は直接転送（`t=d`）を使う。[端末の初期化](../crates/ghostty/src/native.rs) · [画像の描画](../crates/terminal-render/src/images.rs)
 
 ## 配布版での表示確認
 
@@ -54,7 +54,7 @@ DLL の比較はテスト用の別ディレクトリで実施した。試験当�
 
 ## 実装
 
-直接転送（`t=d`）は既定で利用できます。ローカルペインで `allow_local_media = true` を指定すると、同じ Windows マシン上の転送も有効になります。[設定例](../guide/docs/config/index.md#kitty-graphics) · [プロトコル仕様](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
+直接転送（`t=d`）は既定で利用できます。ローカルペインで `images.allowLocalMedia` を `true` にすると、同じ Windows マシン上の転送も有効になります。[設定例](../guide/docs/customize/config.md#kitty-graphics) · [プロトコル仕様](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
 | 媒体 | ローカルペインでの扱い |
 | --- | --- |

@@ -221,3 +221,21 @@ fn separated_padding_keeps_diagonal_cards_apart() {
     // Require a gap on at least one axis, or allow the corners to meet.
     assert!(sum_x < gap_x || sum_y < gap_y || (sum_x == gap_x && sum_y == gap_y));
 }
+
+/// The spring's no-overshoot precondition: whatever speed a previous glide
+/// carries (including NaN or infinity), a glide toward a finite distance starts
+/// no faster than the exponential closing speed and never against its
+/// direction, so `c = speed - distance / TAU` never pulls the gap past zero.
+#[kani::proof]
+fn wheel_launch_speed_never_outruns_the_closing_speed() {
+    use crate::wheel_curve::{TAU_MS, launch_speed};
+    let distance: f64 = kani::any();
+    let carried: Option<f64> = kani::any();
+    kani::assume(distance.is_finite() && distance != 0.);
+    let speed = launch_speed(distance, carried);
+    let closing = distance / TAU_MS;
+    assert!(speed.is_finite());
+    assert!(speed == 0. || (speed > 0.) == (distance > 0.));
+    assert!(speed.abs() <= closing.abs());
+    assert!((speed - closing) * distance <= 0.);
+}
