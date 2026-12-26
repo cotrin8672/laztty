@@ -11,12 +11,12 @@ laztty は、端末の出力に HTML やグラフを置ける Windows ターミ�
 Windows x64 では Scoop でインストールできます。bucket の追加は初回だけです。
 
 ```powershell
-scoop bucket add laztty https://github.com/cotrin8672/laztty
+scoop bucket add laztty https://github.com/cotrin8672/laztty-packages
 scoop install laztty/laztty
 laztty -- powershell.exe
 ```
 
-組み込み設定では `nu` を使い、見つからない場合は `%COMSPEC%` で起動します。更新は `scoop update` のあとに `scoop update laztty` を実行します。ZIP で使う場合は `laztty-windows-x64.zip` を展開して、配布フォルダーから `laztty.exe` を起動します。[最新リリース](https://github.com/cotrin8672/laztty/releases/latest)
+組み込み設定では `nu` を使い、見つからない場合は `%COMSPEC%` で起動します。更新は `scoop update` のあとに `scoop update laztty` を実行します。0.7.0 以前に `https://github.com/cotrin8672/laztty` を bucket として追加した場合は、`scoop bucket rm laztty` のあと上の `scoop bucket add` をやり直します。ZIP で使う場合は `laztty-windows-x64.zip` を展開して、配布フォルダーから `laztty.exe` を起動します。[最新リリース](https://github.com/cotrin8672/laztty/releases/latest)
 
 | やりたいこと | 最初の一手 |
 | --- | --- |

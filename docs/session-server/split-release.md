@@ -2,7 +2,7 @@
 
 Releases are cut by pushing a tag. [`release.yml`](../../.github/workflows/release.yml)
 builds, signs, checks and publishes the split Windows package, then updates the Scoop
-bucket. A person still approves the signature, and nothing is published until the exact
+bucket in [cotrin8672/laztty-packages](https://github.com/cotrin8672/laztty-packages). A person still approves the signature, and nothing is published until the exact
 release assets pass the Scoop checks.
 
 ## Before tagging
@@ -53,8 +53,9 @@ jobs. Any failure stops it before publication.
 7. **publish:** publishes the draft (marked latest unless it is a prerelease) and checks
    that the public ZIP has the checked SHA-256.
 8. **bucket:** for a stable release, runs [`scoop-autoupdate.yml`](../../.github/workflows/scoop-autoupdate.yml),
-   which matches the published ZIP and manifest, opens the `scoop/vX.Y.Z` PR to `main`
-   and merges it.
+   which updates `bucket/laztty.json` in cotrin8672/laztty-packages with Scoop's
+   `checkver`, matches it against the published ZIP and manifest, and pushes it to that
+   repository's `main` with the `PACKAGES_TOKEN` secret.
 
 ## After publishing
 
@@ -93,3 +94,12 @@ the workflows, signer and release branch as trusted code.
 On this public repository the four image hashes, source SHA, manifest and returned
 signature are public, and so are the workflow artifacts that carry the unsigned runtime
 and the candidate between jobs. They hold the same bytes that are published.
+
+## Configuring the Scoop bucket (once)
+
+The public bucket is [cotrin8672/laztty-packages](https://github.com/cotrin8672/laztty-packages),
+with the manifest at `bucket/laztty.json`. The `bucket` job writes there with the
+repository secret `PACKAGES_TOKEN`: a fine-grained personal access token whose only
+repository is `cotrin8672/laztty-packages`, with **Contents: Read and write** and no other
+permission. When the token expires, the `bucket` job stops at its first step; replace the
+secret and run `Scoop autoupdate` by hand.
