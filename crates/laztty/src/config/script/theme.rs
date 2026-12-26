@@ -1,5 +1,5 @@
 //! `config({ theme })`: one theme, or `{ light, dark }` chosen by the system appearance.
-use crate::config::{self, Theme, ThemeChoice};
+use crate::config::{self, ExtendedPalette, Theme, ThemeChoice};
 use anyhow::{Result, anyhow, bail};
 use laztty_terminal_api::Rgb;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ pub(super) struct ThemeConfig {
     split: Option<String>,
     pane_focus_glow: Option<String>,
     compose_cursor: Option<String>,
+    extended: Option<String>,
     light: Option<Box<ThemeConfig>>,
     dark: Option<Box<ThemeConfig>>,
 }
@@ -101,6 +102,7 @@ impl ThemeConfig {
             || self.split.is_some()
             || self.pane_focus_glow.is_some()
             || self.compose_cursor.is_some()
+            || self.extended.is_some()
     }
 
     fn into_theme(self, path: &str) -> Result<Theme> {
@@ -137,6 +139,13 @@ impl ThemeConfig {
             split: color(self.split, &format!("{path}.split"))?,
             pane_focus_glow: color(self.pane_focus_glow, &format!("{path}.paneFocusGlow"))?,
             compose_cursor: color(self.compose_cursor, &format!("{path}.composeCursor"))?,
+            extended: match self.extended.as_deref() {
+                None | Some("xterm") => ExtendedPalette::Xterm,
+                Some("generate") => ExtendedPalette::Generate,
+                Some(other) => {
+                    bail!("{path}.extended expects 'xterm' or 'generate', got {other:?}")
+                }
+            },
         })
     }
 

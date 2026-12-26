@@ -702,6 +702,7 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "split",
             "paneFocusGlow",
             "composeCursor",
+            "extended",
         ])
     );
     assert_eq!(
@@ -911,8 +912,10 @@ fn theme_palette_derives_the_optional_colors() {
         split: None,
         pane_focus_glow: None,
         compose_cursor: None,
+        extended: ExtendedPalette::Xterm,
     };
     let palette = theme.palette();
+    assert!(!palette.generate_extended);
     assert_eq!(palette.foreground, Some(theme.foreground));
     assert_eq!(palette.background, Some(theme.background));
     assert_eq!(palette.ansi, theme.palette.map(Some));
@@ -937,6 +940,8 @@ fn theme_palette_derives_the_optional_colors() {
     assert_eq!(palette.cursor_border, Some(rgb(0xaa0000)));
     assert_eq!(palette.selection_bg, Some(rgb(0x00bb00)));
     assert_eq!(palette.split, Some(rgb(0x0000cc)));
+    theme.extended = ExtendedPalette::Generate;
+    assert!(theme.palette().generate_extended);
 }
 
 #[test]
