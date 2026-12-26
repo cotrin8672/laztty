@@ -18,6 +18,7 @@ on:
       - 'tools/release_tag.py'
       - '.github/workflows/release.yml'
       - '.github/workflows/scoop-autoupdate.yml'
+      - 'packaging/scoop/laztty.json'
 
 permissions:
   contents: read

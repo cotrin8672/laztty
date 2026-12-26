@@ -1,7 +1,8 @@
 name: Release
 # A `v*` tag on the tip of main builds, signs, checks and publishes the Windows split
-# release, then updates the Scoop bucket. The only human step after pushing the tag is
-# approving the `laztty-release-signing` deployment in the signer run this starts.
+# release, then updates the Scoop bucket in cotrin8672/laztty-packages. The only human step
+# after pushing the tag is approving the `laztty-release-signing` deployment in the signer
+# run this starts.
 on:
   push:
     tags: ['v*']
@@ -215,11 +216,9 @@ jobs:
     needs: [gate, publish]
     if: needs.gate.outputs.prerelease == 'false'
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     uses: ./.github/workflows/scoop-autoupdate.yml
     with:
       version: ${{ needs.gate.outputs.version }}
-      merge: true
     secrets:
-      SCOOP_AUTOUPDATE_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}

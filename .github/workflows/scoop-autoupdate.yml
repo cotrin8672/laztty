@@ -1,30 +1,25 @@
 name: Scoop autoupdate
+# Updates bucket/laztty.json in the packaging repository cotrin8672/laztty-packages.
+# release.yml calls this after publishing a stable release; run it by hand to retry.
+# PACKAGES_TOKEN is a fine-grained token with Contents read and write on
+# cotrin8672/laztty-packages only.
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       version:
         description: Optional explicit version (e.g. 0.3.0) to pass to checkver.ps1
         required: false
         type: string
-  # release.yml calls this after publishing: a release published with GITHUB_TOKEN
-  # does not start the `release` event above.
   workflow_call:
     inputs:
       version:
         description: Version that release.yml just published
         required: true
         type: string
-      merge:
-        description: Merge the bucket PR once the published assets have been checked
-        required: false
-        type: boolean
-        default: false
     secrets:
-      SCOOP_AUTOUPDATE_TOKEN:
-        required: false
+      PACKAGES_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -33,20 +28,35 @@ concurrency:
   group: scoop-autoupdate
   cancel-in-progress: false
 
+env:
+  PACKAGES_REPOSITORY: cotrin8672/laztty-packages
+
 jobs:
   autoupdate:
-    name: Update Scoop manifest via checkver
-    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    name: Update the Scoop manifest in laztty-packages
     runs-on: windows-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
+      - name: Require the packaging token
+        shell: pwsh
+        env:
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: |
+          if (-not $env:PACKAGES_TOKEN) {
+            throw 'Set the PACKAGES_TOKEN secret (Contents write on cotrin8672/laztty-packages only).'
+          }
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+
+      - name: Check out the packaging repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ env.PACKAGES_REPOSITORY }}
           ref: main
-          token: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
+          path: target/packages
+          token: ${{ secrets.PACKAGES_TOKEN }}
 
       - name: Prepare pinned Scoop checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -64,20 +74,21 @@ jobs:
         id: checkver
         shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           EXPLICIT_VERSION: ${{ inputs.version || '' }}
         run: |
-          $checkverArgs = @('-App', 'laztty', '-Dir', 'bucket', '-Update', '-ThrowError')
+          $manifestPath = 'target/packages/bucket/laztty.json'
+          $checkverArgs = @('-App', 'laztty', '-Dir', 'target/packages/bucket', '-Update', '-ThrowError')
           if ($env:EXPLICIT_VERSION) {
             $checkverArgs += @('-Version', $env:EXPLICIT_VERSION)
           }
           pwsh -NoProfile -File target/scoop/apps/scoop/current/bin/checkver.ps1 @checkverArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          python tools/check_scoop_release.py bucket/laztty.json $env:GITHUB_REPOSITORY "$env:RUNNER_TEMP/laztty-published"
+          python tools/check_scoop_release.py $manifestPath $env:GITHUB_REPOSITORY "$env:RUNNER_TEMP/laztty-published"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $changed = git status --porcelain -- bucket/laztty.json
+          $changed = git -C target/packages status --porcelain -- bucket/laztty.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not $changed) {
             'changed=false' >> $env:GITHUB_OUTPUT
@@ -85,52 +96,25 @@ jobs:
             exit 0
           }
 
-          $manifest = Get-Content -Raw bucket/laztty.json | ConvertFrom-Json
+          $manifest = Get-Content -Raw $manifestPath | ConvertFrom-Json
           "changed=true" >> $env:GITHUB_OUTPUT
           "version=$($manifest.version)" >> $env:GITHUB_OUTPUT
           exit 0
 
-      - name: Open or update Scoop manifest PR
-        if: steps.checkver.outputs.changed == 'true'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
-          VERSION: ${{ steps.checkver.outputs.version }}
-        run: |
-          $branch = "scoop/v$env:VERSION"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git checkout -B $branch
-          git add bucket/laztty.json
-          git commit -m "Publish laztty v$env:VERSION to Scoop"
-          git push --force origin "HEAD:refs/heads/$branch"
-
-          $existing = gh pr list --repo "$env:GITHUB_REPOSITORY" --base main --head $branch --state open --json number --jq '.[0].number'
-          if ($existing) {
-            Write-Host "Updated existing PR #$existing for $branch."
-            exit 0
-          }
-
-          $body = "公開 ZIP と添付の Scoop マニフェストを照合し、 ``bucket/laztty.json`` を ``v$env:VERSION`` へ更新します。"
-          gh pr create `
-            --repo "$env:GITHUB_REPOSITORY" `
-            --base main `
-            --head $branch `
-            --title "Publish laztty v$env:VERSION to Scoop" `
-            --body $body
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       # check_scoop_release.py above already matched the manifest against the
       # published ZIP and its attached manifest, and release.yml tried the same bytes
       # with Scoop (install, update from the public release, rollback).
-      - name: Merge the checked bucket PR
-        if: steps.checkver.outputs.changed == 'true' && inputs.merge
+      - name: Push the checked manifest to laztty-packages
+        if: steps.checkver.outputs.changed == 'true'
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.SCOOP_AUTOUPDATE_TOKEN || github.token }}
           VERSION: ${{ steps.checkver.outputs.version }}
         run: |
-          $number = gh pr list --repo "$env:GITHUB_REPOSITORY" --base main --head "scoop/v$env:VERSION" --state open --json number --jq '.[0].number'
-          if (-not $number) { throw "No open bucket PR for v$env:VERSION" }
-          gh api -X PUT "repos/$env:GITHUB_REPOSITORY/pulls/$number/merge" -f merge_method=squash
+          git -C target/packages config user.name 'github-actions[bot]'
+          git -C target/packages config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C target/packages add bucket/laztty.json
+          git -C target/packages commit -m "laztty: Update to version $env:VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C target/packages push origin HEAD:refs/heads/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Updated $env:PACKAGES_REPOSITORY bucket/laztty.json to v$env:VERSION" >> $env:GITHUB_STEP_SUMMARY
