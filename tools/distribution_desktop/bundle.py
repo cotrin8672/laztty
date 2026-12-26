@@ -77,14 +77,17 @@ def verify_generation_manifest(directory, binaries):
             "layout": SPLIT_FORMAT}
 
 
-def loaded_runtime(pid, binaries, *, server_name="laztty.exe", staged_dir=None):
+def loaded_runtime(pid, binaries, *, server_name=None, staged_dir=None):
     import psutil
 
     from .window import file_version
 
     process = psutil.Process(pid)
     image = Path(process.exe())
-    directory = staged_dir or Path(binaries[server_name]["path"]).parent
+    server_name = server_name or (SERVER_IMAGE if SERVER_IMAGE in binaries else "laztty.exe")
+    directory = staged_dir or (
+        image.parent if image.parent.name.startswith(SPLIT_PREFIX)
+        else Path(binaries[server_name]["path"]).parent)
     dlls = [Path(item.path) for item in process.memory_maps()
             if Path(item.path).name.casefold() == "conpty.dll"]
     hosts = {child.pid: Path(child.exe()) for child in process.children(recursive=True)
