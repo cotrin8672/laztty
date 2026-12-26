@@ -43,7 +43,7 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 ## Windows CI
 
-開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。タグの CI は検査だけを行い、公開はしない。公開は[分離版の手順](session-server/split-release.md)で手動で行う。[Windows ワークフロー](../.github/workflows/windows.yml)
+開発時の検査と配布 ZIP の Scoop インストール試験は並行で実行する。公開は `main` の先頭に `vX.Y.Z` のタグを push して行う。[リリースのワークフロー](../.github/workflows/release.yml)が組み立て、承認付きの署名、Scoop の検査を経て公開する。手順は[分離版の手順](session-server/split-release.md)。[Windows ワークフロー](../.github/workflows/windows.yml)
 
 Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・版・チェックサム）単位で共有する。ビルド済み依存のキーは Cargo が解決した外部依存の機能、プロファイル、vendor の内容も含む。内部クレート名だけの変更はキーを変えない。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
 

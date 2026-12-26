@@ -18,6 +18,11 @@ jobs:
         with:
           python-version: '3.15'
       - run: python -m unittest discover -s tools -p test_check_scoop_release.py
+      - name: Test the tag-triggered release gate
+        run: |
+          python -m pip install cryptography==50.0.0
+          python -m unittest discover -s tools -p test_release_tag.py
+          python -m unittest discover -s tools -p test_release_candidate.py
       # Live upstream availability is not a PR correctness gate.
       - name: Check current published release without updating the bucket
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
