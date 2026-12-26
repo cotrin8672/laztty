@@ -867,11 +867,11 @@ impl WindowConnection {
         lock_or_recover(&self.window.state).copied.take()
     }
 
-    pub fn take_clipboard(&self) -> Option<String> {
+    pub fn take_clipboard(&self, allow_write: bool) -> Option<String> {
         let mut state = lock_or_recover(&self.window.state);
         let clipboard = state.clipboard.take()?;
         let (focused, epoch) = state.focus;
-        (focused && epoch == clipboard.epoch).then_some(clipboard.text)
+        (allow_write && focused && epoch == clipboard.epoch).then_some(clipboard.text)
     }
 
     /// The latest OSC 52 query offered to this window. A newer offer replaces

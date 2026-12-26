@@ -62,6 +62,7 @@ pub(crate) struct RuneFont {
     fixed_pitch: [bool; 4],
     bounds: RefCell<RasterBounds>,
     synthetic_bold: bool,
+    ligatures: bool,
     /// `fit` depends only on this font's fixed metrics, the cell text and the
     /// requested style, so its results stay valid across frames.
     fits: RefCell<LruCache<FitKey, (TextStyle, Option<CellFit>)>>,
@@ -186,6 +187,7 @@ impl RuneFont {
             fixed_pitch,
             bounds: RefCell::new(bounds),
             synthetic_bold,
+            ligatures: true,
             fits: RefCell::new(LruCache::new(
                 NonZeroUsize::new(FIT_CACHE_CAP).expect("fit cache cap is nonzero"),
             )),
@@ -206,6 +208,14 @@ impl RuneFont {
 
     pub(crate) fn dpi(&self) -> u32 {
         self.dpi
+    }
+
+    pub(crate) fn ligatures(&self) -> bool {
+        self.ligatures
+    }
+
+    pub(crate) fn set_ligatures(&mut self, enabled: bool) {
+        self.ligatures = enabled;
     }
 
     pub(crate) fn synthetic_bold(&self) -> bool {

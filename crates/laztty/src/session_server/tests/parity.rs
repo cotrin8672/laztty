@@ -30,6 +30,8 @@ fn display_reload(default_command: Vec<String>) -> Command {
         palette_changed: true,
         color: ColorOutput::Auto,
         kitty_graphics: KittyGraphicsOptions::default(),
+        terminal_settings: Default::default(),
+        shell_env: Default::default(),
         filter: Default::default(),
     }))
 }

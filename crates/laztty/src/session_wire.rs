@@ -4,7 +4,7 @@ use laztty_terminal_api::{
     ColorOutput, CursorShape, DndEvent, KittyGraphicsOptions, Rgb, ShellEvent,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 mod history;
@@ -67,6 +67,10 @@ pub struct Launch {
     pub color: ColorOutput,
     #[serde(default)]
     pub kitty_graphics: KittyGraphicsOptions,
+    #[serde(default)]
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
+    #[serde(default)]
+    pub shell_env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
 }
@@ -85,6 +89,36 @@ pub enum ProgramArgument {
     Uuid,
 }
 
+pub(crate) fn validate_shell_env(env: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    anyhow::ensure!(env.len() <= 256, "shell.env supports at most 256 entries");
+    let mut seen = BTreeSet::new();
+    for (key, value) in env {
+        anyhow::ensure!(
+            !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+            "shell.env contains an invalid environment entry"
+        );
+        let key = key.to_ascii_uppercase();
+        anyhow::ensure!(
+            !NAMED_PANE_ENV.contains(&key.as_str())
+                && ![
+                    laztty_terminal_api::RESUME_TOKEN_ENV,
+                    "TERM",
+                    "COLORTERM",
+                    "NO_COLOR"
+                ]
+                .contains(&key.as_str()),
+            "shell.env cannot override a terminal-controlled environment variable"
+        );
+        anyhow::ensure!(
+            seen.insert(key),
+            "shell.env contains duplicate names ignoring case"
+        );
+    }
+    let bytes: usize = env.iter().map(|(key, value)| key.len() + value.len()).sum();
+    anyhow::ensure!(bytes <= 65_536, "shell.env exceeds 64 KiB");
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Reload {
     pub default_command: Vec<String>,
@@ -92,6 +126,10 @@ pub struct Reload {
     pub palette_changed: bool,
     pub color: ColorOutput,
     pub kitty_graphics: KittyGraphicsOptions,
+    #[serde(default)]
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
+    #[serde(default)]
+    pub shell_env: BTreeMap<String, String>,
     pub filter: ShellEventFilter,
 }
 
@@ -104,6 +142,8 @@ impl Reload {
                 && self.default_command.iter().all(|arg| !arg.contains('\0')),
             "invalid default command"
         );
+        self.terminal_settings.validate()?;
+        validate_shell_env(&self.shell_env)?;
         self.filter.validate()
     }
 }

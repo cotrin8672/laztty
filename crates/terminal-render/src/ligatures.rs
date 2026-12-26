@@ -48,6 +48,14 @@ pub(crate) fn eligible(cell: &Cell) -> bool {
         && cell.text.as_bytes()[0].is_ascii_punctuation()
 }
 
+/// Skip contextual shaping for rows without an eligible pair, or when disabled.
+pub(crate) fn enabled_for_row(enabled: bool, cells: &[Cell]) -> bool {
+    enabled
+        && cells
+            .windows(2)
+            .any(|pair| eligible(&pair[0]) && eligible(&pair[1]))
+}
+
 fn same_style(left: &Cell, right: &Cell) -> bool {
     left.fg == right.fg
         && left.bg == right.bg
@@ -114,6 +122,16 @@ mod tests {
         text.chars()
             .map(|ch| cell_with_colors(&ch.to_string(), fg, bg))
             .collect()
+    }
+
+    #[test]
+    fn ligature_policy_affects_only_eligible_operator_rows() {
+        assert!(enabled_for_row(true, &cells("a=>b")));
+        assert!(!enabled_for_row(false, &cells("a=>b")));
+        for text in ["", "=", "a=b", "日本語😀", "á"] {
+            assert!(!enabled_for_row(true, &cells(text)), "{text}");
+            assert!(!enabled_for_row(false, &cells(text)), "{text}");
+        }
     }
 
     #[test]

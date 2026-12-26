@@ -11,7 +11,8 @@ use crate::{
     },
     session_wire::{Command, Input},
     wheel_curve::{
-        WheelMode, WheelStep, classify_wheel_step, is_notched, wheel_mode, wheel_rows, wheel_ticks,
+        WheelMode, WheelStep, classify_wheel_step, is_notched, wheel_lines_per_notch, wheel_mode,
+        wheel_rows, wheel_ticks,
     },
 };
 use anyhow::Result;
@@ -703,7 +704,11 @@ impl AttachedWindow {
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) -> Result<()> {
         if let Some((pane, _)) = self.modal.history() {
-            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, true);
+            let rows = wheel_rows(
+                delta,
+                self.visual.renderer.cell_size().1,
+                self.options.wheel_scroll_lines,
+            );
             let lines = self
                 .pointer
                 .wheel_steps(Some(pane), WheelMode::History, rows);
@@ -713,7 +718,7 @@ impl AttachedWindow {
             return Ok(());
         }
         if let Some(palette) = self.modal.palette_mut() {
-            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, false);
+            let rows = wheel_rows(delta, self.visual.renderer.cell_size().1, 1);
             let ticks = self.pointer.wheel_steps(None, WheelMode::History, rows);
             palette.move_by(-(ticks as isize));
             self.window.request_redraw();
@@ -752,7 +757,8 @@ impl AttachedWindow {
         self.clear_link();
         let mods = self.keys.mods;
         let mode = wheel_mode(hit.modes, mods, false);
-        let rows = wheel_rows(delta, hit.pixels.cell_height, mode == WheelMode::History);
+        let lines_per_notch = wheel_lines_per_notch(mode, self.options.wheel_scroll_lines);
+        let rows = wheel_rows(delta, hit.pixels.cell_height, lines_per_notch);
         if mode == WheelMode::History && !hit.modes.alternate_screen {
             self.pointer.wheel = None;
             self.scroll_history(hit.pane, rows, is_notched(delta));

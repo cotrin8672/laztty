@@ -62,3 +62,36 @@ fn rejected_or_disabled_drop_does_not_claim_an_operation() {
         [0, 0, 1, 2]
     );
 }
+
+#[test]
+fn terminal_settings_enforce_real_bounds_and_round_trip() {
+    use super::{DEFAULT_HISTORY_LINES, TerminalSettings};
+    assert_eq!(
+        TerminalSettings::default().history_lines,
+        DEFAULT_HISTORY_LINES
+    );
+    for (lines, valid) in [(0, false), (1, true), (1_000_000, true), (1_000_001, false)] {
+        let settings = TerminalSettings {
+            history_lines: lines,
+            ..Default::default()
+        };
+        assert_eq!(settings.validate().is_ok(), valid);
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TerminalSettings>(&encoded).unwrap(),
+            settings
+        );
+    }
+    for (word_separators, valid) in [
+        ("".into(), false),
+        ("日".repeat(256), true),
+        ("日".repeat(257), false),
+        ("a\0b".into(), false),
+    ] {
+        let settings = TerminalSettings {
+            word_separators: Some(word_separators),
+            ..Default::default()
+        };
+        assert_eq!(settings.validate().is_ok(), valid);
+    }
+}
