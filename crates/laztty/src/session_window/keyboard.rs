@@ -2,7 +2,7 @@ use super::dpi;
 use super::{AttachedWindow, hwnd};
 use crate::{
     clipboard::get as get_clipboard,
-    config::{Action, Shortcut},
+    config::{Action, KeyResult, Shortcut},
     keyboard::{
         DeferredKeys, HeldKey, KeyPress, KeyRoute, KeyboardEvent, NativeInput, SavedEvent,
         ShortcutDecision, finish_shortcut_step, is_window_close_chord, uses_ime_commit,
@@ -224,15 +224,19 @@ impl AttachedWindow {
         }
     }
 
-    fn key_callback(&self, index: usize) -> Result<Option<Action>> {
-        let Some(scene) = &self.scene else {
-            return Ok(None);
+    fn key_callback(&mut self, index: usize) -> Result<KeyResult> {
+        let Some((pane, vars)) = self.scene.as_ref().map(|scene| {
+            let empty = Default::default();
+            let vars = scene
+                .active_frame()
+                .map_or(empty, |frame| frame.user_vars.clone());
+            (scene.active, vars)
+        }) else {
+            return Ok(KeyResult::Pass);
         };
-        let empty = Default::default();
-        let vars = scene
-            .active_frame()
-            .map_or(&empty, |frame| &frame.user_vars);
-        self.options.shell_handlers.key(index, scene.active, vars)
+        let result = self.options.shell_handlers.key(index, pane, &vars);
+        self.run_script_pending(Some(pane));
+        result
     }
 
     fn resolve_shortcut(&mut self, key: &KeyPress) -> Result<KeyRoute> {
@@ -247,7 +251,9 @@ impl AttachedWindow {
         self.run_deferred_keys();
         let mut callback_error = None;
         let step = finish_shortcut_step(resolved, |index| match self.key_callback(index) {
-            Ok(action) => action.map_or(Shortcut::Pass, Shortcut::Action),
+            Ok(KeyResult::Action(action)) => Shortcut::Action(action),
+            Ok(KeyResult::Pass) => Shortcut::Pass,
+            Ok(KeyResult::Consumed) => Shortcut::Consumed,
             Err(error) => {
                 callback_error = Some(error);
                 Shortcut::Pass
@@ -267,8 +273,13 @@ impl AttachedWindow {
         match step.decision {
             // The server checks this view's selection before delivering the interrupt.
             ShortcutDecision::CopyOrInterrupt => return Ok(KeyRoute::Interrupt),
-            ShortcutDecision::Action { action, from_lua } => match self.perform(action, None) {
-                Err(error) if from_lua => self.show_notice(format!("Lua key function: {error:#}")),
+            ShortcutDecision::Action {
+                action,
+                from_handler,
+            } => match self.perform(action, None) {
+                Err(error) if from_handler => {
+                    self.show_notice(format!("TypeScript key function: {error:#}"))
+                }
                 result => result?,
             },
             ShortcutDecision::Route(route) => return Ok(route),
@@ -293,18 +304,19 @@ impl AttachedWindow {
             return;
         }
         let consumed = sequence.consume_exact(|action| {
-            let action = match action {
+            let result = match action {
                 Action::KeyCallback(n) => self.key_callback(n),
-                action => Ok(Some(action)),
+                action => Ok(KeyResult::Action(action)),
             };
-            match action {
-                Ok(Some(action)) => {
+            match result {
+                Ok(KeyResult::Action(action)) => {
                     if let Err(error) = self.perform(action, Some(origin)) {
                         self.show_notice(format!("{error:#}"));
                     }
                     true
                 }
-                Ok(None) => false,
+                Ok(KeyResult::Consumed) => true,
+                Ok(KeyResult::Pass) => false,
                 Err(error) => {
                     self.show_notice(format!("{error:#}"));
                     false
@@ -413,6 +425,7 @@ impl AttachedWindow {
                 };
                 Command::FocusTab(index)
             }
+            Action::ActivateTabById(id) => Command::FocusTabById(id),
             Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
                 let tab = matches!(action, Action::CloseCurrentTab(_));
                 let Some(command) = close_command(self.active_pane(), tab, confirm, |label| {
@@ -422,6 +435,19 @@ impl AttachedWindow {
                     return Ok(());
                 };
                 command
+            }
+            Action::CloseTabById { id, confirm } => {
+                let exists = self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.labels().iter().any(|label| label.id == Some(id)));
+                if exists
+                    && (!confirm || self.confirm_dialog("Close this tab and end its programs?")?)
+                {
+                    Command::CloseTabById(id)
+                } else {
+                    return Ok(());
+                }
             }
             Action::ScrollByLine(lines) => {
                 self.action_input(source_pane, Input::Scroll(-i32::from(lines)));
@@ -514,7 +540,7 @@ impl AttachedWindow {
             }
             Action::KeyCallback(index) => {
                 if !self.webview_focused()
-                    && let Some(action) = self.key_callback(index)?
+                    && let KeyResult::Action(action) = self.key_callback(index)?
                 {
                     self.perform(action, source_pane)?;
                 }

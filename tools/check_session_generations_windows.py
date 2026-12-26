@@ -108,10 +108,14 @@ class Commands:
         for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
             (root / key).mkdir()
             self.env[key] = str(root / key)
-        profile = root / "XDG_CONFIG_HOME/laztty/laztty.lua"
+        profile = root / "XDG_CONFIG_HOME/laztty/laztty.ts"
         profile.parent.mkdir()
         shell = json.dumps(str(SHELL), ensure_ascii=False)
-        profile.write_text(f'return {{ default_prog = {{ {shell}, "/d", "/q" }} }}', encoding="utf-8")
+        profile.write_text(
+            'import { config } from "laztty";\n'
+            f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ program: [{shell}, \"/d\", \"/q\"] }} }});\n",
+            encoding="utf-8",
+        )
 
     @contextmanager
     def launch(self, version, args):

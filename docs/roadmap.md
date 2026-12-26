@@ -37,4 +37,4 @@
 
 ## プラグイン構想
 
-Lua 設定と将来の Wasm 拡張、WebView 付き TUI マネージャーの検討は [プラグイン構想](plugin-ecosystem-plan.md) を参照。
+TypeScript 設定と将来の Wasm 拡張、WebView 付き TUI マネージャーの検討は [プラグイン構想](plugin-ecosystem-plan.md) を参照。

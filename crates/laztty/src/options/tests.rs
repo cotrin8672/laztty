@@ -1,5 +1,9 @@
 use super::*;
 
+fn ts(body: &str) -> String {
+    format!("import {{ config }} from \"laztty\";\n{body}\n")
+}
+
 #[test]
 fn ssh_profile_is_explicit_and_is_not_inherited_by_new_windows() {
     let profile = parse(&["--no-config", "--ssh", "lab-1.example"]).unwrap();
@@ -116,23 +120,27 @@ fn last_config_choice_wins_and_unknown_options_are_rejected() {
 #[test]
 fn program_resume_requires_an_explicit_supported_mode() {
     assert!(!parse(&[]).unwrap().program_resume);
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
     for setting in [
         "{}",
         "true",
-        "'auto'",
-        "{'ask'}",
-        "{mode='ASK'}",
-        "{mode='allowlist'}",
-        "{mode='off', rules={}}",
-        "{mode='allowlist',rules={{executable='x.exe',args={},cwd_under='C:/work'}}}",
-        "{mode='allowlist',rules={{executable='C:/x.exe',args={{type='any'}},cwd_under='C:/work'}}}",
-        "{mode='allowlist',rules={{executable='C:/x.exe',args={{type='uuid',extra=true}},cwd_under='C:/work'}}}",
-        "{mode='ask',extra=true}",
-        "{mode=true}",
+        "\"auto\"",
+        "[\"ask\"]",
+        "{mode:\"ASK\"}",
+        "{mode:\"allowlist\"}",
+        "{mode:\"off\", rules:[]}",
+        "{mode:\"allowlist\",rules:[{executable:\"x.exe\",args:[],cwdUnder:\"C:/work\"}]}",
+        "{mode:\"allowlist\",rules:[{executable:\"C:/x.exe\",args:[{type:\"any\"}],cwdUnder:\"C:/work\"}]}",
+        "{mode:\"allowlist\",rules:[{executable:\"C:/x.exe\",args:[{type:\"uuid\",extra:true}],cwdUnder:\"C:/work\"}]}",
+        "{mode:\"ask\",extra:true}",
+        "{mode:true}",
     ] {
-        std::fs::write(path, format!("return {{program_resume={setting}}}")).unwrap();
+        std::fs::write(
+            path,
+            ts(&format!("config({{ shell: {{ resume: {setting} }} }});")),
+        )
+        .unwrap();
         assert!(parse(&["--config-file", path]).is_err(), "{setting}");
     }
 }
@@ -140,12 +148,12 @@ fn program_resume_requires_an_explicit_supported_mode() {
 #[test]
 fn resume_rules_keep_exact_order_and_literal_empty_arguments() {
     use crate::session_wire::ProgramArgument::{Literal, Uuid};
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     std::fs::write(
         file.path(),
-        r#"return {program_resume = {mode='allowlist', rules = {
-        {executable='C:/Apps/editor.exe', args={'resume', {type='uuid'}, ''}, cwd_under='C:/work'}
-    }}}"#,
+        ts(r#"config({ shell: { resume: { mode: "allowlist", rules: [
+            { executable: "C:/Apps/editor.exe", args: ["resume", { type: "uuid" }, ""], cwdUnder: "C:/work" }
+        ] } } });"#),
     )
     .unwrap();
     let opts = parse(&["--config-file", file.path().to_str().unwrap()]).unwrap();
@@ -162,21 +170,21 @@ fn resume_rules_keep_exact_order_and_literal_empty_arguments() {
 
 #[test]
 fn parses_kitty_graphics_opt_in_and_checks_the_storage_budget() {
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
     assert_eq!(parse(&[]).unwrap().kitty_graphics, Default::default());
     std::fs::write(
         path,
-        "return {kitty_graphics = {allow_local_media = true, image_storage_mib = 128}}",
+        ts("config({ images: { allowLocalMedia: true, storageMiB: 128 } });"),
     )
     .unwrap();
     let options = parse(&["--config-file", path]).unwrap().kitty_graphics;
     assert_eq!(options.image_storage_mib, 128);
     assert!(options.for_local_pty(true).allow_local_media);
     assert!(!options.for_local_pty(false).allow_local_media);
-    std::fs::write(path, "return {kitty_graphics = {image_storage_mib = 257}}").unwrap();
+    std::fs::write(path, ts("config({ images: { storageMiB: 257 } });")).unwrap();
     let error = parse(&["--config-file", path]).err().unwrap();
-    assert!(format!("{error:#}").contains("kitty_graphics.image_storage_mib"));
+    assert!(format!("{error:#}").contains("images.storageMiB"));
 }
 
 fn parse(args: &[&str]) -> Result<Options> {
@@ -214,7 +222,7 @@ fn validates_backdrop_settings() {
 
 #[test]
 fn lua_and_cli_agree_at_opacity_limits() {
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
     for (value, expected) in [
         (0.0_f32.next_down(), None),
@@ -224,7 +232,7 @@ fn lua_and_cli_agree_at_opacity_limits() {
     ] {
         std::fs::write(
             path,
-            format!("return {{window_background_opacity={value:e}}}"),
+            ts(&format!("config({{ window: {{ opacity: {value:e} }} }});")),
         )
         .unwrap();
         for result in [
@@ -267,7 +275,7 @@ fn separates_help_and_window_options_from_child_arguments() {
 #[test]
 fn same_defaults_with_missing_empty_or_disabled_lua() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("laztty.lua");
+    let path = dir.path().join("laztty.ts");
     let load = |args: &[&str]| {
         Options::load_with_default_path(args.iter().map(|s| s.to_string()), Some(path.clone()))
             .unwrap()
@@ -278,9 +286,9 @@ fn same_defaults_with_missing_empty_or_disabled_lua() {
     let empty = load(&[]);
     std::fs::write(&path, "\u{feff} \r\n").unwrap();
     let whitespace = load(&[]);
-    std::fs::write(&path, "return {}").unwrap();
+    std::fs::write(&path, ts("config({});")).unwrap();
     let table = load(&["--config-file", path.to_str().unwrap()]);
-    std::fs::write(&path, "error('must not evaluate')").unwrap();
+    std::fs::write(&path, "throw new Error(\"must not evaluate\");").unwrap();
     let disabled = load(&["--no-config"]);
     assert!(disabled.config_path.is_none());
     assert_eq!(missing.config_path.as_deref(), Some(path.as_path()));
@@ -333,8 +341,8 @@ fn same_defaults_with_missing_empty_or_disabled_lua() {
 #[test]
 fn partial_palette_override_keeps_default_colors_and_ansi() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("laztty.lua");
-    std::fs::write(&path, "return {colors = {split='#a0b0c0'}}").unwrap();
+    let path = dir.path().join("laztty.ts");
+    std::fs::write(&path, ts("config({ colors: { split: \"#a0b0c0\" } });")).unwrap();
     let options = parse(&["--config-file", path.to_str().unwrap()]).unwrap();
     let mut expected = config::Config::default().colors.palette().unwrap();
     expected.split = Some(config::parse_rgb("#a0b0c0").unwrap());
@@ -356,10 +364,10 @@ fn nu_fallback_is_applied_to_configured_shell_not_arbitrary_commands() {
 #[test]
 fn unavailable_acrylic_resolves_opaque_for_all_config_sources() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("laztty.lua");
+    let path = dir.path().join("laztty.ts");
     std::fs::write(
         &path,
-        "return {win32_system_backdrop='Acrylic', window_background_opacity=.4}",
+        ts("config({ window: { backdrop: \"acrylic\", opacity: 0.4 } });"),
     )
     .unwrap();
     for mut options in [
@@ -405,24 +413,39 @@ fn unavailable_acrylic_resolves_opaque_for_all_config_sources() {
 }
 
 #[test]
-fn only_lua_is_discovered_and_reloaded() {
+fn only_typescript_is_discovered_and_reloaded() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("laztty.lua");
-    let ts = path.with_extension("ts");
-    std::fs::write(&ts, "return { font_size=99 }").unwrap();
+    let path = dir.path().join("laztty.ts");
+    let tsx = path.with_extension("tsx");
+    let js = path.with_extension("js");
+    std::fs::write(&js, ts("config({ font: { size: 77 } });")).unwrap();
+    let js_default = Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(js_default.font_size, 11.);
+    assert!(js_default.config_text.is_none());
+    assert!(parse(&["--config-file", js.to_str().unwrap()]).is_err());
+    std::fs::write(&tsx, ts("config({ font: { size: 99 } });")).unwrap();
     let load = || {
         Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
             .unwrap()
             .unwrap()
     };
     let first = load();
-    assert!(first.config_text.is_none());
-    assert!(parse(&["--config-file", ts.to_str().unwrap()]).is_err());
-    std::fs::write(&path, "return { font_size=19 }").unwrap();
+    assert_eq!(first.font_size, 99.);
+    assert!(first.config_text.is_some());
+    assert!(parse(&["--config-file", tsx.to_str().unwrap()]).is_ok());
+    std::fs::write(&tsx, ts("config({ font: { size: 98 } });")).unwrap();
     assert!(!first.config_is_unchanged());
+    let tsx_reloaded = load();
+    assert_eq!(tsx_reloaded.font_size, 98.);
+    assert!(tsx_reloaded.config_is_unchanged());
+    std::fs::write(&path, ts("config({ font: { size: 19 } });")).unwrap();
     let options = load();
     assert_eq!(options.font_size, 19.);
     assert!(options.config_is_unchanged());
+    std::fs::write(&path, ts("config({ font: { size: 20 } });")).unwrap();
+    assert!(!options.config_is_unchanged());
     assert_eq!(
         parse(&["--config-file", path.to_str().unwrap(), "--font-size", "14"])
             .unwrap()
@@ -434,15 +457,16 @@ fn only_lua_is_discovered_and_reloaded() {
 #[test]
 fn read_config_source_and_reload_with_source_match_disk_reload() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("laztty.lua");
+    let path = dir.path().join("laztty.ts");
     let missing_default = Options::load_with_default_path(std::iter::empty(), Some(path.clone()))
         .unwrap()
         .unwrap();
     assert_eq!(missing_default.read_config_source().unwrap(), None);
 
-    std::fs::write(&path, "return { font_size=21 }").unwrap();
+    let source_text = ts("config({ font: { size: 21 } });");
+    std::fs::write(&path, &source_text).unwrap();
     let source = missing_default.read_config_source().unwrap();
-    assert_eq!(source.as_deref(), Some("return { font_size=21 }"));
+    assert_eq!(source.as_deref(), Some(source_text.as_str()));
     let reloaded = missing_default.reload_with_source(source).unwrap();
     assert_eq!(reloaded.font_size, 21.);
     assert!(reloaded.config_is_unchanged());
@@ -455,19 +479,16 @@ fn read_config_source_and_reload_with_source_match_disk_reload() {
 #[test]
 fn cli_flags_override_lua_config_and_unset_flags_fall_back() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = dir.path().join("laztty.lua");
+    let cfg_path = dir.path().join("laztty.ts");
     let custom_cwd = dir.path().join("work");
     std::fs::create_dir(&custom_cwd).unwrap();
     std::fs::write(
         &cfg_path,
-        r#"return {
-            window_decorations = "TITLE|RESIZE",
-            font = "Cascadia Mono",
-            font_size = 16,
-            win32_system_backdrop = "Acrylic",
-            window_background_opacity = 0.35,
-            default_prog = { "pwsh.exe", "-NoLogo" },
-        }"#,
+        ts(r#"config({
+            shell: { program: ["pwsh.exe", "-NoLogo"] },
+            font: { family: "Cascadia Mono", size: 16 },
+            window: { decorations: "title-resize", backdrop: "acrylic", opacity: 0.35 },
+        });"#),
     )
     .unwrap();
     let cfg = cfg_path.to_str().unwrap();
@@ -535,11 +556,15 @@ fn cli_flags_override_lua_config_and_unset_flags_fall_back() {
 #[test]
 fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = dir.path().join("laztty.lua");
+    let cfg_path = dir.path().join("laztty.ts");
     let cfg = cfg_path.to_str().unwrap();
 
     // Decorations: CLI overrides Lua in both directions, and last CLI flag wins.
-    std::fs::write(&cfg_path, r#"return {window_decorations = "TITLE|RESIZE"}"#).unwrap();
+    std::fs::write(
+        &cfg_path,
+        ts(r#"config({ window: { decorations: "title-resize" } });"#),
+    )
+    .unwrap();
     assert!(!parse(&["--config-file", cfg]).unwrap().resize_only);
     assert!(
         parse(&["--config-file", cfg, "--decorations", "resize"])
@@ -549,12 +574,18 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     for removed in ["FULL", "TITLE | RESIZE"] {
         std::fs::write(
             &cfg_path,
-            format!("return {{window_decorations={removed:?}}}"),
+            ts(&format!(
+                "config({{ window: {{ decorations: {removed:?} }} }});"
+            )),
         )
         .unwrap();
         assert!(parse(&["--config-file", cfg]).is_err());
     }
-    std::fs::write(&cfg_path, r#"return { window_decorations = "RESIZE" }"#).unwrap();
+    std::fs::write(
+        &cfg_path,
+        ts(r#"config({ window: { decorations: "resize" } });"#),
+    )
+    .unwrap();
     assert!(parse(&["--config-file", cfg]).unwrap().resize_only);
     assert!(
         !parse(&["--config-file", cfg, "--decorations", "full"])
@@ -589,7 +620,7 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     // Backdrop + opacity: --background opaque clears translucent Lua opacity.
     std::fs::write(
         &cfg_path,
-        r#"return { win32_system_backdrop = "Acrylic", window_background_opacity = 0.35 }"#,
+        ts(r#"config({ window: { backdrop: "acrylic", opacity: 0.35 } });"#),
     )
     .unwrap();
     let opaque = parse(&["--config-file", cfg, "--background", "opaque"]).unwrap();
@@ -607,7 +638,7 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     // Translucent Lua config overridden back to opaque via --opacity 1.0.
     std::fs::write(
         &cfg_path,
-        "return { win32_system_backdrop = 'Disable', window_background_opacity = 0.5 }",
+        ts(r#"config({ window: { backdrop: "none", opacity: 0.5 } });"#),
     )
     .unwrap();
     let translucent = parse(&["--config-file", cfg]).unwrap();
@@ -618,7 +649,11 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     assert_eq!(restored_opaque.opacity, 1.0);
 
     // Disabled backdrop in Lua overridden by CLI --background acrylic or --opacity.
-    std::fs::write(&cfg_path, r#"return { win32_system_backdrop = "Disable" }"#).unwrap();
+    std::fs::write(
+        &cfg_path,
+        ts(r#"config({ window: { backdrop: "none" } });"#),
+    )
+    .unwrap();
     let untinted = parse(&["--config-file", cfg]).unwrap();
     assert_eq!(
         (untinted.background, untinted.opacity),
@@ -632,7 +667,7 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
     assert_eq!(tinted.opacity, 0.7);
     std::fs::write(
         &cfg_path,
-        "return {win32_system_backdrop='Disable', window_background_opacity=0}",
+        ts(r#"config({ window: { backdrop: "none", opacity: 0 } });"#),
     )
     .unwrap();
     let clear = parse(&["--config-file", cfg]).unwrap();
@@ -645,26 +680,24 @@ fn cli_decorations_and_backdrop_negative_overrides_beat_lua_config() {
 #[test]
 fn config_source_precedence_and_reload_preserve_cli_overrides() {
     let dir = tempfile::tempdir().unwrap();
-    let default_cfg = dir.path().join("default.lua");
-    let explicit_cfg = dir.path().join("explicit.lua");
-    let absent_cfg = dir.path().join("missing.lua");
+    let default_cfg = dir.path().join("default.ts");
+    let explicit_cfg = dir.path().join("explicit.ts");
+    let absent_cfg = dir.path().join("missing.ts");
 
     std::fs::write(
         &default_cfg,
-        r#"return {
-            font = "Default Font",
-            font_size = 18,
-            window_decorations = "TITLE|RESIZE",
-        }"#,
+        ts(r#"config({
+            font: { family: "Default Font", size: 18 },
+            window: { decorations: "title-resize" },
+        });"#),
     )
     .unwrap();
     std::fs::write(
         &explicit_cfg,
-        r#"return {
-            font = "Explicit Font",
-            font_size = 20,
-            window_decorations = "RESIZE",
-        }"#,
+        ts(r#"config({
+            font: { family: "Explicit Font", size: 20 },
+            window: { decorations: "resize" },
+        });"#),
     )
     .unwrap();
     let explicit = explicit_cfg.to_str().unwrap();
@@ -735,15 +768,297 @@ fn config_source_precedence_and_reload_preserve_cli_overrides() {
 
     std::fs::write(
         &default_cfg,
-        r#"return {
-            font = "Reloaded Font",
-            font_size = 24,
-            window_decorations = "TITLE|RESIZE",
-        }"#,
+        ts(r#"config({
+            font: { family: "Reloaded Font", size: 24 },
+            window: { decorations: "title-resize" },
+        });"#),
     )
     .unwrap();
     let reloaded = with_cli.reload().unwrap();
     assert_eq!(reloaded.font.as_deref(), Some("Reloaded Font"));
     assert_eq!(reloaded.font_size, 15.0);
     assert!(reloaded.resize_only);
+}
+
+#[test]
+fn imported_file_changes_are_detected_and_reloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("colors.ts");
+    std::fs::write(&colors, "export const size = 14;").unwrap();
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 14.);
+    assert!(options.config_is_unchanged());
+    std::fs::write(&colors, "export const size = 18;").unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 18.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn imports_must_stay_inside_the_configuration_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("config");
+    std::fs::create_dir(&folder).unwrap();
+    let entry = folder.join("laztty.ts");
+    std::fs::write(&entry, ts("import { x } from \"../outside\";")).unwrap();
+    let error = parse(&["--config-file", entry.to_str().unwrap()])
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("escapes"), "{error:#}");
+    std::fs::write(&entry, ts("import { x } from \"./missing\";")).unwrap();
+    let error = parse(&["--config-file", entry.to_str().unwrap()])
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("module not found"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn legacy_lua_only_defaults_with_notice_and_explicit_lua_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let lua = dir.path().join("laztty.lua");
+    std::fs::write(&lua, "return { font_size = 99 }").unwrap();
+    let canonical = dir.path().join("laztty.ts");
+    let options = Options::load_with_default_path(std::iter::empty(), Some(canonical))
+        .unwrap()
+        .unwrap();
+    assert_eq!(options.font_size, 11.);
+    assert_eq!(
+        options.config_error.as_deref(),
+        Some("laztty.lua is no longer supported; move your settings to laztty.ts")
+    );
+    let error = parse(&["--config-file", lua.to_str().unwrap()])
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("no longer supported"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn case_insensitive_import_paths_read_once_watch_real_path_and_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("Colors.ts");
+    std::fs::write(&colors, "export const size = 14;").unwrap();
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 14.);
+    let real_colors = dunce::canonicalize(&colors).unwrap();
+    assert_eq!(options.config_files.len(), 2);
+    assert!(
+        options
+            .config_files
+            .iter()
+            .any(|(path, _)| path == &real_colors)
+    );
+    assert!(options.config_watch_paths().contains(&real_colors));
+    std::fs::write(&colors, "export const size = 19;").unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 19.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn default_config_watches_ts_and_tsx_and_prefers_ts_when_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts_path = dir.path().join("laztty.ts");
+    let tsx = ts_path.with_extension("tsx");
+    std::fs::write(&tsx, ts("config({ font: { size: 91 } });")).unwrap();
+    let first = Options::load_with_default_path(std::iter::empty(), Some(ts_path.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.font_size, 91.);
+    let watched = first.config_watch_paths();
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.ts")),
+        "{watched:?}"
+    );
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.tsx")),
+        "{watched:?}"
+    );
+    std::fs::write(&ts_path, ts("config({ font: { size: 19 } });")).unwrap();
+    assert!(!first.config_is_unchanged());
+    let second = first.reload().unwrap();
+    assert_eq!(second.font_size, 19.);
+    assert_eq!(second.config_path.as_deref(), Some(ts_path.as_path()));
+}
+
+#[test]
+fn missing_default_config_watches_both_extensions_and_loads_a_later_tsx() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts_path = dir.path().join("laztty.ts");
+    let tsx = ts_path.with_extension("tsx");
+    let missing = Options::load_with_default_path(std::iter::empty(), Some(ts_path.clone()))
+        .unwrap()
+        .unwrap();
+    assert!(missing.config_text.is_none());
+    let watched = missing.config_watch_paths();
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.ts")),
+        "{watched:?}"
+    );
+    assert!(
+        watched.iter().any(|path| path.ends_with("laztty.tsx")),
+        "{watched:?}"
+    );
+    std::fs::write(&tsx, ts("config({ font: { size: 31 } });")).unwrap();
+    assert!(!missing.config_is_unchanged());
+    let loaded = missing.reload().unwrap();
+    assert_eq!(loaded.font_size, 31.);
+    assert_eq!(loaded.config_path.as_deref(), Some(tsx.as_path()));
+}
+
+#[test]
+fn oversized_entry_is_rejected_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.ts");
+    std::fs::write(&path, vec![0xff; 1024 * 1024 + 1]).unwrap();
+    let error = parse(&["--config-file", path.to_str().unwrap()])
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("exceeds 1 MiB"), "{error:#}");
+}
+
+#[test]
+fn imported_files_may_start_with_a_bom_and_stay_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let colors = dir.path().join("colors.ts");
+    std::fs::write(&colors, "\u{feff}export const size = 17;").unwrap();
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 17.);
+    assert!(options.config_is_unchanged());
+    std::fs::write(&colors, "\u{feff}export const size = 18;").unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 18.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn failed_reload_reports_watch_targets_and_recovers_when_files_are_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    std::fs::write(&entry, ts("config({ font: { size: 14 } });")).unwrap();
+    let options = Options::load_with_default_path(std::iter::empty(), Some(entry.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(options.font_size, 14.);
+
+    let missing = dir.path().join("parts").join("colors.ts");
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./parts/colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let (result, watch) = options.reload_observed();
+    assert!(result.is_err());
+    let candidate = std::path::absolute(&missing).unwrap();
+    assert!(watch.contains(&candidate), "{watch:?}");
+
+    std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
+    std::fs::write(&missing, "export const size = 21;").unwrap();
+    assert_eq!(options.reload_observed().0.unwrap().font_size, 21.);
+
+    let broken = dir.path().join("broken.ts");
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./broken\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    std::fs::write(&broken, "export const = ;").unwrap();
+    let (result, watch) = options.reload_observed();
+    assert!(result.is_err());
+    assert!(
+        watch.contains(&dunce::canonicalize(&broken).unwrap()),
+        "{watch:?}"
+    );
+    std::fs::write(&broken, "export const size = 23;").unwrap();
+    assert_eq!(options.reload_observed().0.unwrap().font_size, 23.);
+}
+
+#[test]
+fn pointing_an_imported_link_at_another_file_is_a_change() {
+    use std::os::windows::fs::symlink_file;
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let small = dir.path().join("small.ts");
+    let large = dir.path().join("large.ts");
+    let colors = dir.path().join("colors.ts");
+    std::fs::write(&small, "export const size = 14;").unwrap();
+    std::fs::write(&large, "export const size = 18;").unwrap();
+    match symlink_file(&small, &colors) {
+        // Creating symbolic links needs Developer Mode or elevation.
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: cannot create a file symbolic link here");
+            return;
+        }
+        result => result.unwrap(),
+    }
+    std::fs::write(
+        &entry,
+        ts("import { size } from \"./colors\";\nconfig({ font: { size } });"),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert_eq!(options.font_size, 14.);
+    assert!(options.config_is_unchanged());
+    let link = std::path::absolute(&colors).unwrap();
+    assert!(
+        options
+            .config_watch_paths()
+            .iter()
+            .any(|watched| crate::watch::paths_equal(watched, &link)),
+        "the link itself must be watched: {:?}",
+        options.config_watch_paths()
+    );
+
+    // Neither file changes; only the link moves to the other one.
+    std::fs::remove_file(&colors).unwrap();
+    symlink_file(&large, &colors).unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert_eq!(reloaded.font_size, 18.);
+    assert!(reloaded.config_is_unchanged());
+}
+
+#[test]
+fn an_unused_tsx_beside_the_profile_is_not_a_link_change() {
+    // Both laztty.ts and laztty.tsx are watched; a plain file that was not
+    // read must not keep the profile "changed", or every save would loop.
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    std::fs::write(&entry, ts("config({ font: { size: 14 } });")).unwrap();
+    std::fs::write(
+        dir.path().join("laztty.tsx"),
+        ts("config({ font: { size: 15 } });"),
+    )
+    .unwrap();
+    let options = Options::load_with_default_path(std::iter::empty(), Some(entry))
+        .unwrap()
+        .unwrap();
+    assert_eq!(options.font_size, 14.);
+    assert!(options.config_is_unchanged());
 }

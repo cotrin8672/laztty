@@ -275,7 +275,7 @@ fn saved_event(stroke: Stroke<'_>) -> Option<(PhysicalKey, SavedEvent)> {
 }
 
 pub(crate) enum ShortcutDecision {
-    Action { action: Action, from_lua: bool },
+    Action { action: Action, from_handler: bool },
     CopyOrInterrupt,
     Route(KeyRoute),
 }
@@ -296,13 +296,16 @@ pub(crate) fn finish_shortcut_step(
     resolved: ResolvedShortcut,
     key_callback: impl FnOnce(usize) -> Shortcut,
 ) -> ShortcutStep {
-    let (shortcut, from_lua) = match resolved.shortcut {
+    let (shortcut, from_handler) = match resolved.shortcut {
         Shortcut::Action(Action::KeyCallback(index)) => (key_callback(index), true),
         shortcut => (shortcut, false),
     };
     let decision = match shortcut {
         Shortcut::Action(Action::CopyOrInterrupt) => ShortcutDecision::CopyOrInterrupt,
-        Shortcut::Action(action) => ShortcutDecision::Action { action, from_lua },
+        Shortcut::Action(action) => ShortcutDecision::Action {
+            action,
+            from_handler,
+        },
         Shortcut::Consumed | Shortcut::Leader => ShortcutDecision::Route(KeyRoute::Consumed),
         Shortcut::Pass => ShortcutDecision::Route(KeyRoute::Forward),
     };

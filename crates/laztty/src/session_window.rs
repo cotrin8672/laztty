@@ -10,6 +10,8 @@ mod palette;
 mod pointer;
 mod program;
 mod scene;
+mod script;
+mod sidebar;
 mod surfaces;
 mod wheel;
 
@@ -107,6 +109,10 @@ pub(crate) struct AttachedWindow {
     program_prompt: Option<crate::session_wire::ProgramPrompt>,
     review_focus: program::ReviewFocus,
     resume_review: Option<crate::config::ResumeReview>,
+    script_view: crate::config::ScriptView,
+    session_name: Option<String>,
+    sidebar_shared: std::rc::Rc<std::cell::RefCell<sidebar::SidebarShared>>,
+    sidebar_active: bool,
 }
 
 impl AttachedWindow {
@@ -169,6 +175,16 @@ impl AttachedWindow {
         if focused {
             client.focus(true)?;
         }
+        let session_name = client.session_name().map(str::to_owned);
+        let sidebar_shared = std::rc::Rc::new(std::cell::RefCell::new(sidebar::SidebarShared {
+            handlers: options.shell_handlers.clone(),
+            failures: 0,
+            disabled: false,
+            error: None,
+            renders: 0,
+            config_path: options.config_path.clone(),
+            retry: None,
+        }));
         let (w, h) = window.inner_size().into();
         let dpi = dpi(&window);
         let mut state = Self {
@@ -217,11 +233,20 @@ impl AttachedWindow {
             clipboard_reads: Default::default(),
             program_prompt: None,
             review_focus: program::ReviewFocus::default(),
+            script_view: Default::default(),
+            session_name,
+            sidebar_shared,
+            sidebar_active: false,
         };
+        let waker = Self::script_waker(proxy);
+        state.options.shell_handlers.set_waker(Some(waker));
         if let Some(message) = watch_notice {
             state.show_notice(format!("Session update notifications: {message}"));
         }
+        state.sync_sidebar_config(false);
         state.resize()?;
+        state.sync_script_state();
+        state.poll_script(Instant::now());
         Ok(state)
     }
 
@@ -294,6 +319,10 @@ impl AttachedWindow {
                     self.poll_shell_events();
                 }
                 ended
+            }
+            GuiEvent::Wake(Wake::Script) => {
+                self.poll_script(Instant::now());
+                false
             }
             GuiEvent::NonClientMove(point) => {
                 self.chrome_pointer(Some(point));
@@ -440,6 +469,7 @@ impl AttachedWindow {
                 self.input(Input::Focus(true));
             }
         }
+        self.sync_script_state();
         self.window.request_redraw();
         Ok(false)
     }
@@ -455,15 +485,28 @@ impl AttachedWindow {
                 return;
             };
             if self.active_terminal() == Some(event.pane_id) {
-                let result = self
-                    .options
-                    .shell_handlers
-                    .dispatch(&event)
-                    .and_then(|action| {
-                        action.map_or(Ok(()), |action| self.perform(action, Some(event.pane_id)))
-                    });
-                if let Err(error) = result {
+                let outcome = {
+                    let empty = laztty_terminal_api::UserVars::default();
+                    let vars = self
+                        .scene
+                        .as_ref()
+                        .and_then(|scene| scene.active_frame())
+                        .map_or(&empty, |frame| &frame.user_vars);
+                    self.options.shell_handlers.dispatch(&event, vars)
+                };
+                let error = outcome.error;
+                let async_pending = outcome.async_pending;
+                self.run_script_actions(
+                    outcome.actions,
+                    Some(event.pane_id),
+                    "Shell event handler",
+                );
+                if let Some(error) = error {
                     self.show_notice(format!("Shell event handler: {error:#}"));
+                }
+                self.script_state_changed();
+                if async_pending {
+                    self.poll_script(Instant::now());
                 }
             }
             if Instant::now() >= deadline {
@@ -515,6 +558,7 @@ impl AttachedWindow {
                     self.blink.stop();
                 }
                 self.input(input);
+                self.sync_script_state();
                 self.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -543,6 +587,7 @@ impl AttachedWindow {
         let (w, h) = self.window.inner_size().into();
         if w == 0 || h == 0 || self.window.is_minimized() == Some(true) {
             self.cancel_wheel();
+            self.hide_sidebar_ui();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
                 &mut self.blink,
@@ -570,6 +615,8 @@ impl AttachedWindow {
         if self.last_resize != Some(desired) && self.send(Command::Resize { grid, cell_px }) {
             self.last_resize = Some(desired);
         }
+        self.place_sidebar_ui();
+        self.sync_script_state();
         self.window.request_redraw();
         Ok(())
     }
@@ -684,6 +731,15 @@ impl AttachedWindow {
             self.window.request_redraw();
         }
         self.run_deferred_keys();
+        self.poll_sidebar_retry(now);
+        if self
+            .options
+            .shell_handlers
+            .deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.poll_script(now);
+        }
         if crate::window_state::tick_common_timers(
             now,
             &mut self.chrome,
@@ -711,6 +767,8 @@ impl AttachedWindow {
             self.software_retry,
             self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),
+            self.sidebar_retry_at(),
+            self.options.shell_handlers.deadline(),
         ]
         .into_iter()
         .flatten()

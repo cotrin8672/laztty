@@ -14,7 +14,6 @@ client = [
     "dep:embed-manifest",
     "dep:embed-resource",
     "dep:clap",
-    "dep:mlua",
     "dep:hmac",
     "dep:notify",
     "dep:laztty-geometry",
@@ -25,6 +24,11 @@ client = [
     "dep:windows-core",
     "dep:windows-registry",
     "dep:nucleo-matcher",
+    "dep:oxc_allocator",
+    "dep:oxc_parser",
+    "dep:oxc_span",
+    "dep:oxc_syntax",
+    "dep:rune-psychoscript",
 ]
 server = [
     "laztty-session/runtime",
@@ -56,6 +60,7 @@ loom = "0.7.2"
 proptest.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 laztty-win-ipc = { workspace = true, features = ["test-support"] }
 laztty-core = { workspace = true, features = ["test-support"] }
 laztty-wire = { workspace = true, features = ["test-support"] }
@@ -70,10 +75,14 @@ clipboard-win = "5.4.3"
 constant_time_eq = { optional = true, version = "0.6", default-features = false }
 data-encoding.workspace = true
 getrandom = "0.4"
-mlua = { optional = true, version = "0.12", features = ["lua54", "vendored", "serde", "error-send"] }
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", optional = true }
+oxc_allocator = { version = "0.159", optional = true }
+oxc_parser = { version = "0.159", default-features = false, optional = true }
+oxc_span = { version = "0.159", optional = true }
+oxc_syntax = { version = "0.159", default-features = false, optional = true }
 tempfile.workspace = true
 hmac = { version = "0.13", optional = true }
 sha2 = "0.11"

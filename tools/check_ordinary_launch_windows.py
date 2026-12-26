@@ -16,9 +16,13 @@ from win32_harness import wait_file, wait_until
 
 def scenario(check):
     cmd = (Path(os.environ["SystemRoot"]) / "System32/cmd.exe").resolve()
-    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.lua"
+    profile = Path(check.env["XDG_CONFIG_HOME"]) / "laztty/laztty.ts"
     profile.parent.mkdir(exist_ok=True)
-    profile.write_text("return {default_prog={" + json.dumps(str(cmd)) + ",'/d','/q'}}")
+    profile.write_text(
+        'import { config } from "laztty";\n'
+        f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ program: [{json.dumps(str(cmd))}, \"/d\", \"/q\"] }} }});\n",
+        encoding="utf-8",
+    )
     start_managed_server(check, check.desktop, "ordinary")
     sentinel = secrets.token_hex(16)
     check.env["LAZTTY_TEST_MARKER"] = sentinel

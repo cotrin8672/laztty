@@ -48,12 +48,13 @@ impl RenderTarget {
 
 pub(crate) struct GpuSurface {
     // Drop swapchains before their composition target and instance.
-    foreground: Swapchain,
+    foreground: Option<Swapchain>,
     background: Option<Swapchain>,
     raster: Option<CompositionSurfaces>,
     raster_incomplete: bool,
-    instance: rune_gpu::Instance,
-    adapter: rune_gpu::Adapter,
+    instance: Option<rune_gpu::Instance>,
+    adapter: Option<rune_gpu::Adapter>,
+    headless_adapter: Option<String>,
     software: bool,
     first_warp_frame: bool,
     pub(super) warp_pending: bool,
@@ -64,7 +65,7 @@ pub(crate) struct GpuSurface {
     lost: Arc<AtomicBool>,
     fault: PendingError,
     suspended: bool,
-    composition: Composition,
+    composition: Option<Composition>,
 }
 
 impl GpuSurface {
@@ -84,15 +85,16 @@ impl GpuSurface {
         let composition = Composition::new(hwnd)?;
         let resources = Resources::new(&composition, width, height, force_fallback_adapter)?;
         Ok(Self {
-            foreground: resources.foreground,
+            foreground: Some(resources.foreground),
             background: None,
             raster: None,
             raster_incomplete: false,
-            instance: resources.instance,
+            instance: Some(resources.instance),
             first_warp_frame: true,
             warp_pending: false,
             software: resources.adapter.get_info().device_type == rune_gpu::DeviceType::Cpu,
-            adapter: resources.adapter,
+            adapter: Some(resources.adapter),
+            headless_adapter: None,
             device: resources.device,
             queue: resources.queue,
             format: resources.config.format,
@@ -100,39 +102,138 @@ impl GpuSurface {
             lost: resources.lost,
             fault: resources.fault,
             suspended: width == 0 || height == 0,
-            composition,
+            composition: Some(composition),
         })
     }
 
-    pub fn adapter_info(&self) -> Result<String> {
-        let info = self.adapter.get_info();
-        Ok(format!(
-            "{}; PCI {:04x}:{:04x}; {:?} {:?}; DirectComposition premultiplied",
-            info.name, info.vendor, info.device, info.backend, info.device_type
+    pub(crate) fn headless_warp(width: u32, height: u32) -> Result<Self> {
+        static REGISTER_WGSL: std::sync::Once = std::sync::Once::new();
+        REGISTER_WGSL.call_once(rune::gpu::register_wgsl_compiler);
+        let mut descriptor = rune_gpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = rune_gpu::Backends::DX12;
+        let instance = rune_gpu::Instance::new(descriptor);
+        let adapter = crate::ready(instance.request_adapter(&rune_gpu::RequestAdapterOptions {
+            power_preference: rune_gpu::PowerPreference::LowPower,
+            force_fallback_adapter: true,
+            compatible_surface: None,
+            ..Default::default()
+        }))
+        .map_err(|error| failure(format!("DX12 WARP adapter: {error}")))?;
+        let info = adapter.get_info();
+        let format = rune_gpu::TextureFormat::Bgra8Unorm;
+        let (device, queue) = crate::ready(adapter.request_device(&rune_gpu::DeviceDescriptor {
+            label: Some("laztty offscreen DX12"),
+            required_limits: rune_gpu::Limits {
+                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                ..Default::default()
+            },
+            memory_hints: rune_gpu::MemoryHints::Performance,
+            ..Default::default()
+        }))
+        .map_err(|error| failure(format!("DX12 WARP device: {error}")))?;
+        let adapter = format!("{}; WARP {:?}", info.name, info.backend);
+        Ok(Self::headless(
+            device, queue, format, width, height, adapter,
         ))
     }
 
+    fn headless(
+        device: rune_gpu::Device,
+        queue: rune_gpu::Queue,
+        format: rune_gpu::TextureFormat,
+        width: u32,
+        height: u32,
+        adapter: String,
+    ) -> Self {
+        let lost = Arc::new(AtomicBool::new(false));
+        let on_lost = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, _| on_lost.store(true, Ordering::Release));
+        let config = rune_gpu::SurfaceConfiguration {
+            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT
+                | rune_gpu::TextureUsages::COPY_SRC
+                | rune_gpu::TextureUsages::COPY_DST,
+            format,
+            color_space: rune_gpu::SurfaceColorSpace::Auto,
+            width: width.max(1),
+            height: height.max(1),
+            alpha_mode: rune_gpu::CompositeAlphaMode::PreMultiplied,
+            present_mode: rune_gpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: 1,
+            view_formats: vec![],
+        };
+        Self {
+            foreground: None,
+            background: None,
+            raster: None,
+            raster_incomplete: false,
+            instance: None,
+            adapter: None,
+            headless_adapter: Some(adapter),
+            software: true,
+            first_warp_frame: false,
+            warp_pending: false,
+            device,
+            queue,
+            format,
+            config,
+            lost,
+            fault: Arc::new(std::sync::Mutex::new(None)),
+            suspended: width == 0 || height == 0,
+            composition: None,
+        }
+    }
+
+    pub fn adapter_info(&self) -> Result<String> {
+        if let Some(adapter) = &self.adapter {
+            let info = adapter.get_info();
+            return Ok(format!(
+                "{}; PCI {:04x}:{:04x}; {:?} {:?}; DirectComposition premultiplied",
+                info.name, info.vendor, info.device, info.backend, info.device_type
+            ));
+        }
+        Ok(self
+            .headless_adapter
+            .clone()
+            .unwrap_or_else(|| "headless DX12".into()))
+    }
+
     pub fn add_composition_overlay(&self) -> Result<CompositionOverlay> {
-        self.composition.add_overlay(WebViewLayer::Overlay)
+        self.composition
+            .as_ref()
+            .ok_or_else(|| failure("headless surface has no composition"))?
+            .add_overlay(WebViewLayer::Overlay)
     }
 
     pub fn add_terminal_webview(&mut self) -> Result<CompositionOverlay> {
+        self.check_device()?;
+        let composition = self
+            .composition
+            .as_ref()
+            .ok_or_else(|| failure("headless surface has no composition"))?;
         if self.background.is_none() {
-            self.check_device()?;
-            self.background = Some(Swapchain::new(&self.instance, &self.composition.root)?);
+            let instance = self
+                .instance
+                .as_ref()
+                .ok_or_else(|| failure("headless surface has no instance"))?;
+            self.background = Some(Swapchain::new(instance, &composition.root)?);
         }
-        self.composition.add_overlay(WebViewLayer::Inline)
+        composition.add_overlay(WebViewLayer::Inline)
     }
 
     pub fn commit_composition(&self) -> Result<()> {
+        let Some(composition) = &self.composition else {
+            return Ok(());
+        };
         if !self.raster_incomplete {
-            self.composition.commit()?;
+            composition.commit()?;
         }
         Ok(())
     }
 
     pub fn composition_pending(&self) -> bool {
-        self.composition.dirty.get()
+        self.composition
+            .as_ref()
+            .is_some_and(|composition| composition.dirty.get())
     }
 
     pub fn has_background(&self) -> bool {
@@ -157,18 +258,23 @@ impl GpuSurface {
             if let Some(background) = &mut self.background {
                 background.reconfigure = true;
             }
+            let Some(foreground) = &mut self.foreground else {
+                return Ok(());
+            };
             if self.warp_pending {
                 // Surface::configure waits for an idle device. Apply only the
                 // latest size on the first acquisition after the queue drains.
-                self.foreground.reconfigure = true;
+                foreground.reconfigure = true;
                 return Ok(());
             }
-            if self.composition.transactional.get() {
+            let composition = self
+                .composition
+                .as_ref()
+                .ok_or_else(|| failure("headless surface has no composition"))?;
+            if composition.transactional.get() {
                 return Ok(());
             }
-            let result = self
-                .foreground
-                .configure(&self.device, &self.config, &self.composition);
+            let result = foreground.configure(&self.device, &self.config, composition);
             if result.is_err() {
                 self.check_device()?;
             }
@@ -181,25 +287,28 @@ impl GpuSurface {
     /// The caller rebuilds all grid pipelines and atlases after this returns.
     pub fn rebuild(&mut self) -> Result<()> {
         self.raster.take();
-        self.foreground.surface.take();
+        let Some(foreground) = &mut self.foreground else {
+            return Err(failure("headless surface cannot rebuild swapchains"));
+        };
+        foreground.surface.take();
         if let Some(background) = &mut self.background {
             background.surface.take();
         }
-        let resources = Resources::new(
-            &self.composition,
-            self.config.width,
-            self.config.height,
-            false,
-        )?;
+        let composition = self
+            .composition
+            .as_ref()
+            .ok_or_else(|| failure("headless surface has no composition"))?;
+        let resources = Resources::new(composition, self.config.width, self.config.height, false)?;
         if self.background.is_some() {
-            self.background = Some(Swapchain::new(&resources.instance, &self.composition.root)?);
+            self.background = Some(Swapchain::new(&resources.instance, &composition.root)?);
         }
-        self.foreground = resources.foreground;
-        self.instance = resources.instance;
+        self.foreground = Some(resources.foreground);
+        self.instance = Some(resources.instance);
         self.software = resources.adapter.get_info().device_type == rune_gpu::DeviceType::Cpu;
         self.first_warp_frame = true;
         self.warp_pending = false;
-        self.adapter = resources.adapter;
+        self.adapter = Some(resources.adapter);
+        self.headless_adapter = None;
         self.device = resources.device;
         self.queue = resources.queue;
         self.format = resources.config.format;
@@ -223,7 +332,11 @@ impl GpuSurface {
         } else {
             self.check_device()?;
         }
-        if self.composition.transactional.get() {
+        let composition = self
+            .composition
+            .as_ref()
+            .ok_or_else(|| failure("headless surface cannot acquire"))?;
+        if composition.transactional.get() {
             let layered = self.background.is_some();
             if self
                 .raster
@@ -232,7 +345,7 @@ impl GpuSurface {
             {
                 let created = CompositionSurfaces::new(
                     &self.device,
-                    &self.composition.device,
+                    &composition.device,
                     &self.config,
                     layered,
                 );
@@ -253,12 +366,15 @@ impl GpuSurface {
                 .expect("initialized composition surfaces");
             return Ok(Some(RenderTarget::Composition(raster.foreground())));
         }
-        let output = self.foreground.acquire(
-            &self.instance,
-            &self.device,
-            &self.config,
-            &self.composition,
-        );
+        let foreground = self
+            .foreground
+            .as_mut()
+            .ok_or_else(|| failure("headless surface has no foreground"))?;
+        let instance = self
+            .instance
+            .as_ref()
+            .ok_or_else(|| failure("headless surface has no instance"))?;
+        let output = foreground.acquire(instance, &self.device, &self.config, composition);
         if output.is_err() {
             self.check_device()?;
         }
@@ -269,13 +385,16 @@ impl GpuSurface {
         if let Some(raster) = &self.raster {
             return Ok(raster.background().map(RenderTarget::Composition));
         }
+        let composition = self
+            .composition
+            .as_ref()
+            .ok_or_else(|| failure("headless surface has no composition"))?;
+        let instance = self
+            .instance
+            .as_ref()
+            .ok_or_else(|| failure("headless surface has no instance"))?;
         let background = self.background.as_mut().ok_or_else(device_lost)?;
-        let output = background.acquire(
-            &self.instance,
-            &self.device,
-            &self.config,
-            &self.composition,
-        );
+        let output = background.acquire(instance, &self.device, &self.config, composition);
         if output.is_err() {
             self.check_device()?;
         }
@@ -328,17 +447,21 @@ impl GpuSurface {
         match (frame, background) {
             (RenderTarget::Composition(_), None | Some(RenderTarget::Composition(_))) => {
                 self.raster_incomplete = true;
+                let composition = self
+                    .composition
+                    .as_ref()
+                    .ok_or_else(|| failure("headless surface has no composition"))?;
                 let raster = self.raster.as_mut().ok_or_else(device_lost)?;
                 let ready_value = raster.signal_after_d3d12(&self.queue)?;
                 raster.stage(
-                    &self.composition.foreground,
-                    &self.composition.root,
+                    &composition.foreground,
+                    &composition.root,
                     paint_background,
                     ready_value,
                 )?;
                 self.check_device()?;
                 self.raster_incomplete = false;
-                self.composition.dirty.set(true);
+                composition.dirty.set(true);
             }
             (
                 RenderTarget::Swapchain(frame, _),
@@ -356,7 +479,9 @@ impl GpuSurface {
             chain.needs_paint = false;
             chain.reconfigure = false;
         }
-        self.foreground.needs_paint = false;
+        if let Some(foreground) = &mut self.foreground {
+            foreground.needs_paint = false;
+        }
         Ok(true)
     }
 
@@ -450,10 +575,10 @@ fn warp_copies_the_complete_foreground_and_background_to_distinct_swapchains() -
     // Request readback only here. Keep both buffers acquired until the copies
     // have been checked, since DXGI owns their contents again after Present.
     surface.config.usage |= rune_gpu::TextureUsages::COPY_SRC;
-    surface.foreground.reconfigure = true;
+    surface.foreground.as_mut().unwrap().reconfigure = true;
     surface.background = Some(Swapchain::new(
-        &surface.instance,
-        &surface.composition.root,
+        surface.instance.as_ref().unwrap(),
+        &surface.composition.as_ref().unwrap().root,
     )?);
     let foreground = surface.acquire()?.expect("foreground");
     let background = surface.acquire_background()?.expect("background");
@@ -536,10 +661,10 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
     let encoder = surface.device.create_command_encoder(&Default::default());
     let start = std::time::Instant::now();
     assert!(!surface.present(frame, None, encoder)?);
-    assert!(surface.warp_pending && surface.foreground.needs_paint);
+    assert!(surface.warp_pending && surface.foreground.as_ref().unwrap().needs_paint);
     surface.resize(120, 100)?;
     surface.resize(140, 110)?;
-    assert!(surface.foreground.reconfigure);
+    assert!(surface.foreground.as_ref().unwrap().reconfigure);
     for _ in 0..3 {
         assert!(surface.acquire()?.is_none());
     }
@@ -552,14 +677,14 @@ fn warp_timeout_defers_present_and_resize_until_the_same_queue_recovers() -> Res
     worker.join().unwrap().expect("unexpected blocking wait");
     assert!(warp_completed(&surface.device, Duration::from_secs(5))?);
     let frame = surface.acquire()?.expect("resized swapchain texture");
-    assert!(!surface.warp_pending && !surface.foreground.reconfigure);
+    assert!(!surface.warp_pending && !surface.foreground.as_ref().unwrap().reconfigure);
     assert_eq!(
         (frame.texture().width(), frame.texture().height()),
         (140, 110)
     );
     let encoder = surface.device.create_command_encoder(&Default::default());
     assert!(surface.present(frame, None, encoder)?);
-    assert!(!surface.foreground.needs_paint);
+    assert!(!surface.foreground.as_ref().unwrap().needs_paint);
     Ok(())
 }
 
@@ -594,7 +719,7 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
     let window = HiddenWindow::with_size(windows::core::w!("Composition shared staging"), 79, 53)?;
     let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
     let _overlay = surface.add_terminal_webview()?;
-    assert!(surface.composition.transactional.get());
+    assert!(surface.composition.as_ref().unwrap().transactional.get());
     for (width, height, frames) in [
         (
             79,
