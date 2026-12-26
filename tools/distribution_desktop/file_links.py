@@ -131,5 +131,13 @@ def run(case, entry, binaries, output, report):
             report["observed_input"] = (case / "input.utf16").read_bytes().decode("utf-16-le", errors="replace")
             report["window_title"] = pane_input.window_title(window)
             window.capture().save(output / "file-link-failure.png")
+            # Artifacts are not always reachable; put the evidence in the job log.
+            print(f"file-link failure: title={report['window_title']!r} "
+                  f"input={report['observed_input']!r} points={report.get('points')!r}", flush=True)
+            for log in (output / "file-links.log", output / "file-links-server.log",
+                        output / "file-links-pointer.log"):
+                if log.is_file():
+                    tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+                    print(f"--- {log.name} (last {len(tail)} lines)", *tail, sep="\n", flush=True)
             raise
     print("Private desktop: file URI and web link callbacks matched; missing document rejected", flush=True)
