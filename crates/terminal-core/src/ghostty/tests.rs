@@ -702,7 +702,13 @@ fn an_alternate_shrink_evicts_placements_below_the_new_height() {
 #[test]
 fn background_provenance_is_preserved_when_compositing() {
     let mut terminal = terminal(8, 6);
-    terminal.write(b"\x1b[7mI\x1b[27mN\x1b[48;2;20;22;26mE\x1b[49mD");
+    // The explicit background is the same RGB as the default background.
+    let bg = laztty_terminal_api::default_colors::BACKGROUND;
+    let input = format!(
+        "\x1b[7mI\x1b[27mN\x1b[48;2;{};{};{}mE\x1b[49mD",
+        bg.r, bg.g, bg.b
+    );
+    terminal.write(input.as_bytes());
     let frame = terminal
         .frame(&Screen::new(Size::new(8, 6).unwrap()).unwrap())
         .unwrap();
