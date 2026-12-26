@@ -225,6 +225,7 @@ class Check:
         self.profile = root / "test.ts"
         argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
         self.profile.write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ DefaultSidebar }} from "laztty/defaults";
 
 keymap.set("n", "<F2>", action.splitPane("right"));
 keymap.set("n", "<F4>", action.newTab());
@@ -233,8 +234,10 @@ keymap.set("n", "<F6>", action.activateTab(1));
 keymap.set("n", "<F7>", action.scrollLines(-30));
 keymap.set("n", "<F8>", action.scrollLines(30));
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{argv}] }},
   font: {{ family: "Cascadia Mono", size: 12 }},
+  sidebar: {{ render: DefaultSidebar }},
 }});
 """, encoding="utf-8")
 

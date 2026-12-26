@@ -1,5 +1,6 @@
 //! Owned process handles for local IPC. Pin a PID once and keep all subsequent
 //! queries and waits on that same kernel object.
+pub mod job;
 use crate::security::{ProcessToken, checked};
 use std::{
     ffi::OsString,

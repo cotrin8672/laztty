@@ -121,6 +121,14 @@ impl<'a> ScanState<'a> {
         let normalized = normalize_imports(source, &module_name);
         self.sources = Sources::new()
             .with(&module_name, normalized.clone())
+            .with(
+                "__laztty_defaults.tsx",
+                include_str!("../../../../../guide/docs/types/defaults.tsx"),
+            )
+            .with(
+                "__laztty_themes.ts",
+                include_str!("../../../../../guide/docs/types/themes.ts"),
+            )
             .entry(&module_name);
         let key = path_key(&entry_path);
         self.imported_names
@@ -131,7 +139,7 @@ impl<'a> ScanState<'a> {
     }
 
     fn process_import(&mut self, from_file: &str, spec: &str) {
-        if spec == "laztty" {
+        if spec == "laztty" || spec == "laztty/defaults" || spec == "laztty/themes" {
             return;
         }
         if !(spec.starts_with("./") || spec.starts_with("../")) {
@@ -521,7 +529,13 @@ fn normalize_imports(source: &str, file: &str) -> String {
     }
     let mut edits = Vec::new();
     for (name, occurrences) in parsed.module_record.requested_modules.iter() {
-        let normalized = normalize_extension(name.as_str());
+        let normalized = if name.as_str() == "laztty/defaults" {
+            "@self/__laztty_defaults".to_owned()
+        } else if name.as_str() == "laztty/themes" {
+            "@self/__laztty_themes".to_owned()
+        } else {
+            normalize_extension(name.as_str())
+        };
         if normalized == name.as_str() {
             continue;
         }

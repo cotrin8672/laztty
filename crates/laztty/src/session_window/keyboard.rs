@@ -224,15 +224,19 @@ impl AttachedWindow {
         }
     }
 
-    fn key_callback(&self, index: usize) -> Result<KeyResult> {
-        let Some(scene) = &self.scene else {
+    fn key_callback(&mut self, index: usize) -> Result<KeyResult> {
+        let Some((pane, vars)) = self.scene.as_ref().map(|scene| {
+            let empty = Default::default();
+            let vars = scene
+                .active_frame()
+                .map_or(empty, |frame| frame.user_vars.clone());
+            (scene.active, vars)
+        }) else {
             return Ok(KeyResult::Pass);
         };
-        let empty = Default::default();
-        let vars = scene
-            .active_frame()
-            .map_or(&empty, |frame| &frame.user_vars);
-        self.options.shell_handlers.key(index, scene.active, vars)
+        let result = self.options.shell_handlers.key(index, pane, &vars);
+        self.run_script_pending(Some(pane));
+        result
     }
 
     fn resolve_shortcut(&mut self, key: &KeyPress) -> Result<KeyRoute> {
@@ -421,6 +425,7 @@ impl AttachedWindow {
                 };
                 Command::FocusTab(index)
             }
+            Action::ActivateTabById(id) => Command::FocusTabById(id),
             Action::CloseCurrentPane(confirm) | Action::CloseCurrentTab(confirm) => {
                 let tab = matches!(action, Action::CloseCurrentTab(_));
                 let Some(command) = close_command(self.active_pane(), tab, confirm, |label| {
@@ -430,6 +435,19 @@ impl AttachedWindow {
                     return Ok(());
                 };
                 command
+            }
+            Action::CloseTabById { id, confirm } => {
+                let exists = self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.labels().iter().any(|label| label.id == Some(id)));
+                if exists
+                    && (!confirm || self.confirm_dialog("Close this tab and end its programs?")?)
+                {
+                    Command::CloseTabById(id)
+                } else {
+                    return Ok(());
+                }
             }
             Action::ScrollByLine(lines) => {
                 self.action_input(source_pane, Input::Scroll(-i32::from(lines)));
