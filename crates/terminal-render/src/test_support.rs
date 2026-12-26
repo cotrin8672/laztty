@@ -6,8 +6,16 @@ use crate::ready;
 #[cfg(feature = "gpu-audit")]
 use crate::{FrameOverlays, Renderer};
 use windows::{
-    Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
-    core::{PCWSTR, Result, w},
+    Win32::{
+        Foundation::{HMODULE, HWND},
+        System::{
+            LibraryLoader::{GetModuleFileNameW, LoadLibraryW},
+            ProcessStatus::EnumProcessModules,
+            Threading::GetCurrentProcess,
+        },
+        UI::WindowsAndMessaging::*,
+    },
+    core::{HSTRING, PCWSTR, Result, w},
 };
 
 #[cfg(feature = "gpu-audit")]
@@ -101,11 +109,73 @@ pub(crate) fn fixture_frame() -> Frame {
     }
 }
 
+/// The `d3d10warp.dll` that CI pins, from Microsoft's redistributable WARP package.
+const PINNED_WARP: &str = "LAZTTY_TEST_WARP";
+
+/// Loads the pinned WARP, when CI names one, before D3D12 looks for `d3d10warp.dll`.
+///
+/// D3D12 loads WARP by name, so the module loaded here is the one it uses. The WARP in
+/// Windows Server 2025 (10.0.26100.33648) reads past a table while compiling the pixel shader
+/// for Kitty image draws; under full page heap every image test crashed in
+/// `ShaderJIT::ReadPointerOperand`. WARP 1.0.23 from NuGet passes the same runs.
+pub(crate) fn load_pinned_warp() {
+    static LOADED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    LOADED.get_or_init(|| {
+        let Some(path) = std::env::var_os(PINNED_WARP) else {
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        // SAFETY: the argument is a null-terminated path, and the module stays loaded for the
+        // rest of the process, as D3D12 expects of the WARP it uses.
+        if let Err(error) = unsafe { LoadLibraryW(&HSTRING::from(path.as_path())) } {
+            panic!("{PINNED_WARP}={}: {error}", path.display());
+        }
+    });
+}
+
+/// Every module of the process named `d3d10warp.dll`.
+fn loaded_warp_modules() -> Vec<std::path::PathBuf> {
+    let mut modules = vec![HMODULE::default(); 1024];
+    let mut needed = 0;
+    let size = u32::try_from(std::mem::size_of_val(modules.as_slice())).unwrap();
+    // SAFETY: the buffer holds `size` bytes of module handles for the current process.
+    unsafe { EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), size, &mut needed) }
+        .expect("enumerate the modules of the test process");
+    modules.truncate(needed as usize / std::mem::size_of::<HMODULE>());
+    modules
+        .into_iter()
+        .filter_map(|module| {
+            let mut name = [0u16; 1024];
+            // SAFETY: `module` was just listed for this process and `name` is a writable buffer.
+            let len = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
+            let path = std::path::PathBuf::from(String::from_utf16_lossy(&name[..len]));
+            path.file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case("d3d10warp.dll"))
+                .then_some(path)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires the pinned WARP that check_windows_native.py stages"]
+fn the_warp_device_uses_the_pinned_warp() {
+    let pinned = std::env::var_os(PINNED_WARP)
+        .unwrap_or_else(|| panic!("{PINNED_WARP} names the d3d10warp.dll to test with"));
+    let pinned = std::fs::canonicalize(pinned).unwrap();
+    let _device = warp_device();
+    let loaded: Vec<_> = loaded_warp_modules()
+        .into_iter()
+        .map(|path| std::fs::canonicalize(path).unwrap())
+        .collect();
+    assert_eq!(loaded, [pinned]);
+}
+
 pub(crate) fn dx12_device(
     power_preference: rune_gpu::PowerPreference,
     force_fallback_adapter: bool,
 ) -> std::result::Result<(rune_gpu::Device, rune_gpu::Queue, rune_gpu::AdapterInfo), Box<dyn Error>>
 {
+    load_pinned_warp();
     let mut descriptor = rune_gpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = rune_gpu::Backends::DX12;
     let instance = rune_gpu::Instance::new(descriptor);
@@ -157,6 +227,8 @@ impl HiddenWindow {
     }
 
     pub(crate) fn with_size(title: PCWSTR, width: i32, height: i32) -> Result<Self> {
+        // Renderers in GPU tests start from a window, so WARP is loaded before their device.
+        load_pinned_warp();
         // SAFETY: `title` is a valid null-terminated UTF-16 string and creates a hidden test window.
         Ok(Self(unsafe {
             CreateWindowExW(

@@ -31,7 +31,11 @@ windows = { workspace = true, features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-windows = { workspace = true, features = ["Win32_Graphics_DirectWrite"] }
+windows = { workspace = true, features = [
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+] }
 unicode-width.workspace = true
 unicode-general-category = "1"
 windows-core.workspace = true

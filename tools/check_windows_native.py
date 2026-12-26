@@ -1,6 +1,6 @@
 """Run the Windows-only readback, host and optional external ConPTY checks."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from hashlib import sha256
 from io import BytesIO, StringIO
 import json
@@ -20,6 +20,7 @@ from e2e_retry import retry_timeout
 
 
 GPU_TESTS = (
+    "test_support::the_warp_device_uses_the_pinned_warp",
     "pane_cards::tests::single_card_corners_alpha_and_explicit_cells",
     "pane_cards::tests::layered_split_cards_keep_tight_two_dip_gutters_and_dual_outlines",
     "pane_cards::tests::material::acrylic_layers_transmit_patterned_backplates_below_chrome",
@@ -52,20 +53,62 @@ APPLICATIONS = {
     "bat": ("sharkdp/bat/releases/download/v0.26.1/bat-v0.26.1-x86_64-pc-windows-msvc.zip",
             "0f729b4b6f5f28d395c641eacc2e9ff68d0096b85aa0eec344aa62425144b69b"),
 }
+# Microsoft's redistributable WARP. The WARP in Windows Server 2025 (10.0.26100.33648) reads
+# past a table while compiling the Kitty image pixel shader, which crashed the image tests now
+# and then, and every time under full page heap. The GPU tests load this one instead.
+WARP = ("https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/"
+        "microsoft.direct3d.warp.1.0.23.nupkg",
+        "700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5")
+WARP_DLL = "build/native/bin/x64/d3d10warp.dll"
+IMAGE_OPTIONS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
 
 
 def download_asset(asset, attempts=4):
+    return download(f"https://github.com/{asset}", attempts)
+
+
+def download(url, attempts=4):
     for attempt in range(1, attempts + 1):
         try:
-            with urlopen(f"https://github.com/{asset}", timeout=60) as response:
+            with urlopen(url, timeout=60) as response:
                 return response.read()
         except (HTTPError, URLError, TimeoutError) as error:
             transient = not isinstance(error, HTTPError) or error.code in (408, 429) or 500 <= error.code < 600
             if not transient or attempt == attempts:
                 raise
             delay = 5 * attempt
-            print(f"Download of {asset} failed ({error}); retrying in {delay}s", flush=True)
+            print(f"Download of {url} failed ({error}); retrying in {delay}s", flush=True)
             time.sleep(delay)
+
+
+def stage_warp(directory):
+    """Extract the pinned WARP outside the test binary's directory, as Microsoft asks."""
+    url, digest = WARP
+    print(f"Installing {url}", flush=True)
+    data = download(url)
+    if sha256(data).hexdigest() != digest:
+        raise RuntimeError(f"SHA-256 mismatch for {url}")
+    target = directory / "warp" / "d3d10warp.dll"
+    target.parent.mkdir()
+    with ZipFile(BytesIO(data)) as archive:
+        target.write_bytes(archive.read(WARP_DLL))
+    return target.resolve(strict=True)
+
+
+@contextmanager
+def full_page_heap(binary):
+    """Put each heap block of `binary` against an unmapped page, so a read past it crashes at once."""
+    import winreg
+
+    key = f"{IMAGE_OPTIONS}\\{Path(binary).name}"
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_SET_VALUE) as options:
+        # What `gflags /p /enable <binary> /full` writes.
+        winreg.SetValueEx(options, "GlobalFlag", 0, winreg.REG_DWORD, 0x02000000)
+        winreg.SetValueEx(options, "PageHeapFlags", 0, winreg.REG_DWORD, 0x3)
+    try:
+        yield
+    finally:
+        winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, key)
 
 
 def external_environment(directory, names=APPLICATIONS):
@@ -172,7 +215,10 @@ def main():
         stage_conpty(directory, "x64")
         host = select_binary(workspace, "lib", "laztty")
         verify(shutil.copy2(host, directory), HOST_TESTS, host_environment(directory), "host")
-        verify(select_binary(gpu, "lib", "laztty_render"), GPU_TESTS, label="gpu")
+        renderer = select_binary(gpu, "lib", "laztty_render")
+        warp = dict(os.environ, LAZTTY_TEST_WARP=str(stage_warp(directory)))
+        with full_page_heap(renderer):
+            verify(renderer, GPU_TESTS, warp, label="gpu")
         if args.external:
             conpty = select_binary(workspace, "test", "conpty")
             verify(shutil.copy2(conpty, directory), EXTERNAL_TESTS,
