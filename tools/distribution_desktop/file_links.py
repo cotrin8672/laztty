@@ -90,12 +90,13 @@ def prepare(case, entry):
     document.write_text("Private file-link fixture; never open a default application.", encoding="utf-8")
     command = json.dumps([sys.executable, str(entry), "--file-link-fixture", str(case)])
     (case / "laztty.ts").write_text(f'''import {{ action, config, run }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 config({{
   script: {{ timeLimit: 1000 }},
   shell: {{ program: {command} }},
   font: {{ family: "Consolas", size: 12 }},
   window: {{ backdrop: "none", opacity: 1, startMaximized: false, cols: 80, rows: 20 }},
-  colors: {{ background: "#17283f", foreground: "#efefef" }},
+  theme: {{ ...lazttyDark, background: "#17283f", foreground: "#efefef" }},
   openLink(link) {{
     // Send a synchronous acknowledgement to the actual originating ConPTY.
     // Do not launch an external app or alter the user's file associations.

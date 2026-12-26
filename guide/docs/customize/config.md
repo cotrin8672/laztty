@@ -20,13 +20,11 @@
 
 ```ts
 import { config } from "laztty";
+import { catppuccinLatte, catppuccinMocha } from "laztty/themes";
 
 config({
   font: { size: 13 },
-  colors: {
-    foreground: "#e6e9ef",
-    background: "#16181a",
-  },
+  theme: { light: catppuccinLatte, dark: catppuccinMocha },
   cursor: { style: "bar", blink: true },
   window: { backdrop: "none" },
   shell: { program: ["nu"] },
@@ -40,7 +38,7 @@ config({
 | `shell` | 起動するシェル、色出力、ランチャー、再開の扱い |
 | `font` | フォントファミリー、サイズ、ズーム、合成太字 |
 | `window` | 初期の行数と列数、最大化、枠、背景素材、不透明度、タイトルバーの色 |
-| `colors` | 文字色、背景色、ANSI 色、カーソル色、選択色、分割線の色 |
+| `theme` | 配色テーマ（文字色、背景色、ANSI 色、カーソル色、選択色、分割線の色）。ライト/ダークの組も指定できる |
 | `cursor` | 形、点滅、点滅の間隔、移動時の残像 |
 | `clipboard` | OSC 52 の読み取り方針 |
 | `mouse` | 修飾キーなしの補助ボタンを端末へ送るか |
@@ -50,24 +48,22 @@ config({
 
 ## ファイルを分ける
 
-色やキー割り当ては別のファイルに分けられます。`./colors.ts` から export して import します。
+自作のテーマやキー割り当ては別のファイルに分けられます。`./theme.ts` から export して import します。
 
 ```ts
-// colors.ts
-import type { Colors } from "laztty";
+// theme.ts
+import type { Theme } from "laztty";
+import { lazttyDark } from "laztty/themes";
 
-export const colors: Colors = {
-  foreground: "#e6e9ef",
-  background: "#16181a",
-};
+export const mine: Theme = { ...lazttyDark, background: "#000000" };
 ```
 
 ```ts
 // laztty.ts
 import { config } from "laztty";
-import { colors } from "./colors";
+import { mine } from "./theme";
 
-config({ colors });
+config({ theme: mine });
 ```
 
 使えるのは静的な `import` だけです。`require()` や動的な `import()` は使えません。読み込めるのは設定ファイルと同じフォルダー以下のファイルだけで、npm パッケージは直接 import できません。見つからない import や設定フォルダーの外を指す import はエラーになります。
@@ -134,26 +130,57 @@ config({ colors });
 
 Acrylic で起動したウィンドウでは、`action.toggleBackdrop()` で背景を切り替えても角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の透過背景の不透明度は `toggleOpacity` で決まります。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
 
-### 色 (`colors`)
+### 配色テーマ (`theme`)
+
+`theme` にはテーマを 1 つ渡すか、`{ light, dark }` の組を渡します。組のときは Windows のアプリモード（設定 → 個人用設定 → 色 → アプリ モード）に合わせて切り替わり、開いているウィンドウもアプリモードを変えた時点で切り替わります。既定は `{ light: lazttyLight, dark: lazttyDark }` です。
+
+組み込みテーマは `laztty/themes` から import します。
+
+| ライト | ダーク | 出典 |
+| --- | --- | --- |
+| `lazttyLight` | `lazttyDark` | laztty |
+| `catppuccinLatte` | `catppuccinMocha` | Catppuccin |
+| `tokyoNightDay` | `tokyoNight` | Tokyo Night |
+| `gruvboxLight` | `gruvboxDark` | Gruvbox |
+| `githubLight` | `githubDark` | GitHub |
+| `rosePineDawn` | `rosePine` | Rosé Pine |
+
+第三者のテーマの色は [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes) から取っています。
+
+テーマはただのオブジェクトなので、1 色だけ変えるときはスプレッド構文で上書きします。
+
+```ts
+import { config } from "laztty";
+import { tokyoNight } from "laztty/themes";
+
+config({
+  theme: {
+    ...tokyoNight,
+    background: "#000000",
+    palette: { ...tokyoNight.palette, red: "#ff5555" },
+  },
+});
+```
 
 色文字列はすべて `#RRGGBB` 形式（7 文字、16 進数 6 桁）で指定します。
 
-| フィールド | 型 | 既定値 | 適用範囲 |
+| フィールド | 型 | 省略時 | 適用範囲 |
 | --- | --- | --- | --- |
-| `foreground` | `#RRGGBB` | `#ffffff` | セッションで共有 |
-| `background` | `#RRGGBB` | `#16181a` | セッションで共有 |
-| `ansi` | `#RRGGBB` × 8 の配列 | 8 色定義 | セッションで共有 |
-| `brights` | `#RRGGBB` × 8 の配列 | 8 色定義 | セッションで共有 |
-| `cursorFg` | `#RRGGBB` | `#16181a` | セッションで共有 |
-| `cursorBg` | `#RRGGBB` | `#ffffff` | セッションで共有 |
-| `cursorBorder` | `#RRGGBB` | `#ffffff` | セッションで共有 |
-| `split` | `#RRGGBB` | `#7b8496` | 各ウィンドウが分割線に使用 |
+| `foreground` | `#RRGGBB` | 必須 | セッションで共有 |
+| `background` | `#RRGGBB` | 必須 | セッションで共有 |
+| `palette` | `black`〜`white`、`brightBlack`〜`brightWhite` の 16 色 | 必須（16 色すべて） | セッションで共有 |
+| `cursor` | `#RRGGBB` | `foreground` | セッションで共有 |
+| `cursorText` | `#RRGGBB` | `background` | セッションで共有 |
+| `cursorBorder` | `#RRGGBB` | `cursor` | セッションで共有 |
+| `selection` | `{ foreground?, background }` | 文字色 `foreground`、背景 `palette.brightBlack` | 各ウィンドウが描画に使用 |
+| `split` | `#RRGGBB` | `palette.brightBlack` | 各ウィンドウが分割線に使用 |
 | `paneFocusGlow` | `#RRGGBB` | `#8edbb4` | 各ウィンドウが Acrylic 光彩に使用 |
-| `selectionFg` | `#RRGGBB` | `#ffffff` | 各ウィンドウが描画に使用 |
-| `selectionBg` | `#RRGGBB` | `#3c4048` | 各ウィンドウが描画に使用 |
-| `composeCursor` | `#RRGGBB` | `#ffbd5e` | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `composeCursor` | `#RRGGBB` | `palette.yellow` | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `name` | 文字列 | なし | 表示用。laztty は使わない |
 
-`cursorFg` はブロックカーソルに重なる文字の色、`cursorBg` はカーソル本体、`cursorBorder` は輪郭です。`paneFocusGlow` は Acrylic 使用時のアクティブペインの光彩色で、フォーカスを外すと消えます。`selectionFg` / `selectionBg` は選択範囲と履歴検索の一致強調に使います。
+`cursorText` はブロックカーソルに重なる文字の色、`cursor` はカーソル本体、`cursorBorder` は輪郭です。`paneFocusGlow` は Acrylic 使用時のアクティブペインの光彩色で、フォーカスを外すと消えます。`selection` は選択範囲と履歴検索の一致強調に使います。
+
+端末で動くプログラムが OSC 4・10・11 などで変えた色は、テーマを切り替えても残ります。プログラムがリセット（OSC 104・110〜112）すると、そのときのテーマの色に戻ります。
 
 ### カーソル (`cursor`)
 
@@ -323,10 +350,10 @@ config({
 
 | 設定 | 反映される範囲とタイミング |
 | --- | --- |
-| `colors.foreground`・`colors.background`・`colors.ansi`・`colors.brights`・`colors.cursorFg`・`colors.cursorBg`・`colors.cursorBorder`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みで既存の端末にも反映 |
+| `theme` の `foreground`・`background`・`palette`・`cursor`・`cursorText`・`cursorBorder`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みとアプリモードの切り替えで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
 | `shell.program`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
-| 上記以外の `colors`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
+| 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
 | `window.cols`・`window.rows`・`window.startMaximized` | ウィンドウの起動時のみ |
 | `shell.resume` | 通常権限のローカルセッションの作成時・復旧時 |
 | `shell.launchMenu`、キーマップ、`on()` のハンドラ | 各ウィンドウの起動・再読み込み時 |
