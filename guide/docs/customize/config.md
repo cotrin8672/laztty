@@ -176,9 +176,10 @@ config({
 | `split` | `#RRGGBB` | `palette.brightBlack` | 各ウィンドウが分割線に使用 |
 | `paneFocusGlow` | `#RRGGBB` | `#8edbb4` | 各ウィンドウが Acrylic 光彩に使用 |
 | `composeCursor` | `#RRGGBB` | `palette.yellow` | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `extended` | `"xterm"` \| `"generate"` | `"xterm"` | セッションで共有 |
 | `name` | 文字列 | なし | 表示用。laztty は使わない |
 
-`cursorText` はブロックカーソルに重なる文字の色、`cursor` はカーソル本体、`cursorBorder` は輪郭です。`paneFocusGlow` は Acrylic 使用時のアクティブペインの光彩色で、フォーカスを外すと消えます。`selection` は選択範囲と履歴検索の一致強調に使います。
+`cursorText` はブロックカーソルに重なる文字の色、`cursor` はカーソル本体、`cursorBorder` は輪郭です。`paneFocusGlow` は Acrylic 使用時のアクティブペインの光彩色で、フォーカスを外すと消えます。`selection` は選択範囲と履歴検索の一致強調に使います。`extended: "generate"` にすると、256 色の 16〜255 番を 16 色と文字色・背景色から補間します（Ghostty の `palette-generate` と同じ計算）。256 色で塗るプログラムも、ライトテーマで暗い塊にならずテーマに合います。
 
 端末で動くプログラムが OSC 4・10・11 などで変えた色は、テーマを切り替えても残ります。プログラムがリセット（OSC 104・110〜112）すると、そのときのテーマの色に戻ります。
 
@@ -342,7 +343,7 @@ Neovim 連携が送る `nvim -S <保存ファイル>` のパスは起動ごと�
 
 | 設定 | 反映される範囲とタイミング |
 | --- | --- |
-| `theme` の `foreground`・`background`・`palette`・`cursor`・`cursorText`・`cursorBorder`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みとアプリモードの切り替えで既存の端末にも反映 |
+| `theme` の `foreground`・`background`・`palette`・`cursor`・`cursorText`・`cursorBorder`・`extended`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みとアプリモードの切り替えで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
 | `shell.program`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
 | 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |

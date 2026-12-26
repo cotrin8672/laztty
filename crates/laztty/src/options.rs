@@ -298,6 +298,7 @@ impl Options {
             foreground: palette.foreground,
             background: palette.background,
             ansi: palette.ansi,
+            generate_extended: palette.generate_extended,
             cursor,
             cursor_blinking,
             cursor_foreground: palette.cursor_fg,

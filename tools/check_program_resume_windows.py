@@ -464,34 +464,18 @@ def retry_with_resize(check, client, server, shell, name):
 
 
 def job_parents(check, process, shell):
+    from distribution_desktop import server
+
     helper = process.parent()
     parent = helper.parent()
-    assert Path(helper.exe()).samefile(check.binary) and helper.cmdline()[1] == "__resume-job"
+    assert (any(server.same_image(helper.exe(), image.with_name(check.binary.name))
+                for image in check.servers)
+            and helper.cmdline()[1] == "__resume-job")
     assert Path(parent.exe()).samefile(shell[0])
     return helper, parent
 
 
-def wait_for_powershell_prompt(check, server, name):
-    # The helper can exit before PowerShell is ready to read its first key.
-    # Sending "$PID" in that interval can leave "PID" on the command line.
-    from check_session_protocol_windows import Wire, endpoint, frame_lines
-
-    build = check.report["sha256"]
-    wire = Wire(endpoint(build), {server.pid})
-    try:
-        wire.handshake(build)
-        wire.ok({"Attach": {"name": name}})
-
-        def prompt():
-            pane, = wire.snapshot()["panes"]
-            return "".join(frame_lines(pane)).endswith("work>")
-
-        wait_until(prompt, 10, "PowerShell prompt after job exit", interval=.05)
-    finally:
-        wire.close()
-
-
-def verify_job_return(check, mode, client, process, shell, server, name):
+def verify_job_return(check, mode, client, process, shell):
     import psutil
 
     helper, parent = job_parents(check, process, shell)
@@ -523,11 +507,23 @@ def verify_job_return(check, mode, client, process, shell, server, name):
     # A newly spawned fallback shell must not pass this check.
     prompt = ("$PID | Set-Content -Encoding ascii returned.txt" if mode == "job-pwsh"
               else "$nu.pid | into string | save returned.txt")
+    returned = check.cwd / "復旧 work/returned.txt"
     try:
         if mode == "job-pwsh":
-            wait_for_powershell_prompt(check, server, name)
-        command(client.hwnd, prompt)
-        assert int(wait_file(check.cwd / "復旧 work/returned.txt")) == parent.pid
+            # A key sent before PSReadLine reads can be lost, so retry until the file appears.
+            for _ in range(4):
+                tap(client.hwnd, 0x1B)  # Escape clears a partly received line.
+                # Escape directly followed by a key reads as Alt+key in VT input.
+                time.sleep(.15)
+                command(client.hwnd, prompt)
+                deadline = time.monotonic() + 3
+                while not returned.exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                if returned.exists():
+                    break
+        else:
+            command(client.hwnd, prompt)
+        assert int(wait_file(returned)) == parent.pid
     except (RuntimeError, AssertionError):
         capture_client(client.hwnd).save(check.output / "failed-return.png")
         raise
@@ -580,8 +576,14 @@ def volatile_session(check, mode, desktop):
     """An elevated server or unavailable storage must still allow live sessions."""
     blocked = mode == "storage-unavailable"
     if blocked:
+        from distribution_desktop import server
+
+        # The obstacle must block only the store, not the private parent directory.
+        server.server_image(check.binary, check.env, check.report["sha256"])
         # A regular file where the store expects its private v1 directory.
         obstacle = check.root / "LOCALAPPDATA/laztty/workspaces/v1"
+        if obstacle.is_dir():
+            shutil.rmtree(obstacle)
         obstacle.parent.mkdir(parents=True, exist_ok=True)
         obstacle.write_bytes(b"preserve me")
     name = f"volatile-{mode}-{secrets.token_hex(6)}"
@@ -833,7 +835,7 @@ config({{
                 check, restored, server, directory, previous, item, job_shell, recover
             )
         elif job:
-            previous = verify_job_return(check, mode, restored, previous, job_shell, server, name)
+            previous = verify_job_return(check, mode, restored, previous, job_shell)
             if preparing is not None:
                 assert previous == preparing, "resize replaced the approved shell"
 

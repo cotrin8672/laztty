@@ -29,11 +29,14 @@ PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE)
 def cargo_argv(binary, feature, image_version):
     if ROLES[feature][0] != binary:
         raise ValueError(f"{feature}: wrong binary target")
-    return ["cargo", "rustc", *split_options(feature), "--target", TARGET, "--bin", binary,
+    # Without --target, output goes to target/<dir>/fixture, covered by the existing Cargo cache globs target/cargo-ci/*/deps.
+    return ["cargo", "rustc", "--profile", "fixture", *split_options(feature), "--bin", binary,
             "--message-format=json-render-diagnostics", "--", "-C", f"link-arg=/VERSION:{image_version}"]
 
 
 def cargo_image(binary, feature, image_version, env):
+    if env.get("CARGO_BUILD_TARGET", TARGET) != TARGET:
+        raise ValueError(f"requires a native {TARGET} compiler")
     result = subprocess.run(cargo_argv(binary, feature, image_version), cwd=ROOT, env=env,
                             text=True, encoding="utf-8", stdout=subprocess.PIPE, check=True)
     return split_artifact(result.stdout, feature, debug_assertions=True).read_bytes()
@@ -49,7 +52,7 @@ def build_environment(key):
             "-Root", str(ROOT / "target/ghostty-native"), "-AsJson",
         ], cwd=ROOT, encoding="utf-8"))
         env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
-    env.update({FIXTURE_KEY: key, "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "true"})
+    env.update({FIXTURE_KEY: key})
     return env
 
 
