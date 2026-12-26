@@ -38,6 +38,7 @@ pub struct SessionClient {
     local_pipe: bool,
     local_logon: bool,
     host_desktop: bool,
+    session_name: Option<String>,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -124,6 +125,7 @@ impl SessionClient {
             local_pipe: scope.is_some(),
             local_logon: scope == Some(Scope::Logon),
             host_desktop: false,
+            session_name: None,
         };
         wire::write(
             &mut client.writer,
@@ -177,8 +179,18 @@ impl SessionClient {
             !program_resume,
             "program decisions require a session window"
         );
+        let requested_name = match &request {
+            Request::Attach { name } | Request::Create { name, .. } => Some(name.clone()),
+            _ => None,
+        };
         wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
-        wire::read_with(&mut self.reader, WireCodec::Binary)
+        let reply = wire::read_with(&mut self.reader, WireCodec::Binary);
+        if let Ok(Reply::Ok) = reply
+            && let Some(name) = requested_name
+        {
+            self.session_name = Some(name);
+        }
+        reply
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -223,6 +235,11 @@ impl SessionClient {
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
         let local = self.attached_session()?;
+        // Remote SSH streams know the attached name from the request that created them.
+        let session_name = local
+            .as_ref()
+            .map(|session| session.name.clone())
+            .or_else(|| self.session_name.clone());
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let local_paste = self.host_desktop;
         let program_resume = self.local_logon && self.host_desktop;
@@ -255,6 +272,7 @@ impl SessionClient {
             })?;
         Ok(WindowConnection {
             local,
+            session_name,
             commands,
             window,
             displayed_layout: Cell::new(None),
@@ -762,6 +780,7 @@ fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Requ
 
 pub struct WindowConnection {
     pub(crate) local: Option<local::LocalSession>,
+    session_name: Option<String>,
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
@@ -805,6 +824,10 @@ fn changes_selection(request: &Request) -> bool {
 }
 
 impl WindowConnection {
+    pub fn session_name(&self) -> Option<&str> {
+        self.session_name.as_deref()
+    }
+
     pub fn webview(&self, request: wire::PageRequest) -> Result<()> {
         self.commands
             .try_send(Request::Webview(request))

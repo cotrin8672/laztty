@@ -1,46 +1,44 @@
 use anyhow::{Result, ensure};
 use laztty_terminal_api::Rgb;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct Colors {
-    foreground: Option<String>,
-    background: Option<String>,
-    split: Option<String>,
-    pane_focus_glow: Option<String>,
-    ansi: Option<[String; 8]>,
-    brights: Option<[String; 8]>,
-    cursor_fg: Option<String>,
-    cursor_bg: Option<String>,
-    cursor_border: Option<String>,
-    selection_fg: Option<String>,
-    selection_bg: Option<String>,
-    compose_cursor: Option<String>,
+    pub(super) foreground: Option<String>,
+    pub(super) background: Option<String>,
+    pub(super) split: Option<String>,
+    pub(super) pane_focus_glow: Option<String>,
+    pub(super) ansi: Option<[String; 8]>,
+    pub(super) brights: Option<[String; 8]>,
+    pub(super) cursor_fg: Option<String>,
+    pub(super) cursor_bg: Option<String>,
+    pub(super) cursor_border: Option<String>,
+    pub(super) selection_fg: Option<String>,
+    pub(super) selection_bg: Option<String>,
+    pub(super) compose_cursor: Option<String>,
 }
 
 impl Default for Colors {
     fn default() -> Self {
-        let mut ansi = [
-            "#16181a", "#ff6e5e", "#5eff6c", "#f1ff5e", "#5ea1ff", "#bd5eff", "#5ef1ff", "#ffffff",
-        ];
-        let normal = ansi.map(String::from);
-        ansi[0] = "#3c4048";
+        use laztty_terminal_api::default_colors as d;
+        let ansi = |offset: usize| std::array::from_fn(|i| hex(d::ANSI[offset + i]));
         Self {
-            foreground: Some("#ffffff".into()),
-            background: Some("#16181a".into()),
-            split: Some("#7b8496".into()),
+            foreground: Some(hex(d::FOREGROUND)),
+            background: Some(hex(d::BACKGROUND)),
+            split: Some(hex(d::SPLIT)),
             pane_focus_glow: None,
-            ansi: Some(normal),
-            brights: Some(ansi.map(String::from)),
-            cursor_fg: Some("#16181a".into()),
-            cursor_bg: Some("#ffffff".into()),
-            cursor_border: Some("#ffffff".into()),
-            compose_cursor: Some("#ffbd5e".into()),
-            selection_fg: Some("#ffffff".into()),
-            selection_bg: Some("#3c4048".into()),
+            ansi: Some(ansi(0)),
+            brights: Some(ansi(8)),
+            cursor_fg: Some(hex(d::CURSOR_TEXT)),
+            cursor_bg: Some(hex(d::CURSOR)),
+            cursor_border: Some(hex(d::CURSOR_BORDER)),
+            compose_cursor: Some(hex(d::COMPOSE_CURSOR)),
+            selection_fg: Some(hex(d::SELECTION_FOREGROUND)),
+            selection_bg: Some(hex(d::SELECTION_BACKGROUND)),
         }
     }
+}
+
+fn hex(color: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
 }
 
 #[derive(Default, PartialEq, Eq)]

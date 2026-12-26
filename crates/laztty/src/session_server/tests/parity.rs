@@ -354,6 +354,7 @@ fn command_policy(command: &Command) -> Outcome {
         | Command::DecideProgram { .. }
         | Command::FocusDirection(_)
         | Command::FocusTab(_)
+        | Command::FocusTabById(_)
         | Command::RelativeTab(_)
         | Command::NewTab
         | Command::OpenSsh(_)
@@ -363,6 +364,7 @@ fn command_policy(command: &Command) -> Outcome {
         | Command::AdjustPane { .. }
         | Command::ClosePane(_)
         | Command::CloseTab { .. }
+        | Command::CloseTabById(_)
         | Command::TakeSize
         | Command::History { .. }
         | Command::CopyOutput { .. }
@@ -1036,9 +1038,12 @@ fn check_view_layout(window: &mut MatrixWindow<'_>) {
         window.view.labels[window.view.tab].ssh_host.as_deref(),
         Some(SSH_PROBE)
     );
+    let closing = window.view.labels[0].id.expect("tab IDs are reported");
+    window.command(Command::CloseTabById(closing), None);
+    assert_eq!(window.view.tabs, 2);
     assert_eq!(
         window.seen.len(),
-        24,
+        25,
         "every Command variant must have a live probe"
     );
 }

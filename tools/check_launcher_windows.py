@@ -43,10 +43,11 @@ def check(host, binary, directory, out):
     if host == "wezterm":
         args = wezterm_start(cls, directory, options=("--config", "default_prog={'nu','--no-history'}"))
     else:
-        config = directory / "test.lua"
-        config.write_text("local l = require 'laztty'\n"
-                          "l.keymap.set('n', '<F8>', l.action.spawn_tab())\n"
-                          "return { default_prog = {'nu', '--no-history'} }", encoding="utf-8")
+        config = directory / "test.ts"
+        config.write_text("import { action, config, keymap } from \"laztty\";\n"
+                          "keymap.set(\"n\", \"<F8>\", action.newTab());\n"
+                          "config({ script: { timeLimit: 1000 }, shell: { program: [\"nu\", \"--no-history\"] } });\n",
+                          encoding="utf-8")
         args = [binary, "--config-file", str(config)]
     previous = user.GetForegroundWindow()
     proc = subprocess.Popen(

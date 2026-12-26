@@ -35,6 +35,8 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
             program_status: None,
             progress: None,
             ssh_host: None,
+            id: None,
+            title: None,
         }],
         panes,
         surfaces: Vec::new(),
@@ -235,14 +237,7 @@ fn waiting_is_display_only_and_can_become_a_terminal_in_a_mixed_scene() {
     assert_eq!(text, "Waiting");
     assert_eq!(scene.chrome_foreground(&palette), frame.default_fg);
     assert!(frame.cursor.is_none() && frame.input_position.is_none());
-    assert_eq!(
-        frame.default_bg,
-        Rgb {
-            r: 0x14,
-            g: 0x16,
-            b: 0x1a
-        }
-    );
+    assert_eq!(frame.default_bg, WAITING_BG);
     let cells = frame.cells.clone();
     assert!(std::sync::Arc::ptr_eq(
         &cells,

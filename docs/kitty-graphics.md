@@ -54,7 +54,7 @@ DLL の比較はテスト用の別ディレクトリで実施した。試験当�
 
 ## 実装
 
-直接転送（`t=d`）は既定で利用できます。ローカルペインで `allow_local_media = true` を指定すると、同じ Windows マシン上の転送も有効になります。[設定例](../guide/docs/config/index.md#kitty-graphics) · [プロトコル仕様](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
+直接転送（`t=d`）は既定で利用できます。ローカルペインで `images.allowLocalMedia` を `true` にすると、同じ Windows マシン上の転送も有効になります。[設定例](../guide/docs/customize/config.md#kitty-graphics) · [プロトコル仕様](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
 | 媒体 | ローカルペインでの扱い |
 | --- | --- |
