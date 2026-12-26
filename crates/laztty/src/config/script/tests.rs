@@ -14,13 +14,9 @@ fn ts(body: &str) -> String {
     format!("import {{ action, config, keymap, on, run }} from \"laztty\";\n{body}\n")
 }
 
-/// A cold `powershell.exe` can take about ten seconds to start on a loaded CI
-/// runner, which is the default exec timeout, so tests that run it allow more.
-const POWERSHELL_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
-
 fn wait_script_text(cfg: &Config, name: &str) -> String {
     // Returns as soon as the value arrives; the deadline only bounds a hang.
-    let deadline = Instant::now() + POWERSHELL_EXEC_TIMEOUT + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         cfg.shell_handlers.poll(Instant::now());
         let value = {
@@ -2695,65 +2691,67 @@ exec({command}, {{ cwd: {cwd}, env: {{ LAZTTY_TEST_ENV: "env-value" }}, stdin: "
     assert!(text.contains("1:hello"), "{text}");
 }
 
+const EXEC_OUTPUT_HELPER: &str = "LAZTTY_EXEC_OUTPUT_HELPER";
+
+/// Writes fixed bytes when this test binary is the child of an `exec` test.
+/// Starting it takes milliseconds, unlike a cold `powershell.exe`, so the
+/// tests below need neither a longer `exec` timeout nor a PowerShell.
 #[test]
-fn exec_replaces_invalid_utf8_and_limits_output() {
-    let timeout_ms = POWERSHELL_EXEC_TIMEOUT.as_millis();
-    let invalid = serde_json::to_string(&[
-        "powershell.exe".to_owned(),
-        "-NoProfile".to_owned(),
-        "-NonInteractive".to_owned(),
-        "-Command".to_owned(),
-        "[Console]::OpenStandardOutput().Write([byte[]](0xFF,0x41),0,2)".to_owned(),
+fn exec_output_helper() {
+    use std::io::Write;
+    let Ok(mode) = std::env::var(EXEC_OUTPUT_HELPER) else {
+        return;
+    };
+    let large = vec![b'x'; 1_100_000];
+    match mode.as_str() {
+        "invalid-utf8" => std::io::stdout().write_all(&[0xFF, 0x41]),
+        "large-stdout" => std::io::stdout().write_all(&large),
+        "large-stderr" => std::io::stderr().write_all(&large),
+        other => panic!("unknown exec helper mode {other}"),
+    }
+    .unwrap();
+}
+
+fn exec_helper_source(mode: &str) -> String {
+    let argv = serde_json::to_string(&[
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        "--exact",
+        "config::script::tests::exec_output_helper",
+        "--nocapture",
     ])
     .unwrap();
-    let source = ts(&format!(
+    ts(&format!(
         r#"
 import {{ exec }} from "laztty";
 config({{ script: {{ timeLimit: 1000 }} }});
 let output = "pending";
 export function result() {{ return output; }}
-exec({invalid}, {{ timeout: {timeout_ms} }}).then(
-  (r) => {{ output = "ok:" + r.stdout; }},
+exec({argv}, {{ env: {{ {EXEC_OUTPUT_HELPER}: "{mode}" }} }}).then(
+  (r) => {{ output = "ok:" + r.code + ":" + r.stdout; }},
   (e) => {{ output = "error:" + e; }},
 );
 "#
-    ));
-    let cfg = evaluate(Path::new("exec-utf8.ts"), &source).unwrap();
-    let text = wait_script_text(&cfg, "result");
-    assert!(text.contains('\u{fffd}'), "{text:?}");
+    ))
+}
 
-    for (stream, expected) in [
-        ("Out", "stdout exceeded 1 MiB"),
-        ("Error", "stderr exceeded 1 MiB"),
+#[test]
+fn exec_replaces_invalid_utf8_and_limits_output() {
+    let cfg = evaluate(
+        Path::new("exec-utf8.ts"),
+        &exec_helper_source("invalid-utf8"),
+    )
+    .unwrap();
+    let text = wait_script_text(&cfg, "result");
+    assert!(text.starts_with("ok:0:"), "{text:?}");
+    assert!(text.contains("\u{fffd}A"), "{text:?}");
+
+    for (mode, expected) in [
+        ("large-stdout", "stdout exceeded 1 MiB"),
+        ("large-stderr", "stderr exceeded 1 MiB"),
     ] {
-        let command = serde_json::to_string(&[
-            "powershell.exe".to_owned(),
-            "-NoProfile".to_owned(),
-            "-NonInteractive".to_owned(),
-            "-Command".to_owned(),
-            "[Console]::Out.Write('x' * 1100000)".to_owned(),
-        ])
-        .unwrap();
-        let command = if stream == "Error" {
-            command.replace("[Console]::Out.Write", "[Console]::Error.Write")
-        } else {
-            command
-        };
-        let source = ts(&format!(
-            r#"
-import {{ exec }} from "laztty";
-config({{ script: {{ timeLimit: 1000 }} }});
-let output = "pending";
-export function result() {{ return output; }}
-exec({command}, {{ timeout: {timeout_ms} }}).then(
-  (r) => {{ output = "ok:" + r.code; }},
-  (e) => {{ output = "error:" + e; }},
-);
-"#
-        ));
-        let cfg = evaluate(Path::new("exec-limit.ts"), &source).unwrap();
+        let cfg = evaluate(Path::new("exec-limit.ts"), &exec_helper_source(mode)).unwrap();
         let text = wait_script_text(&cfg, "result");
-        assert!(text.contains(expected), "{stream}: {text}");
+        assert!(text.contains(expected), "{mode}: {text}");
     }
 }
 
