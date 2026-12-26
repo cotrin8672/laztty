@@ -1,6 +1,6 @@
 # Windows split release candidate
 
-This is a manual release preparation path, not an Actions auto-publisher. CI never publishes a release. Its Windows distribution job still builds a single-executable test ZIP with a non-release version. Never tag a split release to stage it.
+This is a manual release preparation path, not an Actions auto-publisher. CI never publishes a release. Its Windows distribution job builds a package signed with a throwaway key, for tests only. Never tag a split release to stage it.
 
 1. Use a reviewed source commit on a clean native x64 Windows checkout. Check that both binary roles use the separately reviewed production public-key pins. The tool refuses to proceed while the list is empty. Keep all output in a restricted local workspace, or a restricted store explicitly approved for the candidate. Do not upload production candidate bytes to public repository Actions artifacts.
 2. Install the same pinned cryptography dependency as the fixture script. Run `uv run --with cryptography==50.0.0 tools/stage_split_release.py stage <new-stage-dir>`. This builds both locked release roles and stages their shared runtime. Record the source commit and transfer only the exact `laztty-runtime.json` bytes to the authorized offline signer. Do not add a newline or reserialize. Neither the signing key nor its credentials go into this tool, a repository workflow, or a command argument.

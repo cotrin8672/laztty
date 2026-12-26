@@ -31,6 +31,9 @@ MANUAL_REVIEW_FILES = {
     "tools/check_test_execution.py",
     "tools/check_coverage_panes.py",
     "tools/distribution_desktop/pane_input.py",
+    "tools/distribution_desktop/server.py",
+    "tools/build_split_fixture_windows.py",
+    "tools/split_managed_smoke.py",
     "tools/verified_pr_quality.py",
     "tools/auto_merge_dev_pr.py",
 }

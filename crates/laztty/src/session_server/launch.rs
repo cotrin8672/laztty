@@ -30,7 +30,7 @@ impl LaunchStyle {
 
     pub(crate) fn apply_palette(&self, terminal: &TerminalSession) {
         terminal.set_default_colors(self.foreground, self.background);
-        terminal.set_ansi_palette(self.ansi);
+        terminal.set_ansi_palette(self.ansi, self.generate_extended);
     }
 
     pub(crate) fn apply_cursor(&self, terminal: &TerminalSession) {

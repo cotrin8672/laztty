@@ -52,7 +52,7 @@ DESKTOP_INPUTS = (
     r"check_ordinary_launch_windows|check_neovim_resume_windows|check_session_e2e|program_resume_mixed|"
     r"e2e_retry)\.py$|"
     r"^integrations/neovim/|"
-    r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|session_wire_probe|ci_quality_checks)\.py$"
+    r"^tools/(build_windows|package_windows|check_distribution_desktop|check_session_protocol_windows|session_wire_probe|build_split_fixture_windows|windows_split_build|split_managed_smoke|ci_quality_checks)\.py$"
 )
 
 
