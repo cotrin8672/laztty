@@ -118,7 +118,7 @@ impl Live {
                 .paths
                 .get(&pane)
                 .cloned()
-                .unwrap_or_else(|| self.launch.path().map(str::to_owned)),
+                .unwrap_or_else(|| self.launch.path()),
             saved: self.mux.directory(pane)?,
             default: self.launch.directory.clone(),
         })

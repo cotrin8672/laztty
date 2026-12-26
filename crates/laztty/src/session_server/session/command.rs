@@ -169,6 +169,8 @@ impl Live {
             palette_changed,
             color,
             kitty_graphics,
+            terminal_settings,
+            shell_env,
             filter,
         } = settings;
         self.watch_shell_events(id, filter)?;
@@ -190,8 +192,14 @@ impl Live {
             .views
             .iter()
             .find_map(|(&owner, view)| view.host_desktop.then_some(owner));
-        let host =
-            (host_desktop && first_host == Some(id)).then_some((default_command, kitty_graphics));
+        let host = (host_desktop && first_host == Some(id)).then_some(
+            crate::session_server::launch::HostDefaults {
+                command: default_command,
+                graphics: kitty_graphics,
+                terminal: terminal_settings,
+                env: shell_env,
+            },
+        );
         self.launch.reload(display, host);
         Ok(())
     }
@@ -239,17 +247,22 @@ mod tests {
             palette_changed: false,
             color: ColorOutput::Auto,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
+            shell_env: std::collections::BTreeMap::from([("PATH".into(), "C:/configured".into())]),
             filter: Default::default(),
         };
         let mut guard = session.lock_live();
         let live = guard.as_mut().unwrap();
+        let original_path = live.launch.path();
         live.reload_settings(bridge.id, settings(Vec::new()))
             .unwrap();
         assert_eq!(live.launch.default_command, initial_default);
+        assert_eq!(live.launch.path(), original_path);
         let mut updated = initial_default;
         updated.push("--test-threads=1".into());
         live.reload_settings(host.id, settings(updated.clone()))
             .unwrap();
         assert_eq!(live.launch.default_command, updated);
+        assert_eq!(live.launch.path().as_deref(), Some("C:/configured"));
     }
 }

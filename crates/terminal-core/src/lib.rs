@@ -171,6 +171,7 @@ pub struct TerminalHooks<F> {
     pub offline_orzma_apc: bool,
     pub clipboard: Option<Arc<dyn ClipboardBackend>>,
     pub kitty_graphics: KittyGraphicsOptions,
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
 }
 
 pub use laztty_terminal_api::ColorOutput;

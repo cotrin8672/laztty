@@ -7,7 +7,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 
-pub(crate) fn client_animations_enabled() -> bool {
+pub(crate) fn client_animations_enabled(disable_motion: bool) -> bool {
+    if disable_motion {
+        return false;
+    }
     let mut enabled = 0i32;
     // SAFETY: `SPI_GETCLIENTAREAANIMATION` writes a Win32 `BOOL` into `enabled`.
     unsafe {
