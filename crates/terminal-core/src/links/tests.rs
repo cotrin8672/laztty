@@ -273,3 +273,22 @@ fn web_address_accepts_only_clean_http_and_https_urls() {
         assert!(!web_address(invalid), "{invalid}");
     }
 }
+
+#[test]
+fn local_file_uri_works_as_an_explicit_label_or_a_printed_url() {
+    let uri = "file:///C:/reports/figure%201.png";
+    let screen = screen(
+        80,
+        3,
+        &format!(
+            "\x1b]8;;{uri}\x07図\x1b]8;;\x07!\r\n({uri}).\r\n\x1b]8;;file://other/C:/figure.png\x07remote"
+        ),
+    );
+    let explicit = screen.link(1, 0, false).unwrap();
+    assert_eq!(explicit.target, uri);
+    assert_eq!(explicit.cells, 0..=1);
+    assert!(screen.link(2, 0, false).is_none());
+    let plain = screen.link(5, 1, false).unwrap();
+    assert_eq!(plain.target, uri);
+    assert!(screen.link(0, 2, false).is_none());
+}

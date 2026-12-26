@@ -1286,6 +1286,7 @@ dependencies = [
  "base64",
  "ciborium",
  "laztty-display",
+ "percent-encoding",
  "serde",
  "serde_json",
  "url",

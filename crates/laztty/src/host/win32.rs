@@ -1,6 +1,6 @@
 use super::dispatch::WindowDispatch;
 use crate::gui::{Wake, WindowEvent, window_dpi};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
@@ -345,14 +345,151 @@ pub(super) unsafe extern "system" fn window_proc(
     }
 }
 
-pub(crate) fn open_web_link(hwnd: HWND, url: &str) {
+// Query the drive type only for a direct local volume mapping. A SUBST
+// target or redirector may otherwise make a native query traverse the network.
+fn fixed_disk_mapping(target: &str, drive_type: impl FnOnce() -> u32) -> bool {
+    target
+        .to_ascii_lowercase()
+        .strip_prefix(r"\device\harddiskvolume")
+        .is_some_and(|volume| !volume.is_empty() && volume.bytes().all(|b| b.is_ascii_digit()))
+        && drive_type() == 3 // DRIVE_FIXED
+}
+
+/// Called only for a verified user click. Open each component without
+/// following a reparse point, reject network/removable drives and deny
+/// replacement for the duration of dispatch.
+pub(crate) fn pin_link_document(path: &str) -> Result<Vec<std::fs::File>> {
+    use std::{
+        fs::File,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+        path::{Component, Path, Prefix},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetBinaryTypeW, GetDriveTypeW,
+        QueryDosDeviceW,
+    };
+    let path = Path::new(path);
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        anyhow::bail!("missing drive");
+    };
+    let Prefix::Disk(drive) = prefix.kind() else {
+        anyhow::bail!("not a drive path");
+    };
+    ensure!(path.is_absolute(), "not an absolute drive path");
+    let disk = [u16::from(drive), u16::from(b':'), 0];
+    let mut target = [0u16; 1024];
+    // SAFETY: disk is a terminated drive device name and target is writable.
+    let length =
+        unsafe { QueryDosDeviceW(disk.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+    let end = target.iter().position(|&u| u == 0).unwrap_or(target.len());
+    let mut chain: Vec<_> = path.ancestors().collect();
+    let root = chain.pop().context("missing drive root")?;
+    ensure!(
+        length != 0
+            && fixed_disk_mapping(&String::from_utf16_lossy(&target[..end]), || {
+                // SAFETY: root is a direct, nul-terminated drive root.
+                unsafe { GetDriveTypeW(wide(&root.to_string_lossy()).as_ptr()) }
+            }),
+        "file link is not on a fixed local drive (SUBST or network drives are not supported)"
+    );
+    let mut files = Vec::with_capacity(chain.len());
+    for component in chain.into_iter().rev() {
+        let file = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(component)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "file links cannot traverse reparse points"
+        );
+        ensure!(
+            if component == path {
+                metadata.is_file()
+            } else {
+                metadata.is_dir()
+            },
+            "file link does not identify a document"
+        );
+        files.push(file);
+    }
+    let mut binary_type = 0;
+    // SAFETY: an absolute path with checked components; out points to a u32.
+    let executable =
+        unsafe { GetBinaryTypeW(wide(&path.to_string_lossy()).as_ptr(), &mut binary_type) };
+    ensure!(executable == 0, "file link points to an executable");
+    Ok(files)
+}
+
+#[cfg(test)]
+mod file_link_tests {
+    use super::*;
+
+    #[test]
+    fn only_direct_fixed_disk_mappings_allow_a_local_file_query() {
+        for mapping in [
+            r"\??\C:\folder", // SUBST
+            r"\Device\Mup\server\share",
+            r"\Device\LanmanRedirector\server\share",
+            r"\Device\HarddiskVolume",
+            r"\Device\HarddiskVolume2\folder",
+            "",
+        ] {
+            assert!(!fixed_disk_mapping(mapping, || panic!(
+                "must not query {mapping}"
+            )));
+        }
+        // Unknown, no root, removable, fixed, network, CD-ROM and RAM disk.
+        for kind in 0..=6 {
+            assert_eq!(
+                fixed_disk_mapping(r"\Device\HarddiskVolume42", || kind),
+                kind == 3
+            );
+        }
+    }
+
+    #[test]
+    fn document_open_checks_every_path_component_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("documents");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("file.txt");
+        std::fs::write(&file, "test").unwrap();
+        let path = file.to_str().unwrap();
+        assert!(pin_link_document(path).is_ok());
+        let disguised = folder.join("executable.txt");
+        std::fs::copy(std::env::current_exe().unwrap(), &disguised).unwrap();
+        assert!(pin_link_document(disguised.to_str().unwrap()).is_err());
+        assert!(pin_link_document(folder.to_str().unwrap()).is_err());
+        assert!(pin_link_document(folder.join("missing.txt").to_str().unwrap()).is_err());
+        // A junction requires no symlink privilege. It must be rejected even
+        // if it names an otherwise permitted local document.
+        let link = dir.path().join("junction");
+        let output = std::process::Command::new("cmd")
+            .current_dir(dir.path())
+            .args(["/d", "/c", "mklink", "/J", "junction", "documents"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(pin_link_document(link.join("file.txt").to_str().unwrap()).is_err());
+        std::fs::remove_dir(link).unwrap();
+    }
+}
+
+pub(crate) fn open_link(hwnd: HWND, target: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     // SAFETY: `hwnd` is live and all UTF-16 string pointers remain valid through `ShellExecuteW`.
     unsafe {
         let result = ShellExecuteW(
             hwnd,
             windows_sys::w!("open"),
-            wide(url).as_ptr(),
+            wide(target).as_ptr(),
             null(),
             null(),
             SW_SHOWNORMAL,
@@ -360,7 +497,7 @@ pub(crate) fn open_web_link(hwnd: HWND, url: &str) {
         if result as isize <= 32 {
             MessageBoxW(
                 hwnd,
-                wide("Windows could not open this web link.").as_ptr(),
+                wide("Windows could not open this link.").as_ptr(),
                 windows_sys::w!("laztty"),
                 MB_OK | MB_ICONERROR,
             );

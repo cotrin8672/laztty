@@ -105,11 +105,16 @@ fn pane_commands_and_history_respect_tab_changes_and_late_search_close() {
 #[test]
 fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste() {
     let url = "https://example.org/index";
-    let file_uri = "file:///C:/not-a-web-page";
+    let file_uri = "file:///C:/report.pdf";
     // NewTab updates the session's last selected tab. Start each transport
     // on its own session so attaching does not inherit the other view's tab.
-    for host_desktop in [false, true] {
-        let (h, mut view, _, initial) = start(Scope::SshShare);
+    for (scope, host_desktop, file_allowed) in [
+        (Scope::SshShare, false, false),
+        (Scope::SshShare, true, false),
+        (Scope::Logon, false, false),
+        (Scope::Logon, true, true),
+    ] {
+        let (h, mut view, _, initial) = start(scope);
         let pane = initial.active;
         let ack = format!("ACK[{url}]");
         let file_ack = format!("ACK[{file_uri}]");
@@ -135,9 +140,9 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
         let attachment = server
             .attach_as(server.get(NAME).unwrap(), false, host_desktop)
             .unwrap();
-        thread::scope(|scope| {
+        thread::scope(|threads| {
             let (mut pipe, mut client) = session_pipe::tests::window_test_pair();
-            scope.spawn(move || {
+            threads.spawn(move || {
                 let _ = server.serve_window(&mut pipe, &attachment);
             });
             let mut reader = laztty_wire::WindowReader::default();
@@ -161,15 +166,17 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
                     )
                     .unwrap()
             };
-            let paste = query(Request::Command {
-                layout: None,
-                command: Command::PasteClipboard,
-            });
+            if scope == Scope::SshShare {
+                let paste = query(Request::Command {
+                    layout: None,
+                    command: Command::PasteClipboard,
+                });
+                assert_eq!(
+                    paste.notice.as_deref(),
+                    Some("desktop clipboard paste is local only")
+                );
+            }
             let link = query(Request::LinkAt(point));
-            assert_eq!(
-                paste.notice.as_deref(),
-                Some("desktop clipboard paste is local only")
-            );
             let result = link.link.unwrap();
             assert_eq!(result.point, point);
             let start = usize::try_from(point.row).unwrap() * usize::from(initial.grid.0) + 4;
@@ -179,9 +186,9 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
             );
             let file = query(Request::LinkAt(file_point)).link.unwrap();
             assert_eq!(file.point, file_point);
-            assert!(
-                file.link.is_none(),
-                "a file URI must not open on the client"
+            assert_eq!(
+                file.link.as_ref().map(|(url, _)| url.as_str()),
+                file_allowed.then_some(file_uri)
             );
             let stale = wire::LinkPoint {
                 revision: initial.panes[0].screen_revision.unwrap(),
@@ -201,7 +208,12 @@ fn window_link_queries_follow_the_visible_frame_and_shared_windows_cannot_paste(
             assert!(hidden.link.is_none());
             // The same point still resolves in the original view.
             let original = view.as_ref().unwrap();
-            assert!(original.session.link_at(original.id, point).is_some());
+            assert!(
+                original
+                    .session
+                    .link_at(original.id, point, scope == Scope::Logon)
+                    .is_some()
+            );
         });
         h.ok(&mut view, Request::Close { name: NAME.into() });
     }

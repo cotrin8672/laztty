@@ -22,6 +22,7 @@ struct LinkCell {
     spacer: bool,
 }
 
+use laztty_terminal_api::link_address;
 pub use laztty_terminal_api::web_address;
 
 impl Screen {
@@ -161,7 +162,7 @@ fn find_link(
         return None;
     }
     let explicit = lead_cell.target.clone();
-    if explicit.as_deref().is_some_and(|uri| !web_address(uri)) {
+    if explicit.as_deref().is_some_and(|uri| !link_address(uri)) {
         return None;
     }
     let belongs = |cells: &mut CachedCells<_>, i: i64| {
@@ -222,7 +223,7 @@ fn find_link(
         let end = offsets.partition_point(|&p| p <= found.end());
         b = a + end as i64 - 1;
         a += start as i64;
-        if !web_address(found.as_str()) {
+        if !link_address(found.as_str()) {
             return None;
         }
         found.as_str().to_owned()

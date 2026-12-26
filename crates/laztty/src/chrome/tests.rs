@@ -256,6 +256,7 @@ fn buttons_and_caption_follow_the_painted_offset() {
     assert!(sliding.covers(at(x, 6)));
     assert!(sliding.covers(at(x, 24)));
     assert!(!sliding.covers(at(x, 25)));
+
     let bar_width = open.layout.unwrap().bar_width();
     assert_eq!(bar_width, 800 - SIDEBAR_WIDTH);
     assert_eq!(
