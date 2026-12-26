@@ -159,6 +159,9 @@ def run(case, entry, binaries, output, report):
                 verify()
 
         try:
+            # The web link first: it separates the click path from file checks.
+            expected.append({"url": WEB, "paneId": 0})
+            click("web", lambda: expect(window, case, expected))
             expected.append({"url": targets["file"], "path": str(paths(case)[0]), "paneId": 0})
             click("file", lambda: expect(window, case, expected))
             click("missing", lambda: window.until(
@@ -166,17 +169,20 @@ def run(case, entry, binaries, output, report):
                 "native rejection of the missing document",
             ))
             expect(window, case, expected)
-            expected.append({"url": WEB, "paneId": 0})
-            click("web", lambda: expect(window, case, expected))
             report["acknowledgements"] = expected
             report["missing_rejected"] = True
         except Exception:
             report["observed_input"] = (case / "input.utf16").read_bytes().decode("utf-16-le", errors="replace")
             report["window_title"] = pane_input.window_title(window)
+            try:
+                report["focused"] = window.owned_focus() is not None
+            except Exception as error:  # Evidence only; keep the original failure.
+                report["focused"] = repr(error)
             window.capture().save(output / "file-link-failure.png")
             # Artifacts are not always reachable; put the evidence in the job log.
             print(f"file-link failure: title={report['window_title']!r} "
-                  f"input={report['observed_input']!r} points={report.get('points')!r}", flush=True)
+                  f"input={report['observed_input']!r} points={report.get('points')!r} "
+                  f"hand={report.get('hand_cursor')!r} focused={report['focused']!r}", flush=True)
             for log in (output / "file-links.log", output / "file-links-server.log",
                         output / "file-links-pointer.log"):
                 if log.is_file():
