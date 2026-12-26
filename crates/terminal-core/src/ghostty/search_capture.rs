@@ -72,6 +72,28 @@ impl SearchCapture {
         }
     }
 
+    pub(crate) fn recent_text(&self, lines: Option<u32>) -> anyhow::Result<String> {
+        self.recent_text_bounded(lines, 2 * 1024 * 1024)
+    }
+
+    fn recent_text_bounded(&self, lines: Option<u32>, limit: usize) -> anyhow::Result<String> {
+        let (_, rows, scrollback) = self.geometry();
+        let count = lines.unwrap_or(u32::from(rows));
+        anyhow::ensure!((1..=10_000).contains(&count), "lines must be in 1..=10000");
+        let start = (u64::from(rows) + u64::from(scrollback)).saturating_sub(u64::from(count));
+        let mut index = 0;
+        let mut result = String::new();
+        let mut overflow = false;
+        self.visit_rows(|row| {
+            index += 1;
+            if index > start && !overflow {
+                overflow = !row.append_recent_text(&mut result, limit);
+            }
+        });
+        anyhow::ensure!(!overflow, "terminal text exceeds 2 MiB; request fewer rows");
+        Ok(result)
+    }
+
     pub(crate) fn text_for_hit(&self, (first, last): (i64, i64)) -> String {
         let snapshot = match self {
             Self::Snapshot(snapshot) => snapshot,
@@ -99,6 +121,46 @@ impl SearchCapture {
 }
 
 impl<'a> SearchRow<'a> {
+    /// Append one physical row without allocating trailing padding. Its
+    /// newline counts towards the byte limit; concealed glyphs occupy blanks.
+    fn append_recent_text(self, result: &mut String, limit: usize) -> bool {
+        let mut spaces = 0usize;
+        let mut glyph_text = String::new();
+        let mut fits = true;
+        self.visit_cells(false, |_, glyph| {
+            if !fits || glyph.spacer() {
+                return;
+            }
+            if glyph.hidden {
+                spaces += usize::from(glyph.columns);
+                return;
+            }
+            glyph_text.clear();
+            glyph.append_to(&mut glyph_text);
+            let visible = glyph_text.trim_end_matches(' ');
+            if !visible.is_empty() {
+                // Reserve the physical row's newline before appending text.
+                fits = result
+                    .len()
+                    .saturating_add(spaces)
+                    .saturating_add(visible.len())
+                    < limit;
+                if !fits {
+                    return;
+                }
+                result.extend(std::iter::repeat_n(' ', spaces));
+                result.push_str(visible);
+                spaces = 0;
+            }
+            spaces += glyph_text.len() - visible.len();
+        });
+        fits &= result.len() < limit;
+        if fits {
+            result.push('\n');
+        }
+        fits
+    }
+
     pub(crate) fn ascii_text(&self) -> Option<&'a str> {
         let RowSource::Snapshot(row) = &self.0 else {
             return None;
@@ -137,6 +199,84 @@ mod tests {
     use super::*;
     use crate::{Scroll, Size};
     use laztty_ghostty::CellWidth;
+
+    #[test]
+    fn recent_text_uses_the_latest_physical_rows_not_the_view_scroll_position() {
+        let mut terminal = Terminal::new(Size::new(12, 3).unwrap()).unwrap();
+        terminal.write("zero\r\none\r\ntwo\r\nthree\r\n界 e\u{301}\r\nlast".as_bytes());
+        terminal.scroll(Scroll::Delta(2));
+        let compact = terminal.search_capture().unwrap();
+        assert!(matches!(compact, SearchCapture::Snapshot(_)));
+        for capture in [
+            compact,
+            SearchCapture::Rendered(terminal.text_history().unwrap()),
+        ] {
+            assert_eq!(
+                capture.recent_text(None).unwrap(),
+                "three\n界 e\u{301}\nlast\n"
+            );
+            assert_eq!(capture.recent_text(Some(1)).unwrap(), "last\n");
+            assert_eq!(
+                capture.recent_text(Some(5)).unwrap(),
+                "one\ntwo\nthree\n界 e\u{301}\nlast\n"
+            );
+            assert!(capture.recent_text(Some(0)).is_err());
+            assert!(capture.recent_text(Some(10001)).is_err());
+        }
+    }
+
+    #[test]
+    fn recent_text_trims_physical_rows_masks_hidden_glyphs_and_bounds_utf8_output() {
+        let mut terminal = Terminal::new(Size::new(8, 3).unwrap()).unwrap();
+        terminal.write(
+            "0\r\n1\r\n2\r\n3\r\nabc     Z界\r\n\x1b[8m界e\u{301}\x1b[28mQ\x1b[41m  \x1b[0m"
+                .as_bytes(),
+        );
+        let compact = terminal.search_capture().unwrap();
+        assert!(matches!(compact, SearchCapture::Snapshot(_)));
+        let expected = "abc\nZ界\n   Q\n";
+        for capture in [
+            compact,
+            SearchCapture::Rendered(terminal.text_history().unwrap()),
+        ] {
+            assert_eq!(capture.recent_text(None).unwrap(), expected);
+            assert_eq!(
+                capture.recent_text_bounded(None, expected.len()).unwrap(),
+                expected
+            );
+            assert!(
+                capture
+                    .recent_text_bounded(None, expected.len() - 1)
+                    .is_err()
+            );
+            assert_eq!(capture.recent_text_bounded(Some(1), 5).unwrap(), "   Q\n");
+            assert!(capture.recent_text_bounded(Some(1), 4).is_err());
+        }
+        let mut blank = Terminal::new(Size::new(8, 2).unwrap()).unwrap();
+        blank.write(b"A\r\n");
+        let capture = blank.search_capture().unwrap();
+        assert_eq!(capture.recent_text_bounded(None, 3).unwrap(), "A\n\n");
+        assert!(capture.recent_text_bounded(None, 2).is_err());
+    }
+
+    #[test]
+    fn recent_text_accepts_two_mib_and_rejects_one_more_output_byte() {
+        let mut terminal = Terminal::new(Size::new(1024, 1).unwrap()).unwrap();
+        let full = "x".repeat(1023);
+        let line = format!("{full}\r\n");
+        let mut text = line.repeat(2047);
+        text.push_str(&full);
+        terminal.write(text.as_bytes());
+        let exact = terminal.search_capture().unwrap();
+        assert!(matches!(exact, SearchCapture::Snapshot(_)));
+        assert_eq!(
+            exact.recent_text(Some(2048)).unwrap().len(),
+            2 * 1024 * 1024
+        );
+        terminal.write(b"x");
+        let over = terminal.search_capture().unwrap();
+        assert!(over.recent_text(Some(2048)).is_err());
+    }
 
     #[test]
     fn snapshot_history_preserves_physical_rows_and_search_glyphs() {

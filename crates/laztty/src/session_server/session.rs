@@ -91,6 +91,7 @@ struct Live {
 }
 
 pub(super) struct Services {
+    pub scope: crate::session_pipe::Scope,
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
 }
@@ -127,6 +128,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.scope,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -230,8 +232,19 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
+            reply,
+            ControlReply::Closed {
+                session_ended: true
+            }
+        ) {
+            self.finish_close(guard)?;
+            return Ok(reply);
+        }
+        if matches!(
             &reply,
-            ControlReply::Created { .. }
+            ControlReply::Closed { .. }
+                | ControlReply::Activated { moved: true }
+                | ControlReply::Created { .. }
                 | ControlReply::Focused { moved: true }
                 | ControlReply::Resized { resized: true }
         ) {
@@ -242,7 +255,13 @@ impl Session {
             {
                 window.notify();
             }
-            self.save_layout(guard, matches!(reply, ControlReply::Created { .. }))?;
+            self.save_layout(
+                guard,
+                matches!(
+                    reply,
+                    ControlReply::Created { .. } | ControlReply::Closed { .. }
+                ),
+            )?;
         }
         Ok(reply)
     }

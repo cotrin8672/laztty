@@ -87,15 +87,11 @@ impl Live {
                 }
             }
             Command::ClosePane(pane) => {
-                let previous_tabs = tab_order(&self.mux);
-                let outcome = self.mux.close_pane(pane);
-                return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
+                return Ok((Reply::Ok, self.close_pane(pane)));
             }
             Command::CloseTab { pane } => {
                 if let Some(tab) = self.mux.tab_for_pane(pane) {
-                    let previous_tabs = tab_order(&self.mux);
-                    let outcome = self.mux.close_tab(tab);
-                    return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
+                    return Ok((Reply::Ok, self.close_tab(tab)));
                 }
             }
             Command::CloseTabById(id) => {

@@ -139,6 +139,7 @@ impl SpawnContext {
         clipboard: Clipboard,
         dnd: DndOutbox,
         resume: Arc<super::resume::Policy>,
+        scope: crate::session_pipe::Scope,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         launch.terminal_settings.validate()?;
@@ -146,6 +147,10 @@ impl SpawnContext {
         let mut env = environment(launch.env)?;
         env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
         env.push(("LAZTTY_SESSION_ID".into(), id.into()));
+        env.push((
+            "LAZTTY_SESSION_SCOPE".into(),
+            scope.environment_name().into(),
+        ));
         if let Some(executable) =
             crate::session_pipe::role_path(crate::session_pipe::Role::Client)?.to_str()
         {
@@ -589,6 +594,7 @@ mod tests {
             "laztty_session",
             "laztty_session_id",
             "laztty_pane_id",
+            "laztty_session_scope",
             "oSc7577_ToKeN",
         ]
         .into_iter()

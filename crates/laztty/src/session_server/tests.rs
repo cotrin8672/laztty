@@ -1389,6 +1389,7 @@ pub(crate) fn drop_fixture(
     }) = control(
         &mut client,
         wire::Control::Split {
+            select: false,
             pane_id: left_id,
             direction: laztty_session::Direction::Right,
             argv: command,
