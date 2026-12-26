@@ -7,7 +7,8 @@ from pathlib import Path
 import sys
 
 from . import fixture, pane_input, server
-from .window import api, bounds, check, kernel32, user32
+from .window import (WM_LBUTTONDOWN, WM_LBUTTONUP, api, bounds, check, kernel32, pack_point, post,
+                     user32)
 
 COLORS = {"file": (230, 251, 103), "missing": (44, 219, 154), "web": (243, 155, 131)}
 ROWS = {"file": 4, "missing": 8, "web": 12}
@@ -20,9 +21,7 @@ class CursorInfo(ct.Structure):
 
 get_cursor_info = api(user32, "GetCursorInfo", wt.BOOL, ct.POINTER(CursorInfo))
 load_cursor = api(user32, "LoadCursorW", wt.HANDLE, wt.HINSTANCE, ct.c_void_p)
-mouse_event = api(user32, "mouse_event", None, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, ct.c_size_t)
 IDC_HAND = 32649
-MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 
 
 def pointer_is_hand():
@@ -31,14 +30,16 @@ def pointer_is_hand():
     return bool(info.flags & 1) and info.cursor == load_cursor(None, ct.c_void_p(IDC_HAND))
 
 
-def press():
-    """Press with real input on the test desktop, after the hover is drawn.
+def press(window, point):
+    """Queue only the button messages once the real hover is drawn.
 
-    Posted button messages arrive with a synthetic pointer leave that drops
-    the click before the server's link reply; real input does not.
+    The aligned cursor already rests on the glyph and Windows delivered the
+    hover. A queued synthetic move here could be followed by a pointer leave
+    that drops the click before the server's link reply.
     """
-    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    location = pack_point(*point)
+    check(post(window.hwnd, WM_LBUTTONDOWN, 1, location))
+    check(post(window.hwnd, WM_LBUTTONUP, 0, location))
 
 
 def paths(case):
@@ -147,7 +148,7 @@ def run(case, entry, binaries, output, report):
                 window.until(lambda: (rect := bounds(window.capture(), COLORS[label])) and rect[3] > box[3],
                              f"{label} link underline after hovering")
                 report.setdefault("hand_cursor", {})[label] = pointer_is_hand()
-                press()
+                press(window, at)
                 return "hover-then-click"
 
             # Keep the real hosted input desktop active until the matching
