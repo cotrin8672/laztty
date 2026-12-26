@@ -88,6 +88,10 @@ impl Config {
     }
 }
 
+fn reload_force(force: bool, sidebar_disabled: bool) -> bool {
+    force || sidebar_disabled
+}
+
 impl AttachedWindow {
     pub(super) fn reload(&mut self, force: bool) {
         if self.options.config_path.is_none() {
@@ -98,7 +102,8 @@ impl AttachedWindow {
         {
             tracing::warn!("{error:#}");
         }
-        let result = self.apply_config(force);
+        let sidebar_disabled = self.sidebar_shared.borrow().disabled;
+        let result = self.apply_config(reload_force(force, sidebar_disabled));
         if result.is_ok()
             && let Some(watcher) = &mut self.config.watcher
         {
@@ -171,11 +176,17 @@ impl AttachedWindow {
             self.window.set_decorations(!new.resize_only);
         }
         apply_render_options(&mut self.visual.renderer, &new);
+        new.shell_handlers
+            .set_waker(Some(Self::script_waker(&self.output_proxy)));
+        new.shell_handlers.set_view(self.script_view.clone());
         self.zoom = zoom;
         if palette_changed && let Some(scene) = &mut self.scene {
             scene.clear_waiting();
         }
+        self.options.shell_handlers.close_exec();
         self.options = new;
+        self.sync_sidebar_config(true);
+        self.poll_script(Instant::now());
         self.cursor_color = None;
         self.shell_events.clear();
         self.modal.close_palette();
@@ -202,6 +213,13 @@ impl AttachedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_sidebar_forces_reload_even_when_config_is_unchanged() {
+        assert!(!reload_force(false, false));
+        assert!(reload_force(false, true));
+        assert!(reload_force(true, false));
+    }
 
     #[test]
     fn legacy_lua_notice_does_not_force_an_unchanged_reload() {

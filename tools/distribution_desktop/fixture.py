@@ -139,8 +139,10 @@ keymap.set("n", "<F12>", () => "pass");
 keymap.set("n", "<F12><F11>", "long");
 """ if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ DefaultSidebar }} from "laztty/defaults";
 
 config({{
+  sidebar: {{ render: DefaultSidebar }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
   window: {{

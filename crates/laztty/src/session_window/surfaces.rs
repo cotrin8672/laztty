@@ -55,7 +55,7 @@ impl Surfaces {
         !handoff && !self.captured()
     }
 
-    fn captured(&self) -> bool {
+    pub(super) fn captured(&self) -> bool {
         self.buttons != 0 && self.focused.is_some()
     }
 

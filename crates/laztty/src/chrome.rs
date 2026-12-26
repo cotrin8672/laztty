@@ -1,22 +1,17 @@
-//! Window chrome on the backdrop, outside the pane cards: the tab sidebar and
-//! the title bar that the top edge reveals with the window buttons.
+//! Window chrome: the title bar and caption buttons revealed at the top edge.
 //!
 //! The reveal draws a foreground mask band over the top of the terminal area
-//! instead of shifting or resizing the grid, so terminal cards, splits,
-//! sidebar rows, and the PTY stay fixed throughout the animation. Hit testing
-//! reads the layout of the last painted frame. Cells and shapes are rebuilt
-//! only when their inputs change; the renderer keeps each layer's GPU
-//! resources.
+//! instead of shifting or resizing the grid, so terminal cards, splits, and
+//! the PTY stay fixed throughout the animation. Hit testing reads the layout
+//! of the last painted frame. Shapes are rebuilt only when their inputs
+//! change; the renderer keeps each layer's GPU resources.
 mod layout;
-mod sidebar;
 mod title_bar;
 mod win32;
 
-use crate::status_line::{StatusLineOptions, TabLabel};
 use layout::{DISMISS_DELAY, Layout, REVEAL_DIP, Reveal, SETTLE_LIMIT, buttons_width, dips};
-use laztty_render::{ChromeCells, ChromeLayer, ChromePlacement, Renderer};
+use laztty_render::{ChromeLayer, ChromePlacement, Renderer};
 use laztty_terminal_api::Rgb;
-use sidebar::{SidebarKey, sidebar_cells, sidebar_shapes};
 use std::time::{Duration, Instant};
 use title_bar::{ButtonsKey, button_shapes, title_bar_shapes};
 use windows_sys::Win32::Foundation::POINT;
@@ -25,10 +20,8 @@ pub(crate) use win32::{cursor_in_client, press_window_button};
 
 #[cfg(test)]
 use {
-    layout::{REVEAL_DURATION, SidebarLayout},
+    layout::REVEAL_DURATION,
     laztty_render::ChromeShape,
-    laztty_terminal_api::Cell,
-    sidebar::{HOVER_PILL_ALPHA, PILL_RADIUS_DIP, SELECTED_PILL_ALPHA, STATUS_OK, sidebar_titles},
     title_bar::{BUTTON_HOVER_ALPHA, CLOSE_HOVER, CLOSE_HOVER_ICON},
 };
 
@@ -41,13 +34,10 @@ pub(crate) enum WindowButton {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChromeHit {
-    Tab(usize),
     Button(WindowButton),
 }
 
-pub(crate) struct ChromeFrame<'a> {
-    pub tabs: &'a [TabLabel],
-    pub options: StatusLineOptions,
+pub(crate) struct ChromeFrame {
     pub foreground: Rgb,
     pub dpi: u32,
     pub maximized: bool,
@@ -61,12 +51,9 @@ pub(crate) struct WindowChrome {
     reveal: Reveal,
     layout: Option<Layout>,
     last_paint: Option<Instant>,
-    tab_rows: Vec<usize>,
-    sidebar_key: Option<SidebarKey>,
     title_bar_key: Option<(u32, u32)>,
     buttons_key: Option<ButtonsKey>,
     hover: Option<WindowButton>,
-    hovered_tab: Option<usize>,
     pressed: Option<WindowButton>,
     title_bar: bool,
     animate: bool,
@@ -78,7 +65,7 @@ impl WindowChrome {
         &mut self,
         renderer: &mut Renderer,
         client: (u32, u32),
-        frame: ChromeFrame<'_>,
+        frame: ChromeFrame,
         now: Instant,
     ) {
         self.title_bar = frame.title_bar;
@@ -94,13 +81,6 @@ impl WindowChrome {
         let offset = (self.reveal.progress(now) * band as f32).round() as u32;
         renderer.set_chrome_overlay(offset);
         let layout = Layout::new(renderer, client, frame.dpi, offset);
-        self.place_sidebar(
-            renderer,
-            &layout,
-            frame.tabs,
-            frame.options,
-            frame.foreground,
-        );
         self.place_title_bar(renderer, &layout);
         let buttons = (offset > 0).then(|| {
             let key = ButtonsKey {
@@ -135,79 +115,6 @@ impl WindowChrome {
         self.last_paint = Some(now);
     }
 
-    fn place_sidebar(
-        &mut self,
-        renderer: &mut Renderer,
-        layout: &Layout,
-        tabs: &[TabLabel],
-        options: StatusLineOptions,
-        foreground: Rgb,
-    ) {
-        let Some(sidebar) = layout.sidebar.filter(|_| !tabs.is_empty()) else {
-            self.tab_rows.clear();
-            self.sidebar_key = None;
-            renderer.place_chrome(ChromeLayer::Sidebar, None);
-            return;
-        };
-        let metrics = sidebar.metrics;
-        let stale = self.sidebar_key.as_ref().is_none_or(|key| {
-            key.metrics != metrics
-                || key.cell != layout.cell
-                || key.options != options
-                || key.foreground != foreground
-                || key.hovered_tab != self.hovered_tab
-                || key.tabs != tabs
-        });
-        if stale {
-            let (cells, tab_rows) = sidebar_cells(
-                tabs,
-                metrics.title_cols,
-                metrics.rows,
-                options,
-                foreground,
-                self.hovered_tab,
-            );
-            let shapes = sidebar_shapes(tabs, metrics, foreground, self.hovered_tab);
-            self.tab_rows = tab_rows;
-            self.sidebar_key = Some(SidebarKey {
-                tabs: tabs.to_vec(),
-                metrics,
-                cell: layout.cell,
-                options,
-                foreground,
-                hovered_tab: self.hovered_tab,
-            });
-            renderer.set_chrome_shapes(ChromeLayer::Sidebar, shapes);
-            if !self.tab_rows.is_empty() {
-                renderer.set_chrome_cells(
-                    ChromeLayer::Sidebar,
-                    ChromeCells {
-                        cols: metrics.title_cols,
-                        rows: self.tab_rows.len() as u16,
-                        offset: (
-                            metrics.text_offset_x() as i32,
-                            metrics.text_offset_y(layout.cell.1) as i32,
-                        ),
-                        row_stride: metrics.stride(),
-                        cells,
-                    },
-                );
-            }
-        }
-        renderer.place_chrome(
-            ChromeLayer::Sidebar,
-            (!self.tab_rows.is_empty()).then_some(ChromePlacement {
-                origin: (sidebar.x, sidebar.y),
-                clip: [
-                    u32::try_from(sidebar.x.max(0)).unwrap_or(0),
-                    0,
-                    metrics.width,
-                    layout.bottom,
-                ],
-            }),
-        );
-    }
-
     fn place_title_bar(&mut self, renderer: &mut Renderer, layout: &Layout) {
         let width = layout.bar_width();
         if layout.offset == 0 || width == 0 {
@@ -230,11 +137,7 @@ impl WindowChrome {
 
     pub(crate) fn hit(&self, point: POINT) -> Option<ChromeHit> {
         let layout = self.layout.as_ref()?;
-        if let Some(button) = layout.button_at(point) {
-            return Some(ChromeHit::Button(button));
-        }
-        let row = layout.sidebar_row(point)?;
-        self.tab_rows.get(row).map(|&tab| ChromeHit::Tab(tab))
+        layout.button_at(point).map(ChromeHit::Button)
     }
 
     /// The revealed title bar around the buttons drags the window like a caption.
@@ -265,15 +168,11 @@ impl WindowChrome {
         let Some(layout) = self.layout else {
             return false;
         };
-        let hovered_tab = point
-            .and_then(|point| layout.sidebar_row(point))
-            .and_then(|row| self.tab_rows.get(row).copied());
-        let mut changed = std::mem::replace(&mut self.hovered_tab, hovered_tab) != hovered_tab;
         if !self.title_bar {
-            return changed;
+            return false;
         }
         let hover = point.and_then(|point| layout.button_at(point));
-        changed |= std::mem::replace(&mut self.hover, hover) != hover;
+        let mut changed = std::mem::replace(&mut self.hover, hover) != hover;
         let zone = if self.reveal.open() {
             layout.hold
         } else {
@@ -328,10 +227,9 @@ impl WindowChrome {
         self.pressed = None;
     }
 
-    /// Forget the open title bar and sidebar hover, e.g. while minimized.
+    /// Forget the open title bar, e.g. while minimized.
     pub(crate) fn reset(&mut self) {
         self.reset_title_bar();
-        self.hovered_tab = None;
     }
 
     fn target_offset(&self, now: Instant) -> Option<u32> {

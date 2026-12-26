@@ -13,6 +13,7 @@ REQUIRED_FILES = (
     "OpenConsole.exe",
     "conpty.dll",
     "types/laztty.d.ts",
+    "types/defaults.tsx",
     "types/tsconfig.json",
     "ConPTY-LICENSE.txt",
     "Ghostty-VT-LICENSE.txt",

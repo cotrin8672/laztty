@@ -101,6 +101,8 @@ impl Scene {
                     program_status: label.program_status,
                     progress: label.progress,
                     ssh_host: label.ssh_host,
+                    id: label.id,
+                    title: label.title,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -185,6 +187,77 @@ impl Scene {
             waiting,
             labels,
         })
+    }
+
+    pub(super) fn script_view(
+        &self,
+        session_name: Option<&str>,
+        focused: bool,
+    ) -> crate::config::ScriptView {
+        let tabs = self
+            .labels
+            .iter()
+            .map(|label| crate::config::ScriptTab {
+                id: label.id.unwrap_or(label.index as u64),
+                index: label.index,
+                active: label.active,
+                title: label
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| label.directory.clone()),
+                cwd: label.directory.clone(),
+                program: label.program.clone(),
+                ssh_host: label.ssh_host.clone(),
+                status: label.program_status.clone(),
+                progress: label
+                    .progress
+                    .map(|progress| crate::config::ScriptProgress {
+                        state: match progress.state {
+                            laztty_terminal_api::ProgressState::Normal => "normal",
+                            laztty_terminal_api::ProgressState::Error => "error",
+                            laztty_terminal_api::ProgressState::Indeterminate => "indeterminate",
+                            laztty_terminal_api::ProgressState::Paused => "paused",
+                        },
+                        percent: progress.percent,
+                    }),
+            })
+            .collect();
+        let active_label = self.labels.get(self.tab);
+        let active_frame = self.active_frame();
+        let active_pane = active_label.map(|label| crate::config::ScriptPane {
+            id: self.active,
+            title: active_frame
+                .map(|frame| frame.title.clone())
+                .or_else(|| label.title.clone())
+                .unwrap_or_default(),
+            cwd: active_frame
+                .and_then(|frame| frame.directory.as_ref().map(|path| path.to_string()))
+                .unwrap_or_else(|| label.directory.clone()),
+            program: label.program.clone(),
+            ssh_host: label.ssh_host.clone(),
+            user_vars: active_frame
+                .map(|frame| {
+                    frame
+                        .user_vars
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+        crate::config::ScriptView {
+            session_name: session_name.unwrap_or("").to_owned(),
+            active_tab: active_label.map(|_| self.tab),
+            tabs,
+            active_pane,
+            focused,
+            cols: self.grid.0,
+            rows: self.grid.1,
+        }
+    }
+
+    pub(super) fn labels(&self) -> &[TabLabel] {
+        &self.labels
     }
 
     pub fn pane(&self, id: u64) -> Option<&Pane> {
@@ -359,6 +432,7 @@ impl AttachedWindow {
             self.hide_surfaces();
             self.cancel_program_prompt();
             self.cancel_wheel();
+            self.hide_sidebar_ui();
             crate::window_state::reset_minimized_motion(
                 &mut self.chrome,
                 &mut self.blink,
@@ -369,6 +443,7 @@ impl AttachedWindow {
             return Ok(());
         }
         self.refresh_title();
+        self.place_sidebar_ui();
         let Some(scene) = &self.scene else {
             return Ok(());
         };
@@ -399,8 +474,6 @@ impl AttachedWindow {
         panes.extend_from_slice(scene.waiting_frames(&self.options.palette));
         self.draw_input_overlay(scene.active, &mut panes);
         let chrome_frame = crate::chrome::ChromeFrame {
-            tabs: &scene.labels,
-            options: self.options.status_line,
             foreground: scene.chrome_foreground(&self.options.palette),
             dpi: self.size.2,
             maximized: self.window.is_maximized(),
@@ -487,6 +560,7 @@ impl AttachedWindow {
         } else {
             self.schedule_present_retry();
         }
+        self.run_script_pending(None);
         Ok(())
     }
 

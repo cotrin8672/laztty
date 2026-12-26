@@ -1,5 +1,3 @@
-#[cfg(feature = "client")]
-use laztty_terminal_api::Rgb;
 use laztty_terminal_api::{Cell, SmolStr};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -24,29 +22,5 @@ fn set_glyph(span: &mut [Cell], glyph: &str) {
     span[0].wide = span.len() == 2;
     if let Some(spacer) = span.get_mut(1) {
         spacer.wide_spacer = true;
-    }
-}
-
-#[cfg(feature = "client")]
-pub struct Row {
-    pub cells: Vec<Cell>,
-    pub pos: usize,
-}
-
-#[cfg(feature = "client")]
-impl Row {
-    pub fn push(&mut self, text: &str, fg: Rgb, bg: Rgb, bold: bool) {
-        self.pos += write_text(&mut self.cells[self.pos..], text, |span| {
-            paint(span, fg, bg, bold)
-        });
-    }
-}
-
-#[cfg(feature = "client")]
-fn paint(span: &mut [Cell], fg: Rgb, bg: Rgb, bold: bool) {
-    span[0].fg = fg;
-    span[0].bold = bold;
-    for cell in span {
-        cell.bg = bg;
     }
 }

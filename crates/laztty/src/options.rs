@@ -52,7 +52,9 @@ pub struct Options {
     default_config_path: Option<PathBuf>,
     pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
+    #[allow(dead_code)]
     pub status_line: crate::status_line::StatusLineOptions,
+    pub sidebar_width: Option<u16>,
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
@@ -270,6 +272,7 @@ impl Options {
             config_error,
             start_maximized: cfg.start_maximized,
             status_line: cfg.status_line,
+            sidebar_width: cfg.sidebar_width,
             initial_grid: (cfg.initial_cols, cfg.initial_rows),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate,

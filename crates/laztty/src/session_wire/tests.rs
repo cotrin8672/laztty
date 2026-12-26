@@ -308,6 +308,8 @@ fn binary_wire_roundtrip_avoids_base64_and_rejects_corrupt_cbor() {
                 percent: Some(50),
             }),
             ssh_host: Some("dev".into()),
+            id: Some(1),
+            title: Some("pwsh".into()),
         }],
         panes: Vec::new(),
         scroll_ack: Some(ScrollAck {
@@ -350,6 +352,8 @@ fn tab_summary_wire_json_omits_optional_progress_and_ssh_host() {
         program_status: None,
         progress: None,
         ssh_host: None,
+        id: None,
+        title: None,
     };
     let json = serde_json::to_string(&minimal).unwrap();
     assert_eq!(
