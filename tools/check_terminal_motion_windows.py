@@ -108,6 +108,7 @@ def run(binary, case, output, report):
     split = "left" if mirror else "right"
     second_split = "up" if mirror else "down"
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 
 config({{
 
@@ -116,10 +117,11 @@ config({{
   font: {{ family: "Consolas", size: 12 }},
   window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
   cursor: {{ style: "block", blink: false }},
-  colors: {{
+  theme: {{
+    ...lazttyDark,
     background: "#17283f",
     foreground: "#efefef",
-    cursorBg: "#fd3fa9",
+    cursor: "#fd3fa9",
     cursorBorder: "#fd3fa9",
   }},
 }});
