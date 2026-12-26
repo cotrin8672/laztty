@@ -462,6 +462,7 @@ fn denied_osc52_write_is_drained_but_manual_copy_is_retained() {
                 notice: None,
                 clipboard_read: None,
                 program_prompt: None,
+                view_action: None,
             },
         )
         .unwrap();
