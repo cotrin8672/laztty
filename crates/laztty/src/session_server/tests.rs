@@ -750,6 +750,108 @@ fn followed_input_reaches_the_tab_selected_just_before_it() {
 }
 
 #[test]
+fn tab_labels_report_ids_and_titles_and_close_by_id_closes_a_hidden_tab() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    let first = harness.snapshot(&mut view);
+    assert_eq!(first.labels.len(), 1);
+    assert!(first.labels[0].id.is_some());
+    assert!(first.labels[0].title.is_some());
+    let first_id = first.labels[0].id.unwrap();
+    harness.command(&mut view, Some(first.layout_revision), Command::NewTab);
+    harness.wait(&mut view, ready_pid);
+    let second = harness.snapshot(&mut view);
+    assert_eq!(second.labels.len(), 2);
+    assert_eq!(second.labels[0].id, Some(first_id));
+    assert_ne!(second.labels[1].id, Some(first_id));
+    assert!(second.labels[1].title.is_some());
+    // Tab 0 is hidden now; closing it by ID must still close that tab.
+    harness.command(
+        &mut view,
+        Some(second.layout_revision),
+        Command::CloseTabById(first_id),
+    );
+    let after = harness.snapshot(&mut view);
+    assert_eq!(after.tabs, 1);
+    assert_eq!(after.labels.len(), 1);
+    assert_ne!(after.labels[0].id, Some(first_id));
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn focus_by_id_selects_that_tab_after_an_earlier_tab_closes() {
+    let harness = Harness::new();
+    let mut view = None;
+    harness.ok(
+        &mut view,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    harness.wait(&mut view, ready_pid);
+    for _ in 0..2 {
+        let layout = harness.snapshot(&mut view).layout_revision;
+        harness.command(&mut view, Some(layout), Command::NewTab);
+        harness.wait(&mut view, ready_pid);
+    }
+    let listed = harness.snapshot(&mut view);
+    let ids: Vec<u64> = listed
+        .labels
+        .iter()
+        .map(|label| label.id.unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    // Another connection closes the first tab after this list was taken.
+    harness.command(
+        &mut view,
+        Some(listed.layout_revision),
+        Command::CloseTabById(ids[0]),
+    );
+    // The list still puts the middle tab at index 1, which now names the
+    // last tab. An index from that list is refused as stale...
+    assert!(
+        harness
+            .server
+            .request(
+                &mut view,
+                Request::Command {
+                    layout: Some(listed.layout_revision),
+                    command: Command::FocusTab(1),
+                },
+                std::process::id(),
+            )
+            .is_err()
+    );
+    // ...while the ID still names the middle tab.
+    harness.command(
+        &mut view,
+        Some(listed.layout_revision),
+        Command::FocusTabById(ids[1]),
+    );
+    let after = harness.snapshot(&mut view);
+    assert_eq!(after.tabs, 2);
+    let active = after
+        .labels
+        .iter()
+        .position(|label| label.id == Some(ids[1]))
+        .expect("the middle tab is still open");
+    assert_eq!(after.tab, active);
+    // A tab that is gone is ignored rather than mapped to another index.
+    harness.command(&mut view, None, Command::FocusTabById(ids[0]));
+    assert_eq!(harness.snapshot(&mut view).tab, active);
+    harness.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
 fn background_tab_pty_output_keeps_foreground_view_revision_unchanged() {
     let harness = Harness::new();
     let mut view = None;

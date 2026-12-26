@@ -21,18 +21,51 @@ declare module "laztty" {
   export function config(options: Config): void;
 
   /**
+   * アクションを実行する。
+   * 設定ファイルの読み込み後にだけ呼べる。タイマーや `await` の後など、戻り値を返せない場所で使う。
+   * 実行は呼び出しが終わった後、順番に行う。
+   * @param action 実行するアクション。
+   */
+  export function run(action: Action): void;
+
+  /**
    * イベントハンドラを登録する。
    * 設定ファイルの評価中にだけ呼べる。複数登録でき、戻り値を呼ぶとその登録だけを解除する。
    * ハンドラはアクションを返すとそれを実行し、`undefined` を返すと何もしない。`null` はエラーになる。
-   * ハンドラは Promise を返せない。実行時間の上限は 1 回 100 ms。
+   * `async` 関数も渡せる。`async` 関数の中でアクションを実行するときは {@link run} を使う。実行時間の上限は `script.timeLimit`（既定 10 ms）。
    * @param name イベント名。
    * @param handler イベント受信時に呼ばれるハンドラ。
    * @returns 登録を解除する関数。
    */
   export function on<K extends keyof Events>(
     name: K,
-    handler: (event: Events[K]) => Action | void,
+    handler: (event: Events[K]) => Action | void | Promise<void>,
   ): () => void;
+
+  /**
+   * 外部コマンドをシェルを介さずに実行する。
+   * 設定を開いているウィンドウごとに実行される。
+   * `await` せずに放置しても端末は止まらない。
+   * コマンドが見つからない場合と timeout を超えた場合は Promise が失敗する（reject）。
+   * コマンドが 0 以外で終了しても失敗にはならず、code で分かる。
+   * 同時実行は 8 件、待ち行列は 256 件まで。標準出力・標準エラーはそれぞれ 1 MiB を超えると失敗する。
+   * @param command 実行ファイルと引数。先頭は実行ファイル。
+   * @param options 実行オプション。
+   * @returns 終了コードと標準出力・標準エラー出力。
+   */
+  export function exec(
+    command: readonly string[],
+    options?: {
+      /** 作業フォルダー。 @defaultValue 未指定 */
+      cwd?: string;
+      /** 追加の環境変数（最大 256 件）。 @defaultValue 未指定 */
+      env?: Readonly<Record<string, string>>;
+      /** 標準入力へ渡す文字列（最大 1 MiB）。 @defaultValue 未指定 */
+      stdin?: string;
+      /** タイムアウト（ミリ秒）。範囲: 1 以上の整数。 @defaultValue 10000 */
+      timeout?: number;
+    },
+  ): Promise<{ code: number; stdout: string; stderr: string }>;
 
   /** 端末出力の色方針。 */
   export type ColorOutput = "auto" | "always" | "never";
@@ -249,7 +282,7 @@ declare module "laztty" {
        * アプリの再開候補の保存と復旧時の扱い。
        * `"off"` で復旧すると保存済みの再開候補は失効する。
        * 関数を実行するのは `session recover` を起動したウィンドウだけ。
-       * 関数は 1 回 100 ms 以内に戻り値を返し、Promise を返せない。
+       * 関数は 1 回 `script.timeLimit`（既定 10 ms）以内に戻り値を返し、Promise を返せない。
        * @defaultValue `"off"`
        * 範囲: `"off"` | `"ask"` | ResumeRules | ((candidate: ResumeCandidate) => "ask" | "skip")
        * 反映: 通常権限のローカルセッションの作成時・復旧時
@@ -474,6 +507,49 @@ declare module "laztty" {
        */
       storageMiB?: number;
     };
+
+    /**
+     * 左サイドバーの設定。省略するとサイドバーなしで余白も取らない。
+     * @defaultValue 未指定（サイドバーなし、余白も取らない）
+     * 反映: 各ウィンドウの起動・再読み込み時
+     */
+    sidebar?: Sidebar;
+
+    /**
+     * スクリプトの実行制限。
+     * @defaultValue 各項目の既定値
+     * 反映: 各ウィンドウの起動・再読み込み時
+     */
+    script?: {
+      /**
+       * 設定の読み込みと各コールバック（キー関数・イベント・タイマー・サイドバーの描画・再開関数）に使う CPU 時間の上限（ミリ秒）。
+       * 長くすると、その間は画面と入力が止まる。
+       * @defaultValue 10
+       * 範囲: 整数 5〜1000
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      timeLimit?: number;
+    };
+  }
+
+  /**
+   * 左サイドバーの定義。
+   */
+  export interface Sidebar {
+    /**
+     * サイドバーの幅（端末のセル数）。表示時は最小 8 列で、端末に 40 列を残せない幅では隠れる。
+     * @defaultValue 24
+     * 範囲: 整数 8〜65535
+     * 反映: 各ウィンドウの起動・再読み込み時
+     */
+    width?: number;
+    /**
+     * サイドバーの内容を返す関数。
+     * `tabs`・`panes`・`session`・`window` の状態が変わったとき、およびタイマー・exec・onPress・onHover・イベントの処理が終わったときに描き直す。
+     * @defaultValue なし（必須）
+     * @returns サイドバーに描画する UI ノード。
+     */
+    render: () => UiNode;
   }
 
   /** アクションを生成する関数。 */
@@ -619,7 +695,7 @@ declare module "laztty" {
   /**
    * キー入力時に呼ばれるハンドラ。
    * アクションを返すと実行し、`"pass"` を返すとキーをペインへ送る。
-   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は 1 回 100 ms。
+   * `undefined` を返すとキーを消費する。`null` はエラーになる。Promise は返せない。実行時間の上限は `script.timeLimit`（既定 10 ms）。
    */
   export type KeyHandler = (event: { pane: Pane }) => Action | "pass" | void;
 
@@ -691,24 +767,357 @@ declare module "laztty" {
   /** キーマップ API の実体。 */
   export const keymap: Keymap;
 
-  /** イベント時点のペイン情報。 */
-  export interface Pane {
-    /** ペインの ID。 */
-    readonly id: number;
-    /** その時点でペインのプログラムが設定しているユーザー変数（OSC 1337;SetUserVar の値）。 */
-    readonly userVars: Readonly<Record<string, string>>;
+  /** タブの進捗表示（OSC 9;4 など）。 */
+  export interface Progress {
+    /** 進捗の状態。 */
+    readonly state: "normal" | "error" | "indeterminate" | "paused";
+    /** 進捗の割合（0〜100）。割合が分からないときは無い。 */
+    readonly percent?: number;
   }
 
   /**
+   * タブの状態。
+   * `title`・`cwd`・`program`・`sshHost`・`status`・`progress` は選択中のペインの値。
+   */
+  export interface Tab {
+    /** タブの ID。 */
+    readonly id: number;
+    /** タブの番号（0 始まり）。`action.activateTab()` に渡せる。 */
+    readonly index: number;
+    /** アクティブなタブか。 */
+    readonly active: boolean;
+    /** 選択中のペインのタイトル。 */
+    readonly title: string;
+    /** 選択中のペインの作業フォルダー。 */
+    readonly cwd: string;
+    /** 選択中のペインの実行プログラム。 */
+    readonly program: string;
+    /** SSH 接続先のホスト名（SSH ペインのとき）。 */
+    readonly sshHost?: string;
+    /** プログラムが OSC 7501 で知らせた状態の表示用文字列。値の形式は決まっていないので、条件判定には使わない。 */
+    readonly status?: string;
+    /** 選択中のペインの進捗。 */
+    readonly progress?: Progress;
+    /** このタブをアクティブにする。 */
+    activate(): void;
+    /**
+     * このタブを閉じる。
+     * @param options 確認の設定。
+     */
+    close(options?: {
+      /** 閉じる前に確認するか。 @defaultValue true */
+      confirm?: boolean;
+    }): void;
+  }
+
+  /**
+   * ペインの状態。
+   */
+  export interface Pane {
+    /** ペインの ID。 */
+    readonly id: number;
+    /** ペインのタイトル。 */
+    readonly title: string;
+    /** 作業フォルダー。 */
+    readonly cwd: string;
+    /** 実行プログラム。 */
+    readonly program: string;
+    /** SSH 接続先のホスト名（SSH ペインのとき）。 */
+    readonly sshHost?: string;
+    /** ペインのユーザー変数（OSC 1337;SetUserVar で設定された値）。 */
+    readonly userVars: Readonly<Record<string, string>>;
+  }
+
+  /** タブ状態の取得 API。 */
+  export interface TabsApi {
+    /**
+     * 全タブの状態を同期で返す。
+     * @returns タブの一覧。
+     */
+    list(): readonly Tab[];
+    /**
+     * アクティブなタブを同期で返す。
+     * @returns アクティブなタブ。なければ `undefined`。
+     */
+    active(): Tab | undefined;
+  }
+
+  /** ペイン状態の取得 API。 */
+  export interface PanesApi {
+    /**
+     * アクティブなペインを同期で返す。
+     * @returns アクティブなペイン。なければ `undefined`。
+     */
+    active(): Pane | undefined;
+  }
+
+  /** セッションの状態。 */
+  export interface SessionState {
+    /** セッション名。 */
+    readonly name: string;
+  }
+
+  /** ウィンドウの状態。 */
+  export interface WindowState {
+    /** このウィンドウにフォーカスがあるか。 */
+    readonly focused: boolean;
+    /** 端末の列数。 */
+    readonly cols: number;
+    /** 端末の行数。 */
+    readonly rows: number;
+  }
+
+  /**
+   * タブ状態の取得 API。各ウィンドウが持つ値を同期で返す。
+   */
+  export const tabs: TabsApi;
+
+  /**
+   * ペイン状態の取得 API。各ウィンドウが持つ値を同期で返す。
+   */
+  export const panes: PanesApi;
+
+  /**
+   * セッションの状態。各ウィンドウが持つ値を同期で返す。
+   */
+  export const session: SessionState;
+
+  /**
+   * ウィンドウの状態。各ウィンドウが持つ値を同期で返す。
+   */
+  export const window: WindowState;
+
+  /**
    * イベント名とイベント内容の対応。
-   * どちらのイベントも、フォーカス中のウィンドウで選択中のペインだけが対象。
+   * `commandFinished` と `userVarChanged` は、フォーカス中のウィンドウで選択中のペインだけが対象。
    */
   export interface Events {
-    /** コマンドの終了通知。 */
+    /** コマンドの終了通知。フォーカス中のウィンドウで選択中のペインだけが対象。 */
     readonly commandFinished: { pane: Pane; exitCode: number };
-    /** ユーザー変数の変更通知。 */
+    /** ユーザー変数の変更通知。フォーカス中のウィンドウで選択中のペインだけが対象。 */
     readonly userVarChanged: { pane: Pane; name: string; value: string };
+    /** タブの一覧が変わったとき。 */
+    readonly tabsChanged: { tabs: readonly Tab[] };
+    /** フォーカスの状態が変わったとき。 */
+    readonly focusChanged: { focused: boolean };
   }
+  /**
+   * 不透明な UI ノード。JSX 要素の型でもある。
+   */
+  export type UiNode = { readonly __uiNode: unique symbol };
+
+  /**
+   * 子要素として渡せる値。
+   */
+  export type UiChild = UiNode | string | number | false | null | undefined;
+
+  /**
+   * 子要素の並び。
+   */
+  export type UiChildren = UiChild | readonly UiChildren[];
+
+  /**
+   * すべての UI 要素に共通する props。
+   */
+  export interface BoxProps {
+    /** 要素を識別するキー。 */
+    key?: string | number;
+    /** 幅（論理ピクセル、`"full"`、または `"50%"` のようなパーセント）。 */
+    w?: number | "full" | `${number}%`;
+    /** 高さ（論理ピクセル、`"full"`、または `"50%"` のようなパーセント）。 */
+    h?: number | "full" | `${number}%`;
+    /** 最小幅（論理ピクセルまたはパーセント）。 */
+    minW?: number | `${number}%`;
+    /** 最大幅（論理ピクセルまたはパーセント）。 */
+    maxW?: number | `${number}%`;
+    /** 最小高さ（論理ピクセルまたはパーセント）。 */
+    minH?: number | `${number}%`;
+    /** 最大高さ（論理ピクセルまたはパーセント）。 */
+    maxH?: number | `${number}%`;
+    /** 余った空間を広げる比率。 */
+    grow?: number;
+    /** 空間が足りないときに縮む比率。 */
+    shrink?: number;
+    /** 全辺の余白（論理ピクセル）。 */
+    pad?: number;
+    /** 左右の余白（論理ピクセル）。 */
+    px?: number;
+    /** 上下の余白（論理ピクセル）。 */
+    py?: number;
+    /** 上の余白（論理ピクセル）。 */
+    pt?: number;
+    /** 右の余白（論理ピクセル）。 */
+    pr?: number;
+    /** 下の余白（論理ピクセル）。 */
+    pb?: number;
+    /** 左の余白（論理ピクセル）。 */
+    pl?: number;
+    /** 子要素の間隔（論理ピクセル）。 */
+    gap?: number;
+    /** 交差軸方向の配置。 */
+    align?: "center" | "start" | "end" | "stretch";
+    /** 主軸方向の配置。 */
+    justify?: "center" | "start" | "end" | "between";
+    /** 子要素を折り返すか。 */
+    wrap?: boolean;
+    /** 背景の塗り色。 */
+    fill?: Color;
+    /** ホバー時の塗り色。 */
+    hover?: Color;
+    /** 押下時の塗り色。 */
+    press?: Color;
+    /** 枠線の色。 */
+    border?: Color;
+    /**
+     * 枠線の幅（論理ピクセル）。
+     * @defaultValue 1
+     */
+    borderWidth?: number;
+    /** 角の丸み（論理ピクセル）。 */
+    radius?: number;
+    /** グラデーションの色（2〜16 色）。 */
+    gradient?: readonly [Color, Color, ...Color[]];
+    /** グラデーションの角度（度）。 */
+    angle?: number;
+    /** 不透明度（0〜1）。 */
+    opacity?: number;
+    /** 中身があふれたら縦にスクロールする。 */
+    scrollY?: boolean;
+    /**
+     * `key` を持つ要素を表示範囲へスクロールする。
+     * `false` から `true` に変わったとき、または対象の要素が変わったときだけスクロールする。
+     * @defaultValue false
+     */
+    scrollIntoView?: boolean;
+    /** 親に対する固定位置（論理ピクセル）。 */
+    pin?: {
+      /** 左からの距離（論理ピクセル）。 */
+      left?: number;
+      /** 上からの距離（論理ピクセル）。 */
+      top?: number;
+      /** 右からの距離（論理ピクセル）。 */
+      right?: number;
+      /** 下からの距離（論理ピクセル）。 */
+      bottom?: number;
+    };
+    /** アクセシビリティ上の役割。 */
+    role?: string;
+    /** 読み上げやツールチップに使うラベル。 */
+    label?: string;
+    /** 補足説明。 */
+    help?: string;
+    /** 選択状態か。 */
+    selected?: boolean;
+    /** 操作を無効にするか。 */
+    disabled?: boolean;
+    /**
+     * 押されたときの処理。
+     * Action を返すと実行される。`async` 関数も渡せる。
+     * `async` 関数の中でアクションを実行するときは {@link run} を使う。
+     */
+    onPress?: () => Action | void | Promise<void>;
+    /**
+     * ホバー状態が変わったときの処理。
+     * 処理が終わったときに描き直す。
+     * @param e ホバー状態。
+     */
+    onHover?: (e: { entered: boolean }) => void;
+  }
+
+  /**
+   * `text` 要素の props。共通 props に文字の指定を加える。
+   */
+  export interface TextProps extends BoxProps {
+    /** 文字サイズ（論理ピクセル）。 */
+    size?: number;
+    /** 文字の太さ。数値は 100〜900。 */
+    weight?: number | "regular" | "medium" | "semibold" | "bold";
+    /** 文字色。 */
+    color?: Color;
+    /** 等幅フォントで描画するか。 */
+    mono?: boolean;
+    /** 行の高さ（論理ピクセル）。 */
+    lineHeight?: number;
+    /** 文字間隔（論理ピクセル）。 */
+    tracking?: number;
+    /** 収まらない文字を省略するか。 */
+    truncate?: boolean;
+    /** 最大行数。 */
+    maxLines?: number;
+    /** 文字の揃え方。 */
+    textAlign?: "left" | "center" | "right";
+  }
+}
+
+/**
+ * JSX の型定義。
+ * 要素は `col`・`row`・`box`・`text`・`spacer` だけ。
+ */
+declare namespace JSX {
+  /**
+   * JSX 要素の型。
+   */
+  type Element = import("laztty").UiNode;
+
+  /**
+   * JSX の属性共通の型。
+   */
+  interface IntrinsicAttributes {
+    /** 要素を識別するキー。 */
+    key?: string | number;
+  }
+
+  /**
+   * `children` 属性に子要素を渡すことを示す。
+   */
+  interface ElementChildrenAttribute {
+    children: {};
+  }
+
+  /**
+   * 組み込み要素の props。
+   */
+  interface IntrinsicElements {
+    /** 子要素を縦に並べる。 */
+    col: import("laztty").BoxProps & {
+      /** 子要素。 */
+      children?: import("laztty").UiChildren;
+    };
+    /** 子要素を横に並べる。 */
+    row: import("laztty").BoxProps & {
+      /** 子要素。 */
+      children?: import("laztty").UiChildren;
+    };
+    /** 枠付きの箱。 */
+    box: import("laztty").BoxProps & {
+      /** 子要素。 */
+      children?: import("laztty").UiChildren;
+    };
+    /** 文字を描画する。 */
+    text: import("laztty").TextProps & {
+      /** 子要素。 */
+      children?: import("laztty").UiChildren;
+    };
+    /** 余白を確保する。 */
+    spacer: import("laztty").BoxProps;
+  }
+}
+
+/**
+ * 既定のサイドバーとタブ一覧の UI。
+ */
+declare module "laztty/defaults" {
+  /**
+   * 既定のサイドバーを返す。
+   * @returns サイドバーの UI ノード。
+   */
+  export function DefaultSidebar(): import("laztty").UiNode;
+
+  /**
+   * タブ一覧を返す。
+   * @returns タブ一覧の UI ノード。
+   */
+  export function TabList(): import("laztty").UiNode;
 }
 
 /**
@@ -731,3 +1140,31 @@ declare const console: {
    */
   error(...data: readonly unknown[]): void;
 };
+
+/**
+ * 指定時間後に 1 回だけ処理を実行する。
+ * @param handler 実行する処理。
+ * @param timeout 待ち時間（ミリ秒）。
+ * @returns タイマーの ID。
+ */
+declare function setTimeout(handler: () => void | Promise<void>, timeout?: number): number;
+
+/**
+ * `setTimeout` のタイマーを解除する。
+ * @param id タイマーの ID。
+ */
+declare function clearTimeout(id: number): void;
+
+/**
+ * 指定間隔で繰り返し処理を実行する。
+ * @param handler 実行する処理。
+ * @param timeout 間隔（ミリ秒）。
+ * @returns タイマーの ID。
+ */
+declare function setInterval(handler: () => void | Promise<void>, timeout?: number): number;
+
+/**
+ * `setInterval` のタイマーを解除する。
+ * @param id タイマーの ID。
+ */
+declare function clearInterval(id: number): void;

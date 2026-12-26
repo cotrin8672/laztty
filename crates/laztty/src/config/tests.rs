@@ -676,6 +676,9 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "images",
             "allowLocalMedia",
             "storageMiB",
+            "sidebar",
+            "script",
+            "timeLimit",
         ])
     );
     assert_eq!(
@@ -704,6 +707,10 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "userVarChanged",
             "name",
             "value",
+            "tabsChanged",
+            "tabs",
+            "focusChanged",
+            "focused",
         ])
     );
 }
@@ -723,20 +730,22 @@ fn markdown_files(directory: &Path, output: &mut Vec<PathBuf>) {
     }
 }
 
-fn ts_blocks(markdown: &str) -> Vec<String> {
+fn ts_blocks(markdown: &str) -> Vec<(bool, String)> {
     let mut blocks = Vec::new();
-    let mut current = None::<String>;
+    let mut current: Option<(bool, String)> = None;
     for line in markdown.lines() {
-        if let Some(block) = &mut current {
+        if let Some((_, block)) = &mut current {
             if line.trim() == "```" {
-                blocks.push(std::mem::take(block));
-                current = None;
+                let (tsx, block) = current.take().unwrap();
+                blocks.push((tsx, block));
             } else {
                 block.push_str(line);
                 block.push('\n');
             }
         } else if line.trim() == "```ts" {
-            current = Some(String::new());
+            current = Some((false, String::new()));
+        } else if line.trim() == "```tsx" {
+            current = Some((true, String::new()));
         }
     }
     blocks
@@ -758,7 +767,7 @@ fn guide_typescript_examples_evaluate() {
         let markdown = std::fs::read_to_string(&file).unwrap();
         let blocks: Vec<_> = ts_blocks(&markdown)
             .into_iter()
-            .filter(|block| {
+            .filter(|(_, block)| {
                 block
                     .lines()
                     .any(|line| line.trim_start().starts_with("import "))
@@ -766,14 +775,15 @@ fn guide_typescript_examples_evaluate() {
             .collect();
         let named: Vec<_> = blocks
             .iter()
-            .filter_map(|block| block_filename(block).map(|name| (name, block.clone())))
+            .filter_map(|(_, block)| block_filename(block).map(|name| (name, block.clone())))
             .collect();
-        for block in blocks {
+        for (tsx, block) in blocks {
             let directory = tempfile::tempdir().unwrap();
             for (name, source) in &named {
                 std::fs::write(directory.path().join(name), source).unwrap();
             }
-            let name = block_filename(&block).unwrap_or_else(|| "laztty.ts".to_owned());
+            let name = block_filename(&block)
+                .unwrap_or_else(|| if tsx { "laztty.tsx" } else { "laztty.ts" }.to_owned());
             let path = directory.path().join(&name);
             std::fs::write(&path, &block).unwrap();
             if let Err(error) = evaluate(&path, &block) {

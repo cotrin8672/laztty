@@ -204,19 +204,37 @@ fn primitive_data(value: Val) -> Option<Data> {
     value.as_f64().map(Data::Number)
 }
 
+#[derive(Default)]
+pub(super) struct ConfigCallbacks {
+    pub resume: Option<JsFn>,
+    pub sidebar_render: Option<JsFn>,
+}
+
+pub(super) struct ScriptCallbacks {
+    pub resume: Option<JsFn>,
+    pub sidebar_render: Option<JsFn>,
+}
+
 fn function_data(
     ctx: &mut HostCtx<'_>,
     value: Val,
     path: &str,
-    resume: &mut Option<JsFn>,
+    callbacks: &mut ConfigCallbacks,
     allow_functions: bool,
 ) -> Result<Option<Data>, String> {
     if !allow_functions {
         return Err(format!("{path}: expected a value, got function"));
     }
-    if path == "shell.resume" {
-        *resume = JsFn::pin(ctx, value);
-        return Ok(None);
+    match path {
+        "shell.resume" => {
+            callbacks.resume = JsFn::pin(ctx, value);
+            return Ok(None);
+        }
+        "sidebar.render" => {
+            callbacks.sidebar_render = JsFn::pin(ctx, value);
+            return Ok(None);
+        }
+        _ => {}
     }
     let mut marker = std::collections::BTreeMap::new();
     marker.insert("__lazttyFunction".into(), Data::Bool(true));
@@ -227,7 +245,7 @@ fn array_data(
     ctx: &mut HostCtx<'_>,
     value: Val,
     path: &str,
-    resume: &mut Option<JsFn>,
+    callbacks: &mut ConfigCallbacks,
     allow_functions: bool,
     budget: &mut usize,
     depth: usize,
@@ -244,7 +262,7 @@ fn array_data(
             ctx,
             item,
             &child,
-            resume,
+            callbacks,
             allow_functions,
             budget,
             depth + 1,
@@ -259,7 +277,7 @@ fn object_data(
     ctx: &mut HostCtx<'_>,
     value: Val,
     path: &str,
-    resume: &mut Option<JsFn>,
+    callbacks: &mut ConfigCallbacks,
     allow_functions: bool,
     budget: &mut usize,
     depth: usize,
@@ -280,7 +298,7 @@ fn object_data(
             ctx,
             item,
             &child,
-            resume,
+            callbacks,
             allow_functions,
             budget,
             depth + 1,
@@ -295,7 +313,7 @@ fn child_val_to_data(
     ctx: &mut HostCtx<'_>,
     value: Val,
     path: &str,
-    resume: &mut Option<JsFn>,
+    callbacks: &mut ConfigCallbacks,
     allow_functions: bool,
     budget: &mut usize,
     depth: usize,
@@ -314,13 +332,13 @@ fn child_val_to_data(
         return Ok(Some(Data::String(text)));
     }
     if ctx.is_fn(value) {
-        return function_data(ctx, value, path, resume, allow_functions);
+        return function_data(ctx, value, path, callbacks, allow_functions);
     }
     if ctx.is_array(value) {
-        return array_data(ctx, value, path, resume, allow_functions, budget, depth);
+        return array_data(ctx, value, path, callbacks, allow_functions, budget, depth);
     }
     if ctx.is_object(value) {
-        return object_data(ctx, value, path, resume, allow_functions, budget, depth);
+        return object_data(ctx, value, path, callbacks, allow_functions, budget, depth);
     }
     Err(format!(
         "{path}: unsupported configuration value {}",
@@ -332,15 +350,15 @@ fn child_val_to_data(
 pub(super) fn read_config_arg(
     ctx: &mut HostCtx<'_>,
     value: Val,
-) -> Result<(Data, Option<JsFn>), String> {
+) -> Result<(Data, ConfigCallbacks), String> {
     if !ctx.is_plain_object(value) {
         return Err("config expects an options object".into());
     }
-    let mut resume = None;
+    let mut callbacks = ConfigCallbacks::default();
     let mut budget = MAX_VALUES;
-    let data =
-        child_val_to_data(ctx, value, "", &mut resume, true, &mut budget, 0)?.unwrap_or(Data::Nil);
-    Ok((data, resume))
+    let data = child_val_to_data(ctx, value, "", &mut callbacks, true, &mut budget, 0)?
+        .unwrap_or(Data::Nil);
+    Ok((data, callbacks))
 }
 
 pub(super) fn decode_action_arg<T: serde::de::DeserializeOwned>(
@@ -348,9 +366,9 @@ pub(super) fn decode_action_arg<T: serde::de::DeserializeOwned>(
     value: Val,
     path: &str,
 ) -> Result<T, String> {
-    let mut resume = None;
+    let mut callbacks = ConfigCallbacks::default();
     let mut budget = MAX_VALUES;
-    let data = child_val_to_data(ctx, value, path, &mut resume, false, &mut budget, 0)?
+    let data = child_val_to_data(ctx, value, path, &mut callbacks, false, &mut budget, 0)?
         .unwrap_or(Data::Nil);
     decode_data(&data, path)
 }
@@ -366,6 +384,21 @@ struct ScriptConfig {
     clipboard: Option<ClipboardConfig>,
     mouse: Option<MouseConfig>,
     images: Option<ImagesConfig>,
+    sidebar: Option<SidebarConfig>,
+    script: Option<ScriptSettings>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct ScriptSettings {
+    time_limit: Option<i64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct SidebarConfig {
+    width: Option<i64>,
+    render: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -600,6 +633,13 @@ pub(super) struct ConfigBuilder {
     clipboard: Option<ClipboardPatch>,
     mouse: Option<MousePatch>,
     images: Option<KittyGraphicsOptions>,
+    sidebar: Option<SidebarPatch>,
+    sidebar_render: Option<JsFn>,
+    time_limit: Option<u32>,
+}
+
+struct SidebarPatch {
+    width: u16,
 }
 
 fn convert_color_output(value: Option<String>) -> Result<Option<ColorOutput>> {
@@ -904,12 +944,17 @@ fn convert_images(config: ImagesConfig) -> Result<KittyGraphicsOptions> {
 }
 
 impl ConfigBuilder {
+    pub(super) fn time_limit(&self) -> Option<u32> {
+        self.time_limit
+    }
+
     pub(super) fn apply(
         &mut self,
         data: &Data,
         decoded: &str,
-        resume_callback: Option<JsFn>,
+        callbacks: ConfigCallbacks,
     ) -> Result<()> {
+        let mut callbacks = callbacks;
         let config: ScriptConfig =
             decode_data(data, decoded).map_err(|error| anyhow::anyhow!(error))?;
         if let Some(shell) = config.shell {
@@ -927,7 +972,8 @@ impl ConfigBuilder {
                         .collect::<Result<Vec<_>>>()
                 })
                 .transpose()?;
-            let (program_resume, resume_callback) = convert_resume(shell.resume, resume_callback)?;
+            let (program_resume, resume_callback) =
+                convert_resume(shell.resume, callbacks.resume.take())?;
             self.shell = Some(ShellPatch {
                 program: shell.program,
                 color_output: convert_color_output(shell.color_output)?,
@@ -984,10 +1030,42 @@ impl ConfigBuilder {
         if let Some(images) = config.images {
             self.images = Some(convert_images(images)?);
         }
+        if let Some(script) = config.script {
+            self.time_limit = match script.time_limit {
+                None => None,
+                Some(value) => {
+                    let value = u32::try_from(value)
+                        .ok()
+                        .filter(|value| (5..=1000).contains(value))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "script.timeLimit must be an integer between 5 and 1000"
+                            )
+                        })?;
+                    Some(value)
+                }
+            };
+        }
+        if let Some(sidebar) = config.sidebar {
+            let width = match sidebar.width {
+                None => 24,
+                Some(value) => u16::try_from(value)
+                    .ok()
+                    .filter(|value| *value >= 8)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("sidebar.width must be an integer between 8 and 65535")
+                    })?,
+            };
+            let Some(render) = callbacks.sidebar_render.take() else {
+                bail!("sidebar.render must be a function");
+            };
+            self.sidebar = Some(SidebarPatch { width });
+            self.sidebar_render = Some(render);
+        }
         Ok(())
     }
 
-    pub(super) fn finish(mut self) -> (Config, Option<JsFn>) {
+    pub(super) fn finish(mut self) -> (Config, ScriptCallbacks) {
         let mut config = Config::default();
         let resume_callback = self
             .shell
@@ -1034,6 +1112,15 @@ impl ConfigBuilder {
         if let Some(images) = self.images {
             config.kitty_graphics = images;
         }
-        (config, resume_callback)
+        if let Some(sidebar) = self.sidebar {
+            config.sidebar_width = Some(sidebar.width);
+        }
+        (
+            config,
+            ScriptCallbacks {
+                resume: resume_callback,
+                sidebar_render: self.sidebar_render,
+            },
+        )
     }
 }

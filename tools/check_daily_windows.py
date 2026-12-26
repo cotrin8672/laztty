@@ -140,7 +140,14 @@ def mouse_selection(binary, cwd):
 
 def interactive(binary, cwd, output):
     # Load the normal shell and editor init files. Avoid polluting Nushell history or Neovim ShaDa.
-    proc = subprocess.Popen([binary, "--", "nu", "--no-history"], cwd=cwd)
+    profile = cwd / "laztty.ts"
+    profile.write_text(
+        'import { config } from "laztty";\n'
+        'import { DefaultSidebar } from "laztty/defaults";\n'
+        "config({ script: { timeLimit: 1000 }, sidebar: { render: DefaultSidebar } });\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen([binary, "--config-file", str(profile), "--", "nu", "--no-history"], cwd=cwd)
     hwnd = None
     try:
         tree = psutil.Process(proc.pid)

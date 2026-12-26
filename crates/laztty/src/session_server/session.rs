@@ -962,6 +962,7 @@ fn sync_active_tab_label(
         return;
     };
     label.progress = frame.progress;
+    label.title = Some(frame.title.clone());
     if let Some(directory) = &frame.directory {
         label.directory = directory.to_string();
     }
@@ -981,6 +982,8 @@ fn hash_tab_labels(labels: &[TabSummary]) -> u64 {
             .map(|p| (p.state as u8, p.percent))
             .hash(&mut hasher);
         tab.ssh_host.hash(&mut hasher);
+        tab.id.hash(&mut hasher);
+        tab.title.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -1160,6 +1163,8 @@ mod tests {
             program_status: None,
             progress,
             ssh_host: None,
+            id: None,
+            title: None,
         }
     }
 

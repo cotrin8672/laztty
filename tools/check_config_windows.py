@@ -79,7 +79,10 @@ def configured_window(binary, directory):
         import re
         return re.findall(r"```ts\n(.*?)```", (guide / page).read_text(encoding="utf-8"), re.S)
 
-    first = examples("config.md")[0]
+    first = examples("config.md")[0].replace(
+        'import { config } from "laztty";',
+        'import { config } from "laztty";\nconfig({ script: { timeLimit: 1000 } });',
+    )
     keymap = examples("keymap.md")[0]
     source = first
     config.write_text(source, encoding="utf-8")

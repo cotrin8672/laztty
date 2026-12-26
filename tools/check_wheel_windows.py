@@ -34,7 +34,7 @@ def measure(host, command, window_class, directory):
     if host == "laztty auxiliary enabled":
         config = directory / "auxiliary.ts"
         config.write_text('import { config } from "laztty";\n'
-                          'config({ mouse: { reportUnmodifiedAuxiliaryButtons: true } });\n',
+                          'config({ script: { timeLimit: 1000 }, mouse: { reportUnmodifiedAuxiliaryButtons: true } });\n',
                           encoding="utf-8")
         command = [*command, "--config-file", str(config)]
     proc = subprocess.Popen([*command, "--", *args], cwd=directory)

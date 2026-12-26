@@ -45,6 +45,8 @@ config({
 | `clipboard` | OSC 52 の読み取り方針 |
 | `mouse` | 修飾キーなしの補助ボタンを端末へ送るか |
 | `images` | 画像のローカル転送、画像の保存上限 |
+| `sidebar` | 左サイドバーの幅と内容 |
+| `script` | スクリプトの実行時間の上限 |
 
 ## ファイルを分ける
 
@@ -72,19 +74,20 @@ config({ colors });
 
 ## エディターで補完する
 
-`laztty.d.ts` は設定フォルダーの `types/` に、`tsconfig.json` は設定フォルダーの直下 (`laztty.ts` と同じ場所) に置くと、エディターの補完と型チェックが効きます。[laztty.d.ts](../types/laztty.d.ts) と [tsconfig.json](../types/tsconfig.json) をコピーして使います。
+`laztty.d.ts` と `defaults.tsx` は設定フォルダーの `types/` に、`tsconfig.json` は設定フォルダーの直下 (`laztty.ts` と同じ場所) に置くと、エディターの補完と型チェックが効きます。[laztty.d.ts](../types/laztty.d.ts) と [tsconfig.json](../types/tsconfig.json) をコピーして使います。既定のサイドバーを編集して使うときは [defaults.tsx](../types/defaults.tsx) もコピーできます。
 
 ```text
 .config/laztty/
 ├─ laztty.ts
 ├─ tsconfig.json
 └─ types/
-   └─ laztty.d.ts
+   ├─ laztty.d.ts
+   └─ defaults.tsx
 ```
 
 設定ファイルでは `enum`、`namespace`、デコレーター、`#private` は使えません。`Intl`、`Proxy`、`fetch` もありません。外部と通信するときは、シェルやほかのプログラムを起動して結果を使います。
 
-キー関数とイベントハンドラは `Promise`（`async` 関数）を返せません。設定の評価と各コールバックの実行時間の上限は 1 回 100 ms、メモリ上限は 32 MiB です。UTF-8 BOM は読み飛ばします。
+キー関数は `Promise`（`async` 関数）を返せません。イベントハンドラと UI の `onPress` は `async` 関数にできます。`async` 関数の中でアクションを実行するときは `run` を使います。設定の評価と各コールバックの実行時間の上限は `script.timeLimit`（既定 10 ms）、メモリ上限は 32 MiB です。UTF-8 BOM は読み飛ばします。
 
 ## 設定項目
 
@@ -127,7 +130,7 @@ config({ colors });
 
 `decorations` の `"resize"` はタイトルバーなし・リサイズ枠ありで、上端にポインターを合わせるとウィンドウボタン付きのタイトルバーが下に開きます。`"title-resize"` は通常のタイトルバーと枠を表示します。
 
-この版ではサイドバーの幅と作業フォルダー表示幅は設定項目にありません。`action.resizeSidebar()` でウィンドウごとに一時的に変えられ、設定の再読み込みで既定の幅に戻ります。
+サイドバーは `sidebar` を指定したときだけ表示されます。`sidebar.width` は端末のセル数（表示時の最小は 8 列、端末には 40 列を残すためウィンドウが狭いと隠れます）で、`sidebar.render` に TSX の関数を指定します。詳しくは[サイドバーを作る](sidebar.md)を参照してください。`action.resizeSidebar()` でウィンドウごとに幅を変えられ、設定の再読み込みで設定の幅に戻ります。
 
 Acrylic で起動したウィンドウでは、`action.toggleBackdrop()` で背景を切り替えても角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の透過背景の不透明度は `toggleOpacity` で決まります。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
 
@@ -214,6 +217,23 @@ config({
 });
 ```
 
+### サイドバー (`sidebar`)
+
+| 項目 | 型・範囲 | 既定値 | 反映時期 |
+| --- | --- | --- | --- |
+| `width` | 整数 `8`〜`65535`（端末のセル数） | `24` | 各ウィンドウの起動・再読み込み時 |
+| `render` | `() => UiNode` | 必須 | 各ウィンドウの起動・再読み込み時 |
+
+`sidebar` を省略するとサイドバーは表示されず、余白も当たり判定も残りません。`laztty/defaults` の `DefaultSidebar` を使うと既定のタブ一覧を表示できます。
+
+### スクリプト (`script`)
+
+| 項目 | 型・範囲 | 既定値 | 反映時期 |
+| --- | --- | --- | --- |
+| `timeLimit` | 整数 `5`〜`1000`（ミリ秒、CPU 時間） | `10` | 各ウィンドウの起動・再読み込み時 |
+
+設定の読み込みと、キー関数・イベントハンドラ・タイマー・サイドバーの描画・再開関数の実行に同じ上限を使います。長くすると、その間は画面と入力が止まります。設定の読み込みが上限で時間切れになったときは 500 ms（上限がそれより大きければその値）で評価し直し、成功すれば警告を残してそのまま起動します。この場合もコールバックは `timeLimit` で測り、超えたものがあるとエラーを表示して設定を読み込み直します（そのコールバック自体は最大 500 ms まで止められません）。それでも時間切れになると上限を上げるようエラーに表示されます。
+
 ## アプリの再開候補を保存する (`shell.resume`) { #resume }
 
 既定は `"off"` です。対応アプリが OSC 7577 で報告した再開候補を保存するには、次のように指定します。
@@ -247,7 +267,7 @@ config({
 
 関数を実行するのは `session recover` を起動したウィンドウだけです。通常終了時の保存から復旧し、検証済みのペインがアクティブになったとき、そのペインにつき 1 回だけ呼びます。非表示のタブにフォーカスを移しません。関数に渡るのは `executable`、`argv`（引数の配列）、`cwd`、`owner`（`"root"` または `"shell"`）です。受信元を検証できても、申告された引数の実行を承認したことにはなりません。
 
-`"skip"` は再開候補を破棄して通常のシェルに戻します。`"ask"`、エラー、100 ms の時間切れ、それ以外の戻り値は既存の確認画面に進みます。関数から `"auto"` を返しても自動起動はしません。スコープは復旧したウィンドウの寿命までで、他のウィンドウからの attach や設定の再読み込みでは差し替えません。
+`"skip"` は再開候補を破棄して通常のシェルに戻します。`"ask"`、エラー、`script.timeLimit` の時間切れ、それ以外の戻り値は既存の確認画面に進みます。関数から `"auto"` を返しても自動起動はしません。スコープは復旧したウィンドウの寿命までで、他のウィンドウからの attach や設定の再読み込みでは差し替えません。
 
 !!! warning "再開用の引数がディスクに残ります"
     `"ask"` または `allowlist` にすると、アプリが報告した引数や作業フォルダーがユーザー専用の `%LOCALAPPDATA%\laztty\workspaces\v1\` に保存されます。引数にパスワードや API キーなどを含めるアプリを使う場合は、`"off"` のままにしてください。
@@ -306,7 +326,7 @@ config({
 | `colors.foreground`・`colors.background`・`colors.ansi`・`colors.brights`・`colors.cursorFg`・`colors.cursorBg`・`colors.cursorBorder`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
 | `shell.program`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
-| 上記以外の `colors`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse` | 各ウィンドウの起動・再読み込み時 |
+| 上記以外の `colors`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
 | `window.cols`・`window.rows`・`window.startMaximized` | ウィンドウの起動時のみ |
 | `shell.resume` | 通常権限のローカルセッションの作成時・復旧時 |
 | `shell.launchMenu`、キーマップ、`on()` のハンドラ | 各ウィンドウの起動・再読み込み時 |
