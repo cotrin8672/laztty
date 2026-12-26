@@ -17,7 +17,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from build_split_fixture_windows import (
-    IMAGES, PAIR_FILES, cargo_argv, main, package_fixture, run_native, verify_installed,
+    IMAGES, PAIR_FILES, cargo_argv, cargo_image, main, package_fixture, run_native, verify_installed,
 )
 from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
 from windows_rollout_preflight import check_native_runner, native_result, verified_archive
@@ -258,12 +258,18 @@ class SplitFixtureTest(unittest.TestCase):
             self.assertEqual(error.get("reason"), None if i else reason)
             self.assertNotIn("private-path", report.read_text())
 
+    def test_cargo_image_rejects_a_foreign_target_in_the_cargo_environment(self):
+        with self.assertRaises(ValueError):
+            cargo_image("laztty", "client", "8.1", {"CARGO_BUILD_TARGET": "aarch64-pc-windows-msvc"})
+
     def test_debug_build_has_isolated_roles_and_link_versions(self):
         client = cargo_argv("laztty", "client", "8.1")
         server = cargo_argv("laztty-server", "server-bin", "8.2")
         for command, feature in ((client, "client"), (server, "server-bin")):
+            self.assertEqual(command[:4], ["cargo", "rustc", "--profile", "fixture"])
             self.assertIn("--no-default-features", command)
             self.assertNotIn("--release", command)
+            self.assertNotIn("--target", command)
             self.assertEqual(command[command.index("--features") + 1], feature)
         self.assertNotEqual(client[-1], server[-1])
 
