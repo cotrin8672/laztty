@@ -171,13 +171,18 @@ fn configured_style_matches_direct_and_named_sessions() {
     std::fs::write(
         &path,
         r##"import { config } from "laztty";
+        import { lazttyDark } from "laztty/themes";
         config({
             cursor: { style: "bar", blink: false },
-            colors: {
+            theme: {
+                ...lazttyDark,
                 foreground: "#132f47", background: "#0d161a",
-                cursorFg: "#225588", cursorBg: "#648cc8", cursorBorder: "#aa7733",
-                ansi: ["#000000", "#2468ac", "#020202", "#030303",
-                        "#040404", "#050505", "#060606", "#070707"],
+                cursorText: "#225588", cursor: "#648cc8", cursorBorder: "#aa7733",
+                palette: {
+                    ...lazttyDark.palette,
+                    black: "#000000", red: "#2468ac", green: "#020202", yellow: "#030303",
+                    blue: "#040404", magenta: "#050505", cyan: "#060606", white: "#070707",
+                },
             },
         });"##,
     )

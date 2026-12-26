@@ -47,6 +47,9 @@ pub struct Options {
     pub clipboard_write: bool,
     pub report_unmodified_auxiliary_buttons: bool,
     pub wheel_scroll_lines: u16,
+    pub theme: config::ThemeChoice,
+    /// The system appearance that picked the theme of a light/dark pair.
+    pub appearance: config::Appearance,
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
@@ -235,6 +238,7 @@ impl Options {
         } else if command.is_empty() {
             command.clone_from(&default_command);
         }
+        let appearance = system_appearance();
         let location = || {
             format!(
                 "load {}",
@@ -275,7 +279,9 @@ impl Options {
             clipboard_write: cfg.clipboard_write,
             report_unmodified_auxiliary_buttons: cfg.report_unmodified_auxiliary_buttons,
             wheel_scroll_lines: cfg.wheel_scroll_lines,
-            palette: cfg.colors.palette().with_context(location)?,
+            palette: cfg.theme.theme(appearance).palette(),
+            appearance,
+            theme: cfg.theme,
             config_path,
             config_text,
             config_links: linked_config_files(watch_paths, &config_files),
@@ -556,4 +562,23 @@ fn nu_available() -> bool {
             std::ptr::null_mut(),
         ) != 0
     }
+}
+
+/// The Windows app color mode: light when "Choose your app mode" is Light.
+#[cfg(feature = "client")]
+pub(crate) fn system_appearance() -> config::Appearance {
+    let light = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("AppsUseLightTheme"))
+        .is_ok_and(|value| value != 0);
+    if light {
+        config::Appearance::Light
+    } else {
+        config::Appearance::Dark
+    }
+}
+
+#[cfg(not(feature = "client"))]
+pub(crate) fn system_appearance() -> config::Appearance {
+    config::Appearance::Dark
 }

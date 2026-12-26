@@ -339,7 +339,7 @@ fn rejects_malformed_settings_and_unsupported_actions() {
         "config({ window: { opacity: 1.1 } });",
         "config({ cursor: { style: \"round\" } });",
         "config({ cursor: { blinkInterval: 0 } });",
-        "config({ colors: { accent: \"#000000\" } });",
+        "config({ theme: { accent: \"#000000\" } });",
         "config(7);",
         "config({ shell: { program: [] } });",
         "config({ shell: { colorOutput: \"force\" } });",
@@ -666,7 +666,9 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "background",
             "surface",
             "accent",
-            "colors",
+            "theme",
+            "light",
+            "dark",
             "cursor",
             "style",
             "blink",
@@ -692,20 +694,40 @@ fn declarations_match_implemented_actions_and_config_fields() {
         ])
     );
     assert_eq!(
-        interface_fields(interface_body(&declarations, "Colors")),
+        interface_fields(interface_body(&declarations, "Theme")),
         names(&[
+            "name",
             "foreground",
             "background",
+            "palette",
+            "cursor",
+            "cursorText",
+            "cursorBorder",
+            "selection",
             "split",
             "paneFocusGlow",
-            "ansi",
-            "brights",
-            "cursorFg",
-            "cursorBg",
-            "cursorBorder",
-            "selectionFg",
-            "selectionBg",
             "composeCursor",
+        ])
+    );
+    assert_eq!(
+        interface_fields(interface_body(&declarations, "Palette16")),
+        names(&[
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "brightBlack",
+            "brightRed",
+            "brightGreen",
+            "brightYellow",
+            "brightBlue",
+            "brightMagenta",
+            "brightCyan",
+            "brightWhite",
         ])
     );
     assert_eq!(
@@ -910,9 +932,68 @@ fn non_typescript_configuration_files_are_rejected() {
 }
 
 #[test]
-fn default_config_colors_are_the_built_in_colors() {
+fn theme_palette_derives_the_optional_colors() {
+    let rgb = |n: u32| laztty_terminal_api::Rgb {
+        r: (n >> 16) as u8,
+        g: (n >> 8) as u8,
+        b: n as u8,
+    };
+    let mut theme = Theme {
+        foreground: rgb(0x101010),
+        background: rgb(0xf0f0f0),
+        palette: std::array::from_fn(|i| rgb(0x010101 * (i as u32 + 1))),
+        cursor: None,
+        cursor_text: None,
+        cursor_border: None,
+        selection_foreground: None,
+        selection_background: None,
+        split: None,
+        pane_focus_glow: None,
+        compose_cursor: None,
+    };
+    let palette = theme.palette();
+    assert_eq!(palette.foreground, Some(theme.foreground));
+    assert_eq!(palette.background, Some(theme.background));
+    assert_eq!(palette.ansi, theme.palette.map(Some));
+    assert_eq!(palette.cursor_bg, Some(theme.foreground));
+    assert_eq!(palette.cursor_fg, Some(theme.background));
+    assert_eq!(palette.cursor_border, Some(theme.foreground));
+    assert_eq!(palette.selection_fg, Some(theme.foreground));
+    assert_eq!(palette.selection_bg, Some(theme.palette[8]));
+    assert_eq!(palette.split, Some(theme.palette[8]));
+    assert_eq!(palette.compose_cursor, Some(theme.palette[3]));
+    assert_eq!(
+        palette.pane_focus_glow(),
+        laztty_render::DEFAULT_PANE_FOCUS_GLOW
+    );
+
+    // A set cursor color also becomes the border; explicit colors win.
+    theme.cursor = Some(rgb(0xaa0000));
+    theme.selection_background = Some(rgb(0x00bb00));
+    theme.split = Some(rgb(0x0000cc));
+    let palette = theme.palette();
+    assert_eq!(palette.cursor_bg, Some(rgb(0xaa0000)));
+    assert_eq!(palette.cursor_border, Some(rgb(0xaa0000)));
+    assert_eq!(palette.selection_bg, Some(rgb(0x00bb00)));
+    assert_eq!(palette.split, Some(rgb(0x0000cc)));
+}
+
+#[test]
+fn a_light_dark_pair_follows_the_appearance_and_a_single_theme_does_not() {
+    let pair = ThemeChoice::default();
+    assert!(pair.follows_appearance());
+    assert_eq!(pair.theme(Appearance::Dark), &LAZTTY_DARK);
+    assert_eq!(pair.theme(Appearance::Light), &LAZTTY_LIGHT);
+    let single = ThemeChoice::Single(Box::new(LAZTTY_LIGHT));
+    assert!(!single.follows_appearance());
+    assert_eq!(single.theme(Appearance::Dark), &LAZTTY_LIGHT);
+    assert_eq!(Appearance::default(), Appearance::Dark);
+}
+
+#[test]
+fn the_default_dark_theme_is_the_built_in_colors() {
     use laztty_terminal_api::default_colors as d;
-    let palette = Colors::default().palette().unwrap();
+    let palette = ThemeChoice::default().theme(Appearance::Dark).palette();
     assert_eq!(palette.foreground, Some(d::FOREGROUND));
     assert_eq!(palette.background, Some(d::BACKGROUND));
     assert_eq!(palette.ansi, d::ANSI.map(Some));
