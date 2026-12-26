@@ -13,6 +13,7 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 | APC と PTY 読み取り | `cargo test --locked -p laztty-core --lib webview_placement::tests` | 同じ制御列を不均等に分割しても、後続文字・配置・イベントが仕様に合う |
 | Ghostty の APC とスナップショット | `cargo +nightly-2026-08-10 miri test --locked -p laztty-ghostty --lib checked_apc` と同コマンドの `bounded_writer` | 停止位置と消費バイトを検証し、スナップショット出力を上限以内に保つ |
 | スクロール | `cargo test --locked -p laztty-core --lib fractional_scroll::tests` | 1/3 行相当の入力を3回与えると端数ゼロ。履歴端で捨てた移動量が反転時に残らない |
+| ホイールの補間 | `cargo test --locked -p laztty-geometry wheel_curve` | サンプル間隔によらず同じ時刻に同じ位置になる。同じ方向の入力では速度が変わらず、目標を越えず逆にも動かない。毎秒 10 目盛り以上で回すと目盛りの合間も毎フレーム動く |
 | 検索キャッシュ | `cargo test --locked -p laztty-core --lib search::regression` | 追記・リサイズ・履歴破棄後の一致本文と強調セルが新規検索と一致する |
 | タブとペインの寿命 | `cargo test --locked -p laztty-session --lib` | 操作列を与えた後の生存 ID、所有タブ、選択と終了がモデルに合う |
 | WebView 配置・クリック | `cargo test --locked -p laztty-geometry --lib surface::tests` と `cargo test --locked -p laztty --lib session_window::surfaces::layout::projection_tests` | 各ピクセルがウィンドウ・ペイン・WebView のすべてに入る時だけ hit し、ローカル座標が合う |
