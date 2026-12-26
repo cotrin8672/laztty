@@ -587,7 +587,7 @@ def volatile_session(check, mode, desktop):
     policy = "ask" if blocked else mode
     profile.write_text(
         'import { config } from "laztty";\n'
-        f"config({{ shell: {{ resume: {json.dumps(policy)} }} }});\n",
+        f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ resume: {json.dumps(policy)} }} }});\n",
         encoding="utf-8",
     )
     start_managed_server(check, desktop, f"new-{mode}")
@@ -746,6 +746,7 @@ def scenario(check, mode, desktop):
     def configure(policy, program):
         profile.write_text(f"""import {{ config }} from "laztty";
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{
     program: [{', '.join(map(ts_string, program))}],
     resume: {policy_config(policy, check.cwd)},

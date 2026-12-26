@@ -41,6 +41,9 @@ pub struct Options {
     pub keys: KeyMap,
     pub clipboard_read: config::ClipboardReadPolicy,
     pub report_unmodified_auxiliary_buttons: bool,
+    pub theme: config::ThemeChoice,
+    /// The system appearance that picked the theme of a light/dark pair.
+    pub appearance: config::Appearance,
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
@@ -52,7 +55,9 @@ pub struct Options {
     default_config_path: Option<PathBuf>,
     pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
+    #[allow(dead_code)]
     pub status_line: crate::status_line::StatusLineOptions,
+    pub sidebar_width: Option<u16>,
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
@@ -226,6 +231,7 @@ impl Options {
         } else if command.is_empty() {
             command.clone_from(&default_command);
         }
+        let appearance = system_appearance();
         let location = || {
             format!(
                 "load {}",
@@ -260,7 +266,9 @@ impl Options {
             keys: cfg.keymap,
             clipboard_read: cfg.clipboard_read,
             report_unmodified_auxiliary_buttons: cfg.report_unmodified_auxiliary_buttons,
-            palette: cfg.colors.palette().with_context(location)?,
+            palette: cfg.theme.theme(appearance).palette(),
+            appearance,
+            theme: cfg.theme,
             config_path,
             config_text,
             config_links: linked_config_files(watch_paths, &config_files),
@@ -270,6 +278,7 @@ impl Options {
             config_error,
             start_maximized: cfg.start_maximized,
             status_line: cfg.status_line,
+            sidebar_width: cfg.sidebar_width,
             initial_grid: (cfg.initial_cols, cfg.initial_rows),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate,
@@ -539,4 +548,23 @@ fn nu_available() -> bool {
             std::ptr::null_mut(),
         ) != 0
     }
+}
+
+/// The Windows app color mode: light when "Choose your app mode" is Light.
+#[cfg(feature = "client")]
+pub(crate) fn system_appearance() -> config::Appearance {
+    let light = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("AppsUseLightTheme"))
+        .is_ok_and(|value| value != 0);
+    if light {
+        config::Appearance::Light
+    } else {
+        config::Appearance::Dark
+    }
+}
+
+#[cfg(not(feature = "client"))]
+pub(crate) fn system_appearance() -> config::Appearance {
+    config::Appearance::Dark
 }

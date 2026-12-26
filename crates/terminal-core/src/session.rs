@@ -18,6 +18,10 @@ impl TerminalSession {
         self.latest_display().user_vars.clone()
     }
 
+    pub fn title(&self) -> String {
+        self.latest_display().title.clone()
+    }
+
     /// Limit notifications during continuous PTY output to the host display's refresh rate.
     /// Consumers without a display continue receiving changes immediately.
     pub fn set_output_refresh_rate(&self, hz: u32) {

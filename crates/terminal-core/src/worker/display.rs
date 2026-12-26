@@ -71,6 +71,7 @@ pub(crate) struct Display {
     pub progress: Option<TerminalProgress>,
     pub program_status: Option<String>,
     pub user_vars: Arc<UserVars>,
+    pub title: String,
 }
 
 impl Display {
@@ -93,6 +94,7 @@ impl Display {
             frame.map_or_else(|| screen.directory.display.clone(), |f| f.directory.clone());
         let progress = frame.map_or_else(|| screen.displayed_progress(), |f| f.progress);
         let user_vars = frame.map_or_else(|| screen.user_vars.clone(), |f| f.user_vars.clone());
+        let title = frame.map_or_else(|| screen.title.clone(), |f| f.title.clone());
         Self {
             revision: screen.revision,
             grid,
@@ -104,6 +106,7 @@ impl Display {
             progress,
             program_status: screen.program_status.summary(),
             user_vars,
+            title,
         }
     }
 }
