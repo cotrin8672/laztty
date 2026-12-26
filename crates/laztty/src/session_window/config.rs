@@ -154,7 +154,8 @@ impl AttachedWindow {
         }
         let palette_changed = new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
-            || new.palette.ansi != self.options.palette.ansi;
+            || new.palette.ansi != self.options.palette.ansi
+            || new.palette.generate_extended != self.options.palette.generate_extended;
         if let Err(error) = self.apply_session_config(&new, palette_changed) {
             if old_acrylic != acrylic {
                 let _ = set_acrylic(hwnd, old_acrylic);
