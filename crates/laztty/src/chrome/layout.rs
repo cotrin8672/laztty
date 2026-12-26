@@ -146,9 +146,6 @@ pub(super) struct Layout {
     pub(super) hotzone: u32,
     pub(super) hold: u32,
     pub(super) offset: u32,
-    /// Top of the clipped card aperture below the revealed title bar and its
-    /// top gutter, in client pixels. Zero while the title bar is hidden.
-    pub(super) aperture_top: u32,
     /// Left edge of the top title-bar overlay band, in client pixels. Starts
     /// past the sidebar so both share the foreground plane while only the
     /// recessed terminal/card opening is covered.
@@ -217,7 +214,6 @@ impl Layout {
             hotzone: dips(HOTZONE_DIP, dpi),
             hold: band + dips(HYSTERESIS_DIP, dpi),
             offset,
-            aperture_top: renderer.chrome_aperture_top(),
             bar_x,
             sidebar,
             bottom,
@@ -237,13 +233,6 @@ impl Layout {
             && u32::try_from(point.y).is_ok_and(|y| y < self.offset)
     }
 
-    pub(super) fn covers(&self, point: POINT) -> bool {
-        self.aperture_top > 0
-            && point.x >= self.bar_x as i32
-            && u32::try_from(point.x).is_ok_and(|x| x < self.client.0)
-            && u32::try_from(point.y).is_ok_and(|y| y < self.aperture_top)
-    }
-
     /// Buttons accept input only once fully revealed, never while sliding
     /// under a resting pointer.
     pub(super) fn button_at(&self, point: POINT) -> Option<WindowButton> {
@@ -260,7 +249,7 @@ impl Layout {
     }
 
     pub(super) fn sidebar_row(&self, point: POINT) -> Option<usize> {
-        if self.covers(point) {
+        if self.in_bar(point) {
             return None;
         }
         self.sidebar?.row_at(point, self.bottom)

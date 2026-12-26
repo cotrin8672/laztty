@@ -222,19 +222,20 @@ class Check:
         }
         self.env = dict(os.environ, XDG_CONFIG_HOME=str(root / "xdg"))
         fixture = [sys.executable, str(Path(__file__).resolve()), "--fixture", str(root)]
-        self.profile = root / "test.lua"
+        self.profile = root / "test.ts"
         argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
-        self.profile.write_text(f"""local l = require 'laztty'
-local act, map = l.action, l.keymap
-map.set('n', '<F2>', act.split_pane {{ direction = 'Right' }})
-map.set('n', '<F4>', act.spawn_tab())
-map.set('n', '<F5>', act.activate_tab(0))
-map.set('n', '<F6>', act.activate_tab(1))
-map.set('n', '<F7>', act.scroll_by_line(-30))
-map.set('n', '<F8>', act.scroll_by_line(30))
-return {{
-  default_prog = {{ {argv} }}, font = 'Cascadia Mono', font_size = 12,
-}}
+        self.profile.write_text(f"""import {{ action, config, keymap }} from "laztty";
+
+keymap.set("n", "<F2>", action.splitPane("right"));
+keymap.set("n", "<F4>", action.newTab());
+keymap.set("n", "<F5>", action.activateTab(0));
+keymap.set("n", "<F6>", action.activateTab(1));
+keymap.set("n", "<F7>", action.scrollLines(-30));
+keymap.set("n", "<F8>", action.scrollLines(30));
+config({{
+  shell: {{ program: [{argv}] }},
+  font: {{ family: "Cascadia Mono", size: 12 }},
+}});
 """, encoding="utf-8")
 
     def record(self, stage, **data):
