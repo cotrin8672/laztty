@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 
 from . import fixture, pane_input, server
-import time
 
 from .window import api, bounds, check, kernel32, user32
 
@@ -33,21 +32,14 @@ def pointer_is_hand():
     return bool(info.flags & 1) and info.cursor == load_cursor(None, ct.c_void_p(IDC_HAND))
 
 
-def hover_then_click(point):
-    """Press only after the link's hover reply, with real input on the test desktop.
+def press():
+    """Press with real input on the test desktop, after the hover is drawn.
 
-    The aligned cursor already rests on the glyph, so Windows delivers the
-    hover itself. Posted button messages arrive with a synthetic pointer leave
-    that drops the click before the server's link reply; real input does not.
+    Posted button messages arrive with a synthetic pointer leave that drops
+    the click before the server's link reply; real input does not.
     """
-    deadline = time.monotonic() + 10
-    while not pointer_is_hand():
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"No hand cursor over the link at {point}")
-        time.sleep(0.02)
     mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    return "hover-then-click"
 
 
 def paths(case):
@@ -144,12 +136,27 @@ def run(case, entry, binaries, output, report):
         def click(label, verify):
             box = window.until(lambda: bounds(window.capture(), COLORS[label]), f"{label} link glyph")
             point = ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+            # Enter the link from a plain cell above it, as a real pointer does.
+            neutral = (point[0], box[1] - max(16, box[3] - box[1] + 8))
             report["points"][label] = point
+
+            def gesture(at):
+                if at != point:
+                    return None
+                # The link's hover reply draws its underline below the glyph;
+                # press only then, still on the worker attached to the desktop.
+                window.until(lambda: (rect := bounds(window.capture(), COLORS[label])) and rect[3] > box[3],
+                             f"{label} link underline after hovering")
+                report.setdefault("hand_cursor", {})[label] = pointer_is_hand()
+                press()
+                return "hover-then-click"
+
             # Keep the real hosted input desktop active until the matching
             # reply and callback have been observed, not merely until posting
             # the buttons. Restoring it earlier can deliver a real pointer leave.
-            with window.aligned_pointer(True, hover_then_click) as gesture:
-                gesture(point)
+            with window.aligned_pointer(True, gesture) as move:
+                move(neutral)
+                move(point)
                 verify()
 
         try:
