@@ -126,8 +126,7 @@ impl AttachedWindow {
             self.pointer.links.cancel_click();
         }
         if release {
-            self.release_link();
-            self.pointer.stop_selection(pane);
+            self.finish_link_selection();
             self.send(Command::History {
                 pane,
                 action: HistoryAction::Copy,
