@@ -415,3 +415,50 @@ fn generated_extended_palette_replaces_the_xterm_cube() {
     controls.advance(&mut screen, b"\x1b]4;16;#010203\x07");
     assert_eq!(screen.frame().cells[0].fg, Rgb { r: 1, g: 2, b: 3 });
 }
+
+#[test]
+fn color_scheme_change_reaches_only_programs_that_enabled_mode_2031() {
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    let (write, reads) = crossbeam_channel::bounded(4);
+    let (replies, received) = mpsc::channel();
+    let session = TerminalSession::test_session(
+        || Screen::new(Size::new(8, 2).unwrap()).unwrap(),
+        |_| {},
+        reads,
+        replies,
+    );
+    let light = Rgb {
+        r: 0xf8,
+        g: 0xf8,
+        b: 0xf2,
+    };
+    // Without mode 2031 the change is silent.
+    session.set_default_colors(None, Some(light));
+    session.report_color_scheme_change();
+    write.send(b"\x1b[5n".to_vec()).unwrap();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[0n");
+
+    write.send(b"\x1b[?2031h\x1b[5n".to_vec()).unwrap();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[0n");
+    // The report goes out at once, after the new defaults are applied.
+    session.report_color_scheme_change();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[?997;2n");
+    session.set_default_colors(None, None);
+    session.report_color_scheme_change();
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), b"\x1b[?997;1n");
+    assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
+#[test]
+fn a_terminal_without_config_uses_the_built_in_colors() {
+    use laztty_terminal_api::default_colors as d;
+    let mut screen = Screen::new(Size::new(4, 1).unwrap()).unwrap();
+    let mut controls = ControlStrings::default();
+    controls.advance(&mut screen, b"\x1b[31mA\x1b[90mB\x1b[0mC");
+    let frame = screen.frame();
+    assert_eq!(frame.default_fg, d::FOREGROUND);
+    assert_eq!(frame.default_bg, d::BACKGROUND);
+    assert_eq!(frame.cells[0].fg, d::ANSI[1]);
+    assert_eq!(frame.cells[1].fg, d::ANSI[8]);
+    assert_eq!(frame.cells[2].fg, d::FOREGROUND);
+}

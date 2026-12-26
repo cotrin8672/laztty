@@ -88,22 +88,24 @@ const fn palette(colors: [u32; 16]) -> [Rgb; 16] {
 
 /// The built-in dark theme. `laztty/themes` exports the same colors as
 /// `lazttyDark`; a test keeps the two in step.
-pub const LAZTTY_DARK: Theme = Theme {
-    foreground: rgb(0xffffff),
-    background: rgb(0x16181a),
-    palette: palette([
-        0x16181a, 0xff6e5e, 0x5eff6c, 0xf1ff5e, 0x5ea1ff, 0xbd5eff, 0x5ef1ff, 0xffffff, 0x3c4048,
-        0xff6e5e, 0x5eff6c, 0xf1ff5e, 0x5ea1ff, 0xbd5eff, 0x5ef1ff, 0xffffff,
-    ]),
-    cursor: Some(rgb(0xffffff)),
-    cursor_text: Some(rgb(0x16181a)),
-    cursor_border: Some(rgb(0xffffff)),
-    selection_foreground: Some(rgb(0xffffff)),
-    selection_background: Some(rgb(0x3c4048)),
-    split: Some(rgb(0x7b8496)),
-    pane_focus_glow: None,
-    compose_cursor: Some(rgb(0xffbd5e)),
-    extended: ExtendedPalette::Xterm,
+pub const LAZTTY_DARK: Theme = {
+    // The same constants as the terminal before a config arrives and the
+    // placeholder panes, so the default theme cannot drift from them.
+    use laztty_terminal_api::default_colors as d;
+    Theme {
+        foreground: d::FOREGROUND,
+        background: d::BACKGROUND,
+        palette: d::ANSI,
+        cursor: Some(d::CURSOR),
+        cursor_text: Some(d::CURSOR_TEXT),
+        cursor_border: Some(d::CURSOR_BORDER),
+        selection_foreground: Some(d::SELECTION_FOREGROUND),
+        selection_background: Some(d::SELECTION_BACKGROUND),
+        split: Some(d::SPLIT),
+        pane_focus_glow: None,
+        compose_cursor: Some(d::COMPOSE_CURSOR),
+        extended: ExtendedPalette::Xterm,
+    }
 };
 
 /// The built-in light theme, `lazttyLight` in `laztty/themes`.

@@ -950,3 +950,21 @@ fn a_light_dark_pair_follows_the_appearance_and_a_single_theme_does_not() {
     assert_eq!(single.theme(Appearance::Dark), &LAZTTY_LIGHT);
     assert_eq!(Appearance::default(), Appearance::Dark);
 }
+
+#[test]
+fn the_default_dark_theme_is_the_built_in_colors() {
+    use laztty_terminal_api::default_colors as d;
+    let palette = ThemeChoice::default().theme(Appearance::Dark).palette();
+    assert_eq!(palette.foreground, Some(d::FOREGROUND));
+    assert_eq!(palette.background, Some(d::BACKGROUND));
+    assert_eq!(palette.ansi, d::ANSI.map(Some));
+    assert_eq!(palette.cursor_fg, Some(d::CURSOR_TEXT));
+    assert_eq!(palette.cursor_bg, Some(d::CURSOR));
+    assert_eq!(palette.cursor_border, Some(d::CURSOR_BORDER));
+    assert_eq!(palette.selection_fg, Some(d::SELECTION_FOREGROUND));
+    assert_eq!(palette.selection_bg, Some(d::SELECTION_BACKGROUND));
+    assert_eq!(palette.split, Some(d::SPLIT));
+    assert_eq!(palette.compose_cursor, Some(d::COMPOSE_CURSOR));
+    // Bright black differs from black so that dim text stays readable.
+    assert_ne!(d::ANSI[0], d::ANSI[8]);
+}

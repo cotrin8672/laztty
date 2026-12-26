@@ -78,6 +78,13 @@ impl TerminalSession {
         });
     }
 
+    /// Tell a program that asked for color updates (mode 2031) that the
+    /// configured colors changed. Programs re-query the colors they need.
+    pub fn report_color_scheme_change(&self) {
+        self.worker
+            .update_and_reply(|screen| screen.queue_color_scheme_change());
+    }
+
     pub fn modes(&self) -> Modes {
         self.worker
             .try_query(|screen| screen.ghostty.native().modes())
