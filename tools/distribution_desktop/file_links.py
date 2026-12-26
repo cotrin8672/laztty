@@ -7,11 +7,47 @@ from pathlib import Path
 import sys
 
 from . import fixture, pane_input
-from .window import api, bounds, check, kernel32
+import time
+
+from .window import api, bounds, check, kernel32, user32
 
 COLORS = {"file": (230, 251, 103), "missing": (44, 219, 154), "web": (243, 155, 131)}
 ROWS = {"file": 4, "missing": 8, "web": 12}
 WEB = "https://example.invalid/laztty-file-link"
+
+
+class CursorInfo(ct.Structure):
+    _fields_ = [("size", wt.DWORD), ("flags", wt.DWORD), ("cursor", wt.HANDLE), ("point", wt.POINT)]
+
+
+get_cursor_info = api(user32, "GetCursorInfo", wt.BOOL, ct.POINTER(CursorInfo))
+load_cursor = api(user32, "LoadCursorW", wt.HANDLE, wt.HINSTANCE, ct.c_void_p)
+mouse_event = api(user32, "mouse_event", None, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, ct.c_size_t)
+IDC_HAND = 32649
+MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
+
+
+def pointer_is_hand():
+    info = CursorInfo(ct.sizeof(CursorInfo))
+    check(get_cursor_info(ct.byref(info)))
+    return bool(info.flags & 1) and info.cursor == load_cursor(None, ct.c_void_p(IDC_HAND))
+
+
+def hover_then_click(point):
+    """Press only after the link's hover reply, with real input on the test desktop.
+
+    The aligned cursor already rests on the glyph, so Windows delivers the
+    hover itself. Posted button messages arrive with a synthetic pointer leave
+    that drops the click before the server's link reply; real input does not.
+    """
+    deadline = time.monotonic() + 10
+    while not pointer_is_hand():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"No hand cursor over the link at {point}")
+        time.sleep(0.02)
+    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    return "hover-then-click"
 
 
 def paths(case):
@@ -111,7 +147,7 @@ def run(case, entry, binaries, output, report):
             # Keep the real hosted input desktop active until the matching
             # reply and callback have been observed, not merely until posting
             # the buttons. Restoring it earlier can deliver a real pointer leave.
-            with window.aligned_click(True) as gesture:
+            with window.aligned_pointer(True, hover_then_click) as gesture:
                 gesture(point)
                 verify()
 
