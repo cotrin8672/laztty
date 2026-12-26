@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from . import fixture, pane_input
+from . import fixture, pane_input, server
 import time
 
 from .window import api, bounds, check, kernel32, user32
@@ -129,7 +129,7 @@ def expect(window, case, expected):
 def run(case, entry, binaries, output, report):
     prepare(case, entry)
     binary = Path(binaries["laztty.exe"]["path"])
-    build = binaries["laztty.exe"]["sha256"]
+    build = server.build_id(binary)
     expected = []
     with (pane_input.session_server(binary, case, output, build, "file-links") as (owner, desktop),
           pane_input.gui(binary, case, output, desktop, "file-links",
