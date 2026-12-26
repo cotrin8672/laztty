@@ -166,18 +166,19 @@ fn configured_style_matches_direct_and_named_sessions() {
     use laztty_core::{CursorShape, Frame, Rgb, TerminalEvent, TerminalHooks, TerminalSession};
 
     let config_dir = tempfile::tempdir().unwrap();
-    let path = config_dir.path().join("laztty.lua");
+    let path = config_dir.path().join("laztty.ts");
     std::fs::write(
         &path,
-        r##"return {
-            default_cursor_style = "SteadyBar",
-            colors = {
-                foreground = "#132f47", background = "#0d161a",
-                cursor_fg = "#225588", cursor_bg = "#648cc8", cursor_border = "#aa7733",
-                ansi = {"#000000", "#2468ac", "#020202", "#030303",
-                        "#040404", "#050505", "#060606", "#070707"},
+        r##"import { config } from "laztty";
+        config({
+            cursor: { style: "bar", blink: false },
+            colors: {
+                foreground: "#132f47", background: "#0d161a",
+                cursorFg: "#225588", cursorBg: "#648cc8", cursorBorder: "#aa7733",
+                ansi: ["#000000", "#2468ac", "#020202", "#030303",
+                        "#040404", "#050505", "#060606", "#070707"],
             },
-        }"##,
+        });"##,
     )
     .unwrap();
     let options =

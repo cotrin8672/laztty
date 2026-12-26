@@ -131,16 +131,20 @@ fn interactive_window_detach_only_runs_for_outer_window_commands() {
 
 #[test]
 fn only_explicit_ask_reaches_a_local_logon_launch() {
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
     for (setting, expected) in [
-        ("", false),
-        ("program_resume='off'", false),
-        ("program_resume='ask'", true),
-        ("program_resume={mode='off'}", false),
-        ("program_resume={mode='ask'}", true),
+        ("config({});", false),
+        (r#"config({ shell: { resume: "off" } });"#, false),
+        (r#"config({ shell: { resume: "ask" } });"#, true),
+        (r#"config({ shell: { resume: { mode: "off" } } });"#, false),
+        (r#"config({ shell: { resume: { mode: "ask" } } });"#, true),
     ] {
-        std::fs::write(path, format!("return {{ {setting} }}")).unwrap();
+        std::fs::write(
+            path,
+            format!("import {{ config }} from \"laztty\";\n{setting}"),
+        )
+        .unwrap();
         let ParsedSession::Command {
             command:
                 SessionCommand::New {
@@ -209,7 +213,7 @@ fn recovery_requires_one_local_target_and_explicit_discard() {
             "work",
             "--discard",
             "--config-file",
-            "invalid.lua",
+            "invalid.ts",
         ],
         &["recover", "work", "--cwd", "."],
         &["recover", "work", "--ssh-share"],
@@ -506,11 +510,11 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
 
 #[test]
 fn attach_window_args_and_config_precedence_exclude_session_flags() {
-    let file = tempfile::Builder::new().suffix(".lua").tempfile().unwrap();
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
     std::fs::write(
         path,
-        "return { font_size = 18, window_background_opacity = 0.7 }",
+        "import { config } from \"laztty\";\nconfig({ font: { size: 18 }, window: { opacity: 0.7 } });",
     )
     .unwrap();
 

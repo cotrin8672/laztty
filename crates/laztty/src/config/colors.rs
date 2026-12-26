@@ -1,22 +1,19 @@
 use anyhow::{Result, ensure};
 use laztty_terminal_api::Rgb;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct Colors {
-    foreground: Option<String>,
-    background: Option<String>,
-    split: Option<String>,
-    pane_focus_glow: Option<String>,
-    ansi: Option<[String; 8]>,
-    brights: Option<[String; 8]>,
-    cursor_fg: Option<String>,
-    cursor_bg: Option<String>,
-    cursor_border: Option<String>,
-    selection_fg: Option<String>,
-    selection_bg: Option<String>,
-    compose_cursor: Option<String>,
+    pub(super) foreground: Option<String>,
+    pub(super) background: Option<String>,
+    pub(super) split: Option<String>,
+    pub(super) pane_focus_glow: Option<String>,
+    pub(super) ansi: Option<[String; 8]>,
+    pub(super) brights: Option<[String; 8]>,
+    pub(super) cursor_fg: Option<String>,
+    pub(super) cursor_bg: Option<String>,
+    pub(super) cursor_border: Option<String>,
+    pub(super) selection_fg: Option<String>,
+    pub(super) selection_bg: Option<String>,
+    pub(super) compose_cursor: Option<String>,
 }
 
 impl Default for Colors {
