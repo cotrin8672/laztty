@@ -1,4 +1,4 @@
-use super::{Command, Geometry, Live, Reply};
+use super::{Command, Geometry, Live, Reply, tab_order};
 use anyhow::{Context, Result};
 use laztty_session::{Direction, PaneId, TabId};
 
