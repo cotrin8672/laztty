@@ -20,13 +20,11 @@
 
 ```ts
 import { config } from "laztty";
+import { catppuccinLatte, catppuccinMocha } from "laztty/themes";
 
 config({
   font: { size: 13 },
-  colors: {
-    foreground: "#e6e9ef",
-    background: "#16181a",
-  },
+  theme: { light: catppuccinLatte, dark: catppuccinMocha },
   cursor: { style: "bar", blink: true },
   window: { backdrop: "none" },
   shell: { program: ["nu"] },
@@ -37,54 +35,57 @@ config({
 
 | グループ | 変えられるもの |
 | --- | --- |
-| `shell` | 起動するシェル、色出力、ランチャー、再開の扱い |
-| `font` | フォントファミリー、サイズ、ズーム、合成太字 |
-| `window` | 初期の行数と列数、最大化、枠、背景素材、不透明度、タイトルバーの色 |
-| `colors` | 文字色、背景色、ANSI 色、カーソル色、選択色、分割線の色 |
+| `shell` | 起動するシェル、環境変数、色出力、ランチャー、再開の扱い |
+| `font` | フォントファミリー、サイズ、ズーム、合成太字、合字 |
+| `window` | 初期の行数と列数、最大化、アニメーション、枠、背景素材、不透明度、タイトルバーの色 |
+| `theme` | 配色テーマ（文字色、背景色、ANSI 色、カーソル色、選択色、分割線の色）。ライト/ダークの組も指定できる |
 | `cursor` | 形、点滅、点滅の間隔、移動時の残像 |
-| `clipboard` | OSC 52 の読み取り方針 |
-| `mouse` | 修飾キーなしの補助ボタンを端末へ送るか |
+| `clipboard` | OSC 52 の読み書き方針、選択時の自動コピー |
+| `mouse` | 補助ボタンの報告、履歴でのホイール速度 |
+| `history` | 履歴の行数 |
+| `selection` | マウスの単語選択の区切り文字 |
 | `images` | 画像のローカル転送、画像の保存上限 |
+| `sidebar` | 左サイドバーの幅と内容 |
+| `script` | スクリプトの実行時間の上限 |
 
 ## ファイルを分ける
 
-色やキー割り当ては別のファイルに分けられます。`./colors.ts` から export して import します。
+自作のテーマやキー割り当ては別のファイルに分けられます。`./theme.ts` から export して import します。
 
 ```ts
-// colors.ts
-import type { Colors } from "laztty";
+// theme.ts
+import type { Theme } from "laztty";
+import { lazttyDark } from "laztty/themes";
 
-export const colors: Colors = {
-  foreground: "#e6e9ef",
-  background: "#16181a",
-};
+export const mine: Theme = { ...lazttyDark, background: "#000000" };
 ```
 
 ```ts
 // laztty.ts
 import { config } from "laztty";
-import { colors } from "./colors";
+import { mine } from "./theme";
 
-config({ colors });
+config({ theme: mine });
 ```
 
 使えるのは静的な `import` だけです。`require()` や動的な `import()` は使えません。読み込めるのは設定ファイルと同じフォルダー以下のファイルだけで、npm パッケージは直接 import できません。見つからない import や設定フォルダーの外を指す import はエラーになります。
 
 ## エディターで補完する
 
-`laztty.d.ts` は設定フォルダーの `types/` に、`tsconfig.json` は設定フォルダーの直下 (`laztty.ts` と同じ場所) に置くと、エディターの補完と型チェックが効きます。[laztty.d.ts](../types/laztty.d.ts) と [tsconfig.json](../types/tsconfig.json) をコピーして使います。
+`laztty.d.ts` と `defaults.tsx` は設定フォルダーの `types/` に、`tsconfig.json` は設定フォルダーの直下 (`laztty.ts` と同じ場所) に置くと、エディターの補完と型チェックが効きます。[laztty.d.ts](../types/laztty.d.ts) と [tsconfig.json](../types/tsconfig.json) をコピーして使います。既定のサイドバーを編集して使うときは [defaults.tsx](../types/defaults.tsx) もコピーできます。
 
 ```text
 .config/laztty/
 ├─ laztty.ts
 ├─ tsconfig.json
 └─ types/
-   └─ laztty.d.ts
+   ├─ laztty.d.ts
+   └─ defaults.tsx
 ```
 
 設定ファイルでは `enum`、`namespace`、デコレーター、`#private` は使えません。`Intl`、`Proxy`、`fetch` もありません。外部と通信するときは、シェルやほかのプログラムを起動して結果を使います。
 
-キー関数とイベントハンドラは `Promise`（`async` 関数）を返せません。設定の評価と各コールバックの実行時間の上限は 1 回 100 ms、メモリ上限は 32 MiB です。UTF-8 BOM は読み飛ばします。
+キー関数は `Promise`（`async` 関数）を返せません。イベントハンドラと UI の `onPress` は `async` 関数にできます。`async` 関数の中でアクションを実行するときは `run` を使います。設定の評価と各コールバックの実行時間の上限は `script.timeLimit`（既定 10 ms）、メモリ上限は 32 MiB です。UTF-8 BOM は読み飛ばします。
 
 ## 設定項目
 
@@ -93,11 +94,14 @@ config({ colors });
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `program` | `string[]`（先頭の要素は空白だけにできない実行ファイル名またはパス） | `["nu"]`、不在時は `%COMSPEC%`（未設定時は `cmd.exe`） | セッションで共有し、新しいペインから |
+| `env` | 環境変数名と値の辞書 | `{}` | ホストで共有し、新しいローカルペインから |
 | `colorOutput` | `"auto"` / `"always"` / `"never"` | `"always"` | セッションで共有し、新しいペインから |
 | `launchMenu` | `LaunchCommand[]`（下の表を参照） | `[]` | 各ウィンドウの起動・再読み込み時にランチャーへ反映 |
 | `resume` | `"off"` / `"ask"` / 規則テーブル / 関数 | `"off"` | 通常権限のローカルセッションの作成時・復旧時 |
 
 `launchMenu` の各要素は `args`（必須、先頭の要素は空白だけにできない実行ファイル名またはパス）、`cwd`（任意）、`label`（任意）を持ちます。`action.newTab()`・`action.newWindow()` に渡すコマンドも同じ形式です。
+
+`shell.env` では既存の環境変数に追加・上書きする値を書けます。たとえば `shell: { env: { JULIA_NUM_THREADS: "8" } }` です。ホスト側で新しいローカルペインにだけ反映します。laztty が管理する識別子・TERM・COLORTERM・NO_COLOR は指定できません。`--ssh` や SSH 起動アクションのペインには適用せず、通常のローカルシェルで後から SSH を実行する場合はそのシェルの環境と SSH の設定に従います。
 
 ### フォント (`font`)
 
@@ -107,6 +111,9 @@ config({ colors });
 | `size` | 数値 `0 < pt <= 256`（ポイント） | `11` | 各ウィンドウの起動・再読み込み時 |
 | `zoomFactor` | 数値 `1.01`〜`2` | `1.1` | 各ウィンドウの起動・再読み込み時 |
 | `syntheticBold` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+| `ligatures` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
+
+`font.ligatures: false` では演算子の合字だけを無効にできます。結合文字や絵文字の表示は維持します。
 
 ### ウィンドウ・背景・タイトルバー (`window`) { #backdrop }
 
@@ -115,6 +122,7 @@ config({ colors });
 | `cols` | 整数 `2`〜`32767` | `80` | 起動時のみ |
 | `rows` | 整数 `1`〜`32767` | `25` | 起動時のみ |
 | `startMaximized` | 真偽値 | `true` | 起動時のみ |
+| `motion` | `"system"` / `"off"` | `"system"` | 各ウィンドウの起動・再読み込み時 |
 | `decorations` | `"resize"` / `"title-resize"` | `"resize"` | 各ウィンドウの起動・再読み込み時 |
 | `backdrop` | `"acrylic"` / `"none"` | `"acrylic"` | 各ウィンドウの起動・再読み込み時 |
 | `opacity` | 数値 `0`〜`1` | `"acrylic"` で `0`、`"none"` で `1` | 各ウィンドウの起動・再読み込み時 |
@@ -123,34 +131,68 @@ config({ colors });
 | `titleBar.surface` | `#RRGGBB` | `#313244` | 各ウィンドウの起動・再読み込み時 |
 | `titleBar.accent` | `#RRGGBB` | `#89b4fa` | 各ウィンドウの起動・再読み込み時 |
 
+`window.motion: "off"` は laztty の分割・カーソル・履歴スクロール・タイトルバーのアニメーションを無効にする指定です。`"system"` は Windows の設定に従います。
+
 `backdrop` を `"acrylic"` にすると、Windows 11 の Desktop Acrylic がウィンドウの外周とペイン間の余白に透け、角丸ペインには薄い色が重なります。`opacity` は既定背景の不透明度で、低いほどデスクトップが透けます。`"none"` でも `opacity` を `1` 未満にすると透過背景になります。`"acrylic"` が使えない環境では不透明表示になります。
 
 `decorations` の `"resize"` はタイトルバーなし・リサイズ枠ありで、上端にポインターを合わせるとウィンドウボタン付きのタイトルバーが下に開きます。`"title-resize"` は通常のタイトルバーと枠を表示します。
 
-この版ではサイドバーの幅と作業フォルダー表示幅は設定項目にありません。`action.resizeSidebar()` でウィンドウごとに一時的に変えられ、設定の再読み込みで既定の幅に戻ります。
+サイドバーは `sidebar` を指定したときだけ表示されます。`sidebar.width` は端末のセル数（表示時の最小は 8 列、端末には 40 列を残すためウィンドウが狭いと隠れます）で、`sidebar.render` に TSX の関数を指定します。詳しくは[サイドバーを作る](sidebar.md)を参照してください。`action.resizeSidebar()` でウィンドウごとに幅を変えられ、設定の再読み込みで設定の幅に戻ります。
 
 Acrylic で起動したウィンドウでは、`action.toggleBackdrop()` で背景を切り替えても角丸ペインの位置と端末の行数・列数は維持されます。切り替え先の透過背景の不透明度は `toggleOpacity` で決まります。背景透過は既定背景に適用し、文字色やアプリがセルに指定した背景色は維持します。
 
-### 色 (`colors`)
+### 配色テーマ (`theme`)
+
+`theme` にはテーマを 1 つ渡すか、`{ light, dark }` の組を渡します。組のときは Windows のアプリモード（設定 → 個人用設定 → 色 → アプリ モード）に合わせて切り替わり、開いているウィンドウもアプリモードを変えた時点で切り替わります。既定は `{ light: lazttyLight, dark: lazttyDark }` です。
+
+組み込みテーマは `laztty/themes` から import します。
+
+| ライト | ダーク | 出典 |
+| --- | --- | --- |
+| `lazttyLight` | `lazttyDark` | laztty |
+| `catppuccinLatte` | `catppuccinMocha` | Catppuccin |
+| `tokyoNightDay` | `tokyoNight` | Tokyo Night |
+| `gruvboxLight` | `gruvboxDark` | Gruvbox |
+| `githubLight` | `githubDark` | GitHub |
+| `rosePineDawn` | `rosePine` | Rosé Pine |
+
+第三者のテーマの色は [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes) から取っています。
+
+テーマはただのオブジェクトなので、1 色だけ変えるときはスプレッド構文で上書きします。
+
+```ts
+import { config } from "laztty";
+import { tokyoNight } from "laztty/themes";
+
+config({
+  theme: {
+    ...tokyoNight,
+    background: "#000000",
+    palette: { ...tokyoNight.palette, red: "#ff5555" },
+  },
+});
+```
 
 色文字列はすべて `#RRGGBB` 形式（7 文字、16 進数 6 桁）で指定します。
 
-| フィールド | 型 | 既定値 | 適用範囲 |
+| フィールド | 型 | 省略時 | 適用範囲 |
 | --- | --- | --- | --- |
-| `foreground` | `#RRGGBB` | `#ffffff` | セッションで共有 |
-| `background` | `#RRGGBB` | `#16181a` | セッションで共有 |
-| `ansi` | `#RRGGBB` × 8 の配列 | 8 色定義 | セッションで共有 |
-| `brights` | `#RRGGBB` × 8 の配列 | 8 色定義 | セッションで共有 |
-| `cursorFg` | `#RRGGBB` | `#16181a` | セッションで共有 |
-| `cursorBg` | `#RRGGBB` | `#ffffff` | セッションで共有 |
-| `cursorBorder` | `#RRGGBB` | `#ffffff` | セッションで共有 |
-| `split` | `#RRGGBB` | `#7b8496` | 各ウィンドウが分割線に使用 |
+| `foreground` | `#RRGGBB` | 必須 | セッションで共有 |
+| `background` | `#RRGGBB` | 必須 | セッションで共有 |
+| `palette` | `black`〜`white`、`brightBlack`〜`brightWhite` の 16 色 | 必須（16 色すべて） | セッションで共有 |
+| `cursor` | `#RRGGBB` | `foreground` | セッションで共有 |
+| `cursorText` | `#RRGGBB` | `background` | セッションで共有 |
+| `cursorBorder` | `#RRGGBB` | `cursor` | セッションで共有 |
+| `selection` | `{ foreground?, background }` | 文字色 `foreground`、背景 `palette.brightBlack` | 各ウィンドウが描画に使用 |
+| `split` | `#RRGGBB` | `palette.brightBlack` | 各ウィンドウが分割線に使用 |
 | `paneFocusGlow` | `#RRGGBB` | `#8edbb4` | 各ウィンドウが Acrylic 光彩に使用 |
-| `selectionFg` | `#RRGGBB` | `#ffffff` | 各ウィンドウが描画に使用 |
-| `selectionBg` | `#RRGGBB` | `#3c4048` | 各ウィンドウが描画に使用 |
-| `composeCursor` | `#RRGGBB` | `#ffbd5e` | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `composeCursor` | `#RRGGBB` | `palette.yellow` | 各ウィンドウが Leader 待機・IME 変換中に使用 |
+| `extended` | `"xterm"` \| `"generate"` | `"xterm"` | セッションで共有 |
+| `name` | 文字列 | なし | 表示用。laztty は使わない |
 
-`cursorFg` はブロックカーソルに重なる文字の色、`cursorBg` はカーソル本体、`cursorBorder` は輪郭です。`paneFocusGlow` は Acrylic 使用時のアクティブペインの光彩色で、フォーカスを外すと消えます。`selectionFg` / `selectionBg` は選択範囲と履歴検索の一致強調に使います。
+`cursorText` はブロックカーソルに重なる文字の色、`cursor` はカーソル本体、`cursorBorder` は輪郭です。`paneFocusGlow` は Acrylic 使用時のアクティブペインの光彩色で、フォーカスを外すと消えます。`selection` は選択範囲と履歴検索の一致強調に使います。`extended: "generate"` にすると、256 色の 16〜255 番を 16 色と文字色・背景色から補間します（Ghostty の `palette-generate` と同じ計算）。256 色で塗るプログラムも、ライトテーマで暗い塊にならずテーマに合います。
+
+端末で動くプログラムが OSC 4・10・11 などで変えた色は、テーマを切り替えても残ります。プログラムがリセット（OSC 104・110〜112）すると、そのときのテーマの色に戻ります。
 
 ### カーソル (`cursor`)
 
@@ -168,8 +210,10 @@ Acrylic で起動したウィンドウでは、`action.toggleBackdrop()` で背�
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `read` | `"ask"` / `"allow"` / `"deny"` | `"ask"` | 各ウィンドウの起動・再読み込み時 |
+| `write` | `"allow"` / `"deny"` | `"allow"` | 各ウィンドウの起動・再読み込み時 |
+| `copyOnSelect` | 真偽値 | `true` | 各ウィンドウの起動・再読み込み時 |
 
-ペインのプログラムは OSC 52 でクリップボードへ書き込めます。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard.read` で扱いを決めます。`"ask"` は要求ごとにダイアログで確認し、`"allow"` は確認せずに読ませ、`"deny"` は常に拒否します。
+ペインのプログラムは OSC 52 でクリップボードへ書き込めます。`write: "deny"` で OSC 52 の書き込みだけを拒否できます。手動コピーは引き続き使えます。Kitty のクリップボードプロトコルは別です。`copyOnSelect: false` はマウスで文字を選択しただけではクリップボードを上書きせず、コピー操作まで選択範囲を保持します。読み取り要求は、そのペインを選択してフォーカスしているウィンドウだけが受け付け、`clipboard.read` で扱いを決めます。`"ask"` は要求ごとにダイアログで確認し、`"allow"` は確認せずに読ませ、`"deny"` は常に拒否します。
 
 確認中も画面の更新と出力は止まりません。拒否した要求、確認中に別のペインへ移った要求、ペインやウィンドウを閉じた要求には何も返しません。
 
@@ -189,8 +233,17 @@ config({
 | 項目 | 型・範囲 | 既定値 | 反映時期 |
 | --- | --- | --- | --- |
 | `reportUnmodifiedAuxiliaryButtons` | 真偽値 | `false` | 各ウィンドウの起動・再読み込み時 |
+| `wheelScrollLines` | 整数 `1`〜`100` | `3` | 各ウィンドウの起動・再読み込み時 |
 
 マウス報告が有効なとき、修飾キーなしの左以外のボタンを端末へ送るかどうかを決めます。
+
+`mouse.wheelScrollLines`（整数 1〜100、既定 3）で通常の履歴のスクロール速度を変更できます。タッチパッドのピクセル入力・アプリのマウス報告・Ctrl+ホイールのズームには適用しません。
+
+### 履歴と単語選択 (`history` / `selection`)
+
+`history.lines` はペインごとの履歴の物理行数の目安です。既定は 10,000 行、整数 1〜1,000,000 を指定できます。端末エンジンがページ単位で履歴を破棄するため、厳密な上限ではありません。大きくするとメモリ消費が増えます。
+
+`selection.wordSeparators` はダブルクリックで単語を選ぶ際の区切り文字です。たとえば `" \t\n"`（空白類）だけを区切りにするとファイルパスをひとかたまりで選べます。NUL を含まない 1〜256 文字。省略時は端末エンジンの既定値です。いずれの項目もホストの設定として新しいペインに反映します（既存のペインは変更しません）。
 
 ### 画像 (`images`) { #kitty-graphics }
 
@@ -213,6 +266,23 @@ config({
   },
 });
 ```
+
+### サイドバー (`sidebar`)
+
+| 項目 | 型・範囲 | 既定値 | 反映時期 |
+| --- | --- | --- | --- |
+| `width` | 整数 `8`〜`65535`（端末のセル数） | `24` | 各ウィンドウの起動・再読み込み時 |
+| `render` | `() => UiNode` | 必須 | 各ウィンドウの起動・再読み込み時 |
+
+`sidebar` を省略するとサイドバーは表示されず、余白も当たり判定も残りません。`laztty/defaults` の `DefaultSidebar` を使うと既定のタブ一覧を表示できます。
+
+### スクリプト (`script`)
+
+| 項目 | 型・範囲 | 既定値 | 反映時期 |
+| --- | --- | --- | --- |
+| `timeLimit` | 整数 `5`〜`1000`（ミリ秒、CPU 時間） | `10` | 各ウィンドウの起動・再読み込み時 |
+
+設定の読み込みと、キー関数・イベントハンドラ・タイマー・サイドバーの描画・再開関数の実行に同じ上限を使います。長くすると、その間は画面と入力が止まります。設定の読み込みが上限で時間切れになったときは 500 ms（上限がそれより大きければその値）で評価し直し、成功すれば警告を残してそのまま起動します。この場合もコールバックは `timeLimit` で測り、超えたものがあるとエラーを表示して設定を読み込み直します（そのコールバック自体は最大 500 ms まで止められません）。それでも時間切れになると上限を上げるようエラーに表示されます。
 
 ## アプリの再開候補を保存する (`shell.resume`) { #resume }
 
@@ -247,7 +317,7 @@ config({
 
 関数を実行するのは `session recover` を起動したウィンドウだけです。通常終了時の保存から復旧し、検証済みのペインがアクティブになったとき、そのペインにつき 1 回だけ呼びます。非表示のタブにフォーカスを移しません。関数に渡るのは `executable`、`argv`（引数の配列）、`cwd`、`owner`（`"root"` または `"shell"`）です。受信元を検証できても、申告された引数の実行を承認したことにはなりません。
 
-`"skip"` は再開候補を破棄して通常のシェルに戻します。`"ask"`、エラー、100 ms の時間切れ、それ以外の戻り値は既存の確認画面に進みます。関数から `"auto"` を返しても自動起動はしません。スコープは復旧したウィンドウの寿命までで、他のウィンドウからの attach や設定の再読み込みでは差し替えません。
+`"skip"` は再開候補を破棄して通常のシェルに戻します。`"ask"`、エラー、`script.timeLimit` の時間切れ、それ以外の戻り値は既存の確認画面に進みます。関数から `"auto"` を返しても自動起動はしません。スコープは復旧したウィンドウの寿命までで、他のウィンドウからの attach や設定の再読み込みでは差し替えません。
 
 !!! warning "再開用の引数がディスクに残ります"
     `"ask"` または `allowlist` にすると、アプリが報告した引数や作業フォルダーがユーザー専用の `%LOCALAPPDATA%\laztty\workspaces\v1\` に保存されます。引数にパスワードや API キーなどを含めるアプリを使う場合は、`"off"` のままにしてください。
@@ -299,14 +369,14 @@ config({
 
 **セッションで共有する色とカーソルの設定**は、ローカルか SSH かを問わず、現在いちばん長く接続しているウィンドウから更新できます。たとえば先に開いた SSH ウィンドウが残っている間は、後から開いたローカルウィンドウで設定を保存しても、共有パレットは変わりません。先に開いたウィンドウで設定を再読み込みするか、それを閉じてから、残ったウィンドウのうち最も古い接続で再読み込みしてください。
 
-`shell.program` と `images` は接続先の設定です。ホスト側のローカルウィンドウのうち最も古い接続から更新でき、SSH 側からは変更できません。
+`shell.program`・`shell.env`・`history`・`selection`・`images` は接続先の設定です。ホスト側のローカルウィンドウのうち最も古い接続から更新でき、SSH 側からは変更できません。
 
 | 設定 | 反映される範囲とタイミング |
 | --- | --- |
-| `colors.foreground`・`colors.background`・`colors.ansi`・`colors.brights`・`colors.cursorFg`・`colors.cursorBg`・`colors.cursorBorder`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みで既存の端末にも反映 |
+| `theme` の `foreground`・`background`・`palette`・`cursor`・`cursorText`・`cursorBorder`・`extended`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みとアプリモードの切り替えで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
-| `shell.program`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
-| 上記以外の `colors`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`、`clipboard.read`、`mouse` | 各ウィンドウの起動・再読み込み時 |
+| `shell.program`・`shell.env`・`history`・`selection`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
+| 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`・`window.motion`、`clipboard`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
 | `window.cols`・`window.rows`・`window.startMaximized` | ウィンドウの起動時のみ |
 | `shell.resume` | 通常権限のローカルセッションの作成時・復旧時 |
 | `shell.launchMenu`、キーマップ、`on()` のハンドラ | 各ウィンドウの起動・再読み込み時 |

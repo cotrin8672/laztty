@@ -225,6 +225,7 @@ class Check:
         self.profile = root / "test.ts"
         argv = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in fixture)
         self.profile.write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ DefaultSidebar }} from "laztty/defaults";
 
 keymap.set("n", "<F2>", action.splitPane("right"));
 keymap.set("n", "<F4>", action.newTab());
@@ -233,8 +234,10 @@ keymap.set("n", "<F6>", action.activateTab(1));
 keymap.set("n", "<F7>", action.scrollLines(-30));
 keymap.set("n", "<F8>", action.scrollLines(30));
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{argv}] }},
   font: {{ family: "Cascadia Mono", size: 12 }},
+  sidebar: {{ render: DefaultSidebar }},
 }});
 """, encoding="utf-8")
 
@@ -399,17 +402,26 @@ config({{
 
 
 def isolated_check(source, root, output):
-    # session_pipe/build.rs hashes the entire image. A plain copy would share
-    # the user's pipe even with a different LOCALAPPDATA and a random name.
-    image = source.read_bytes()
-    binary = root / "laztty.exe"
-    binary.write_bytes(image + secrets.token_bytes(32))
-    stage_conpty(root, binary_arch(image))
-    check = Check(binary, root, output)
-    original = hashlib.sha256(image).hexdigest()
-    if check.report["sha256"] == original:
-        raise RuntimeError("Failed to isolate the fixture's session pipe")
-    check.record("isolated binary", source_sha256=original, conpty=VERSION)
+    from distribution_desktop import server
+
+    if server.is_split(source):
+        binary = server.copy_package(source, root)
+        check = Check(binary, root, output)
+        check.report["sha256"] = server.build_id(binary)
+        check.record("isolated package", source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                     conpty=VERSION)
+    else:
+        # session_pipe/build.rs hashes the entire image. A plain copy would share
+        # the user's pipe even with a different LOCALAPPDATA and a random name.
+        image = source.read_bytes()
+        binary = root / "laztty.exe"
+        binary.write_bytes(image + secrets.token_bytes(32))
+        stage_conpty(root, binary_arch(image))
+        check = Check(binary, root, output)
+        original = hashlib.sha256(image).hexdigest()
+        if check.report["sha256"] == original:
+            raise RuntimeError("Failed to isolate the fixture's session pipe")
+        check.record("isolated binary", source_sha256=original, conpty=VERSION)
     for key in list(check.env):
         if key.upper().startswith("LAZTTY_") or key.upper() == "OSC7577_TOKEN":
             del check.env[key]
@@ -417,6 +429,7 @@ def isolated_check(source, root, output):
         directory = root / key
         directory.mkdir()
         check.env[key] = str(directory)
+    check.servers = server.server_images(binary, check.env, check.report["sha256"])
     return check
 
 
@@ -424,42 +437,30 @@ def start_managed_server(check, desktop, label, *, ssh_share=False):
     """Hosted runners forbid job breakaway. Keep the real server in the test job."""
     if not check.report.get("managed_server"):
         return
-    from check_session_protocol_windows import Wire, endpoint
+    from distribution_desktop import server
 
     args = ["__session-server"]
     if ssh_share:
         args.append("--ssh-share")
-    server = DesktopProcess(desktop, check.binary, args, check.root,
-                            check.env, check.output / f"{label}-server.txt")
-    check.launches.append(Client(server, 0))
     build = check.report["sha256"]
-    if ssh_share:
-        # A shared pipe accepts only this build of laztty. Wait for it to
-        # listen, then let the real GUI establish the first connection.
-        import _winapi
-        pipe = endpoint(build, ssh_share=True)
+    image = server.server_image(check.binary, check.env, build, ssh_share=ssh_share)
+    server.require_no_server(build, ssh_share=ssh_share)
+    process = DesktopProcess(desktop, image, args, check.root,
+                             check.env, check.output / f"{label}-server.txt")
+    check.launches.append(Client(process, 0))
+    server.wait_listening(process, build, ssh_share=ssh_share)
+    check.record("managed server ready on isolated pipe", pid=process.pid, label=label)
 
-        def listening():
-            if server.poll() is not None:
-                raise RuntimeError(f"shared server exited with {server.returncode}")
-            try:
-                _winapi.WaitNamedPipe(pipe, 100)
-                return True
-            except FileNotFoundError:
-                return False
 
-        wait_until(listening, 15, "SSH-shared server pipe")
-    else:
-        wire = Wire(endpoint(build), {server.pid})
-        try:
-            wire.handshake(build)
-        finally:
-            wire.close()
-    check.record("managed server ready on isolated pipe", pid=server.pid, label=label)
+def serves(check, exe):
+    from distribution_desktop import server
+
+    images = getattr(check, "servers", (check.binary,))
+    return any(server.same_image(exe, image) for image in images)
 
 
 def fixture_server(process, check):
-    return (Path(process.exe()) == check.binary
+    return (serves(check, process.exe())
             and process.cmdline()[1:] in (["__session-server"], ["__session-server", "--detached"]))
 
 
@@ -472,8 +473,10 @@ def stop_server(check, process):
 
 def cleanup_servers(check):
     # A CLI command can auto-start a server before any workspace is published.
+    names = {Path(image).name.casefold() for image in getattr(check, "servers", (check.binary,))}
     for process in psutil.process_iter(["exe"]):
-        if process.info["exe"] and Path(process.info["exe"]) == check.binary:
+        if (process.info["exe"] and Path(process.info["exe"]).name.casefold() in names
+                and serves(check, process.info["exe"])):
             try:
                 if fixture_server(process, check):
                     stop_server(check, process)
@@ -678,7 +681,7 @@ def ordinary(check, *, baseline=False):
         assert name and primary.environ()["LAZTTY_SESSION"] == name
         check.report.update(session=name, session_started=True)
         # The first GUI may itself have started the independent server.
-        owner = next(parent for parent in primary.parents() if Path(parent.exe()) == check.binary)
+        owner = next(parent for parent in primary.parents() if serves(check, parent.exe()))
         assert fixture_server(owner, check) and owner.pid != client.process.pid
     show_color(client, READY["D"], "initial pane")
     check.next_pane("E")

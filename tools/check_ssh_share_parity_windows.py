@@ -79,7 +79,10 @@ def fixture_child(folder, label, *args):
         f"\x1b]8;;{LINK_URL}\x1b\\" + "W" * LINK_CELLS +
         "\x1b]8;;\x1b\\" "\x1b[0m"
     )
-    proof = {"cwd": os.getcwd(), "argv": list(args)}
+    proof = {"cwd": os.getcwd(), "argv": list(args),
+             "context": {key: os.environ[key] for key in (
+                 "LAZTTY_EXE", "LAZTTY_SESSION", "LAZTTY_SESSION_ID",
+                 "LAZTTY_PANE_ID", "LAZTTY_SESSION_SCOPE")}}
     marker = folder / f"{label}-{os.getpid()}.json"
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(json.dumps(proof), encoding="utf-8")
@@ -95,12 +98,14 @@ def argv(folder, label, *args):
 def write_profile(path, command, background):
     values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
     path.write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 
 keymap.set("n", "<F9>", action.reloadConfig());
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{values}] }},
   window: {{ backdrop: "none", opacity: 1, startMaximized: false }},
-  colors: {{ background: {json.dumps(background)}, split: "#e46d29" }},
+  theme: {{ ...lazttyDark, background: {json.dumps(background)}, split: "#e46d29" }},
 }});
 """, encoding="utf-8")
 
@@ -276,6 +281,20 @@ def cli_scenario(test, desktop, proof_dir):
     name = "ssh-parity-cli"
     try:
         pane = new_session(test, desktop, name, proof_dir)
+        proof = child_proof(proof_dir, "host")
+        context = proof["context"]
+        assert context["LAZTTY_SESSION_SCOPE"] == "ssh-share", context
+        assert context["LAZTTY_SESSION"] == name and context["LAZTTY_PANE_ID"] == str(pane), context
+        resolved = subprocess.run([context["LAZTTY_EXE"], "session", "panes"],
+                                  env=dict(test.env, **context), cwd=test.cwd,
+                                  capture_output=True, encoding="utf-8", timeout=15)
+        assert resolved.returncode == 0, resolved
+        assert json.loads(resolved.stdout) == cli_json(test, "panes", name, *SHARED)
+        stale = dict(context, LAZTTY_SESSION_ID="stale")
+        rejected = subprocess.run([context["LAZTTY_EXE"], "session", "panes"],
+                                  env=dict(test.env, **stale), cwd=test.cwd,
+                                  capture_output=True, encoding="utf-8", timeout=15)
+        assert rejected.returncode == 1 and "has been replaced" in rejected.stderr, rejected
         cwd = test.cwd / "relative directory"
         cwd.mkdir()
         for command, label, flags in (
@@ -287,8 +306,24 @@ def cli_scenario(test, desktop, proof_dir):
             proof = child_proof(proof_dir, label)
             assert created["result"] == "created", created
             assert Path(proof["cwd"]).samefile(cwd) and proof["argv"] == ARGS, proof
+        markers = set(test.root.glob("ssh-pane-*"))
+        ssh = cli_json(test, "new-tab", name, *REMOTE, "--ssh-host", PANE_HOST)
+        marker = wait_until(lambda: next(iter(set(test.root.glob("ssh-pane-*")) - markers), None),
+                            12, "SSH host from control CLI")
+        assert marker.read_text(encoding="utf-8") == PANE_HOST
+        assert ssh["result"] == "created" and ssh["pane_id"] != pane
         test.record("SSH split and new tab preserved argv and resolved cwd on host")
         before = cli_json(test, "panes", name, *SHARED)
+        # Focus/resize now share PaneTarget with the new actions. Exercise
+        # their actual explicit remote resolution without selecting any GUI.
+        assert cli_json(test, "focus", name, *REMOTE, "--pane-id", str(pane), "--right") == {
+            "result": "focused", "moved": False,
+        }
+        assert cli_json(test, "resize", name, *REMOTE, "--pane-id", str(pane),
+                        "--right", "--cells", "1") == {"result": "resized", "resized": True}
+        resized = cli_json(test, "panes", name, *SHARED)
+        assert resized != before
+        before = resized
         replies = exchange(test, name, [
             {"op": "panes"},
             {"op": "resize", "pane_id": pane, "direction": "right", "cells": 1},

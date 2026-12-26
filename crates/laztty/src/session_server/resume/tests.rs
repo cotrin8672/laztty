@@ -285,11 +285,13 @@ fn real_pty_reports_reach_only_the_local_receiver() {
         Clipboard::default(),
         DndOutbox::default(),
         Arc::new(policy),
+        Scope::Logon,
     )
     .unwrap();
     context.watch_shell_events(crate::session_wire::ShellEventFilter {
         user_vars: ["stage".to_owned()].into(),
         command_finished: true,
+        desktop_notifications: false,
     });
     let (terminal, _, source) = context
         .start(0, argv, None, &context.directory, geometry)

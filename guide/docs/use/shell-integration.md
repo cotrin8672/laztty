@@ -21,8 +21,18 @@ $env.config.shell_integration.osc9_9 = true
 
 PowerShell では、`$PROFILE` のプロンプトに作業フォルダーと終了コードの通知を追加できます。Bash・Zsh・Fish を SSH 先で使う場合は、接続先のシェル設定に追加します。[Nushell の設定項目](https://www.nushell.sh/book/config_reference.html#terminal-integration) · [PowerShell と Unix 系シェルの設定例](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration#how-to-enable-shell-integration-marks)
 
-終了通知は [`commandFinished` イベント](../reference/events.md#events)で受け取れます。
+終了通知は [`commandFinished` イベント](../reference/api.md#events)で受け取れます。
 
 ## 動作を確認する
 
 ペインで `ls` を実行します。その出力を Ctrl+Alt+左クリックして、出力がクリップボードにコピーできれば成功です。
+
+## デスクトップ通知 { #desktop-notifications }
+
+ペインのプログラムが `OSC 9;本文` または `OSC 777;notify;見出し;本文` を送ると、Windows のデスクトップ通知になります。非アクティブなペインからでも通知し、同じセッションの GUI が複数あれば 1 つだけに届けます。GUI がない間の通知は保存しません。OS の通知設定が優先されます。`OSC 9;4` は従来どおりタスク進捗で、通知は出しません。
+
+```sh
+printf '\033]9;ビルドが終わりました\007'
+```
+
+通知は端末が表示します。TypeScript の `on(...)` には届きません。

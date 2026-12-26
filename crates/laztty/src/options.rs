@@ -27,6 +27,8 @@ pub struct Options {
     pub command: Vec<String>,
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
+    pub shell_env: std::collections::BTreeMap<String, String>,
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
     pub program_resume: bool,
     pub resume_rules: Vec<crate::session_wire::ProgramRule>,
     pub cwd: PathBuf,
@@ -37,10 +39,17 @@ pub struct Options {
     pub font_size: f32,
     pub font_zoom_factor: f64,
     pub synthetic_bold: bool,
+    pub ligatures: bool,
     pub resize_only: bool,
     pub keys: KeyMap,
     pub clipboard_read: config::ClipboardReadPolicy,
+    pub copy_on_select: bool,
+    pub clipboard_write: bool,
     pub report_unmodified_auxiliary_buttons: bool,
+    pub wheel_scroll_lines: u16,
+    pub theme: config::ThemeChoice,
+    /// The system appearance that picked the theme of a light/dark pair.
+    pub appearance: config::Appearance,
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
@@ -52,7 +61,10 @@ pub struct Options {
     default_config_path: Option<PathBuf>,
     pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
+    pub disable_motion: bool,
+    #[allow(dead_code)]
     pub status_line: crate::status_line::StatusLineOptions,
+    pub sidebar_width: Option<u16>,
     pub initial_grid: (u16, u16),
     pub cursor_style: config::CursorStyle,
     pub blink_rate: u32,
@@ -226,6 +238,7 @@ impl Options {
         } else if command.is_empty() {
             command.clone_from(&default_command);
         }
+        let appearance = system_appearance();
         let location = || {
             format!(
                 "load {}",
@@ -243,6 +256,8 @@ impl Options {
             command,
             ssh_host,
             default_command,
+            shell_env: cfg.shell_env,
+            terminal_settings: cfg.terminal_settings,
             program_resume: cfg.program_resume.enabled,
             resume_rules: cfg.program_resume.rules,
             cwd,
@@ -253,14 +268,20 @@ impl Options {
             font_size: font_size.unwrap_or(cfg.font_size),
             font_zoom_factor: cfg.font_zoom_factor,
             synthetic_bold: cfg.synthetic_bold,
+            ligatures: cfg.ligatures,
             resize_only: !matches!(
                 decorations.unwrap_or(cfg.window_decorations),
                 config::Decorations::Full
             ),
             keys: cfg.keymap,
             clipboard_read: cfg.clipboard_read,
+            copy_on_select: cfg.copy_on_select,
+            clipboard_write: cfg.clipboard_write,
             report_unmodified_auxiliary_buttons: cfg.report_unmodified_auxiliary_buttons,
-            palette: cfg.colors.palette().with_context(location)?,
+            wheel_scroll_lines: cfg.wheel_scroll_lines,
+            palette: cfg.theme.theme(appearance).palette(),
+            appearance,
+            theme: cfg.theme,
             config_path,
             config_text,
             config_links: linked_config_files(watch_paths, &config_files),
@@ -269,7 +290,9 @@ impl Options {
             default_config_path: selection.default_path,
             config_error,
             start_maximized: cfg.start_maximized,
+            disable_motion: cfg.disable_motion,
             status_line: cfg.status_line,
+            sidebar_width: cfg.sidebar_width,
             initial_grid: (cfg.initial_cols, cfg.initial_rows),
             cursor_style: cfg.default_cursor_style,
             blink_rate: cfg.cursor_blink_rate,
@@ -288,6 +311,7 @@ impl Options {
             foreground: palette.foreground,
             background: palette.background,
             ansi: palette.ansi,
+            generate_extended: palette.generate_extended,
             cursor,
             cursor_blinking,
             cursor_foreground: palette.cursor_fg,
@@ -539,4 +563,23 @@ fn nu_available() -> bool {
             std::ptr::null_mut(),
         ) != 0
     }
+}
+
+/// The Windows app color mode: light when "Choose your app mode" is Light.
+#[cfg(feature = "client")]
+pub(crate) fn system_appearance() -> config::Appearance {
+    let light = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("AppsUseLightTheme"))
+        .is_ok_and(|value| value != 0);
+    if light {
+        config::Appearance::Light
+    } else {
+        config::Appearance::Dark
+    }
+}
+
+#[cfg(not(feature = "client"))]
+pub(crate) fn system_appearance() -> config::Appearance {
+    config::Appearance::Dark
 }

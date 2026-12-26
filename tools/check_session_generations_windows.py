@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -27,7 +26,7 @@ from distribution_desktop.bundle import (
     RUNTIME, SERVER_IMAGE, SIGNATURE, extract, loaded_runtime, sha256, verify_archive,
     verify_generation_manifest,
 )
-from package_windows import RUNTIME_MANIFEST, runtime_manifest
+from package_windows import RUNTIME_MANIFEST
 from win32_harness import find_window, wait_until
 from windows_rollout_preflight import check_native_runner, native_result, require_assertions, verified_archive
 
@@ -44,25 +43,10 @@ def archived_generation(archive, directory, expected=None):
     return binaries, record
 
 
-def generations(root, archive, previous=None, *, previous_sha256=None, sha256_pin=None):
+def generations(root, archive, previous, *, previous_sha256=None, sha256_pin=None):
     original, upgraded = root / "original", root / "upgrade"
-    if previous is not None:
-        old_binaries, old_archive = archived_generation(previous, original, previous_sha256)
-        new_binaries, new_archive = archived_generation(archive, upgraded, sha256_pin)
-    else:
-        old_binaries, old_archive = archived_generation(archive, original)
-        if SERVER_IMAGE in old_binaries:
-            raise RuntimeError("Signed split runtime requires --previous-zip")
-        # Only the legacy synthetic mode rewrites an extracted fixture.
-        shutil.copytree(original, upgraded)
-        with (upgraded / "laztty.exe").open("ab") as stream:
-            stream.write(secrets.token_bytes(32))
-        (upgraded / RUNTIME_MANIFEST).write_text(runtime_manifest(upgraded), encoding="utf-8")
-        new_binaries = {
-            name: {"path": str(upgraded / name), "sha256": sha256(upgraded / name)}
-            for name in old_binaries
-        }
-        new_archive = None
+    old_binaries, old_archive = archived_generation(previous, original, previous_sha256)
+    new_binaries, new_archive = archived_generation(archive, upgraded, sha256_pin)
 
     def generation(directory, binaries, source):
         identity = verify_generation_manifest(directory, binaries)
@@ -113,7 +97,7 @@ class Commands:
         shell = json.dumps(str(SHELL), ensure_ascii=False)
         profile.write_text(
             'import { config } from "laztty";\n'
-            f"config({{ shell: {{ program: [{shell}, \"/d\", \"/q\"] }} }});\n",
+            f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ program: [{shell}, \"/d\", \"/q\"] }} }});\n",
             encoding="utf-8",
         )
 
@@ -324,10 +308,10 @@ def save_and_exit_scenario(commands, a, b, result, *, recover_on_current=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, required=True)
-    parser.add_argument("--previous-zip", type=Path,
-                        help="previous release ZIP; use both ZIPs without rewriting their binaries")
-    parser.add_argument("--previous-sha256", help="expected SHA-256 of --previous-zip")
-    parser.add_argument("--sha256", help="expected SHA-256 of --zip when using --previous-zip")
+    parser.add_argument("--previous-zip", type=Path, required=True,
+                        help="previous release ZIP, verified against --previous-sha256")
+    parser.add_argument("--previous-sha256", required=True, help="expected SHA-256 of --previous-zip")
+    parser.add_argument("--sha256", required=True, help="expected SHA-256 of --zip")
     parser.add_argument("--save-and-exit", action="store_true", help="test the fixed local control path with two signed split fixtures")
     parser.add_argument("--recover-on-current", action="store_true",
                         help="with --save-and-exit, require B itself to restore A (no forwarding)")
@@ -337,13 +321,6 @@ def main():
         parser.error("--result-json requires --save-and-exit")
     if args.recover_on_current and not args.save_and_exit:
         parser.error("--recover-on-current requires --save-and-exit")
-    if args.save_and_exit and args.previous_zip is None:
-        parser.error("--save-and-exit requires two signed split fixture ZIPs")
-    if args.previous_zip is not None:
-        if args.previous_sha256 is None or args.sha256 is None:
-            parser.error("--previous-zip requires both --previous-sha256 and --sha256")
-    elif args.previous_sha256 is not None or args.sha256 is not None:
-        parser.error("SHA-256 pins require --previous-zip")
     mode = "B-restores-A" if args.recover_on_current else "A-restores-A"
     with native_result(args.result_json, mode) as result:
         run(args, result)
@@ -353,12 +330,9 @@ def main():
 
 def run(args, result):
     require_assertions()
-    if args.previous_zip is not None:
-        check_native_runner()
-        args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
-        args.zip = verified_archive(args.zip, args.sha256)
-    elif ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Run as a non-elevated user to enable workspace recovery")
+    check_native_runner()
+    args.previous_zip = verified_archive(args.previous_zip, args.previous_sha256)
+    args.zip = verified_archive(args.zip, args.sha256)
     with TemporaryDirectory(prefix="laztty-generation-") as tmp, private_desktop() as (desktop, _):
         root = Path(tmp).resolve()
         result["stage"] = "prepare-fixtures"

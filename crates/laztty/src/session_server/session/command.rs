@@ -59,6 +59,12 @@ impl Live {
                 self.focus_direction(id, location.pane, direction)?
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
+            Command::FocusTabById(tab) => {
+                // A tab that has already closed is simply not selected.
+                if let Some(index) = self.mux.tab_index_for_id(tab) {
+                    self.focus_tab(id, index)?;
+                }
+            }
             Command::RelativeTab(delta) => self.relative_tab(id, location.tab, delta)?,
             Command::NewTab => self.open_default(id, location.pane, None)?,
             Command::OpenSsh(host) => {
@@ -81,12 +87,17 @@ impl Live {
                 }
             }
             Command::ClosePane(pane) => {
-                let previous_tabs = tab_order(&self.mux);
-                let outcome = self.mux.close_pane(pane);
-                return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
+                return Ok((Reply::Ok, self.close_pane(pane)));
             }
             Command::CloseTab { pane } => {
                 if let Some(tab) = self.mux.tab_for_pane(pane) {
+                    return Ok((Reply::Ok, self.close_tab(tab)));
+                }
+            }
+            Command::CloseTabById(id) => {
+                if let Some(index) = self.mux.tab_index_for_id(id)
+                    && let Some(tab) = self.mux.tab_at(index)
+                {
                     let previous_tabs = tab_order(&self.mux);
                     let outcome = self.mux.close_tab(tab);
                     return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
@@ -154,6 +165,8 @@ impl Live {
             palette_changed,
             color,
             kitty_graphics,
+            terminal_settings,
+            shell_env,
             filter,
         } = settings;
         self.watch_shell_events(id, filter)?;
@@ -175,8 +188,14 @@ impl Live {
             .views
             .iter()
             .find_map(|(&owner, view)| view.host_desktop.then_some(owner));
-        let host =
-            (host_desktop && first_host == Some(id)).then_some((default_command, kitty_graphics));
+        let host = (host_desktop && first_host == Some(id)).then_some(
+            crate::session_server::launch::HostDefaults {
+                command: default_command,
+                graphics: kitty_graphics,
+                terminal: terminal_settings,
+                env: shell_env,
+            },
+        );
         self.launch.reload(display, host);
         Ok(())
     }
@@ -214,6 +233,7 @@ mod tests {
                 foreground: None,
                 background: None,
                 ansi: [None; 16],
+                generate_extended: false,
                 cursor: CursorShape::Beam,
                 cursor_blinking: false,
                 cursor_foreground: None,
@@ -223,17 +243,22 @@ mod tests {
             palette_changed: false,
             color: ColorOutput::Auto,
             kitty_graphics: Default::default(),
+            terminal_settings: Default::default(),
+            shell_env: std::collections::BTreeMap::from([("PATH".into(), "C:/configured".into())]),
             filter: Default::default(),
         };
         let mut guard = session.lock_live();
         let live = guard.as_mut().unwrap();
+        let original_path = live.launch.path();
         live.reload_settings(bridge.id, settings(Vec::new()))
             .unwrap();
         assert_eq!(live.launch.default_command, initial_default);
+        assert_eq!(live.launch.path(), original_path);
         let mut updated = initial_default;
         updated.push("--test-threads=1".into());
         live.reload_settings(host.id, settings(updated.clone()))
             .unwrap();
         assert_eq!(live.launch.default_command, updated);
+        assert_eq!(live.launch.path().as_deref(), Some("C:/configured"));
     }
 }

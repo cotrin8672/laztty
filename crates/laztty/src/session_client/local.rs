@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 pub(crate) struct LocalSession {
     scope: Scope,
-    name: String,
+    pub(crate) name: String,
     id: String,
 }
 

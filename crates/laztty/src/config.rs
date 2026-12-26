@@ -11,18 +11,25 @@ mod script;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use self::colors::parse_rgb;
-pub use self::colors::{Colors, Palette};
+pub use self::colors::{Appearance, ExtendedPalette, Palette, Theme, ThemeChoice};
+#[cfg(test)]
+pub(crate) use self::colors::{LAZTTY_DARK, LAZTTY_LIGHT};
 pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
 pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
-pub(crate) use self::script::{KeyResult, ResumeReview, ShellHandlers};
+pub(crate) use self::script::{
+    KeyResult, PollOutcome, ResumeReview, ScriptPane, ScriptProgress, ScriptTab, ScriptView,
+    ShellHandlers,
+};
+pub(crate) use crate::color::parse_rgb;
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
 
 pub struct Config {
     pub default_prog: Vec<String>,
+    pub shell_env: std::collections::BTreeMap<String, String>,
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
     pub program_resume: ProgramResume,
     pub launch_menu: Vec<LaunchCommand>,
     pub color_output: laztty_terminal_api::ColorOutput,
@@ -30,16 +37,22 @@ pub struct Config {
     pub font_size: f32,
     pub font_zoom_factor: f64,
     pub synthetic_bold: bool,
+    pub ligatures: bool,
     pub window_decorations: Decorations,
     pub window_background_opacity: Option<f32>,
     pub backdrop_toggle_opacity: f32,
     pub win32_system_backdrop: Backdrop,
-    pub colors: Colors,
+    pub theme: ThemeChoice,
     pub clipboard_read: ClipboardReadPolicy,
+    pub copy_on_select: bool,
+    pub clipboard_write: bool,
     pub keymap: KeyMap,
     pub report_unmodified_auxiliary_buttons: bool,
+    pub wheel_scroll_lines: u16,
     pub start_maximized: bool,
+    pub disable_motion: bool,
     pub status_line: crate::status_line::StatusLineOptions,
+    pub sidebar_width: Option<u16>,
     pub initial_cols: u16,
     pub initial_rows: u16,
     pub default_cursor_style: CursorStyle,
@@ -53,6 +66,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             default_prog: vec!["nu".into()],
+            shell_env: Default::default(),
+            terminal_settings: Default::default(),
             program_resume: Default::default(),
             launch_menu: Vec::new(),
             color_output: laztty_terminal_api::ColorOutput::Always,
@@ -60,16 +75,22 @@ impl Default for Config {
             font_size: 11.,
             font_zoom_factor: 1.1,
             synthetic_bold: true,
+            ligatures: true,
             window_decorations: Decorations::Resize,
             window_background_opacity: None,
             backdrop_toggle_opacity: 0.7,
             win32_system_backdrop: Backdrop::Acrylic,
-            colors: Colors::default(),
+            theme: ThemeChoice::default(),
             clipboard_read: Default::default(),
+            copy_on_select: true,
+            clipboard_write: true,
             keymap: KeyMap::default(),
             report_unmodified_auxiliary_buttons: false,
+            wheel_scroll_lines: 3,
             start_maximized: true,
+            disable_motion: false,
             status_line: Default::default(),
+            sidebar_width: None,
             initial_cols: 80,
             initial_rows: 25,
             default_cursor_style: Default::default(),
@@ -178,7 +199,12 @@ pub enum Action {
     AdjustSidebarWidth(i16),
     ActivateTabRelative(i32),
     ActivateTab(isize),
+    ActivateTabById(u64),
     CloseCurrentTab(bool),
+    CloseTabById {
+        id: u64,
+        confirm: bool,
+    },
     ActivateKeyTable(KeyTableActivation),
     PopKeyTable,
     ReleaseWebViewFocus,

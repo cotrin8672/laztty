@@ -10,7 +10,20 @@
 
 ## ローカルクライアントからの操作
 
-`laztty session control NAME --stdio` は GUI を開かずにセッションを操作する常設クライアント。UTF-8 の JSON を一行送ると一行返る。同じ接続に次の要求を送るときは前の応答を受け取ってから送る。入力行の上限は 256 KiB。セッションの子が使う場合は `--session-id` に `LAZTTY_SESSION_ID` を指定すると、同名セッションの作り直しを検出できる。
+`laztty session control NAME --stdio` は GUI を開かずにセッションを操作する常設クライアント。UTF-8 の JSON を一行送ると一行返る。同じ接続に次の要求を送るときは前の応答を受け取ってから送る。入力行の上限は改行バイトを含めて 256 KiB。セッションの子が使う場合は `--session-id` に `LAZTTY_SESSION_ID` を指定すると、同名セッションの作り直しを検出できる。
+
+現在のペインからは名前とペイン ID を省略できます。サーバーが子プロセスへ渡した `LAZTTY_SESSION`、`LAZTTY_SESSION_ID`、`LAZTTY_PANE_ID`、`LAZTTY_SESSION_SCOPE`（`logon` / `ssh-share`）を使い、同じ名前の別セッションには接続しません。欠落や不正値、世代の不一致はエラーになります。通常の SSH で別のマシンへログインしただけでは、この情報は自動では共有されません。
+
+```powershell
+laztty session panes
+laztty session split --right
+laztty session new-tab
+laztty session resize --right --cells 3
+laztty session focus --right
+laztty session control --stdio
+```
+
+外部から指定する場合は、明示したセッション名・ペイン ID と、必要なら `--ssh-share` / `--via-ssh HOST` および `--session-id ID` を使用します。名前を明示した場合、呼び出し元の別セッションの情報は混ぜません。単発の focus/resize も JSON Lines と同じ操作・結果です。focus は対象ペインを選択中のフォーカス済み GUI が一意なときにだけ移動し、作成したタブや分割ペインには GUI を勝手に切り替えません。
 
 | 要求の `op` | フィールド | 成功時の `result` とデータ |
 | --- | --- | --- |
@@ -19,6 +32,32 @@
 | `new-tab` | 任意の `cwd`, `argv` | `created` と `tab_id`, `pane_id` |
 | `focus` | `pane_id`, `direction` | `focused` と `moved` |
 | `resize` | `pane_id`, `direction`, `cells` | `resized` と `resized` |
+
+追加のCLI:
+```powershell
+laztty session split --right --select
+laztty session new-tab --select --ssh-host lab
+laztty session activate-tab --tab-id 2
+laztty session activate-tab --offset=-1
+laztty session get-text --lines 100
+laztty session send-text work --pane-id 5 --text "hello"
+laztty session clear-scrollback
+laztty session close-pane work --pane-id 5 --yes
+laztty session close-tab work --pane-id 7 --yes
+```
+
+`--select` は作成前に選択元のフォーカス済み GUI が一つだけ存在することを確かめ、その GUI にだけ作成先を表示します。指定しない場合、他の GUI の選択は動かしません。名前なしの new-tab は現在のペインの cwd を使い、名前指定の場合は `--pane-id` を追加して同じ動作を指定できます。 `--ssh-host` はホスト側の SSH プロファイル名、`--via-ssh` は操作先のサーバーであり、別の指定です。
+
+| 追加の `op` | フィールド | 成功時の `result` |
+| --- | --- | --- |
+| `activate-tab` | `pane_id`, `tab_id`（安定 ID） | `activated` と `moved` |
+| `activate-tab-relative` | `pane_id`, `offset` | `activated` と `moved` |
+| `close-pane` / `close-tab` | `pane_id` | `closed` と `session_ended` |
+| `clear-scrollback` | `pane_id` | `cleared` |
+| `send-text` | `pane_id`, `text` | `sent` |
+| `get-text` | `pane_id`, 任意の `lines` | `text` と `text` |
+
+split に任意の `select`、new-tab に任意の `source_pane`、`select`、`ssh_host` を指定できます。GUI のフォーカス先が一意でなければ、選択を伴う要求はエラーになり、新規ペインも作りません。終了操作は対象の子を終了し、保存処理を通常 GUI と共有します（CLI では `--yes` 必須、JSONL は明示した終了要求自体が確認）。自分自身のペインを終了すると、呼び出したプロセスも終了するため、そのプロセスには成功応答が届くとは限りません。send-text は端末の入力へ送信し、出力表示やコマンドの完了確認ではありません。復号後の UTF-8 テキストは最大 256 KiB です。JSON Lines ではヘッダー・エスケープ・改行も入力行の 256 KiB 上限に含まれるため、送信可能な本文はそれより小さく、超えた入力行はエラーになります。長い入力は複数の要求に分けてください。get-text は末尾の物理行から、指定した行数（1〜10,000 行、既定は現在の画面の行数）、最大 2 MiB の文字列を読みます。不可視文字は表示せず、GUI のスクロールを動かしません。ソフトラップ行は分け、右端の空白を除きます。この文字列は標準出力の完全記録ではありません。
 
 方向は `Left`、`Right`、`Up`、`Down`。`focus` は指定したペインを選択中のフォーカスされた GUI に適用する。移動先を確定できなければ `moved` が `false` になる。リサイズはセッションの共有レイアウトに適用する。`cwd` を省略した場合、`split` は元のペインの作業ディレクトリ（取得できなければ起動ディレクトリ）、`new-tab` はセッションの開始ディレクトリを使う。stdio の相対パスはそれぞれ同じディレクトリを基準に解決する。単発の CLI で指定した相対 `--cwd` は呼び出し元のディレクトリを基準にする。
 

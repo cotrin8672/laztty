@@ -20,7 +20,7 @@ def scenario(check):
     profile.parent.mkdir(exist_ok=True)
     profile.write_text(
         'import { config } from "laztty";\n'
-        f"config({{ shell: {{ program: [{json.dumps(str(cmd))}, \"/d\", \"/q\"] }} }});\n",
+        f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ program: [{json.dumps(str(cmd))}, \"/d\", \"/q\"] }} }});\n",
         encoding="utf-8",
     )
     start_managed_server(check, check.desktop, "ordinary")

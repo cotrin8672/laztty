@@ -19,6 +19,40 @@ pub use physical_key::PhysicalKey;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_HISTORY_LINES: u32 = 10_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalSettings {
+    pub history_lines: u32,
+    pub word_separators: Option<String>,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            history_lines: DEFAULT_HISTORY_LINES,
+            word_separators: None,
+        }
+    }
+}
+
+impl TerminalSettings {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=1_000_000).contains(&self.history_lines),
+            "history.lines must be between 1 and 1000000"
+        );
+        if let Some(separators) = &self.word_separators {
+            ensure!(
+                !separators.contains('\0') && (1..=256).contains(&separators.chars().count()),
+                "selection.wordSeparators must contain 1 to 256 non-NUL characters"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KittyGraphicsOptions {
@@ -53,6 +87,8 @@ impl KittyGraphicsOptions {
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ShellEvent {
+    /// Plain text from an OSC 9 or OSC 777 notification, not a shell command.
+    DesktopNotification { title: String, body: String },
     /// An accepted OSC 1337 SetUserVar, including assignments of the same value.
     UserVarSet { name: String, value: String },
     /// A reported OSC 133 exit code after the shell started command output.

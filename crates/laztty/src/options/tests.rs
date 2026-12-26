@@ -327,24 +327,23 @@ fn same_defaults_with_missing_empty_or_disabled_lua() {
                 .is_none()
         );
     }
-    assert_eq!(
-        missing.palette.background,
-        Some(config::parse_rgb("#16181a").unwrap())
-    );
-    assert_eq!(missing.palette.ansi[0], missing.palette.background);
-    assert_eq!(
-        missing.palette.ansi[8],
-        Some(config::parse_rgb("#3c4048").unwrap())
-    );
+    // Without a theme the built-in pair follows the Windows app mode.
+    assert_eq!(missing.theme, config::ThemeChoice::default());
+    assert_eq!(missing.appearance, crate::options::system_appearance());
+    assert!(missing.palette == missing.theme.theme(missing.appearance).palette());
 }
 
 #[test]
-fn partial_palette_override_keeps_default_colors_and_ansi() {
+fn spread_theme_override_keeps_the_other_built_in_colors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.ts");
-    std::fs::write(&path, ts("config({ colors: { split: \"#a0b0c0\" } });")).unwrap();
+    std::fs::write(
+        &path,
+        ts("import { lazttyDark } from \"laztty/themes\";\nconfig({ theme: { ...lazttyDark, split: \"#a0b0c0\" } });"),
+    )
+    .unwrap();
     let options = parse(&["--config-file", path.to_str().unwrap()]).unwrap();
-    let mut expected = config::Config::default().colors.palette().unwrap();
+    let mut expected = config::LAZTTY_DARK.palette();
     expected.split = Some(config::parse_rgb("#a0b0c0").unwrap());
     assert!(options.palette == expected);
 }
@@ -1061,4 +1060,41 @@ fn an_unused_tsx_beside_the_profile_is_not_a_link_change() {
         .unwrap();
     assert_eq!(options.font_size, 14.);
     assert!(options.config_is_unchanged());
+}
+
+#[test]
+fn preference_settings_survive_loading_and_reload_without_changing_defaults() {
+    let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    std::fs::write(
+        path,
+        ts(r#"config({
+        history: {lines: 1234},
+        selection: {wordSeparators: " /"},
+        shell: {env: {JULIA_NUM_THREADS: "8"}},
+        clipboard: {copyOnSelect: false, write: "deny"},
+        mouse: {wheelScrollLines: 9},
+        font: {ligatures: false},
+        window: {motion: "off"}
+    });"#),
+    )
+    .unwrap();
+    let options = parse(&["--config-file", path]).unwrap();
+    assert_eq!(options.terminal_settings.history_lines, 1234);
+    assert_eq!(
+        options.terminal_settings.word_separators.as_deref(),
+        Some(" /")
+    );
+    assert_eq!(options.shell_env["JULIA_NUM_THREADS"], "8");
+    assert!(!options.copy_on_select && !options.clipboard_write);
+    assert_eq!(options.wheel_scroll_lines, 9);
+    assert!(!options.ligatures && options.disable_motion);
+    std::fs::write(path, ts("config({});")).unwrap();
+    let defaults = options.reload().unwrap();
+    assert_eq!(defaults.terminal_settings.history_lines, 10_000);
+    assert_eq!(defaults.terminal_settings.word_separators, None);
+    assert!(defaults.shell_env.is_empty());
+    assert!(defaults.copy_on_select && defaults.clipboard_write);
+    assert_eq!(defaults.wheel_scroll_lines, 3);
+    assert!(defaults.ligatures && !defaults.disable_motion);
 }

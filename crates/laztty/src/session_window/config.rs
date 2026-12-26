@@ -88,6 +88,10 @@ impl Config {
     }
 }
 
+fn reload_force(force: bool, sidebar_disabled: bool) -> bool {
+    force || sidebar_disabled
+}
+
 impl AttachedWindow {
     pub(super) fn reload(&mut self, force: bool) {
         if self.options.config_path.is_none() {
@@ -98,7 +102,8 @@ impl AttachedWindow {
         {
             tracing::warn!("{error:#}");
         }
-        let result = self.apply_config(force);
+        let sidebar_disabled = self.sidebar_shared.borrow().disabled;
+        let result = self.apply_config(reload_force(force, sidebar_disabled));
         if result.is_ok()
             && let Some(watcher) = &mut self.config.watcher
         {
@@ -149,7 +154,8 @@ impl AttachedWindow {
         }
         let palette_changed = new.palette.foreground != self.options.palette.foreground
             || new.palette.background != self.options.palette.background
-            || new.palette.ansi != self.options.palette.ansi;
+            || new.palette.ansi != self.options.palette.ansi
+            || new.palette.generate_extended != self.options.palette.generate_extended;
         if let Err(error) = self.apply_session_config(&new, palette_changed) {
             if old_acrylic != acrylic {
                 let _ = set_acrylic(hwnd, old_acrylic);
@@ -171,11 +177,25 @@ impl AttachedWindow {
             self.window.set_decorations(!new.resize_only);
         }
         apply_render_options(&mut self.visual.renderer, &new);
+        new.shell_handlers
+            .set_waker(Some(Self::script_waker(&self.output_proxy)));
+        new.shell_handlers.set_view(self.script_view.clone());
         self.zoom = zoom;
         if palette_changed && let Some(scene) = &mut self.scene {
             scene.clear_waiting();
         }
+        self.options.shell_handlers.close_exec();
         self.options = new;
+        if !crate::window_state::apply_setting_change(
+            &mut self.animations_enabled,
+            self.options.disable_motion,
+            &mut self.split_transition,
+            &mut self.visual.renderer,
+        ) {
+            self.settle_wheel();
+        }
+        self.sync_sidebar_config(true);
+        self.poll_script(Instant::now());
         self.cursor_color = None;
         self.shell_events.clear();
         self.modal.close_palette();
@@ -185,14 +205,41 @@ impl AttachedWindow {
         self.resize()
     }
 
+    /// Follow a system light/dark switch when the theme is a light/dark pair.
+    /// The other window settings stay as they are.
+    pub(super) fn set_appearance(&mut self, appearance: crate::config::Appearance) -> Result<()> {
+        if self.options.appearance == appearance {
+            return Ok(());
+        }
+        self.options.appearance = appearance;
+        if !self.options.theme.follows_appearance() {
+            return Ok(());
+        }
+        self.options.palette = self.options.theme.theme(appearance).palette();
+        self.apply_session_config(&self.options, true)?;
+        apply_render_options(&mut self.visual.renderer, &self.options);
+        if let Some(scene) = &mut self.scene {
+            scene.clear_waiting();
+        }
+        self.cursor_color = None;
+        self.displayed_layout = None;
+        self.window.request_redraw();
+        Ok(())
+    }
+
     fn apply_session_config(&self, new: &Options, palette_changed: bool) -> Result<()> {
         let settings = Reload {
             default_command: new.default_command.clone(),
             style: new.launch_style(),
             palette_changed,
-            filter: new.shell_handlers.filter(),
+            filter: crate::session_wire::ShellEventFilter {
+                desktop_notifications: true,
+                ..new.shell_handlers.filter()
+            },
             color: new.color_output,
             kitty_graphics: new.kitty_graphics,
+            terminal_settings: new.terminal_settings.clone(),
+            shell_env: new.shell_env.clone(),
         };
         settings.validate()?;
         self.client.send(Command::Reload(Box::new(settings)))
@@ -202,6 +249,13 @@ impl AttachedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_sidebar_forces_reload_even_when_config_is_unchanged() {
+        assert!(!reload_force(false, false));
+        assert!(reload_force(false, true));
+        assert!(reload_force(true, false));
+    }
 
     #[test]
     fn legacy_lua_notice_does_not_force_an_unchanged_reload() {

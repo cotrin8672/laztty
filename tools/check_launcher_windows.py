@@ -46,7 +46,7 @@ def check(host, binary, directory, out):
         config = directory / "test.ts"
         config.write_text("import { action, config, keymap } from \"laztty\";\n"
                           "keymap.set(\"n\", \"<F8>\", action.newTab());\n"
-                          "config({ shell: { program: [\"nu\", \"--no-history\"] } });\n",
+                          "config({ script: { timeLimit: 1000 }, shell: { program: [\"nu\", \"--no-history\"] } });\n",
                           encoding="utf-8")
         args = [binary, "--config-file", str(config)]
     previous = user.GetForegroundWindow()

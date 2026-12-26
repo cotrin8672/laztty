@@ -4,7 +4,7 @@ use laztty_terminal_api::{
     ColorOutput, CursorShape, DndEvent, KittyGraphicsOptions, Rgb, ShellEvent,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 mod history;
@@ -12,8 +12,13 @@ mod input;
 pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;
+mod view_control;
 mod webview;
 mod window;
+#[cfg(feature = "server")]
+pub(crate) use view_control::ViewInfo;
+pub(crate) use view_control::unix_ms;
+pub use view_control::{ViewAction, ViewInvocation, ViewList};
 // Limit page requests across the whole attachment, including all mounts.
 pub(crate) const ASSET_REQUESTS: usize = 32;
 pub use self::input::{Command, Input, Physical};
@@ -62,6 +67,10 @@ pub struct Launch {
     pub color: ColorOutput,
     #[serde(default)]
     pub kitty_graphics: KittyGraphicsOptions,
+    #[serde(default)]
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
+    #[serde(default)]
+    pub shell_env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
 }
@@ -80,6 +89,36 @@ pub enum ProgramArgument {
     Uuid,
 }
 
+pub(crate) fn validate_shell_env(env: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    anyhow::ensure!(env.len() <= 256, "shell.env supports at most 256 entries");
+    let mut seen = BTreeSet::new();
+    for (key, value) in env {
+        anyhow::ensure!(
+            !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+            "shell.env contains an invalid environment entry"
+        );
+        let key = key.to_ascii_uppercase();
+        anyhow::ensure!(
+            !NAMED_PANE_ENV.contains(&key.as_str())
+                && ![
+                    laztty_terminal_api::RESUME_TOKEN_ENV,
+                    "TERM",
+                    "COLORTERM",
+                    "NO_COLOR"
+                ]
+                .contains(&key.as_str()),
+            "shell.env cannot override a terminal-controlled environment variable"
+        );
+        anyhow::ensure!(
+            seen.insert(key),
+            "shell.env contains duplicate names ignoring case"
+        );
+    }
+    let bytes: usize = env.iter().map(|(key, value)| key.len() + value.len()).sum();
+    anyhow::ensure!(bytes <= 65_536, "shell.env exceeds 64 KiB");
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Reload {
     pub default_command: Vec<String>,
@@ -87,6 +126,10 @@ pub struct Reload {
     pub palette_changed: bool,
     pub color: ColorOutput,
     pub kitty_graphics: KittyGraphicsOptions,
+    #[serde(default)]
+    pub terminal_settings: laztty_terminal_api::TerminalSettings,
+    #[serde(default)]
+    pub shell_env: BTreeMap<String, String>,
     pub filter: ShellEventFilter,
 }
 
@@ -99,6 +142,8 @@ impl Reload {
                 && self.default_command.iter().all(|arg| !arg.contains('\0')),
             "invalid default command"
         );
+        self.terminal_settings.validate()?;
+        validate_shell_env(&self.shell_env)?;
         self.filter.validate()
     }
 }
@@ -108,6 +153,9 @@ pub struct LaunchStyle {
     pub foreground: Option<Rgb>,
     pub background: Option<Rgb>,
     pub ansi: [Option<Rgb>; 16],
+    /// Interpolate palette indices 16–255 from the theme (`extended: "generate"`).
+    #[serde(default)]
+    pub generate_extended: bool,
     pub cursor: CursorShape,
     pub cursor_blinking: bool,
     pub cursor_foreground: Option<Rgb>,
@@ -226,6 +274,20 @@ pub enum Request {
     },
     AttachedSession,
     LinkAt(LinkPoint),
+    ListViews {
+        name: String,
+    },
+    InvokeView {
+        name: String,
+        session_id: String,
+        view_id: u64,
+        pane_id: Option<u64>,
+        action: ViewAction,
+    },
+    ViewActionResult {
+        ticket: u64,
+        error: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -247,6 +309,7 @@ pub enum Reply {
     Unchanged,
     Ended,
     Error(String),
+    Views(ViewList),
     AttachedSession {
         name: String,
         id: String,
@@ -261,11 +324,19 @@ pub enum Control {
     Split {
         pane_id: u64,
         direction: Direction,
+        #[serde(default)]
+        select: bool,
         cwd: Option<String>,
         #[serde(default)]
         argv: Vec<String>,
     },
     NewTab {
+        #[serde(default)]
+        source_pane: Option<u64>,
+        #[serde(default)]
+        select: bool,
+        #[serde(default)]
+        ssh_host: Option<SshHost>,
         cwd: Option<String>,
         #[serde(default)]
         argv: Vec<String>,
@@ -279,6 +350,31 @@ pub enum Control {
         direction: Direction,
         cells: i32,
     },
+    ActivateTab {
+        pane_id: u64,
+        tab_id: u64,
+    },
+    ActivateTabRelative {
+        pane_id: u64,
+        offset: i32,
+    },
+    ClosePane {
+        pane_id: u64,
+    },
+    CloseTab {
+        pane_id: u64,
+    },
+    ClearScrollback {
+        pane_id: u64,
+    },
+    SendText {
+        pane_id: u64,
+        text: String,
+    },
+    GetText {
+        pane_id: u64,
+        lines: Option<u32>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,6 +384,11 @@ pub enum ControlReply {
     Created { tab_id: u64, pane_id: u64 },
     Focused { moved: bool },
     Resized { resized: bool },
+    Activated { moved: bool },
+    Closed { session_ended: bool },
+    Cleared {},
+    Sent {},
+    Text { text: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -348,6 +449,8 @@ pub struct LinkResult {
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_action: Option<ViewInvocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkResult>,
     /// OSC 72 events for drops and drags this window owns, in pane order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -382,6 +485,8 @@ pub struct PaneEvent {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct ShellEventFilter {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_notifications: bool,
     #[serde(default)]
     pub user_vars: BTreeSet<String>,
     #[serde(default)]
@@ -400,12 +505,13 @@ impl ShellEventFilter {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.user_vars.is_empty() && !self.command_finished
+        self.user_vars.is_empty() && !self.command_finished && !self.desktop_notifications
     }
 
     #[cfg(feature = "server")]
     pub fn accepts(&self, event: &ShellEvent) -> bool {
         match event {
+            ShellEvent::DesktopNotification { .. } => self.desktop_notifications,
             ShellEvent::UserVarSet { name, .. } => {
                 self.user_vars.contains(name) || self.user_vars.contains("*")
             }
@@ -422,9 +528,10 @@ pub struct WheelScroll {
     pub serial: Option<u64>,
 }
 
-pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
+pub(crate) const NAMED_PANE_ENV: [&str; 5] = [
     "LAZTTY_EXE",
     "LAZTTY_SESSION",
     "LAZTTY_SESSION_ID",
     "LAZTTY_PANE_ID",
+    "LAZTTY_SESSION_SCOPE",
 ];

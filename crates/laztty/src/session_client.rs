@@ -38,6 +38,7 @@ pub struct SessionClient {
     local_pipe: bool,
     local_logon: bool,
     host_desktop: bool,
+    session_name: Option<String>,
 }
 
 struct ConnectionLifetime(Arc<Disconnect>);
@@ -124,6 +125,7 @@ impl SessionClient {
             local_pipe: scope.is_some(),
             local_logon: scope == Some(Scope::Logon),
             host_desktop: false,
+            session_name: None,
         };
         wire::write(
             &mut client.writer,
@@ -177,8 +179,18 @@ impl SessionClient {
             !program_resume,
             "program decisions require a session window"
         );
+        let requested_name = match &request {
+            Request::Attach { name } | Request::Create { name, .. } => Some(name.clone()),
+            _ => None,
+        };
         wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
-        wire::read_with(&mut self.reader, WireCodec::Binary)
+        let reply = wire::read_with(&mut self.reader, WireCodec::Binary);
+        if let Ok(Reply::Ok) = reply
+            && let Some(name) = requested_name
+        {
+            self.session_name = Some(name);
+        }
+        reply
     }
 
     pub fn execute(&mut self, request: Request) -> Result<()> {
@@ -223,9 +235,14 @@ impl SessionClient {
         dnd: Option<Arc<DndHub>>,
     ) -> Result<WindowConnection> {
         let local = self.attached_session()?;
+        // Remote SSH streams know the attached name from the request that created them.
+        let session_name = local
+            .as_ref()
+            .map(|session| session.name.clone())
+            .or_else(|| self.session_name.clone());
         let dnd = dnd.filter(|_| self.supports_kitty_dnd());
         let local_paste = self.host_desktop;
-        let program_resume = self.local_logon && self.host_desktop;
+        let local_logon_owner = self.local_logon && self.host_desktop;
         let Self {
             reader,
             writer,
@@ -236,7 +253,7 @@ impl SessionClient {
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (dnd_data, pending_dnd) = mpsc::sync_channel(8);
         let window = Arc::new(WindowWorker {
-            program_resume,
+            local_logon_owner,
             state: Mutex::default(),
             disconnect: lifetime.0.clone(),
             wake: Box::new(wake),
@@ -255,6 +272,7 @@ impl SessionClient {
             })?;
         Ok(WindowConnection {
             local,
+            session_name,
             commands,
             window,
             displayed_layout: Cell::new(None),
@@ -273,6 +291,7 @@ pub(crate) enum WindowUpdate {
 
 #[derive(Default)]
 struct WindowState {
+    view_action: Option<wire::ViewInvocation>,
     pushes: std::collections::VecDeque<wire::WindowPush>,
     push_bytes: usize,
     after: Option<u64>,
@@ -445,7 +464,7 @@ impl WindowReceiver {
 }
 
 struct WindowWorker {
-    program_resume: bool,
+    local_logon_owner: bool,
     state: Mutex<WindowState>,
     disconnect: Arc<Disconnect>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -478,6 +497,7 @@ impl WindowWorker {
         let mut stream = wire::WindowReader::default();
         loop {
             let WindowReply {
+                view_action,
                 link,
                 dnd,
                 view,
@@ -490,8 +510,12 @@ impl WindowWorker {
                 self.receive_webview(push)
             })?;
             ensure!(
-                program_prompt.is_none() || self.program_resume,
+                program_prompt.is_none() || self.local_logon_owner,
                 "unexpected program prompt"
+            );
+            ensure!(
+                view_action.is_none() || self.local_logon_owner,
+                "unexpected remote window action"
             );
             let received = receiver.resolve(view)?;
             if let Some(hub) = &self.dnd {
@@ -501,7 +525,8 @@ impl WindowWorker {
                 }
             }
             let ended = matches!(received.update, Some(WindowUpdate::Ended));
-            let notify = received.update.is_some()
+            let notify = view_action.is_some()
+                || received.update.is_some()
                 || clipboard.is_some()
                 || copied.is_some()
                 || notice.is_some()
@@ -513,6 +538,13 @@ impl WindowWorker {
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
                 state.record_view_reply(received);
+                if let Some(action) = view_action {
+                    ensure!(
+                        state.view_action.is_none(),
+                        "another view action is outstanding"
+                    );
+                    state.view_action = Some(action);
+                }
                 if let Some(ClipboardWrite { epoch, text, part }) = clipboard
                     && let Some(text) = state.clipboard_parts.accept(part, text)
                 {
@@ -762,6 +794,7 @@ fn dnd_request(pane: u64, input: DndInput, fallback_paths: Vec<PathBuf>) -> Requ
 
 pub struct WindowConnection {
     pub(crate) local: Option<local::LocalSession>,
+    session_name: Option<String>,
     commands: mpsc::SyncSender<Request>,
     window: Arc<WindowWorker>,
     displayed_layout: Cell<Option<u64>>,
@@ -805,6 +838,10 @@ fn changes_selection(request: &Request) -> bool {
 }
 
 impl WindowConnection {
+    pub fn session_name(&self) -> Option<&str> {
+        self.session_name.as_deref()
+    }
+
     pub fn webview(&self, request: wire::PageRequest) -> Result<()> {
         self.commands
             .try_send(Request::Webview(request))
@@ -830,11 +867,11 @@ impl WindowConnection {
         lock_or_recover(&self.window.state).copied.take()
     }
 
-    pub fn take_clipboard(&self) -> Option<String> {
+    pub fn take_clipboard(&self, allow_write: bool) -> Option<String> {
         let mut state = lock_or_recover(&self.window.state);
         let clipboard = state.clipboard.take()?;
         let (focused, epoch) = state.focus;
-        (focused && epoch == clipboard.epoch).then_some(clipboard.text)
+        (allow_write && focused && epoch == clipboard.epoch).then_some(clipboard.text)
     }
 
     /// The latest OSC 52 query offered to this window. A newer offer replaces
@@ -847,6 +884,14 @@ impl WindowConnection {
     /// consume a prompt and a prompt-only response wakes the window too.
     pub fn link_at(&self, point: wire::LinkPoint) -> bool {
         self.try_send(Request::LinkAt(point)).is_ok()
+    }
+
+    pub fn take_view_action(&self) -> Option<wire::ViewInvocation> {
+        lock_or_recover(&self.window.state).view_action.take()
+    }
+
+    pub fn finish_view_action(&self, ticket: u64, error: Option<String>) -> Result<()> {
+        self.try_send(Request::ViewActionResult { ticket, error })
     }
 
     pub fn take_link(&self) -> Option<wire::LinkResult> {

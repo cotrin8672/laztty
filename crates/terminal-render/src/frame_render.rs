@@ -93,8 +93,7 @@ impl Renderer {
         }
     }
 
-    #[cfg(all(test, feature = "gpu-audit"))]
-    pub(super) fn render_with_cursors(
+    pub(crate) fn render_with_cursors(
         &mut self,
         frame: &Frame,
         focused: bool,
@@ -130,6 +129,7 @@ impl Renderer {
         self.prepare_body(frame, style.placement, focused, &overlays)?;
         let overlay_clips = self.prepare_overlay_panes(style, focused, &overlays)?;
         self.prepare_chrome(clear)?;
+        self.prepare_ui_layer(std::time::Instant::now());
 
         let mut encoder = self
             .surface
@@ -441,6 +441,7 @@ impl Renderer {
                 self.size,
                 &mut pass,
             );
+            self.draw_ui_layer(&mut pass);
         }
     }
 
@@ -462,6 +463,7 @@ impl Renderer {
             self.size,
             &mut pass,
         );
+        self.draw_ui_layer(&mut pass);
     }
 }
 

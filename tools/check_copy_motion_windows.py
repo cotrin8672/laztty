@@ -39,16 +39,20 @@ def child(case):
 def run(binary, case, report, output, baseline, selection_input):
     launch = ", ".join(json.dumps(str(x)) for x in (sys.executable, Path(__file__).resolve(), "--child", case))
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 
 config({{
+
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
   window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
   cursor: {{ style: "block", blink: false }},
-  colors: {{
+  theme: {{
+    ...lazttyDark,
     background: "#17283f",
     foreground: "#efefef",
-    cursorBg: "#fd3fa9",
+    cursor: "#fd3fa9",
     cursorBorder: "#fd3fa9",
   }},
 }});

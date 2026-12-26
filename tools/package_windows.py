@@ -1,9 +1,6 @@
-"""Create the Windows x64 release ZIP and render a Scoop manifest from bucket/laztty.json."""
-import argparse
-import hashlib
+"""Shared contents of the signed Windows package and its Scoop manifest."""
 import json
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +10,7 @@ REQUIRED_FILES = (
     "OpenConsole.exe",
     "conpty.dll",
     "types/laztty.d.ts",
+    "types/defaults.tsx",
     "types/tsconfig.json",
     "ConPTY-LICENSE.txt",
     "Ghostty-VT-LICENSE.txt",
@@ -45,24 +43,15 @@ def pe_machine(stream):
     return int.from_bytes(header[4:], "little")
 
 
-def encode_runtime_manifest(hashes, *, split=False):
+def encode_runtime_manifest(hashes):
     """The exact UTF-8 bytes of the split manifest are signed externally, LF included."""
-    binaries = (*X64_BINARIES, SPLIT_SERVER) if split else X64_BINARIES
+    binaries = (*X64_BINARIES, SPLIT_SERVER)
     if set(hashes) != set(binaries):
         raise ValueError("runtime manifest requires exactly its component hashes")
-    if split and hashes["laztty.exe"] == hashes[SPLIT_SERVER]:
+    if hashes["laztty.exe"] == hashes[SPLIT_SERVER]:
         raise ValueError("split client and server must have different images")
-    fields = {"format": "laztty-split-v1", **hashes} if split else hashes
+    fields = {"format": "laztty-split-v1", **hashes}
     return json.dumps(fields, sort_keys=True) + "\n"
-
-
-def runtime_manifest(source: Path, *, split: bool = False) -> str:
-    binaries = (*X64_BINARIES, SPLIT_SERVER) if split else X64_BINARIES
-    hashes = {}
-    for name in binaries:
-        with (source / name).open("rb") as stream:
-            hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return encode_runtime_manifest(hashes, split=split)
 
 
 def render_manifest(template: dict, *, version: str, download_base: str, archive_name: str, digest: str) -> dict:
@@ -74,77 +63,3 @@ def render_manifest(template: dict, *, version: str, download_base: str, archive
     arch["url"] = f"{download_base.rstrip('/')}/{archive_name}"
     arch["hash"] = digest
     return manifest
-
-
-def package_release(
-    source: Path,
-    output: Path,
-    *,
-    version: str,
-    download_base: str,
-    manifest_template: Path = DEFAULT_MANIFEST,
-) -> tuple[Path, Path]:
-    # Never repackage a split runtime as an unsigned, single-executable release.
-    if any(p.name.lower() in (SPLIT_SERVER, RUNTIME_SIGNATURE) for p in source.iterdir()):
-        raise ValueError("split runtime requires signed packaging")
-    template = json.loads(manifest_template.read_text(encoding="utf-8"))
-    for name in REQUIRED_FILES:
-        if not (source / name).is_file():
-            raise ValueError(f"missing distribution file {name}")
-    for name in X64_BINARIES:
-        with (source / name).open("rb") as binary:
-            try:
-                machine = pe_machine(binary)
-            except ValueError as error:
-                raise ValueError(f"{name} is not Windows x64") from error
-            if machine != 0x8664:
-                raise ValueError(f"{name} is not Windows x64")
-
-    output.mkdir(parents=True, exist_ok=True)
-    archive = output / "laztty-windows-x64.zip"
-    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
-        for path in sorted(source.rglob("*")):
-            if path.name.lower() == "laztty-server.exe":
-                continue  # Split trials never enter the legacy package.
-            if path.is_file() and path.relative_to(source).as_posix().lower() not in (
-                RUNTIME_MANIFEST, "laztty-view.exe",
-            ):
-                package.write(path, path.relative_to(source))
-        package.writestr(RUNTIME_MANIFEST, runtime_manifest(source))
-    with archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-
-    manifest = render_manifest(
-        template,
-        version=version,
-        download_base=download_base,
-        archive_name=archive.name,
-        digest=digest,
-    )
-    manifest_path = output / "laztty.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return archive, manifest_path
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--download-base", required=True)
-    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
-    args = parser.parse_args()
-    try:
-        package_release(
-            args.source,
-            args.output,
-            version=args.version,
-            download_base=args.download_base,
-            manifest_template=args.manifest,
-        )
-    except ValueError as error:
-        parser.error(str(error))
-
-
-if __name__ == "__main__":
-    main()

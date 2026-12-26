@@ -139,8 +139,11 @@ keymap.set("n", "<F12>", () => "pass");
 keymap.set("n", "<F12><F11>", "long");
 """ if fixture_mode == "--pane-input-fixture" else ""
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
+import {{ DefaultSidebar }} from "laztty/defaults";
 
 config({{
+  sidebar: {{ render: DefaultSidebar }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
   window: {{
@@ -150,7 +153,7 @@ config({{
     cols: {cols},
     rows: {ROWS},
   }},
-  colors: {{ background: "#17283f", foreground: "#efefef" }},
+  theme: {{ ...lazttyDark, background: "#17283f", foreground: "#efefef" }},
 }});
 keymap.set("n", "<F9>", action.splitPane("right"));
 {focus_bindings}

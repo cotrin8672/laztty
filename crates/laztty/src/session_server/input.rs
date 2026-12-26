@@ -243,7 +243,7 @@ fn basic(terminal: &TerminalSession, attachment: u64, input: Input) -> Result<bo
     }
 }
 
-fn write_basic(terminal: &TerminalSession, input: Input) -> Result<()> {
+pub(super) fn write_basic(terminal: &TerminalSession, input: Input) -> Result<()> {
     match input {
         Input::Key(key, mods) => {
             terminal.clear_selection();

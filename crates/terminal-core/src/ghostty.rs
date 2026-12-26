@@ -99,6 +99,13 @@ impl Terminal {
         self.native.used_text_sizing()
     }
 
+    pub(crate) fn set_terminal_settings(
+        &mut self,
+        settings: &laztty_terminal_api::TerminalSettings,
+    ) -> Result<()> {
+        self.native.set_terminal_settings(settings)
+    }
+
     pub(crate) fn set_kitty_graphics_options(
         &mut self,
         options: crate::KittyGraphicsOptions,
@@ -107,7 +114,7 @@ impl Terminal {
     }
 
     pub(crate) fn set_colors(&mut self, colors: &ConfiguredColors) {
-        let palette: [_; 256] = std::array::from_fn(|i| colors.palette(i));
+        let palette = colors.palette_table();
         self.native.set_colors(
             &palette,
             colors.foreground(),

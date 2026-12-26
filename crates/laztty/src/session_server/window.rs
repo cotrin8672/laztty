@@ -2,7 +2,7 @@ use super::{Attachment, Server, session::PollOutcome, view::ViewWake};
 use crate::lock_or_recover;
 use crate::{
     session_frame::{WireImageMetaCache, WireImageSent},
-    session_pipe::Pipe,
+    session_pipe::{Pipe, Scope},
     session_wire::{self as wire, ClipboardParts, Reply, Request, WindowReply, WireCodec},
 };
 use anyhow::{Context, Result, bail};
@@ -38,7 +38,8 @@ struct Feedback {
 
 impl WindowReply {
     fn has_updates(&self) -> bool {
-        !self.dnd.is_empty()
+        self.view_action.is_some()
+            || !self.dnd.is_empty()
             || self.link.is_some()
             || self.clipboard.is_some()
             || self.copied.is_some()
@@ -71,6 +72,9 @@ impl Server {
         let writer = Arc::new(Mutex::new(pipe.clone()));
         let cancel = pipe.clone();
         subscribe_webviews(pipe, &writer, codec, attachment)?;
+        if self.scope == Scope::Logon {
+            session.start_view_actions(id);
+        }
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
@@ -93,6 +97,7 @@ impl Server {
                             link,
                         } = std::mem::take(&mut *lock_or_recover(&updates));
                         let mut reply = WindowReply {
+                            view_action: session.take_view_action(id),
                             link,
                             dnd: session.take_dnd(id),
                             view: Reply::Unchanged,
@@ -179,6 +184,12 @@ impl Server {
                     .session
                     .webview(attachment.id, request)
                     .map(|()| Reply::Ok),
+                Request::ViewActionResult { ticket, error } => {
+                    attachment
+                        .session
+                        .finish_view_action(attachment.id, ticket, error)?;
+                    continue;
+                }
                 Request::LinkAt(point) => {
                     let link = attachment.session.link_at(attachment.id, point);
                     lock_or_recover(feedback).link =

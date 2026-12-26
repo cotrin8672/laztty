@@ -20,7 +20,7 @@ laztty -- powershell.exe
 
 | やりたいこと | 最初の一手 |
 | --- | --- |
-| WebView や画像を表示する | `laztty test webview` または `laztty test kgp`。[WebView のデモ](#ペイン内-webview-を試す) |
+| WebView や画像を表示する | `laztty display html` / `laztty display image`。[WebView のデモと表示方法](#ペイン内-webview-を試す) |
 | 作業中の端末に戻る | `laztty session list` で名前を調べ、[実行中のセッションに再接続](#gui-を閉じても端末を残す) |
 | フォントや分割キーを変える | [設定の基本](guide/docs/customize/config.md)と[キーを割り当てる](guide/docs/customize/keymap.md)から始めます。Lua 設定からの書き換えは[移行ガイド](guide/docs/customize/migrate-from-lua.md)を参照してください。 |
 | アプリから WebView を使う | [Orzma v2 の APC と仮想配置](guide/docs/protocol/orzma-v2.md) |
@@ -38,12 +38,31 @@ laztty test kgp
 
 WebView のデモは HTML を APC で端末に送り、ページ内の操作を確認します。使用中のローカルペインで試すなら `laztty test --here` を使います。ページの入力やクリックはシェルへ送信されません。[アプリからページを表示する方法](docs/protocol.md)
 
+### 自分の PNG や HTML を表示する
+
+対応する端末に直接出力して、現在のカーソル位置に表示します。
+
+```powershell
+laztty display image graph.png --cols 40 --rows 10
+laztty display html plot.html --cols 40 --rows 10
+```
+
+`image` は Kitty Graphics の PNG（入力上限 16 MiB）で、列・行を省略すると端末に大きさを任せます。`html` は Orzma v2 の UTF-8 HTML（入力上限 4 MiB）で、Orzma の配置規則に従って列（1〜400）・行（1〜200）が必須です。ファイル名の代わりに `-` を指定すると標準入力を読み込みます。HTML の JavaScript・CSS はページ内に含めてください。ネットワーク、外部ファイルやアプリへのイベント返却は従来通り許可しません。
+
+標準出力がリダイレクト・捕捉されている場合はエラーになります。`--emit` を明示すると生の APC バイト列を出力できますが、これだけでは表示されません。TUI が内側で使う場合は、その TUI が端末へバイト列を転送し、描画する領域を管理してください。コマンドの成功は書き込み成功を示し、端末の描画成功は保証しません。
+
+TUI の描画とは独立したプレビューペインが必要なら、既存のセッション操作を使い、シェルを起動したまま表示コマンドを実行します（ペイン ID は `laztty session panes work` で確認）:
+
+```powershell
+laztty session split work --pane-id 0 --right --cwd C:\plots -- cmd.exe /d /k laztty display html plot.html --cols 30 --rows 10
+```
+
 ## 端末の操作と設定
 
 - **タブとペイン**は左サイドバーのクリックや TypeScript のキー割り当てから操作できます。ペイン間の境界やサイドバーとの境界をドラッグすると、分割の比率やサイドバーの幅を変えられます。分割・閉じる操作では、端末の文字やペイン内 WebView がレイアウトの変化に追従します。Windows 11 の Desktop Acrylic ではウィンドウの外周やペイン間の隙間に背後が透けます。[キー割り当て](guide/docs/customize/keymap.md)
 - **履歴**は通常画面で縦ホイール 1 目盛りにつき 3 行ずつ滑らかにスクロールします。出力に結びついた WebView と Kitty Graphics Protocol の画像も、文字と一緒に動きます。[スクロールの検証](docs/validation.md#ホイールの時間補間) · [画像表示](docs/kitty-graphics.md)
 - **テキスト選択**では、ドラッグで範囲、ダブルクリックで単語、トリプルクリックで論理行を選べます。Alt+左ドラッグで矩形選択し、ボタンを離すと選択範囲をコピーします。HTTP・HTTPS の URL と、OSC 8 で Web リンクになっている文字は、ポインターを重ねると手形になり、左クリックで開きます。アプリが「説明 (URL)」を普通の文字として出す場合、開けるのは URL 部分だけです。マウス入力を受け取る TUI では通常のクリックをアプリに渡します。端末側でリンクを開くには Shift+左クリックします。
-- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。`on("commandFinished", ...)` で終了コードを受け取れます。[シェル統合](guide/docs/use/shell-integration.md) · [終了通知](guide/docs/reference/events.md#events)
+- **シェル統合**では、OSC 133 を送るシェルで Ctrl+Alt+左クリックするとコマンドの出力をコピーできます。`on("commandFinished", ...)` で終了コードを受け取れます。[シェル統合](guide/docs/use/shell-integration.md) · [終了通知](guide/docs/reference/api.md#events)
 - **ウィンドウ**は上端にポインターを合わせるとタイトルバーが下に開き、Windows 11 標準と同じ見た目の最小化・最大化・閉じるボタンが現れます。最大化ボタンにポインターを合わせるとスナップレイアウトを選べます。タイトルバーのドラッグまたは本文の Ctrl+Shift+左ドラッグで移動し、縁をドラッグしてサイズを変更できます。エクスプローラーのファイルやフォルダーをペインへドロップすると、起動したシェルに合わせた形式でパスを挿入します。
 
 起動シェル、配色、フォント、キーマップは `%USERPROFILE%\.config\laztty\laztty.ts` で設定します。通常起動のウィンドウはファイルを保存すると再読み込みします。[TypeScript 設定ガイド](guide/docs/customize/config.md)
@@ -198,7 +217,7 @@ uv run --script tools/build_windows.py
 
 配布フォルダーには `laztty.exe`、`conpty.dll`、`OpenConsole.exe`、TypeScript の型定義 `types/laztty.d.ts` と `types/tsconfig.json` が入ります。Windows 標準の ConPTY を使って直接起動する場合は `cargo run --locked --release --bin laztty -- powershell.exe` を実行します。
 
-分離版の開発・検証ビルド（GUI `laztty.exe` とサーバー `laztty-server.exe` を別々にビルドする 1 世代構成）を作る場合は次を実行します。使い捨て鍵で検証できる Debug ZIP に ConPTY・シグネチャ・TypeScript 型定義を同梱します（本番リリース用ではありません）。ZIP 全体を展開して起動してください。
+分離版の開発・検証ビルド（GUI `laztty.exe` とサーバー `laztty-server.exe` を別々にビルドする 1 世代構成）を作る場合は次を実行します。使い捨て鍵で検証できる検査用の署名付き ZIP に ConPTY・シグネチャ・TypeScript 型定義を同梱します（本番リリース用ではありません）。ZIP 全体を展開して起動してください。
 
 ```powershell
 $out = "target\dev-$([guid]::NewGuid().ToString('N'))"

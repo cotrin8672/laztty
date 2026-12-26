@@ -29,7 +29,7 @@ from unittest.mock import patch
 
 from session_wire_probe import check_hello, with_fixture_bridge
 from build_windows import binary_arch, install, stage_conpty
-from distribution_desktop import bundle, fixture, pane_input
+from distribution_desktop import bundle, fixture, pane_input, server
 from distribution_desktop.orzma_geometry import complete_placements
 from distribution_desktop.pointer_evidence import record_fixture_click, use_hosted_cursor_alignment
 from distribution_desktop.window import (
@@ -313,14 +313,18 @@ def wait_record(window, path, description, validate):
 
 def run(args, output, case, report, *, ssh_share):
     data = args.binary.read_bytes()
-    binary = case / "stage" / "laztty.exe"
-    stage_conpty(binary.parent, binary_arch(data))
-    # The complete image identifies the pipe. Do not risk hitting an existing
-    # user's session even if running this fixture with the same release binary.
-    install(binary, data + secrets.token_bytes(32))
-    binaries = {name: {"path": str(binary.parent / name), "sha256": bundle.sha256(binary.parent / name)}
-                for name in bundle.RUNTIME}
-    build = binaries[binary.name]["sha256"]
+    source = args.binary.resolve()
+    if server.is_split(source):
+        (case / "stage").mkdir()
+        binary = server.copy_package(source, case / "stage")
+    else:
+        binary = case / "stage" / "laztty.exe"
+        stage_conpty(binary.parent, binary_arch(data))
+        # The complete image identifies the pipe. Do not risk hitting an existing
+        # user's session even if running this fixture with the same release binary.
+        install(binary, data + secrets.token_bytes(32))
+    binaries = server.images(binary)
+    build = server.build_id(binary)
     report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)
     if ssh_share:
         ssh = binary.with_name("ssh.exe")
@@ -335,6 +339,8 @@ def run(args, output, case, report, *, ssh_share):
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
+
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
 }});
@@ -352,7 +358,7 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
         name = "orzma-apc-share" if ssh_share else None
         owner_args = ("session", "new", name, "--ssh-share") if name else ()
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
-                                       name=name, ssh_share=ssh_share) as (server, desktop):
+                                       name=name, ssh_share=ssh_share) as (server_pid, desktop):
             @patch.dict(os.environ, RUST_LOG=env["RUST_LOG"] + ",laztty::webview_input=debug")
             def open_window(label, arguments):
                 # One GUI per private input desktop, matching independent
@@ -375,8 +381,8 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
             with ExitStack() as fixtures:
                 owner = open_window("owner", owner_args)
                 wait_record(owner, case / "ready", "owned ConPTY child",
-                            lambda pane: pane_input.require_children(server, [pane]))
-                report["runtime"] = bundle.loaded_runtime(server, binaries)
+                            lambda pane: pane_input.require_children(server_pid, [pane]))
+                report["runtime"] = bundle.loaded_runtime(server_pid, binaries)
                 windows = {"owner": owner}
                 if name:
                     windows["ssh_guest"] = open_window(
@@ -384,9 +390,9 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                     )
                     reply_file = binary.with_name("orzma-bridge-hello.json")
                     wait_record(windows["ssh_guest"], reply_file, "fixture-local SSH bridge Hello",
-                                lambda reply: check_hello(reply, build, server, host_desktop=False))
+                                lambda reply: check_hello(reply, build, server_pid, host_desktop=False))
                     with (output / "ssh-role-stderr.log").open("wb") as errors:
-                        with_fixture_bridge(binary, case, env, errors, build, server,
+                        with_fixture_bridge(binary, case, env, errors, build, server_pid,
                                             lambda _send, _exchange, _read: None)
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"

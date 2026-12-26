@@ -211,6 +211,20 @@ fn find_matches(history: &SearchCapture, pattern: &Regex, hits: &mut Vec<(i64, i
 }
 
 impl TerminalSession {
+    /// Recent terminal text, independent of any attached GUI's scroll position.
+    /// The limit counts physical rows (soft-wrapped rows remain separate).
+    pub fn recent_text(&self, lines: Option<u32>) -> anyhow::Result<String> {
+        self.worker.try_query(move |screen| {
+            let history = screen
+                .ghostty
+                .search_capture()
+                .ok_or_else(|| anyhow::anyhow!("terminal text is unavailable"))?;
+            history.recent_text(lines)
+        })?
+    }
+}
+
+impl TerminalSession {
     fn refresh_search(&self, search: &mut HistorySearch) {
         for _ in 0..2 {
             let known = search.revision;

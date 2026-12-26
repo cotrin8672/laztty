@@ -24,7 +24,10 @@ impl Before {
                 Command::Adjust { .. } | Command::AdjustPane { .. }
             )
             .then_some(live.layout_revision),
-            closing: matches!(command, Command::ClosePane(_) | Command::CloseTab { .. }),
+            closing: matches!(
+                command,
+                Command::ClosePane(_) | Command::CloseTab { .. } | Command::CloseTabById(_)
+            ),
         }
     }
 
