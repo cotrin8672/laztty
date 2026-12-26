@@ -94,6 +94,7 @@ def configure(case, focus_color, *, key_bindings=''):
     arguments = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command)
     glow = f", paneFocusGlow: {json.dumps(focus_color)}" if focus_color else ""
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
+import {{ lazttyDark }} from "laztty/themes";
 
 config({{
 
@@ -101,7 +102,8 @@ config({{
   shell: {{ program: [{arguments}] }},
   font: {{ family: {json.dumps(profile['font'])}, size: {profile['font_size']} }},
   window: {{ startMaximized: false, backdrop: "acrylic", opacity: {profile['window_background_opacity']} }},
-  colors: {{
+  theme: {{
+    ...lazttyDark,
     foreground: {json.dumps(profile['foreground'])},
     background: {json.dumps(profile['background'])}{glow},
   }},

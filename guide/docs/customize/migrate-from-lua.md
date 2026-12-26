@@ -26,11 +26,12 @@ return config
 
 ```ts
 import { action, config, keymap } from "laztty";
+import { lazttyDark } from "laztty/themes";
 
 config({
   shell: { program: ["nu"], resume: "ask" },
   font: { family: "Cascadia Mono", size: 13 },
-  colors: { background: "#16181a", cursorBg: "#ffd166" },
+  theme: { ...lazttyDark, background: "#16181a", cursor: "#ffd166" },
 });
 
 keymap.leader = "<C-Space>";
@@ -50,9 +51,6 @@ keymap.set("n", "<C-h>", (event) => {
 | `default_prog` | `shell.program` | 文字列の配列 |
 | `program_resume` | `shell.resume` | `"off"` / `"ask"` / `"auto"` / 関数 |
 | `program_resume.mode` の `"allowlist"` と `rules` | `shell.resume` の関数（`"auto"` を返す） | 規則テーブルは 0.7 で廃止 |
-| `program_resume.rules[].executable` | `shell.resume.rules[].executable` | 絶対パス |
-| `program_resume.rules[].cwd_under` | `shell.resume.rules[].cwdUnder` | 絶対パス |
-| `program_resume.rules[].args[]` | `shell.resume.rules[].args[]` | 固定文字列または `{ type: "uuid" }` |
 | `launch_menu` | `shell.launchMenu` | `{ args, cwd?, label? }` の配列 |
 | `color_output` | `shell.colorOutput` | `"auto"` / `"always"` / `"never"` |
 | `font`（文字列または `laztty.font(...)`） | `font.family` | 文字列 |
@@ -71,18 +69,18 @@ keymap.set("n", "<C-h>", (event) => {
 | `status_line.accent` | `window.titleBar.accent` | `#RRGGBB` |
 | `status_line.tab_max_width` | `sidebar.width` | 端末のセル数。`action.resizeSidebar()` でも変えられる |
 | `status_line.directory_max_width` | 設定不可（TSX で調整） | サイドバーの `text` に `truncate` を使う |
-| `colors.foreground` | `colors.foreground` | 同じ |
-| `colors.background` | `colors.background` | 同じ |
-| `colors.split` | `colors.split` | 同じ |
-| `colors.pane_focus_glow` | `colors.paneFocusGlow` | 名前のみ |
-| `colors.ansi` | `colors.ansi` | `#RRGGBB` を 8 個 |
-| `colors.brights` | `colors.brights` | `#RRGGBB` を 8 個 |
-| `colors.cursor_fg` | `colors.cursorFg` | 名前のみ |
-| `colors.cursor_bg` | `colors.cursorBg` | 名前のみ |
-| `colors.cursor_border` | `colors.cursorBorder` | 名前のみ |
-| `colors.selection_fg` | `colors.selectionFg` | 名前のみ |
-| `colors.selection_bg` | `colors.selectionBg` | 名前のみ |
-| `colors.compose_cursor` | `colors.composeCursor` | 名前のみ |
+| `colors.foreground` | `theme.foreground` | テーマの必須項目 |
+| `colors.background` | `theme.background` | テーマの必須項目 |
+| `colors.split` | `theme.split` | 名前のみ |
+| `colors.pane_focus_glow` | `theme.paneFocusGlow` | 名前のみ |
+| `colors.ansi` | `theme.palette.black`〜`white` | 名前付きの 8 色 |
+| `colors.brights` | `theme.palette.brightBlack`〜`brightWhite` | 名前付きの 8 色 |
+| `colors.cursor_fg` | `theme.cursorText` | 名前が変わる |
+| `colors.cursor_bg` | `theme.cursor` | 名前が変わる |
+| `colors.cursor_border` | `theme.cursorBorder` | 名前のみ |
+| `colors.selection_fg` | `theme.selection.foreground` | 入れ子になる |
+| `colors.selection_bg` | `theme.selection.background` | 入れ子になる |
+| `colors.compose_cursor` | `theme.composeCursor` | 名前のみ |
 | `clipboard_read` | `clipboard.read` | `"ask"` / `"allow"` / `"deny"` |
 | `report_unmodified_auxiliary_buttons` | `mouse.reportUnmodifiedAuxiliaryButtons` | 名前のみ |
 | `default_cursor_style` | `cursor.style` と `cursor.blink` | 下の表を参照 |
