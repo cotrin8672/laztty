@@ -25,6 +25,7 @@ fn reply(
     .unwrap();
     wire.cache_cells = true;
     let reply = WindowReply {
+        view_action: None,
         link: None,
         dnd: vec![],
         view: Reply::Snapshot(Snapshot {

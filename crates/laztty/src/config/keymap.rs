@@ -170,6 +170,10 @@ impl KeyMap {
     pub fn lookup(&self, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.table_lookup("n", vk, mods)
     }
+    pub(crate) fn has_table(&self, name: &str) -> bool {
+        self.tables.contains_key(name)
+    }
+
     pub fn table_lookup(&self, name: &str, vk: u16, mods: KeyModifiers) -> Option<&Action> {
         self.matching(name, &[chord_pressed(vk, mods)]).0
     }

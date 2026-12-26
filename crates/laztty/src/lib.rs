@@ -4,10 +4,16 @@ mod app_dir;
 mod cell_row;
 #[cfg(all(windows, feature = "client"))]
 mod chrome;
+#[cfg(all(windows, feature = "client"))]
+mod cli_console;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
+mod color;
 #[cfg(all(windows, feature = "client"))]
 mod config;
+#[cfg(all(windows, feature = "client"))]
+mod display_command;
 #[cfg(all(windows, feature = "client"))]
 mod dnd;
 #[cfg(all(windows, feature = "client"))]
@@ -110,6 +116,7 @@ pub mod client {
             Entry::Session => session_cli::run(args),
             Entry::SessionWindow => session_cli::launch::child(args),
             Entry::Test => test_command::run(args),
+            Entry::Display => display_command::run(args),
             #[cfg(feature = "server")]
             Entry::Server => run_server(args),
             #[cfg(not(feature = "server"))]

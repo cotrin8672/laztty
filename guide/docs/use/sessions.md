@@ -38,3 +38,42 @@ config({ shell: { resume: "ask" } });
 - Neovim の smart-splits.nvim v3 から laztty のペインへ移動・リサイズするアダプターがあります。設定は [Neovim 連携の手順](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) を参照してください。同じ Ctrl+h / j / k / l を Neovim の中と外で使い分けるには、[キーに関数を割り当てる](../customize/keymap.md#key-functions) を参照してください。
 - ペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行するには、[`on("userVarChanged", ...)`](../reference/api.md#events) を参照してください。
 - 最新のカバレッジ、複雑度、ミューテーションテスト、CI チェックの結果は [品質レポート](https://cotrin8672.github.io/laztty/quality/) で確認できます。
+
+
+## Control an explicit GUI window
+
+Window-local shortcuts also have a typed CLI entry point. Start an ordinary local
+session and list its actual attached windows:
+
+```sh
+laztty session view list work
+```
+
+The JSON response contains the session's current `session_id`, and each window's
+`view_id` and currently selected `pane_id`. Use those IDs rather than guessing
+which window is focused:
+
+```sh
+laztty session view run work --session-id SESSION_ID --view-id VIEW_ID increase-font-size
+laztty session view run work --session-id SESSION_ID --view-id VIEW_ID --pane-id PANE_ID scroll-by-line -3
+laztty session view run work --session-id SESSION_ID --view-id VIEW_ID toggle-maximize-window
+laztty session view run work --help
+```
+
+The last command lists all accepted GUI actions. Search, copy mode, scroll, copy/paste,
+interrupt, and releasing WebView focus require the named pane to still be active in
+the view. Clipboard and interrupt actions additionally need that native window to be
+foreground. Key-table activation can name an existing configured table, not
+evaluate arbitrary functions or synthesize keystrokes. Its `--sticky` flag makes it
+non-one-shot. For window-only operations, omit `--pane-id`.
+
+This command requires a local logon owner and a live native window; it does not
+operate through SSH or start a window. GUI actions run the same implementation as
+the corresponding shortcut/configuration action; for example, a font or sidebar
+change may resize the shared session according to the existing geometry rules.
+A replaced session, unknown view, inactive pane or unauthorized action is an error;
+the CLI never chooses a different view on your behalf. `{"result":"invoked"}` means
+the window invoked its handler. Some handlers send normal asynchronous session
+commands, so this is not a promise that every resulting paint or PTY operation has
+completed. If the window does not acknowledge within eight seconds, the command
+reports an unknown outcome and does not retry automatically.

@@ -328,6 +328,9 @@ impl Server {
                 )?);
                 Ok(Reply::Ok)
             }
+            Request::ListViews { .. }
+            | Request::InvokeView { .. }
+            | Request::ViewActionResult { .. } => self.view_request(request, local_workspace),
             Request::AttachedSession => {
                 let session = &attachment.as_ref().context("no attached session")?.session;
                 Ok(Reply::AttachedSession {

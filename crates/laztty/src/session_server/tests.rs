@@ -1404,3 +1404,163 @@ pub(crate) fn drop_fixture(
     })?;
     Ok((client, left_id, right_id))
 }
+
+#[test]
+fn view_control_requires_current_session_and_registered_native_window() {
+    let mut h = Harness::new();
+    let mut attached = None;
+    h.ok(
+        &mut attached,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    let mut controller = None;
+    let list = |h: &Harness, controller: &mut Option<Attachment>| {
+        h.server.request(
+            controller,
+            Request::ListViews { name: NAME.into() },
+            std::process::id(),
+        )
+    };
+    let Reply::Views(listing) = list(&h, &mut controller).unwrap() else {
+        panic!("views")
+    };
+    assert!(listing.views.is_empty()); // Attach alone is neither an authenticated HWND nor a running window.
+    let ask = |session_id: String| Request::InvokeView {
+        name: NAME.into(),
+        session_id,
+        view_id: attached.as_ref().unwrap().id,
+        pane_id: None,
+        action: wire::ViewAction::ResetFontSize,
+    };
+    for (session_id, expected) in [
+        (String::from("stale"), "replaced"),
+        (listing.session_id, "unknown local window view"),
+    ] {
+        assert!(
+            h.server
+                .request(&mut controller, ask(session_id), std::process::id())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(expected)
+        );
+    }
+    h.server.scope = Scope::SshShare;
+    assert!(list(&h, &mut controller).is_err());
+    h.ok(&mut attached, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn view_control_routes_to_one_registered_native_window_without_cross_view_ack() {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+    };
+    struct HiddenWindow(HWND);
+    impl HiddenWindow {
+        fn new() -> Self {
+            // SAFETY: STATIC is a system predefined class; all pointers not used are null.
+            // The hidden window is owned and destroyed on this test thread.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    windows_sys::w!("STATIC"),
+                    windows_sys::w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            Self(hwnd)
+        }
+    }
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            // SAFETY: only this owned native window is destroyed, on its creating thread.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+    let h = Harness::new();
+    let mut first = None;
+    let mut second = None;
+    h.ok(
+        &mut first,
+        Request::Create {
+            name: NAME.into(),
+            launch: fixture(),
+        },
+    );
+    h.ok(&mut second, Request::Attach { name: NAME.into() });
+    let a = first.as_ref().unwrap();
+    let b = second.as_ref().unwrap();
+    let windows = [HiddenWindow::new(), HiddenWindow::new()];
+    let session = &a.session;
+    for (view, hwnd) in [(a, &windows[0]), (b, &windows[1])] {
+        session
+            .watch_view(view.id, hwnd.0 as usize as u64, std::process::id())
+            .unwrap();
+        session.start_view_actions(view.id);
+    }
+    let listing = session.list_views().unwrap();
+    assert_eq!(
+        listing
+            .views
+            .iter()
+            .map(|view| view.view_id)
+            .collect::<Vec<_>>(),
+        [a.id, b.id]
+    );
+    let mut controller = None;
+    let bad = Request::InvokeView {
+        name: NAME.into(),
+        session_id: session.id().into(),
+        view_id: b.id,
+        pane_id: None,
+        action: wire::ViewAction::SetCursorColor {
+            color: Some("#123".into()),
+        },
+    };
+    let error = h
+        .server
+        .request(&mut controller, bad, std::process::id())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("expected #RRGGBB"));
+    assert!(session.take_view_action(b.id).is_none());
+    std::thread::scope(|tasks| {
+        let response =
+            tasks.spawn(|| session.invoke_view(b.id, None, wire::ViewAction::IncreaseFontSize));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let wake = session.view_wake(b.id).unwrap();
+        let command = loop {
+            let seq = wake.seq();
+            if let Some(command) = session.take_view_action(b.id) {
+                break command;
+            }
+            assert!(Instant::now() < deadline, "view never received invocation");
+            wake.wait_timeout(seq, deadline.saturating_duration_since(Instant::now()));
+        };
+        assert_eq!(command.action, wire::ViewAction::IncreaseFontSize);
+        assert!(session.take_view_action(a.id).is_none());
+        session
+            .finish_view_action(a.id, command.ticket, Some("unrelated".into()))
+            .unwrap();
+        assert!(!response.is_finished());
+        session
+            .finish_view_action(b.id, command.ticket, None)
+            .unwrap();
+        response.join().unwrap().unwrap();
+    });
+    drop(second);
+    h.ok(&mut first, Request::Close { name: NAME.into() });
+}
