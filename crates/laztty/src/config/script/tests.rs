@@ -103,6 +103,32 @@ on("commandFinished", (event) => {
 }
 
 #[test]
+fn desktop_notifications_never_reach_script_handlers() {
+    // Every handler is registered, yet the window owns notifications: the
+    // script filter does not ask for them and a stray one runs no callback.
+    let source = ts(r#"
+on("commandFinished", () => action.newTab());
+on("userVarChanged", () => action.newTab());
+"#);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    let filter = cfg.shell_handlers.filter();
+    assert!(!filter.desktop_notifications);
+    assert!(filter.command_finished);
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 3,
+            event: ShellEvent::DesktopNotification {
+                title: "Build".into(),
+                body: "done".into(),
+            },
+        },
+        &UserVars::default(),
+    );
+    assert!(outcome.error.is_none());
+    assert!(outcome.actions.is_empty());
+}
+
+#[test]
 fn user_var_handlers_receive_each_event_and_reload_from_config() {
     use crate::options::Options;
     use laztty_session::Direction;

@@ -91,6 +91,7 @@ struct Live {
 }
 
 pub(super) struct Services {
+    pub scope: crate::session_pipe::Scope,
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
 }
@@ -127,6 +128,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.scope,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -230,8 +232,19 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
+            reply,
+            ControlReply::Closed {
+                session_ended: true
+            }
+        ) {
+            self.finish_close(guard)?;
+            return Ok(reply);
+        }
+        if matches!(
             &reply,
-            ControlReply::Created { .. }
+            ControlReply::Closed { .. }
+                | ControlReply::Activated { moved: true }
+                | ControlReply::Created { .. }
                 | ControlReply::Focused { moved: true }
                 | ControlReply::Resized { resized: true }
         ) {
@@ -242,7 +255,13 @@ impl Session {
             {
                 window.notify();
             }
-            self.save_layout(guard, matches!(reply, ControlReply::Created { .. }))?;
+            self.save_layout(
+                guard,
+                matches!(
+                    reply,
+                    ControlReply::Created { .. } | ControlReply::Closed { .. }
+                ),
+            )?;
         }
         Ok(reply)
     }
@@ -543,8 +562,19 @@ impl Live {
                 .user_vars
                 .extend(view.shell_event_filter.user_vars.iter().cloned());
             filter.command_finished |= view.shell_event_filter.command_finished;
+            filter.desktop_notifications |= view.shell_event_filter.desktop_notifications;
         }
         self.launch.watch_shell_events(filter);
+    }
+
+    fn shell_event_view(&self, event: &PaneEvent) -> Option<u64> {
+        if !matches!(
+            event.event,
+            laztty_terminal_api::ShellEvent::DesktopNotification { .. }
+        ) {
+            return self.focused_view(event.pane_id);
+        }
+        super::view::notification_recipient(&self.views, event.pane_id)
     }
 
     fn collect_shell_events(&mut self) -> Vec<u64> {
@@ -555,7 +585,7 @@ impl Live {
             .try_iter()
             .take(SHELL_EVENT_QUEUE_CAPACITY)
         {
-            if let Some(id) = self.focused_view(event.pane_id)
+            if let Some(id) = self.shell_event_view(&event)
                 && let Some(view) = self.views.get_mut(&id)
                 && view.shell_event_filter.accepts(&event.event)
                 && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY

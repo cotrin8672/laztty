@@ -370,6 +370,8 @@ impl Runtime {
         })?;
         let pane = self.pane_data(event.pane_id, user_vars);
         let (registrations, data) = match &event.event {
+            // The window shows these itself; scripts do not subscribe to them.
+            ShellEvent::DesktopNotification { .. } => return Ok((Vec::new(), false)),
             ShellEvent::UserVarSet { name, value } => {
                 let state = self.loaded.state.borrow();
                 let registrations: Vec<(u64, JsFn)> = state
@@ -550,6 +552,7 @@ impl ShellHandlers {
         let runtime = runtime.borrow();
         let state = runtime.loaded.state.borrow();
         ShellEventFilter {
+            desktop_notifications: false,
             user_vars: if state.events.user_var_changed.is_empty() {
                 BTreeSet::new()
             } else {
@@ -791,6 +794,7 @@ impl ShellHandlers {
             ShellEvent::CommandFinished { .. } => {
                 "TypeScript handler for command completion".to_owned()
             }
+            ShellEvent::DesktopNotification { .. } => "desktop notification".to_owned(),
         };
         self.dispatch_error_outcome(runtime, result, context)
     }

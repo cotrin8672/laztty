@@ -147,6 +147,22 @@ impl UpdateWindow {
     }
 }
 
+pub(super) fn notification_recipient(views: &BTreeMap<u64, View>, pane: PaneId) -> Option<u64> {
+    // Deliver once even if the pane is in a background tab. Subscription
+    // excludes command-only connections, on both local and SSH sessions.
+    views
+        .iter()
+        .filter(|(_, view)| view.shell_event_filter.desktop_notifications)
+        .max_by_key(|(id, view)| {
+            (
+                view.location.pane == pane,
+                view.focus_epoch,
+                std::cmp::Reverse(**id),
+            )
+        })
+        .map(|(&id, _)| id)
+}
+
 pub(super) fn fallback_index(
     mux: &SessionMux,
     location: Location,
@@ -171,6 +187,31 @@ pub(super) fn tab_order(mux: &SessionMux) -> Vec<TabId> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn desktop_notification_selects_one_gui_even_without_focus_or_a_visible_pane() {
+        let make = |pane, desktop_notifications, focus_epoch, host_desktop| {
+            let mut view = View::new(
+                Location {
+                    tab: serde_json::from_str("1").unwrap(),
+                    pane,
+                },
+                Geometry::new((80, 24), (8, 16)).unwrap(),
+                host_desktop,
+            );
+            view.shell_event_filter.desktop_notifications = desktop_notifications;
+            view.focus_epoch = focus_epoch;
+            view
+        };
+        let mut views = BTreeMap::from([(1, make(5, false, Some(99), true))]);
+        assert_eq!(notification_recipient(&views, 5), None);
+        views.insert(2, make(5, true, None, false)); // SSH, background
+        views.insert(3, make(8, true, Some(7), true));
+        assert_eq!(notification_recipient(&views, 5), Some(2));
+        assert_eq!(notification_recipient(&views, 90), Some(3));
+        views.get_mut(&3).unwrap().focus_epoch = None;
+        assert_eq!(notification_recipient(&views, 90), Some(2));
+    }
 
     #[test]
     fn view_wake_recovers_from_poisoned_seq_mutex() {

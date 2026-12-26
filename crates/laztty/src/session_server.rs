@@ -379,7 +379,16 @@ impl Server {
                     session_id.as_deref().is_none_or(|id| id == session.id()),
                     "session {name:?} has been replaced"
                 );
-                Ok(Reply::Controlled(session.control(operation)?))
+                let reply = session.control(operation)?;
+                if matches!(
+                    reply,
+                    crate::session_wire::ControlReply::Closed {
+                        session_ended: true
+                    }
+                ) {
+                    self.remove(session.key());
+                }
+                Ok(Reply::Controlled(reply))
             }
             Request::PollCells { .. } | Request::Scroll { .. } => {
                 bail!("start a session window before requesting a view")
@@ -523,6 +532,7 @@ impl Server {
                 id,
                 launch,
                 session::Services {
+                    scope: self.scope,
                     resume: policy,
                     clipboard: clipboard::Clipboard::new(self.scope),
                 },

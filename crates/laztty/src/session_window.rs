@@ -427,12 +427,7 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
-        let remaining = SHELL_EVENT_QUEUE_CAPACITY - self.shell_events.len();
-        self.shell_events.extend(
-            std::mem::take(&mut snapshot.shell_events)
-                .into_iter()
-                .take(remaining),
-        );
+        self.receive_pane_events(std::mem::take(&mut snapshot.shell_events));
         let next = Scene::decode(snapshot, self.scene.as_mut())?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
@@ -479,6 +474,22 @@ impl AttachedWindow {
         self.sync_script_state();
         self.window.request_redraw();
         Ok(false)
+    }
+
+    fn receive_pane_events(&mut self, events: Vec<PaneEvent>) {
+        for event in events {
+            match &event.event {
+                laztty_terminal_api::ShellEvent::DesktopNotification { title, body } => {
+                    if let Ok(handle) = hwnd(&self.window) {
+                        crate::host::notification::show(handle, title, body);
+                    }
+                }
+                _ if self.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY => {
+                    self.shell_events.push_back(event)
+                }
+                _ => {}
+            }
+        }
     }
 
     fn poll_shell_events(&mut self) {
