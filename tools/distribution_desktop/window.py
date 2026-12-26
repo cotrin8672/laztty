@@ -320,7 +320,7 @@ class PrivateWindow:
                    if environment is None else dict(environment))
             if input_trace is not None:
                 enable_native_pointer_log(env, input_trace, base_filter=trace_filter)
-            launch = [str(binary), *arguments, "--config-file", str(case / "laztty.lua")]
+            launch = [str(binary), *arguments, "--config-file", str(case / "laztty.ts")]
             start_on_desktop(self.process, self.desktop_name, binary, launch, case, env, log_path)
             self.hwnd = self.until(self.owned_window, "LazttyWindow on the private desktop")
             self.thread_id = check(owner(self.hwnd, None))

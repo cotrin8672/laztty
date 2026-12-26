@@ -87,7 +87,7 @@ proptest! {
             first.presented(now,interval);
         }
         let mut curve=WheelCurve::new(f64::from(next),Some(&first));
-        for frame in 0..8 {
+        for frame in 0..64 {
             let time=now+interval*frame;
             let step=curve.step(time,interval);
             prop_assert!(step.is_finite() && step*f64::from(next)>=0.);

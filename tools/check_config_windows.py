@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow>=11.2", "psutil>=6"]
 # ///
-"""Verify native window styles and Lua configuration against the shipping executable."""
+"""Verify native window styles and TypeScript configuration against the shipping executable."""
 import argparse
 import ctypes
 from pathlib import Path
@@ -72,21 +72,21 @@ def smoke_window(binary, directory):
 def configured_window(binary, directory):
     import os
 
-    config = directory / "laztty/laztty.lua"
+    config = directory / "laztty/laztty.ts"
     config.parent.mkdir(exist_ok=True)
-    guide = ROOT / "guide/docs/config"
+    guide = ROOT / "guide/docs/customize"
     def examples(page):
         import re
-        return re.findall(r"```lua\n(.*?)```", (guide / page).read_text(encoding="utf-8"), re.S)
+        return re.findall(r"```ts\n(.*?)```", (guide / page).read_text(encoding="utf-8"), re.S)
 
-    first, = examples("index.md")
-    keymap = examples("keys.md")[0]
-    source = first.replace("return config", "\n".join(examples("appearance.md")) + "\nreturn config")
+    first = examples("config.md")[0]
+    keymap = examples("keymap.md")[0]
+    source = first
     config.write_text(source, encoding="utf-8")
     proc = subprocess.Popen([str(binary)], cwd=directory, env=dict(os.environ, XDG_CONFIG_HOME=str(directory)))
     hwnd = None
     try:
-        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 20, "Lua window")
+        hwnd, _ = wait_until(lambda: find_window(proc.pid, "LazttyWindow"), 20, "TypeScript window")
         activate(hwnd)
         def state(name):
             command(hwnd, "{ pid: $nu.pid, width: (term size).columns } | to json -r | save -f " + name)
@@ -98,21 +98,27 @@ def configured_window(binary, directory):
         original = state("initial.json")
         chord(hwnd, 0x11, 0x10, ord("T"))
         assert state("unbound.json") == original
-        source = source.replace("return config", keymap[keymap.index("local act"):])
+        keymap_body = "\n".join(
+            line for line in keymap.splitlines() if not line.startswith("import ")
+        )
+        source = first.replace(
+            'import { config } from "laztty";',
+            'import { action, config, keymap } from "laztty";',
+        ) + "\n" + keymap_body
         config.write_text(source, encoding="utf-8")
         time.sleep(.75)
         chord(hwnd, 0x11, 0x10, ord("T"))
         time.sleep(.75)
         tab = state("tab.json")
         assert tab["pid"] != original["pid"] and tab["width"] == original["width"]
-        config.write_text("return {", encoding="utf-8")
+        config.write_text('import { config } from "laztty";\nconfig({', encoding="utf-8")
         time.sleep(.75)
         key(hwnd, 0x77)
         time.sleep(.75)
         pane = state("split.json")
         assert pane["pid"] != tab["pid"] and pane["width"] < tab["width"]
         replacement = config.with_suffix(".tmp")
-        replacement.write_text(source.replace("config.font_size = 13.5", "config.font_size = 20"), encoding="utf-8")
+        replacement.write_text(source.replace("size: 13", "size: 20"), encoding="utf-8")
         replacement.replace(config)
         key(hwnd, 0x78)
         time.sleep(.75)
