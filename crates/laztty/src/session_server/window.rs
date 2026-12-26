@@ -225,19 +225,25 @@ impl Server {
                     command:
                         wire::Command::DecideProgram {
                             id,
-                            action: wire::ProgramAction::Resume,
+                            action:
+                                action @ (wire::ProgramAction::Resume | wire::ProgramAction::Automatic),
                         },
                 } => {
                     let feedback = Arc::clone(feedback);
                     let wake = attachment.session.view_wake(attachment.id);
-                    attachment
-                        .session
-                        .resume_from_window(attachment.id, layout, id, move |error| {
+                    let automatic = action == wire::ProgramAction::Automatic;
+                    attachment.session.resume_from_window(
+                        attachment.id,
+                        layout,
+                        id,
+                        automatic,
+                        move |error| {
                             lock_or_recover(&feedback).notice = Some(format!("{error:#}"));
                             if let Some(wake) = wake {
                                 wake.notify();
                             }
-                        })
+                        },
+                    )
                 }
                 Request::Command { layout, command } => {
                     self.command(attachment, layout, None, command)

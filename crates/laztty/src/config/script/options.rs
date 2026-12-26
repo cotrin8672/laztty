@@ -8,12 +8,9 @@ use serde::{
     de::{self, Deserializer, MapAccess, SeqAccess, Visitor},
 };
 
-use crate::{
-    config::{
-        self, Backdrop, ClipboardReadPolicy, Colors, Config, CursorStyle, Decorations,
-        LaunchCommand, ProgramResume,
-    },
-    session_wire::{ProgramArgument, ProgramRule},
+use crate::config::{
+    self, Backdrop, ClipboardReadPolicy, Colors, Config, CursorStyle, Decorations, LaunchCommand,
+    ProgramResume,
 };
 
 #[derive(Debug)]
@@ -385,10 +382,12 @@ struct LaunchConfig {
     label: Option<String>,
 }
 
-enum ResumeSetting {
-    Mode(String),
-    Rules(ResumeRulesConfig),
-}
+/// `shell.resume` as a string. The function form is pinned before serde sees
+/// the value, so anything else here, such as the removed rule table, is an error.
+struct ResumeSetting(String);
+
+const RESUME_EXPECTED: &str = "shell.resume expects 'off', 'ask', 'auto', or a function \
+(the rule table was removed: return 'auto' from a function to allow programs)";
 
 impl<'de> Deserialize<'de> for ResumeSetting {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -398,80 +397,28 @@ impl<'de> Deserialize<'de> for ResumeSetting {
             type Value = ResumeSetting;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a resume mode string or object")
+                formatter.write_str(RESUME_EXPECTED)
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(ResumeSetting::Mode(value.to_owned()))
+                Ok(ResumeSetting(value.to_owned()))
             }
 
             fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-                Ok(ResumeSetting::Mode(value))
+                Ok(ResumeSetting(value))
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut mode = None;
-                let mut rules = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "mode" => {
-                            if mode.is_some() {
-                                return Err(de::Error::duplicate_field("mode"));
-                            }
-                            mode = Some(map.next_value::<Option<String>>()?);
-                        }
-                        "rules" => {
-                            if rules.is_some() {
-                                return Err(de::Error::duplicate_field("rules"));
-                            }
-                            rules = Some(map.next_value::<Option<Vec<ResumeRuleConfig>>>()?);
-                        }
-                        other => {
-                            return Err(de::Error::unknown_field(other, &["mode", "rules"]));
-                        }
-                    }
-                }
-                Ok(ResumeSetting::Rules(ResumeRulesConfig {
-                    mode: mode.flatten(),
-                    rules: rules.flatten(),
-                }))
+            fn visit_map<A: MapAccess<'de>>(self, _map: A) -> Result<Self::Value, A::Error> {
+                Err(de::Error::custom(RESUME_EXPECTED))
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, _seq: A) -> Result<Self::Value, A::Error> {
-                Err(de::Error::custom("expected a resume mode string or object"))
+                Err(de::Error::custom(RESUME_EXPECTED))
             }
         }
 
         deserializer.deserialize_any(SettingVisitor)
     }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct ResumeRulesConfig {
-    mode: Option<String>,
-    rules: Option<Vec<ResumeRuleConfig>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct ResumeRuleConfig {
-    executable: Option<String>,
-    cwd_under: Option<String>,
-    args: Option<Vec<ResumeArgConfig>>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ResumeArgConfig {
-    Literal(String),
-    Pattern(ResumeArgType),
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct ResumeArgType {
-    r#type: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -628,99 +575,36 @@ fn convert_launch_command(config: LaunchConfig) -> Result<LaunchCommand> {
     })
 }
 
-fn convert_resume_rules(config: ResumeRulesConfig) -> Result<ProgramResume> {
-    let mode = config.mode.as_deref();
-    let rules = config.rules;
-    match (mode, rules) {
-        (Some("off"), None) => Ok(ProgramResume::default()),
-        (Some("ask"), None) => Ok(ProgramResume {
-            enabled: true,
-            rules: Vec::new(),
-        }),
-        (Some("allowlist"), Some(rules)) if rules.len() <= 64 => {
-            let mut result = ProgramResume {
-                enabled: true,
-                rules: Vec::new(),
-            };
-            for rule in rules {
-                let executable = rule
-                    .executable
-                    .filter(|value| std::path::Path::new(value).is_absolute())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "shell.resume requires absolute executable and cwdUnder and at most 63 args"
-                        )
-                    })?;
-                let cwd_under = rule
-                    .cwd_under
-                    .filter(|value| std::path::Path::new(value).is_absolute())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "shell.resume requires absolute executable and cwdUnder and at most 63 args"
-                        )
-                    })?;
-                let args = rule.args.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "shell.resume requires absolute executable and cwdUnder and at most 63 args"
-                    )
-                })?;
-                if args.len() >= 64 {
-                    bail!(
-                        "shell.resume requires absolute executable and cwdUnder and at most 63 args"
-                    );
-                }
-                let args = args
-                    .into_iter()
-                    .map(|arg| match arg {
-                        ResumeArgConfig::Literal(text) => Ok(ProgramArgument::Literal(text)),
-                        ResumeArgConfig::Pattern(pattern)
-                            if pattern.r#type.as_deref() == Some("uuid") =>
-                        {
-                            Ok(ProgramArgument::Uuid)
-                        }
-                        ResumeArgConfig::Pattern(_) => {
-                            bail!("unsupported program argument type")
-                        }
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                result.rules.push(ProgramRule {
-                    image: executable,
-                    args,
-                    cwd_under,
-                });
-            }
-            Ok(result)
-        }
-        _ => bail!("shell.resume expects 'ask', 'off', or 'allowlist' with up to 64 rules"),
-    }
-}
-
 fn convert_resume(
     value: Option<ResumeSetting>,
     callback: Option<JsFn>,
 ) -> Result<(Option<ProgramResume>, Option<JsFn>)> {
     if callback.is_some() {
+        // The function decides each candidate in the recovering window. Its
+        // "auto" still passes the server's gate, so the session itself never
+        // resumes on its own.
         return Ok((
             Some(ProgramResume {
                 enabled: true,
-                rules: Vec::new(),
+                auto: false,
             }),
             callback,
         ));
     }
-    let Some(value) = value else {
+    let Some(ResumeSetting(mode)) = value else {
         return Ok((Some(ProgramResume::default()), None));
     };
-    let program_resume = match value {
-        ResumeSetting::Mode(mode) => match mode.as_str() {
-            "off" => ProgramResume::default(),
-            "ask" => ProgramResume {
-                enabled: true,
-                rules: Vec::new(),
-            },
-            _ => bail!("shell.resume expects 'off' or 'ask'"),
+    let program_resume = match mode.as_str() {
+        "off" => ProgramResume::default(),
+        "ask" => ProgramResume {
+            enabled: true,
+            auto: false,
         },
-        ResumeSetting::Rules(config) => convert_resume_rules(config)?,
+        "auto" => ProgramResume {
+            enabled: true,
+            auto: true,
+        },
+        _ => bail!(RESUME_EXPECTED),
     };
     Ok((Some(program_resume), None))
 }

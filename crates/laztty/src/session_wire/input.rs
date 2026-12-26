@@ -101,7 +101,7 @@ impl Command {
             Self::UseShell(_)
                 | Self::InspectProgram(_)
                 | Self::DecideProgram {
-                    action: ProgramAction::Resume | ProgramAction::Shell,
+                    action: ProgramAction::Resume | ProgramAction::Automatic | ProgramAction::Shell,
                     ..
                 }
         )

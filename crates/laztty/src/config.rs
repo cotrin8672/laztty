@@ -16,7 +16,7 @@ pub use self::colors::{Colors, Palette};
 pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
 pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
-pub(crate) use self::script::{KeyResult, ResumeReview, ShellHandlers};
+pub(crate) use self::script::{KeyResult, ResumeChoice, ResumeReview, ShellHandlers};
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
@@ -118,10 +118,12 @@ impl CursorStyle {
     }
 }
 
+/// `shell.resume`. `auto` implies `enabled`; a resume function keeps `auto`
+/// off and decides each candidate in the recovering window.
 #[derive(Default)]
 pub struct ProgramResume {
     pub enabled: bool,
-    pub rules: Vec<crate::session_wire::ProgramRule>,
+    pub auto: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]

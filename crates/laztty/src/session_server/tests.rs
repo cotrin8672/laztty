@@ -964,7 +964,7 @@ pub(super) fn fixture() -> Launch {
 pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         program_resume: false,
-        resume_rules: Vec::new(),
+        resume_auto: false,
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
         argv,

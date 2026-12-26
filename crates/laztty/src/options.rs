@@ -28,7 +28,8 @@ pub struct Options {
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
     pub program_resume: bool,
-    pub resume_rules: Vec<crate::session_wire::ProgramRule>,
+    /// `shell.resume: "auto"`.
+    pub resume_auto: bool,
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
     pub launch_menu: Vec<config::LaunchCommand>,
@@ -244,7 +245,7 @@ impl Options {
             ssh_host,
             default_command,
             program_resume: cfg.program_resume.enabled,
-            resume_rules: cfg.program_resume.rules,
+            resume_auto: cfg.program_resume.auto,
             cwd,
             window_args,
             launch_menu: cfg.launch_menu,

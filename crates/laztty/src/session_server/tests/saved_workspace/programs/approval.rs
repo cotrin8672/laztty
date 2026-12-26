@@ -18,16 +18,80 @@ fn inspect(view: &Attachment, revision: u64) -> Result<ProgramPrompt> {
 }
 
 fn approve(view: &Attachment, prompt: &ProgramPrompt) -> Result<()> {
+    decide(view, prompt, ProgramAction::Resume)
+}
+
+fn decide(view: &Attachment, prompt: &ProgramPrompt, action: ProgramAction) -> Result<()> {
     view.session.command(
         view.id,
         Some(prompt.layout),
         None,
         Command::DecideProgram {
             id: prompt.id,
-            action: ProgramAction::Resume,
+            action,
         },
     )?;
     Ok(())
+}
+
+#[test]
+fn resume_auto_still_asks_for_a_candidate_saved_without_a_clean_shutdown() {
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    executable_candidate(store, fixture().argv);
+    let mut view = None;
+    let target = list(&h).remove(0).target;
+    let mut shell = launch();
+    shell.program_resume = true;
+    shell.resume_auto = true;
+    let reply = h
+        .server
+        .recovery_request(
+            &mut view,
+            Request::Recover {
+                target,
+                launch: shell,
+            },
+        )
+        .unwrap();
+    assert!(matches!(reply, Reply::Ok));
+    let revision = pending(&h, &mut view);
+    let a = view.as_ref().unwrap();
+    a.session.focus_window(a.id, true, 1).unwrap();
+    // The review is offered as for "ask"; nothing was claimed or started.
+    assert!(!inspect(a, revision).unwrap().policy_eligible);
+    assert!(record(store).is_some());
+    assert!(pane_data(store).last_attempt.is_none());
+    assert_eq!(a.session.shell_starts_for_test(), 0);
+    h.ok(&mut view, Request::Close { name: NAME.into() });
+}
+
+#[test]
+fn a_resume_function_auto_cannot_skip_the_review_of_an_unverified_candidate() {
+    // The fixture record carries `confirm` and was not saved at a clean
+    // shutdown, so `resume: "auto"` would ask. A window that answers
+    // Automatic anyway is refused, the candidate stays, and a person's
+    // Resume still works. The positive path runs in the Windows E2E
+    // (check_program_resume_windows.py, cases auto and callback-auto).
+    let (_root, h) = isolated();
+    let store = h.server.store.as_ref().unwrap();
+    executable_candidate(store, fixture().argv);
+    let mut view = recover(&h, true).unwrap();
+    let revision = pending(&h, &mut view);
+    let a = view.as_ref().unwrap();
+    a.session.focus_window(a.id, true, 1).unwrap();
+    let prompt = inspect(a, revision).unwrap();
+    assert!(!prompt.policy_eligible);
+    let error = decide(a, &prompt, ProgramAction::Automatic).unwrap_err();
+    assert!(error.to_string().contains("review"), "{error:#}");
+    assert!(record(store).is_some(), "the candidate stays for review");
+    assert!(pane_data(store).last_attempt.is_none());
+    approve(a, &inspect(a, revision).unwrap()).unwrap();
+    h.wait(&mut view, ready_pid);
+    let data = pane_data(store);
+    assert!(data.resume.is_none());
+    assert_eq!(data.last_attempt.unwrap().outcome, model::Outcome::Claimed);
+    h.ok(&mut view, Request::Close { name: NAME.into() });
 }
 
 #[test]
@@ -239,7 +303,7 @@ fn window_job_failure_reports_the_replacement_without_consuming_the_candidate() 
     std::fs::copy(&source, &image).unwrap();
     let (send, failure) = std::sync::mpsc::channel();
     a.session
-        .resume_from_window(a.id, Some(revision), prompt.id, move |error| {
+        .resume_from_window(a.id, Some(revision), prompt.id, false, move |error| {
             send.send(error).unwrap();
         })
         .unwrap();

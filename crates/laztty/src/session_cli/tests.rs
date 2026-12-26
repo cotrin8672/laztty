@@ -31,16 +31,12 @@ fn ordinary_launch_preserves_the_callers_directory_command_and_window_args() {
     assert_eq!(options.window_args, ["--no-config"]);
     let mut options = options;
     options.program_resume = true;
-    options.resume_rules.push(crate::session_wire::ProgramRule {
-        image: "C:/app.exe".into(),
-        cwd_under: "C:/".into(),
-        args: vec![],
-    });
+    options.resume_auto = true;
     let Request::CreateAuto { launch: elevated } = ordinary_request(&options, false).unwrap()
     else {
         panic!("missing ordinary request")
     };
-    assert!(!elevated.program_resume && elevated.resume_rules.is_empty());
+    assert!(!elevated.program_resume && !elevated.resume_auto);
     assert_eq!(elevated.argv, request.argv);
     assert_eq!(elevated.cwd, request.cwd);
     assert_eq!(elevated.env, request.env);
@@ -130,15 +126,19 @@ fn interactive_window_detach_only_runs_for_outer_window_commands() {
 }
 
 #[test]
-fn only_explicit_ask_reaches_a_local_logon_launch() {
+fn only_explicit_ask_or_auto_reaches_a_local_logon_launch() {
     let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
-    for (setting, expected) in [
-        ("config({});", false),
-        (r#"config({ shell: { resume: "off" } });"#, false),
-        (r#"config({ shell: { resume: "ask" } });"#, true),
-        (r#"config({ shell: { resume: { mode: "off" } } });"#, false),
-        (r#"config({ shell: { resume: { mode: "ask" } } });"#, true),
+    for (setting, expected, auto) in [
+        ("config({});", false, false),
+        (r#"config({ shell: { resume: "off" } });"#, false, false),
+        (r#"config({ shell: { resume: "ask" } });"#, true, false),
+        (r#"config({ shell: { resume: "auto" } });"#, true, true),
+        (
+            r#"config({ shell: { resume: () => "auto" } });"#,
+            true,
+            false,
+        ),
     ] {
         std::fs::write(
             path,
@@ -169,9 +169,10 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
                 request.program_resume, enabled,
                 "{setting} {scope:?} {can_persist}"
             );
-            assert!(
-                request.resume_rules.is_empty(),
-                "off/ask cannot authorize an automatic launch"
+            assert_eq!(
+                request.resume_auto,
+                auto && enabled,
+                "only \"auto\" on a persistent local Logon launch skips the review: {setting} {scope:?}"
             );
         }
     }

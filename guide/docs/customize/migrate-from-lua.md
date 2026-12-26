@@ -48,8 +48,8 @@ keymap.set("n", "<C-h>", (event) => {
 | 旧 Lua | TypeScript | 変換の注意 |
 | --- | --- | --- |
 | `default_prog` | `shell.program` | 文字列の配列 |
-| `program_resume` | `shell.resume` | `"off"` / `"ask"` / 規則テーブル / 関数 |
-| `program_resume.mode` | `shell.resume.mode` | `"off"` / `"ask"` / `"allowlist"` |
+| `program_resume` | `shell.resume` | `"off"` / `"ask"` / `"auto"` / 関数 |
+| `program_resume.mode` の `"allowlist"` と `rules` | `shell.resume` の関数（`"auto"` を返す） | 規則テーブルは 0.7 で廃止 |
 | `program_resume.rules[].executable` | `shell.resume.rules[].executable` | 絶対パス |
 | `program_resume.rules[].cwd_under` | `shell.resume.rules[].cwdUnder` | 絶対パス |
 | `program_resume.rules[].args[]` | `shell.resume.rules[].args[]` | 固定文字列または `{ type: "uuid" }` |

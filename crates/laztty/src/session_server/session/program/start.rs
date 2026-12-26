@@ -16,7 +16,7 @@ impl Session {
         let Some(live) = guard.as_mut() else {
             return false;
         };
-        if live.launch.rules.is_empty() {
+        if !live.launch.auto {
             return false;
         }
         let Some((pane, lookup)) = live.recovery.as_ref().and_then(|r| {
@@ -30,20 +30,17 @@ impl Session {
             return false;
         };
         live.programs.checked.insert(pane);
-        let rules = live.launch.rules.clone();
         let layout = live.layout_revision;
         drop(guard);
         let resolved = lookup.resolve();
-        if resolved.allowed(&lookup, &rules) {
-            let plan = Plan {
-                pane,
-                layout,
-                lookup,
-                resolved,
-            };
-            if self.start_plan(None, plan).is_err() {
-                tracing::warn!(pane, "could not automatically resume program");
-            }
+        let plan = Plan {
+            pane,
+            layout,
+            lookup,
+            resolved,
+        };
+        if self.automatic_allowed(&plan) && self.start_plan(None, plan).is_err() {
+            tracing::warn!(pane, "could not automatically resume program");
         }
         true
     }

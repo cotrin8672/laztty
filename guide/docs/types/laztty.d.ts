@@ -181,40 +181,13 @@ declare module "laztty" {
     readonly argv: readonly string[];
   }
 
-  /** 再開規則の引数 1 個分。固定文字列または UUID。 */
-  export type ResumeRuleArg = string | { type: "uuid" };
-
-  /** 再開を自動許可するための 1 規則。 */
-  export interface ResumeRule {
-    /**
-     * 実行ファイルの絶対パス。
-     * 範囲: 絶対パス
-     * 反映: 通常権限のローカルセッションの作成時・復旧時
-     */
-    executable: string;
-    /**
-     * 作業フォルダーの基点の絶対パス。
-     * 範囲: 絶対パス
-     * 反映: 通常権限のローカルセッションの作成時・復旧時
-     */
-    cwdUnder: string;
-    /**
-     * 実行ファイルを除いた引数の並び。固定文字列と `{ type: "uuid" }` の並び。最大 63 個。
-     * 範囲: readonly ResumeRuleArg[]
-     * 反映: 通常権限のローカルセッションの作成時・復旧時
-     */
-    args: readonly ResumeRuleArg[];
-  }
-
   /**
-   * テーブル形式のアプリ再開設定。
-   * `"allowlist"` のときは `rules` が必須。
-   * 規則は最大 64 件、各規則の args は最大 63 個。
-   * 反映: 通常権限のローカルセッションの作成時・復旧時
+   * 再開関数の戻り値。
+   * `"auto"` は確認なしで再開する。ただし `resume: "auto"` と同じ条件（正常終了時の保存、
+   * 所有者と実行ファイルの確認）を満たさない候補は確認画面を出す。
+   * `"skip"` は通常のシェルを開いて候補を捨てる。それ以外は確認画面を出す。
    */
-  export type ResumeRules =
-    | { mode: "off" | "ask" }
-    | { mode: "allowlist"; rules: readonly ResumeRule[] };
+  export type ResumeDecision = "auto" | "ask" | "skip";
 
   /** 設定のルート。 */
   export interface Config {
@@ -250,15 +223,17 @@ declare module "laztty" {
        * `"off"` で復旧すると保存済みの再開候補は失効する。
        * 関数を実行するのは `session recover` を起動したウィンドウだけ。
        * 関数は 1 回 100 ms 以内に戻り値を返し、Promise を返せない。
+       * `"auto"` は、正常終了時に保存され、所有者と実行ファイルを確認できた候補を確認なしで再開する。
+       * 強制終了後などの候補は確認画面を出す。
        * @defaultValue `"off"`
-       * 範囲: `"off"` | `"ask"` | ResumeRules | ((candidate: ResumeCandidate) => "ask" | "skip")
+       * 範囲: `"off"` | `"ask"` | `"auto"` | ((candidate: ResumeCandidate) => ResumeDecision)
        * 反映: 通常権限のローカルセッションの作成時・復旧時
        */
       resume?:
         | "off"
         | "ask"
-        | ResumeRules
-        | ((candidate: ResumeCandidate) => "ask" | "skip");
+        | "auto"
+        | ((candidate: ResumeCandidate) => ResumeDecision);
     };
 
     /**

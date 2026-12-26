@@ -50,8 +50,9 @@ pub struct Launch {
     pub argv: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_resume: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub resume_rules: Vec<ProgramRule>,
+    /// Resume verified candidates after a clean shutdown without asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
@@ -64,20 +65,6 @@ pub struct Launch {
     pub kitty_graphics: KittyGraphicsOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProgramRule {
-    pub image: String,
-    pub cwd_under: String,
-    pub args: Vec<ProgramArgument>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProgramArgument {
-    Literal(String),
-    Uuid,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -303,6 +290,9 @@ pub struct PaneInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProgramAction {
     Resume,
+    /// The configured resume function chose `"auto"`. The server runs the
+    /// candidate only when it passes the same gate as `resume: "auto"`.
+    Automatic,
     Shell,
     Cancel,
 }

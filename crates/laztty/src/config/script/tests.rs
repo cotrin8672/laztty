@@ -14,14 +14,28 @@ fn ts(body: &str) -> String {
 }
 
 #[test]
-fn resume_shorthand_is_exact_and_never_enables_unattended_launch() {
-    for (value, enabled) in [("\"off\"", false), ("\"ask\"", true)] {
+fn resume_shorthand_is_exact_and_only_auto_enables_unattended_launch() {
+    for (value, enabled, auto) in [
+        ("\"off\"", false, false),
+        ("\"ask\"", true, false),
+        ("\"auto\"", true, true),
+    ] {
         let source = ts(&format!("config({{ shell: {{ resume: {value} }} }});"));
         let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
-        assert_eq!(cfg.program_resume.enabled, enabled);
-        assert!(cfg.program_resume.rules.is_empty());
+        assert_eq!(cfg.program_resume.enabled, enabled, "{value}");
+        assert_eq!(cfg.program_resume.auto, auto, "{value}");
     }
-    for unsupported in ["\"auto\"", "\"ASK\"", "\"allowlist\"", "true", "42"] {
+    for unsupported in [
+        "\"AUTO\"",
+        "\"ASK\"",
+        "\"allowlist\"",
+        "true",
+        "42",
+        // The rule table is gone; an allowlist is a function now.
+        "{ mode: \"allowlist\", rules: [] }",
+        "{ mode: \"ask\" }",
+        "[\"ask\"]",
+    ] {
         let source = ts(&format!(
             "config({{ shell: {{ resume: {unsupported} }} }});"
         ));
@@ -568,14 +582,16 @@ fn config_file_rejects_removed_static_webview_key() {
 }
 
 #[test]
-fn recovery_filter_is_local_single_use_and_has_no_automatic_launch_result() {
+fn recovery_function_is_local_single_use_and_only_skip_or_auto_bypass_review() {
+    use crate::config::ResumeChoice::{Ask, Auto, Skip};
     let run = |body: &str| {
         let source = ts(&format!(
             "config({{ shell: {{ resume: (p) => {{ {body} }} }} }});"
         ));
         let mut config = evaluate(Path::new("laztty.ts"), &source).unwrap();
         assert!(config.program_resume.enabled);
-        assert!(config.program_resume.rules.is_empty());
+        // The session never resumes on its own; each answer comes from the window.
+        assert!(!config.program_resume.auto);
         let review = config.shell_handlers.take_resume_review().unwrap();
         assert!(config.shell_handlers.take_resume_review().is_none());
         review
@@ -609,27 +625,31 @@ return "skip";
 "##);
     assert!(filter.first_inspection(prompt.pane));
     assert!(!filter.first_inspection(prompt.pane));
-    assert!(filter.skips(&prompt));
+    assert_eq!(filter.decide(&prompt), Skip);
     prompt.id += 1;
-    assert!(
-        !filter.skips(&prompt),
-        "reopening the pane must not call the filter again"
+    assert_eq!(
+        filter.decide(&prompt),
+        Ask,
+        "reopening the pane must not call the function again"
     );
 
     prompt.job = false;
-    assert!(
-        run(r#"if (p.owner !== "root") throw new Error("owner"); return "skip";"#).skips(&prompt)
+    assert_eq!(
+        run(r#"if (p.owner !== "root") throw new Error("owner"); return "skip";"#).decide(&prompt),
+        Skip
     );
+    assert_eq!(run(r#"return "auto";"#).decide(&prompt), Auto);
     for body in [
         r#"return "ask";"#,
-        r#"return "auto";"#,
+        r#"return "AUTO";"#,
+        r#"return "skip ";"#,
         "return true;",
         "return {};",
         "return null;",
         r#"throw new Error("failed");"#,
         r#"while (true) {} return "skip";"#,
     ] {
-        assert!(!run(body).skips(&prompt), "{body}");
+        assert_eq!(run(body).decide(&prompt), Ask, "{body}");
     }
 
     // If the server cannot verify the candidate, even a callback that always skips
@@ -638,16 +658,20 @@ return "skip";
         Path::new("laztty.ts"),
         &ts(r#"
 let n = 0;
-config({ shell: { resume: (p) => { n = n + 1; return n === 1 ? "skip" : "ask"; } } });
+config({ shell: { resume: (p) => { n = n + 1; return n === 1 ? "auto" : "ask"; } } });
 "#),
     )
     .unwrap();
     let mut filter = cfg.shell_handlers.take_resume_review().unwrap();
     prompt.policy_eligible = false;
-    assert!(!filter.skips(&prompt));
+    assert_eq!(filter.decide(&prompt), Ask);
     prompt.pane += 1;
     prompt.policy_eligible = true;
-    assert!(filter.skips(&prompt));
+    assert_eq!(filter.decide(&prompt), Auto);
+    // A candidate the server could not resolve never reaches the function either.
+    prompt.pane += 1;
+    prompt.reason = Some("The working directory is unavailable.".into());
+    assert_eq!(filter.decide(&prompt), Ask);
 }
 
 #[test]
@@ -827,7 +851,7 @@ fn defaults_match_the_documented_configuration_values() {
     let cfg = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
     assert_eq!(cfg.default_prog, ["nu"]);
     assert!(!cfg.program_resume.enabled);
-    assert!(cfg.program_resume.rules.is_empty());
+    assert!(!cfg.program_resume.auto);
     assert!(cfg.launch_menu.is_empty());
     assert_eq!(cfg.color_output, ColorOutput::Always);
     assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
@@ -1291,8 +1315,14 @@ config({ shell: { resume: (p) => {
         job: true,
         policy_eligible: true,
     };
-    assert!(!review.skips(&prompt(21, r"C:\Apps\slow.exe")));
-    assert!(review.skips(&prompt(22, r"C:\Apps\fast.exe")));
+    assert_eq!(
+        review.decide(&prompt(21, r"C:\Apps\slow.exe")),
+        crate::config::ResumeChoice::Ask
+    );
+    assert_eq!(
+        review.decide(&prompt(22, r"C:\Apps\fast.exe")),
+        crate::config::ResumeChoice::Skip
+    );
 }
 
 #[test]
