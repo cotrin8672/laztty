@@ -36,5 +36,5 @@ config({ shell: { resume: "ask" } });
 
 - 名前付きセッションのペインは、別のシェルから `laztty session panes work`、`laztty session split work --pane-id 0 --right`、`laztty session new-tab work -- nvim` で調べたり増やしたりできます。オプションと出力は [README の「GUI を閉じても端末を残す」](https://github.com/cotrin8672/laztty/blob/dev/README.md#gui-を閉じても端末を残す) を参照してください。
 - Neovim の smart-splits.nvim v3 から laztty のペインへ移動・リサイズするアダプターがあります。設定は [Neovim 連携の手順](https://github.com/cotrin8672/laztty/blob/dev/integrations/neovim/README.md) を参照してください。同じ Ctrl+h / j / k / l を Neovim の中と外で使い分けるには、[キーに関数を割り当てる](../customize/keymap.md#key-functions) を参照してください。
-- ペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行するには、[`on("userVarChanged", ...)`](../reference/events.md#events) を参照してください。
+- ペインのプログラムが送る `OSC 1337;SetUserVar` でアクションを実行するには、[`on("userVarChanged", ...)`](../reference/api.md#events) を参照してください。
 - 最新のカバレッジ、複雑度、ミューテーションテスト、CI チェックの結果は [品質レポート](https://cotrin8672.github.io/laztty/quality/) で確認できます。

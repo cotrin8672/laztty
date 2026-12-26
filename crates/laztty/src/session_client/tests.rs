@@ -127,6 +127,38 @@ fn external_stream_never_grants_host_desktop() {
 }
 
 #[test]
+fn ssh_shared_connection_reports_the_attached_session_name() {
+    let (client, mut server) = test_connection(Some(Scope::SshShare), false);
+    let (release, held) = mpsc::channel();
+    let mock = thread::spawn(move || {
+        assert!(matches!(
+            read_request(&mut server).unwrap(),
+            Request::AttachedSession
+        ));
+        wire::write_with(
+            &mut server,
+            &Reply::AttachedSession {
+                name: "shared-name".into(),
+                id: "test-1".into(),
+                ssh_share: true,
+            },
+            WireCodec::Binary,
+        )
+        .unwrap();
+        assert!(matches!(
+            read_request(&mut server).unwrap(),
+            Request::StartWindow
+        ));
+        wire::write_with(&mut server, &Reply::Ok, WireCodec::Binary).unwrap();
+        let _ = held.recv_timeout(TIMEOUT);
+    });
+    let (window, _ready) = start_window(client);
+    assert_eq!(window.session_name(), Some("shared-name"));
+    let _ = release.send(());
+    mock.join().unwrap();
+}
+
+#[test]
 fn client_refuses_a_mismatched_version_or_build_before_writing_commands() {
     use std::io::Read;
     for (version, build, why) in [

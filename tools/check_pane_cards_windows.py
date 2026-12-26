@@ -96,6 +96,8 @@ def configure(case, focus_color, *, key_bindings=''):
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
+
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{arguments}] }},
   font: {{ family: {json.dumps(profile['font'])}, size: {profile['font_size']} }},
   window: {{ startMaximized: false, backdrop: "acrylic", opacity: {profile['window_background_opacity']} }},

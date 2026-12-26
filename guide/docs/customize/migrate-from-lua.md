@@ -69,8 +69,8 @@ keymap.set("n", "<C-h>", (event) => {
 | `status_line.background` | `window.titleBar.background` | `#RRGGBB` |
 | `status_line.surface` | `window.titleBar.surface` | `#RRGGBB` |
 | `status_line.accent` | `window.titleBar.accent` | `#RRGGBB` |
-| `status_line.tab_max_width` | 設定不可 | この版では設定項目がない。`action.resizeSidebar()` で一時的に変えるだけ |
-| `status_line.directory_max_width` | 設定不可 | この版では設定項目がない |
+| `status_line.tab_max_width` | `sidebar.width` | 端末のセル数。`action.resizeSidebar()` でも変えられる |
+| `status_line.directory_max_width` | 設定不可（TSX で調整） | サイドバーの `text` に `truncate` を使う |
 | `colors.foreground` | `colors.foreground` | 同じ |
 | `colors.background` | `colors.background` | 同じ |
 | `colors.split` | `colors.split` | 同じ |
@@ -161,7 +161,7 @@ keymap.set("n", "<C-h>", (event) => {
 | `event.name` / `event.value` | 同じ |
 | `event.exit_code` | `event.exitCode` |
 
-`on("userVarChanged", ...)` は名前を指定せず、フォーカス中のウィンドウで選択中のペインからのユーザー変数変更をすべて受け取ります。名前で絞るときはハンドラの中で `event.name` を確認してください。`on` のハンドラは関数だけで、イベントを待つときは `on("userVarChanged", () => action.newTab())` のように関数を渡します。`on()` は同じイベントに複数回登録でき、戻り値の関数を呼ぶとその登録だけを解除します。詳細は [イベント](../reference/events.md) を参照してください。
+`on("userVarChanged", ...)` は名前を指定せず、フォーカス中のウィンドウで選択中のペインからのユーザー変数変更をすべて受け取ります。名前で絞るときはハンドラの中で `event.name` を確認してください。`on` のハンドラは関数だけで、イベントを待つときは `on("userVarChanged", () => action.newTab())` のように関数を渡します。`on()` は同じイベントに複数回登録でき、戻り値の関数を呼ぶとその登録だけを解除します。詳細は [状態とイベント](../reference/api.md#events) を参照してください。
 
 `shell.resume` の関数に渡る `argv` は 0 始まりで、`argv[0]` が実行ファイル名です。
 
@@ -180,8 +180,12 @@ keymap.set("n", "<C-h>", (event) => {
 });
 ```
 
-キー関数の引数も `event.pane_id` と `event.user_vars` から `event.pane.id` と `event.pane.userVars` に変わりました。関数は `Promise`（`async` 関数）を返せず、実行時間の上限は 1 回 100 ms です。イベントハンドラも `undefined` を返すと何もせず、`null` はエラーです。アクションを返したときだけ実行します。
+キー関数の引数も `event.pane_id` と `event.user_vars` から `event.pane.id` と `event.pane.userVars` に変わりました。キー関数は `Promise`（`async` 関数）を返せず、実行時間の上限は `script.timeLimit`（既定 10 ms）です。イベントハンドラは `async` にでき、その中では `run` でアクションを実行します。イベントハンドラも `undefined` を返すと何もせず、`null` はエラーです。アクションを返したときだけ実行します。
 
 ## 移行後の制限
 
-この版では、旧 Lua の `laztty.lua` は読み込めません。`--config-file` で指定するファイルも `.ts` または `.tsx` にしてください。laztty が設定に提供する API は `config`・`on`・`action`・`keymap` だけで、`exec`・`run`・タイマー関数・`tabs`・`panes`・`session`・`window`・`laztty/defaults` はまだありません。サイドバーの中身を TSX で定義する設定もこの版にはありません。旧 `status_line.tab_max_width` と `status_line.directory_max_width` は設定できないため、`window.titleBar` の色だけを使い、幅は `action.resizeSidebar()` で一時的に変えてください。0.6 で廃止された `webview` 項目もこの版では使えません。
+この版では、旧 Lua の `laztty.lua` は読み込めません。`--config-file` で指定するファイルも `.ts` または `.tsx` にしてください。0.6 で廃止された `webview` 項目は使えません。
+
+サイドバーは既定では表示されません。タブ一覧を出すには `laztty/defaults` の `DefaultSidebar` を `config({ sidebar: { render: DefaultSidebar } })` に指定するか、TSX で独自に書きます。詳しくは[サイドバーを作る](sidebar.md)を参照してください。
+
+`status_line.tab_max_width` は `sidebar.width` に、`status_line.directory_max_width` はサイドバーを TSX で書くときの `text` の `truncate` に対応します。`window.titleBar` の色設定は残っています。

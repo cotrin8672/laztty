@@ -36,6 +36,10 @@ pub enum Command {
     },
     FocusDirection(Direction),
     FocusTab(usize),
+    /// Select a tab by its stable ID. The server resolves the ID, so the
+    /// command needs no layout and cannot land on another tab after a tab
+    /// before it closes.
+    FocusTabById(u64),
     RelativeTab(i32),
     NewTab,
     OpenSsh(SshHost),
@@ -60,6 +64,8 @@ pub enum Command {
     CloseTab {
         pane: u64,
     },
+    /// Close a tab by its stable ID, including tabs other than the visible one.
+    CloseTabById(u64),
     TakeSize,
     History {
         pane: u64,
@@ -130,6 +136,7 @@ impl Command {
                     | Self::RelativeTab(_)
                     | Self::FocusDirection(_)
                     | Self::CloseTab { .. }
+                    | Self::CloseTabById(_)
                     | Self::ClosePane(_)
             )
     }
@@ -143,6 +150,7 @@ impl Command {
                 Self::FocusPane(_)
                     | Self::FocusDirection(_)
                     | Self::FocusTab(_)
+                    | Self::FocusTabById(_)
                     | Self::RelativeTab(_)
                     | Self::NewTab
                     | Self::OpenSsh(_)
@@ -150,6 +158,7 @@ impl Command {
                     | Self::Open { .. }
                     | Self::ClosePane(_)
                     | Self::CloseTab { .. }
+                    | Self::CloseTabById(_)
             )
     }
 }

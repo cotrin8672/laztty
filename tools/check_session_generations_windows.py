@@ -113,7 +113,7 @@ class Commands:
         shell = json.dumps(str(SHELL), ensure_ascii=False)
         profile.write_text(
             'import { config } from "laztty";\n'
-            f"config({{ shell: {{ program: [{shell}, \"/d\", \"/q\"] }} }});\n",
+            f"config({{ script: {{ timeLimit: 1000 }}, shell: {{ program: [{shell}, \"/d\", \"/q\"] }} }});\n",
             encoding="utf-8",
         )
 

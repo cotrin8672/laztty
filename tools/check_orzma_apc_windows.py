@@ -335,6 +335,8 @@ def run(args, output, case, report, *, ssh_share):
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
+
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
 }});

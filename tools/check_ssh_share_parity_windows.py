@@ -98,6 +98,7 @@ def write_profile(path, command, background):
 
 keymap.set("n", "<F9>", action.reloadConfig());
 config({{
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{values}] }},
   window: {{ backdrop: "none", opacity: 1, startMaximized: false }},
   colors: {{ background: {json.dumps(background)}, split: "#e46d29" }},

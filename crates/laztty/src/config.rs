@@ -16,7 +16,10 @@ pub use self::colors::{Colors, Palette};
 pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
 pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
-pub(crate) use self::script::{KeyResult, ResumeChoice, ResumeReview, ShellHandlers};
+pub(crate) use self::script::{
+    KeyResult, PollOutcome, ResumeChoice, ResumeReview, ScriptPane, ScriptProgress, ScriptTab,
+    ScriptView, ShellHandlers,
+};
 
 pub(crate) const SHELL_CALLBACKS_PER_WAKE: usize = 16;
 pub(crate) const SHELL_CALLBACK_BUDGET: Duration = Duration::from_millis(4);
@@ -40,6 +43,7 @@ pub struct Config {
     pub report_unmodified_auxiliary_buttons: bool,
     pub start_maximized: bool,
     pub status_line: crate::status_line::StatusLineOptions,
+    pub sidebar_width: Option<u16>,
     pub initial_cols: u16,
     pub initial_rows: u16,
     pub default_cursor_style: CursorStyle,
@@ -70,6 +74,7 @@ impl Default for Config {
             report_unmodified_auxiliary_buttons: false,
             start_maximized: true,
             status_line: Default::default(),
+            sidebar_width: None,
             initial_cols: 80,
             initial_rows: 25,
             default_cursor_style: Default::default(),
@@ -180,7 +185,12 @@ pub enum Action {
     AdjustSidebarWidth(i16),
     ActivateTabRelative(i32),
     ActivateTab(isize),
+    ActivateTabById(u64),
     CloseCurrentTab(bool),
+    CloseTabById {
+        id: u64,
+        confirm: bool,
+    },
     ActivateKeyTable(KeyTableActivation),
     PopKeyTable,
     ReleaseWebViewFocus,

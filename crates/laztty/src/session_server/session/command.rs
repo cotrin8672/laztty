@@ -59,6 +59,12 @@ impl Live {
                 self.focus_direction(id, location.pane, direction)?
             }
             Command::FocusTab(index) => self.focus_tab(id, index)?,
+            Command::FocusTabById(tab) => {
+                // A tab that has already closed is simply not selected.
+                if let Some(index) = self.mux.tab_index_for_id(tab) {
+                    self.focus_tab(id, index)?;
+                }
+            }
             Command::RelativeTab(delta) => self.relative_tab(id, location.tab, delta)?,
             Command::NewTab => self.open_default(id, location.pane, None)?,
             Command::OpenSsh(host) => {
@@ -87,6 +93,15 @@ impl Live {
             }
             Command::CloseTab { pane } => {
                 if let Some(tab) = self.mux.tab_for_pane(pane) {
+                    let previous_tabs = tab_order(&self.mux);
+                    let outcome = self.mux.close_tab(tab);
+                    return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));
+                }
+            }
+            Command::CloseTabById(id) => {
+                if let Some(index) = self.mux.tab_index_for_id(id)
+                    && let Some(tab) = self.mux.tab_at(index)
+                {
                     let previous_tabs = tab_order(&self.mux);
                     let outcome = self.mux.close_tab(tab);
                     return Ok((Reply::Ok, self.finish_removal(outcome, &previous_tabs)));

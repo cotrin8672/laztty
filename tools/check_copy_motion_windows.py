@@ -41,6 +41,8 @@ def run(binary, case, report, output, baseline, selection_input):
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
+
+  script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
   window: {{ startMaximized: false, backdrop: "none", opacity: 1 }},
