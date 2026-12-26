@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from build_split_fixture_windows import (
     IMAGES, PAIR_FILES, cargo_argv, cargo_image, main, package_fixture, run_native, verify_installed,
 )
-from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, package_release
+from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE
 from windows_rollout_preflight import check_native_runner, native_result, verified_archive
 
 
@@ -142,9 +142,6 @@ class SplitFixtureTest(unittest.TestCase):
             with self.assertRaises(InvalidSignature):
                 self.key.public_key().verify(signature, body.replace(b"\n", b"\r\n"))
             package.extractall(self.root / "installed")
-        with self.assertRaisesRegex(ValueError, "split runtime requires signed packaging"):
-            package_release(self.stage, self.root / "legacy", version="1.0.0", download_base="https://fixture.invalid")
-
         shims = self.root / "shims"
         shims.mkdir()
         (shims / "laztty.exe").touch()

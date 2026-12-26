@@ -13,6 +13,7 @@ mod scene;
 mod script;
 mod sidebar;
 mod surfaces;
+mod view_control;
 mod wheel;
 
 use crate::host::{
@@ -317,6 +318,7 @@ impl AttachedWindow {
                 self.queued.store(false, Ordering::Release);
                 let ended = self.update_from_server()?;
                 if !ended {
+                    self.apply_view_action()?;
                     self.receive_surfaces();
                     self.collect_program_prompt();
                     self.decide_clipboard_reads()?;

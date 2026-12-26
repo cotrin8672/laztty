@@ -21,6 +21,7 @@ fn packets<T: Serialize>(value: &T, codec: WireCodec, lane: Lane) -> VecDeque<Ve
 
 fn reply() -> WindowReply {
     WindowReply {
+        view_action: None,
         link: None,
         dnd: vec![],
         view: Reply::Unchanged,

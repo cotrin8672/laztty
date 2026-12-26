@@ -70,7 +70,7 @@ def runtime_body(read):
         if pe_machine(io.BytesIO(data)) != 0x8664:
             raise ValueError(f"{name} is not a Windows x64 image")
         hashes[name] = sha256(data).hexdigest()
-    return encode_runtime_manifest(hashes, split=True).encode("utf-8")
+    return encode_runtime_manifest(hashes).encode("utf-8")
 
 
 def stage(out):
@@ -94,7 +94,7 @@ def stage(out):
         ], cwd=ROOT, env=env, encoding="utf-8")
         images[name] = split_artifact(result, role, debug_assertions=False).read_bytes()
     out.mkdir()
-    stage_distribution(images["laztty"], "x64", out, write_runtime_manifest=False)
+    stage_distribution(images["laztty"], "x64", out)
     (out / SPLIT_SERVER).write_bytes(images["laztty-server"])
     (out / RUNTIME_MANIFEST).write_bytes(runtime_body(lambda name: (out / name).read_bytes()))
 

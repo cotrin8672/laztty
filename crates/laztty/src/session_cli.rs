@@ -20,6 +20,7 @@ pub(crate) mod launch;
 mod recovery;
 #[cfg(test)]
 mod tests;
+mod view_control;
 
 const SESSION_AFTER_HELP: &str =
     "Closing the window detaches. To terminate the session and its children, use session close.";
@@ -111,6 +112,8 @@ enum SessionCommand {
     /// Save every workspace and stop the selected signed local runtime.
     #[command(hide = true)]
     SaveAndExit { generation: String },
+    /// List or invoke actions on an explicit local GUI view.
+    View(view_control::ViewArgs),
     /// List the session's panes as JSON.
     Panes {
         name: String,
@@ -333,6 +336,7 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             let request = Request::Attach { name };
             open_session_window(target.into_target(), request, options, false, take_size)
         }
+        SessionCommand::View(args) => view_control::run(args),
         SessionCommand::Panes { name, target } => control::panes(target.into_target(), name),
         SessionCommand::Split {
             name,

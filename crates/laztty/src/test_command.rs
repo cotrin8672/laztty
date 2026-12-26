@@ -1,4 +1,3 @@
-mod console;
 mod demo;
 
 use crate::{attach_cli, options::Options, run_window};

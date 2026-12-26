@@ -12,8 +12,13 @@ mod input;
 pub use history::HistoryAction;
 #[cfg(test)]
 mod tests;
+mod view_control;
 mod webview;
 mod window;
+#[cfg(feature = "server")]
+pub(crate) use view_control::ViewInfo;
+pub(crate) use view_control::unix_ms;
+pub use view_control::{ViewAction, ViewInvocation, ViewList};
 // Limit page requests across the whole attachment, including all mounts.
 pub(crate) const ASSET_REQUESTS: usize = 32;
 pub use self::input::{Command, Input, Physical};
@@ -269,6 +274,20 @@ pub enum Request {
     },
     AttachedSession,
     LinkAt(LinkPoint),
+    ListViews {
+        name: String,
+    },
+    InvokeView {
+        name: String,
+        session_id: String,
+        view_id: u64,
+        pane_id: Option<u64>,
+        action: ViewAction,
+    },
+    ViewActionResult {
+        ticket: u64,
+        error: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -290,6 +309,7 @@ pub enum Reply {
     Unchanged,
     Ended,
     Error(String),
+    Views(ViewList),
     AttachedSession {
         name: String,
         id: String,
@@ -390,6 +410,8 @@ pub struct LinkResult {
 
 #[derive(Serialize, Deserialize)]
 pub struct WindowReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_action: Option<ViewInvocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkResult>,
     /// OSC 72 events for drops and drags this window owns, in pane order.

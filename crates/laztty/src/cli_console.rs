@@ -23,7 +23,7 @@ pub(crate) fn open_console() -> Result<File> {
         .context("open the pane's console output")
 }
 
-fn console_mode(console: &File) -> io::Result<u32> {
+fn console_mode(console: &impl AsRawHandle) -> io::Result<u32> {
     let mut mode = 0;
     // SAFETY: `console` is an open file handle and `mode` is a valid out-pointer.
     if unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) } == 0 {
@@ -32,7 +32,7 @@ fn console_mode(console: &File) -> io::Result<u32> {
     Ok(mode)
 }
 
-fn set_console_mode(console: &File, mode: u32) -> io::Result<()> {
+fn set_console_mode(console: &impl AsRawHandle, mode: u32) -> io::Result<()> {
     // SAFETY: `console` is an open console handle.
     if unsafe { SetConsoleMode(console.as_raw_handle(), mode) } == 0 {
         return Err(io::Error::last_os_error());
@@ -40,14 +40,9 @@ fn set_console_mode(console: &File, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn write_console_vt(console: &File, text: &str) -> Result<()> {
+fn write_text(console: &impl AsRawHandle, text: &str) -> Result<()> {
     let encoded: Vec<u16> = text.encode_utf16().collect();
     let count = u32::try_from(encoded.len()).context("console output too large")?;
-    let original = console_mode(console).context("read the pane's console output mode")?;
-    let mode = original | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    if mode != original {
-        set_console_mode(console, mode).context("enable virtual terminal output")?;
-    }
     let mut written = 0;
     // SAFETY: `console` is a valid console handle and `encoded` has `count` UTF-16 code units.
     let ok = unsafe {
@@ -59,7 +54,7 @@ pub(crate) fn write_console_vt(console: &File, text: &str) -> Result<()> {
             ptr::null(),
         )
     };
-    let write = if ok == 0 {
+    if ok == 0 {
         Err(io::Error::last_os_error())
     } else if written != count {
         Err(io::Error::new(
@@ -68,12 +63,27 @@ pub(crate) fn write_console_vt(console: &File, text: &str) -> Result<()> {
         ))
     } else {
         Ok(())
-    };
+    }
+    .context("write to the pane's console")
+}
+
+pub(crate) fn write_console_vt(
+    console: &impl AsRawHandle,
+    texts: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Result<()> {
+    let original = console_mode(console).context("read the pane's console output mode")?;
+    let mode = original | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    if mode != original {
+        set_console_mode(console, mode).context("enable virtual terminal output")?;
+    }
+    let write = texts
+        .into_iter()
+        .try_for_each(|text| write_text(console, text.as_ref()));
     let restore = if mode == original {
         Ok(())
     } else {
-        set_console_mode(console, original).context("restore the pane's console output mode")
+        set_console_mode(console, original)
     };
-    write.context("write to the pane's console")?;
+    write?;
     restore.context("restore the pane's console output mode")
 }
