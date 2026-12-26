@@ -15,7 +15,8 @@ from sign_split_manifest import checked_body, sign
 import stage_split_release as release
 
 
-VERSION = "0.6.0"
+# Newer than the public release the Scoop rollout updates from.
+VERSION = "0.7.0"
 REPOSITORY = "cotrin8672/laztty"
 
 
@@ -27,10 +28,9 @@ def reconcile_candidate(candidate, digest):
     local["version"] = VERSION
     url = local["autoupdate"]["architecture"]["64bit"]["url"].replace("$version", VERSION)
     local["architecture"]["64bit"].update(url=url, hash=digest)
-    local["bin"] = ["laztty.exe", "laztty-view.exe"]
     reconciled = reconcile(local, published, candidate / release.ARCHIVE, REPOSITORY)
     if reconciled != published or reconciled["bin"] != ["laztty.exe"]:
-        raise ValueError("Scoop reconciliation did not remove the old viewer shim")
+        raise ValueError("Scoop reconciliation changed the published split manifest")
     manifest.write_text(json.dumps(reconciled, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -55,7 +55,7 @@ def main():
         reconcile_candidate(candidate, digest)
         release.verify(candidate, VERSION, digest, pins)
         scoop_rollout(candidate / release.ARCHIVE)
-        print("Fixture signature and isolated Scoop 0.5 to split update, rollback and clean install passed.")
+        print("Fixture signature and isolated Scoop 0.6.0 to candidate update, rollback and clean install passed.")
 
 
 if __name__ == "__main__":

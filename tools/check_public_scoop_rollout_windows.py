@@ -1,4 +1,4 @@
-"""Exercise the public 0.5.0 -> split update, rollback and clean install with a disposable Scoop bucket."""
+"""Exercise the public 0.6.0 -> candidate update, rollback and clean install with a disposable Scoop bucket."""
 
 import hashlib
 from contextlib import contextmanager
@@ -20,9 +20,10 @@ from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, SPLIT_SERVER, X
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOOP_ROOT = ROOT / "target/scoop"
-PRIOR_VERSION = "0.5.0"
-PRIOR_ARCHIVE_SHA256 = "d22b041d24443be4d6514426caa46af403c392e14614b5d45c2b7a6cdf1bad73"
-PRIOR_MANIFEST_SHA256 = "54d0fb99f8011ed12686dbf919a98fa8287d6f4f4caa5f79f4fa9b6a82b1318f"
+# The release users update from. Both digests are the published v0.6.0 assets.
+PRIOR_VERSION = "0.6.0"
+PRIOR_ARCHIVE_SHA256 = "8e49900d69c70aac61b8469a3f9e624f9fa67972e19b6439b98ac7478ce391a4"
+PRIOR_MANIFEST_SHA256 = "b26fc72d49015fa2da31549844df46430dca4fec566761c82c57051788424754"
 ARCHIVE = "laztty-windows-x64.zip"
 SCOOP_REV = "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f"
 BASE = "https://github.com/cotrin8672/laztty/releases/download/v"
@@ -108,10 +109,7 @@ def verify_phase(archives, phase, version, expected):
     if split:
         identity["format"] = "laztty-split-v1"
     require(runtime == identity, f"{phase}: installed runtime manifest does not match its images")
-    commands = [[binary], [binary, "test"]]
-    if expected == PRIOR_ARCHIVE_SHA256:  # Only the pinned public 0.5 includes this retired CLI.
-        commands.append([binary, "view"])
-    for command in commands:
+    for command in ([binary], [binary, "test"]):
         help = subprocess.run([*command, "--help"], capture_output=True, check=True, env=isolated_env())
         require(b"--help" in help.stdout, f"{phase}: CLI help failed for {command}")
         if split:
