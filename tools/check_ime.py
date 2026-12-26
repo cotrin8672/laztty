@@ -128,8 +128,9 @@ def run(binary, evidence, personal=False, wezterm=False, displays=None, resize=F
     def write_laztty_profile(size):
         profile.write_text(
             'import { config } from "laztty";\n'
+            'import { lazttyDark } from "laztty/themes";\n'
             f"config({{ script: {{ timeLimit: 1000 }}, font: {{ family: {json.dumps('UDEV Gothic 35NFLG')}, size: {size} }}, "
-            f"colors: {{ cursorBg: {json.dumps('#ffbd5e')} }} }});\n",
+            f"theme: {{ ...lazttyDark, cursor: {json.dumps('#ffbd5e')} }} }});\n",
             encoding="utf-8",
         )
     with tempfile.TemporaryDirectory(prefix="laztty-ime-") as tmp:

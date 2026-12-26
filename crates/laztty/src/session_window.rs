@@ -262,6 +262,9 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::Message(WM_SETTINGCHANGE, _, _) => {
+                // The window keeps a dark frame, so winit sends no ThemeChanged.
+                // Read the app mode again instead.
+                self.set_appearance(crate::options::system_appearance())?;
                 if !crate::window_state::apply_setting_change(
                     &mut self.animations_enabled,
                     &mut self.split_transition,
