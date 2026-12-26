@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 
 from . import fixture, pane_input, server
-
 from .window import api, bounds, check, kernel32, user32
 
 COLORS = {"file": (230, 251, 103), "missing": (44, 219, 154), "web": (243, 155, 131)}
