@@ -26,7 +26,7 @@ use crate::{
     gui::{hwnd, window_dpi as dpi},
     host::{Wake, WindowEvent as GuiEvent, dropped_files::FileDrag, grid_for_client},
     input_state::Blink,
-    keyboard::{Keyboard, LeaderImeGate, ShortcutState, cancel_ime_composition},
+    keyboard::{Keyboard, ShortcutState, cancel_ime_composition},
     options::Options,
     session_client::{SessionClient, WindowConnection, WindowUpdate},
     session_wire::{
@@ -87,7 +87,6 @@ pub(crate) struct AttachedWindow {
     scene: Option<Scene>,
     shortcut: std::rc::Rc<std::cell::RefCell<ShortcutState>>,
     keys: Keyboard,
-    ime_gate: std::rc::Rc<LeaderImeGate>,
     pointer: pointer::Pointer,
     file_drag: FileDrag,
     dnd: Arc<DndHub>,
@@ -153,7 +152,6 @@ impl AttachedWindow {
         mut options: Options,
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
-        ime_gate: std::rc::Rc<LeaderImeGate>,
     ) -> Result<Self> {
         let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
         let queued = Arc::new(AtomicBool::new(false));
@@ -212,7 +210,6 @@ impl AttachedWindow {
             options,
             scene: None,
             keys: Keyboard::default(),
-            ime_gate,
             pointer: pointer::Pointer::default(),
             file_drag: FileDrag::default(),
             dnd,

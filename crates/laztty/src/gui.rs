@@ -1,7 +1,4 @@
-use crate::{
-    keyboard::LeaderImeGate,
-    options::{Background, Options},
-};
+use crate::options::{Background, Options};
 use anyhow::{Context, Result, ensure};
 use laztty_render::Renderer;
 use std::{marker::PhantomData, rc::Rc, time::Instant};
@@ -11,7 +8,6 @@ use windows_sys::Win32::{
         DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
     },
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-    UI::WindowsAndMessaging::{DispatchMessageW, MSG},
 };
 use winit::{
     application::ApplicationHandler,
@@ -62,34 +58,17 @@ pub(crate) trait EventDispatcher {
 pub(crate) fn run_event_loop<D, F>(create: F) -> Result<()>
 where
     D: EventDispatcher,
-    F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>, Rc<LeaderImeGate>) -> Result<Rc<D>>,
+    F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>) -> Result<Rc<D>>,
 {
-    let ime_gate = Rc::new(LeaderImeGate::default());
-    let hook_gate = Rc::clone(&ime_gate);
     let event_loop = EventLoop::<Wake>::with_user_event()
         // Libtest runs the dedicated window fixture on a worker thread.
         .with_any_thread(cfg!(test))
-        .with_msg_hook(move |msg| {
-            // Skip TranslateMessage while awaiting the key after <leader> so an
-            // active IME never captures it as composition text or candidates.
-            // SAFETY: winit passes a valid pointer to the dequeued `MSG` for the hook duration.
-            let msg = unsafe { &*(msg as *const MSG) };
-            if hook_gate.should_bypass(msg.hwnd, msg.message, Instant::now()) {
-                hook_gate.mark_skipped();
-                // SAFETY: `msg` is a valid Win32 `MSG` pointer being dispatched on the GUI thread.
-                unsafe { DispatchMessageW(msg) };
-                hook_gate.clear_skipped();
-                return true;
-            }
-            false
-        })
         .build()
         .context("create winit event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = Application {
         create: Some(create),
         state: None,
-        ime_gate,
         proxy: event_loop.create_proxy(),
         error: None,
     };
@@ -278,7 +257,6 @@ pub(crate) fn toggle_backdrop(
 struct Application<D, F> {
     create: Option<F>,
     state: Option<Rc<D>>,
-    ime_gate: Rc<LeaderImeGate>,
     proxy: EventLoopProxy<Wake>,
     error: Option<anyhow::Error>,
 }
@@ -304,7 +282,7 @@ impl<D: EventDispatcher, F> Application<D, F> {
 impl<D, F> ApplicationHandler<Wake> for Application<D, F>
 where
     D: EventDispatcher,
-    F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>, Rc<LeaderImeGate>) -> Result<Rc<D>>,
+    F: FnOnce(&ActiveEventLoop, EventLoopProxy<Wake>) -> Result<Rc<D>>,
 {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
         self.dispatch(event_loop, WindowEvent::CheckDeadlines);
@@ -314,7 +292,7 @@ where
         let Some(create) = self.create.take() else {
             return;
         };
-        match create(event_loop, self.proxy.clone(), Rc::clone(&self.ime_gate)) {
+        match create(event_loop, self.proxy.clone()) {
             Ok(state) => self.state = Some(state),
             Err(error) => {
                 self.error = Some(error);

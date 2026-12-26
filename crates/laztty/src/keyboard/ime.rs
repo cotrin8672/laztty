@@ -2,12 +2,9 @@ use laztty_terminal_api::{Frame, Rgb};
 use std::{cell::Cell, ops::Range, ptr::null_mut, time::Instant};
 use windows_sys::Win32::{
     Foundation::HWND,
-    UI::{
-        Input::Ime::{
-            CPS_CANCEL, GCS_CURSORPOS, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
-            ImmReleaseContext, NI_COMPOSITIONSTR,
-        },
-        WindowsAndMessaging::{WM_KEYDOWN, WM_SYSKEYDOWN},
+    UI::Input::Ime::{
+        CPS_CANCEL, GCS_CURSORPOS, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
+        ImmReleaseContext, NI_COMPOSITIONSTR,
     },
 };
 
@@ -24,43 +21,31 @@ impl Preedit {
     }
 }
 
-/// Shared leader state read by the Windows message pump hook to skip
-/// `TranslateMessage` while awaiting the next key after `<leader>`.
+/// Detaches the IME from the terminal window while the key after `<leader>` is
+/// awaited, so an active IME never captures that key as composition text or
+/// candidates.
+///
+/// Windows hands a key to the IME when the thread dequeues it, using the
+/// input context associated with the focus window at that moment. The leader
+/// is recognised while its own messages are dispatched, before the next key is
+/// dequeued, so detaching then needs no hook before `TranslateMessage`. The
+/// window's default context, with its open and conversion state, is
+/// associated again once the leader sequence ends.
 #[derive(Default)]
 pub(crate) struct LeaderImeGate {
-    hwnd: Cell<usize>,
-    leader_deadline: Cell<Option<Instant>>,
-    webview_focused: Cell<bool>,
-    skipped_translation: Cell<bool>,
+    detached: Cell<bool>,
 }
 
 impl LeaderImeGate {
-    pub(crate) fn bind(&self, hwnd: HWND) {
-        self.hwnd.set(hwnd as usize);
-    }
-
-    pub(crate) fn sync(&self, leader_deadline: Option<Instant>, webview_focused: bool) {
-        self.leader_deadline.set(leader_deadline);
-        self.webview_focused.set(webview_focused);
-    }
-
-    pub(crate) fn should_bypass(&self, hwnd: HWND, message: u32, now: Instant) -> bool {
-        self.hwnd.get() == hwnd as usize
-            && matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
-            && !self.webview_focused.get()
-            && self.leader_deadline.get().is_some_and(|end| now < end)
-    }
-
-    pub(crate) fn mark_skipped(&self) {
-        self.skipped_translation.set(true);
-    }
-
-    pub(crate) fn take_skipped(&self) -> bool {
-        self.skipped_translation.replace(false)
-    }
-
-    pub(crate) fn clear_skipped(&self) {
-        self.skipped_translation.set(false);
+    /// Returns `Some(allowed)` when the window's IME association must change.
+    pub(crate) fn sync(
+        &self,
+        leader_deadline: Option<Instant>,
+        webview_focused: bool,
+        now: Instant,
+    ) -> Option<bool> {
+        let detach = !webview_focused && leader_deadline.is_some_and(|end| now < end);
+        (self.detached.replace(detach) != detach).then_some(!detach)
     }
 }
 

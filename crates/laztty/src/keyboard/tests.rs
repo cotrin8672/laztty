@@ -143,55 +143,29 @@ fn an_ime_commit_remains_addressed_to_the_original_pane() {
 }
 
 #[test]
-fn leader_ime_gate_bypasses_only_active_main_window_keydowns() {
+fn leader_ime_gate_detaches_only_while_terminal_awaits_leader_key() {
     let gate = LeaderImeGate::default();
-    let hwnd = std::ptr::without_provenance_mut(0x1234);
-    let other = std::ptr::without_provenance_mut(0x5678);
     let now = Instant::now();
     let active = Some(now + std::time::Duration::from_secs(1));
 
-    assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
-    gate.bind(hwnd);
-    gate.sync(active, false);
+    // Nothing changes until a leader is pending.
+    assert_eq!(gate.sync(None, false, now), None);
+    // The leader detaches the IME once, however often the state is synced.
+    assert_eq!(gate.sync(active, false, now), Some(false));
+    assert_eq!(gate.sync(active, false, now), None);
+    // The key after the leader ends the sequence and attaches it again.
+    assert_eq!(gate.sync(None, false, now), Some(true));
+    assert_eq!(gate.sync(None, false, now), None);
 
-    assert!(gate.should_bypass(hwnd, WM_KEYDOWN, now));
-    assert!(gate.should_bypass(hwnd, WM_SYSKEYDOWN, now));
-    assert!(!gate.should_bypass(hwnd, WM_CHAR, now));
-    assert!(!gate.should_bypass(other, WM_KEYDOWN, now));
+    // A deadline that passed without a key attaches it again too.
+    assert_eq!(gate.sync(active, false, now), Some(false));
+    assert_eq!(gate.sync(Some(now), false, now), Some(true));
 
-    gate.sync(active, true);
-    assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
-
-    gate.sync(Some(now), false);
-    assert!(!gate.should_bypass(hwnd, WM_KEYDOWN, now));
-
-    assert!(!gate.take_skipped());
-    gate.mark_skipped();
-    assert!(gate.take_skipped());
-    assert!(!gate.take_skipped());
-    gate.mark_skipped();
-    gate.clear_skipped();
-    assert!(!gate.take_skipped());
-}
-
-#[test]
-fn skipped_translation_never_waits_for_late_wm_char() {
-    assert!(should_wait_for_text(
-        0x24,
-        true,
-        Modifiers::default(),
-        false,
-        false,
-        false
-    ));
-    assert!(!should_wait_for_text(
-        0x24,
-        true,
-        Modifiers::default(),
-        false,
-        false,
-        true
-    ));
+    // The WebView keeps the IME: never detach for it, and attach again if it
+    // takes focus while the leader is pending.
+    assert_eq!(gate.sync(active, true, now), None);
+    assert_eq!(gate.sync(active, false, now), Some(false));
+    assert_eq!(gate.sync(active, true, now), Some(true));
 }
 
 #[test]

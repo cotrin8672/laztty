@@ -54,9 +54,7 @@ fn run_with_connection(
     options: Options,
     client: impl FnOnce() -> Result<SessionClient>,
 ) -> Result<()> {
-    run_event_loop(|event_loop, proxy, ime_gate| {
-        WindowDispatch::create(event_loop, options, client, proxy, ime_gate)
-    })
+    run_event_loop(|event_loop, proxy| WindowDispatch::create(event_loop, options, client, proxy))
 }
 
 pub(crate) struct WindowDispatch {
@@ -70,7 +68,9 @@ pub(crate) struct WindowDispatch {
     pub(super) button_points:
         RefCell<VecDeque<(winit::event::ElementState, winit::event::MouseButton, POINT)>>,
     pub(super) forwarding_mouse_up: Cell<bool>,
-    ime_gate: Rc<crate::keyboard::LeaderImeGate>,
+    ime_gate: crate::keyboard::LeaderImeGate,
+    /// An IME association change to apply once the model is released.
+    ime_allowed: Cell<Option<bool>>,
     pub(super) proxy: EventLoopProxy<Wake>,
     pub(super) taskbar: taskbar::TaskbarProgress,
     pub(super) window: Arc<Window>,
@@ -103,7 +103,6 @@ impl WindowDispatch {
         mut options: Options,
         client: impl FnOnce() -> Result<SessionClient>,
         proxy: EventLoopProxy<Wake>,
-        ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     ) -> Result<Rc<Self>> {
         let maximized = options.start_maximized;
         // HWND, DX12 and fonts can be prepared without waiting for the
@@ -114,15 +113,7 @@ impl WindowDispatch {
         let window = Arc::new(window);
         let (w, h) = window.inner_size().into();
         let hwnd = hwnd(&window)?;
-        ime_gate.bind(hwnd);
-        let model = AttachedWindow::create(
-            window.clone(),
-            renderer,
-            options,
-            client,
-            &proxy,
-            Rc::clone(&ime_gate),
-        )?;
+        let model = AttachedWindow::create(window.clone(), renderer, options, client, &proxy)?;
         let dispatch = Rc::new(WindowDispatch {
             model: RefCell::new(model),
             outcome: Cell::new((false, None)),
@@ -132,7 +123,8 @@ impl WindowDispatch {
             dragging: Cell::new(false),
             button_points: RefCell::default(),
             forwarding_mouse_up: Cell::new(false),
-            ime_gate,
+            ime_gate: crate::keyboard::LeaderImeGate::default(),
+            ime_allowed: Cell::new(None),
             proxy,
             taskbar: taskbar::TaskbarProgress::new(hwnd),
             window,
@@ -228,6 +220,12 @@ impl WindowDispatch {
             crate::dnd::outgoing::run(plan, &hub);
             self.dragging.set(false);
         }
+        if let Some(allowed) = self.ime_allowed.take() {
+            // Before the next message is dequeued, so the key after the leader
+            // never reaches the IME. Outside the model borrow: changing the
+            // association sends IME messages back to this window.
+            self.window.set_ime_allowed(allowed);
+        }
         if self.outcome.get().0 {
             let _ = self.proxy.send_event(Wake::Exit);
         }
@@ -254,8 +252,13 @@ impl WindowDispatch {
             match model.dispatch(event) {
                 Ok(next) => {
                     self.outcome.set(next);
-                    self.ime_gate
-                        .sync(model.leader_deadline(), model.webview_focused());
+                    if let Some(allowed) = self.ime_gate.sync(
+                        model.leader_deadline(),
+                        model.webview_focused(),
+                        Instant::now(),
+                    ) {
+                        self.ime_allowed.set(Some(allowed));
+                    }
                     if next.0 {
                         model.close_dnd();
                     }
