@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from check_windows_native import GPU_TESTS, full_page_heap, select_binary, stage_warp, test_binaries
 
-gpu = test_binaries("-p", "laztty-render", "-p", "laztty", "--lib", "--features", "laztty-render/gpu-audit")
+gpu = test_binaries("-p", "laztty-render", "--lib", "--features", "gpu-audit")
 renderer = select_binary(gpu, "lib", "laztty_render")
 
 
