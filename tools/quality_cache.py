@@ -14,7 +14,6 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile, Compre
           RuntimeError, subprocess.SubprocessError)
 # Match only Cargo archives. The same jobs also restore native Ghostty and CLI tools.
 PREFIXES = {
-    "windows-cargo-sources-v2-": "windows.slim",
     "windows-cargo-sources-": "windows.sources",
     "windows-cargo-build-v3-X64-debug-": "windows.debug",
     "windows-cargo-build-v3-X64-distribution-": "windows.distribution",

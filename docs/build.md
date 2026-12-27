@@ -47,6 +47,8 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・版・チェックサム）単位で共有する。ビルド済み依存のキーは Cargo が解決した外部依存の機能、プロファイル、vendor の内容も含む。内部クレート名だけの変更はキーを変えない。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
 
+Windows は `registry/cache`、`registry/index`、`git/db`、`git/checkouts` を保存する。[比較 1](https://github.com/cotrin8672/laztty/actions/runs/52078236448) と [比較 2](https://github.com/cotrin8672/laztty/actions/runs/52078703438) では、`windows-latest` 6 台で各方式を 1 回ずつ順序を入れ替えて実行し、試行ごとに Cargo の取得物とビルド出力を分離した。debug のビルド済み依存は全 18 回で完全一致した。ソース復元の中央値は現行 45.7 秒、`git/checkouts` 除外 5.3 秒。依存解決を含むビルド準備とワークスペース全体の Clippy の合計中央値は現行 105 秒、除外 107.5 秒、ソースキャッシュなし 133 秒だった。現行が 6 台中 4 台で最速だったため維持する。
+
 Linux の変異検査は Scroll・APC が保存した依存を拡張検査と Orzma の各分割でも復元する。履歴検索の時間計測と Runtime quality のフル実行は cargo-deny・cargo-shear と取得物だけを共有する。保存済み入力の再生だけを行うジョブは Cargo キャッシュを使わない。コアのカバレッジ用キャッシュは既定ブランチ `main` だけで保存する。古いキーは自然失効に任せる。
 
 `dev` への push と自動マージの後は [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI がビルド済み依存を保存する。別の作業ブランチに向けた子 PR も既定の `main` にあるキャッシュを参照できる。このため、週 2 回 `main` の取得物とビルド済み依存を確認し、不足分を補う。手動で補充するときは `Windows Cargo sources`、`Windows build cache` の順で対象ブランチを選んで実行する。PR の効果測定では、実行作成から必須の `check` が完了するまでを測り、再実行の有無と各ジョブのキャッシュ復元結果を併記する。

@@ -57,10 +57,10 @@ class CacheTests(unittest.TestCase):
                 return b"expired"
             if url.endswith("/3/logs"):
                 raise TimeoutError
-            return archive("Cache hit for: windows-cargo-sources-v2-X64-a", "Cache restored successfully")
+            return archive("Cache hit for: windows-cargo-sources-v1-X64-a", "Cache restored successfully")
 
         result = cache_history("actions", api)
         self.assertNotIn("bytes", result)
         self.assertEqual(result["runs"], [4, 5, 6])
         self.assertEqual(result["unavailable"], [2, 3])
-        self.assertEqual(result["groups"]["windows.slim"]["exact"], 3)
+        self.assertEqual(result["groups"]["windows.sources"]["exact"], 3)
