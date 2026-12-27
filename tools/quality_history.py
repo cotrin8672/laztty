@@ -1,6 +1,7 @@
 """Collect recent independent Actions results for the quality page."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import subprocess
 import zipfile
 
+from quality_cache import cache_history
 from quality_methods import runtime_methods_from_logs
 
 
@@ -39,8 +41,8 @@ RUNTIME_CHECKS = {
 LOOKUP_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
 
-def api(endpoint, binary=False):
-    result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=True, timeout=60 if binary else 15)
+def api(endpoint, binary=False, *, timeout=None):
+    result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=True, timeout=timeout or (60 if binary else 15))
     return result.stdout if binary else json.loads(result.stdout)
 
 
@@ -146,7 +148,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(history(args.repo), indent=2) + "\n", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cache = pool.submit(cache_history, f"repos/{args.repo}/actions",
+                            lambda url, binary=False: api(url, binary, timeout=10))
+        results = history(args.repo)
+        results["cache"] = cache.result()
+    args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

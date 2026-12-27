@@ -129,6 +129,9 @@ footer.band { color: var(--muted); font-size: 13px; }
 @media (max-width: 600px) {
   table { font-size: 13px; }
   .r { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  #cache .tag { display: block; margin: 12px 0 0; }
+  #cache td:last-child { padding-inline-start: 10em; }
+  #cache td:last-child::before { margin-inline-start: -10em; width: 10em; }
   .stack thead { display: none; }
   .stack tr { display: grid; padding-block: 10px; border-bottom: 1px solid var(--line); }
   .stack td { display: flow-root; border: 0; padding: 3px 0; padding-inline-start: 6.5em; text-align: start; }
@@ -206,6 +209,12 @@ footer.band { color: var(--muted); font-size: 13px; }
     <div class="chart"><h3>依存関係 (cargo-deny)</h3><div class="chips" id="deny"></div></div>
     <div class="chart" id="timing-box"><h3>履歴検索のテスト時間</h3><div class="rows" id="timings"></div></div>
   </div>
+</div></section>
+
+<section class="band" id="cache"><div class="wrap">
+  <h2>CI キャッシュ<span class="tag" id="cache-size"></span></h2>
+  <div id="cache-results"></div>
+  <p class="axisnote" id="cache-runs"></p>
 </div></section>
 
 <footer class="band"><div class="wrap" id="sources"></div></footer>
@@ -586,6 +595,46 @@ function checks() {
   }
 }
 
+function cacheStats() {
+  const cache = S.history?.cache;
+  $("cache-size").textContent = cache?.bytes == null ? "容量未取得"
+    : "リポジトリ全体 約 " + (cache.bytes / 1e9).toFixed(2) + " GB ／ 無料枠 10 GB";
+  const links = (ids) => (ids || []).map(id =>
+    `<a href="https://github.com/${esc(DATA.repo)}/actions/runs/${Number(id)}">#${Number(id)}</a>`).join(" · ");
+  $("cache-runs").innerHTML = (cache?.runs?.length ? "集計した実行 " + links(cache.runs) : "")
+    + (cache?.unavailable?.length ? "　ログ未取得・対象なし " + links(cache.unavailable) : "");
+  const rows = Object.entries(cache?.groups || {});
+  if (!rows.length) return empty("cache-results", "集計できる復元ログがありません。");
+  const builds = rows.filter(([key]) => ["windows.debug", "windows.coverage", "windows.distribution"].includes(key));
+  const hits = builds.reduce((n, [, r]) => n + r.exact + r.partial, 0);
+  const total = builds.reduce((n, [, r]) => n + r.miss, hits);
+  const headline = total
+    ? `<p><strong>Windows ビルド済み依存の復元率 ${f1(pct(hits, total))}%（${hits} / ${total} 件）</strong></p>`
+    : "";
+  const labels = {
+    "windows.sources": "Windows · Cargo ソース v1", "windows.slim": "Windows · Cargo ソース v2",
+    "windows.debug": "Windows · debug", "windows.distribution": "Windows · 配布",
+    "windows.coverage": "Windows · カバレッジ", "linux.sources": "Linux · Cargo ソース",
+    "linux.coverage": "Linux · カバレッジ", "linux.mutation": "Linux · Scroll・APC 変異検査",
+    "linux.extended": "Linux · 拡張変異検査", "linux.orzma": "Linux · Orzma 変異検査", "linux.miri": "Linux · Miri", "linux.corpus": "Linux · 保存入力",
+  };
+  const headings = ["対象", "復元率", "完全一致", "部分一致", "ミス", "復元時間（中央値）"];
+  const body = rows.map(([key, r]) => {
+    const hits = r.exact + r.partial;
+    const total = hits + r.miss;
+    const values = [labels[key] || key, f1(pct(hits, total)) + "%", num(r.exact), num(r.partial),
+      num(r.miss), r.median_s == null ? "—" : f1(r.median_s) + " 秒"];
+    const meter = `<span class="mini" style="background:var(--good);width:${Math.round(0.7 * pct(hits, total))}px"></span>`;
+    return "<tr>" + values.map((v, i) =>
+      `<td class="${i ? "n" : ""}" data-l="${headings[i]}">${i === 1 ? meter : ""}${esc(v)}</td>`).join("") + "</tr>";
+  }).join("");
+  $("cache-results").innerHTML = headline
+    + "<p>PR の Windows CI で初回に成功・失敗した直近 5 件までを集計。完全一致と部分一致の両方を復元成功に数えます。時間はヒットから展開完了までを測り、ミスと未完了は含めません。</p>"
+    + '<div class="scroll"><table class="stack"><thead><tr>'
+    + headings.map((h, i) => `<th class="${i ? "n" : ""}">${h}</th>`).join("")
+    + "</tr></thead><tbody>" + body + "</tbody></table></div>";
+}
+
 function sources() {
   const names = { "coverage.core": "Linux のカバレッジ", "coverage.host": "Windows のホストのカバレッジ", "coverage.workspace": "Windows のワークスペースのカバレッジ", complexity: "複雑度", dependencies: "cargo-deny", timings: "テスト時間", kani: "Kani", miri: "Miri", proptest: "proptest" };
   const rows = Object.entries(M).map(([key, v]) => {
@@ -595,7 +644,7 @@ function sources() {
   $("sources").innerHTML = `計測したコミット: ${rows.join(" · ")}`;
 }
 
-for (const draw of [header, hero, figures, coverageCharts, complexityCharts, mutationCharts, methods, checks, sources]) {
+for (const draw of [header, hero, figures, coverageCharts, complexityCharts, mutationCharts, methods, checks, cacheStats, sources]) {
   try { draw(); } catch (error) { console.error(draw.name, error); }
 }
 }

@@ -122,6 +122,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 - **PR:** `dev` の最新の記録と比べた差を PR コメントに書く。コメントは PR ごとに1件で、push のたびに書き換える。同じ表はジョブの要約にも残る。複雑度は PR の仮マージとその `dev` 側の親を同じ実行で計測し、上がった関数と新しく 15 を超えた関数を挙げる。書き込み権限を持つのは Windows ワークフローの `Post the quality summary` だけで、このジョブはリポジトリのコードを実行しない。フォークからの PR は読み取り専用のトークンになるため、コメントを書かずジョブの要約だけに残す。
 - **`main`:** 統合のたびに [品質サマリーのページ](https://cotrin8672.github.io/laztty/quality/) をガイドと一緒に公開する。カバレッジと下限、複雑度の分布、変異テスト、Kani の証明ハーネス数、Miri のテスト件数、ソース内の proptest 性質数、依存関係、履歴検索の計測結果に加え、直近の Runtime quality の定期・手動実行を分けて ASan、Loom、corpus、fuzz の件数・実行回数・異常有無を表示する。最近の Windows 実行で実際に配布 ZIP を検査した Desktop E2E の結果も今回のジョブと区別して示す。未実行・スキップ・記録の取得失敗は合格扱いにしない。
 - **計測しなかった指標:** 差分から選ばれなかったカバレッジや変異のジョブは、前回の記録の値を引き継ぎ、計測したコミットを添えて表示する。`dev` への push では、マージした PR の記録を先に引き継ぐ。記録は `quality-summary` 成果物として 90 日保存する。
+- **CI キャッシュ**　品質ページの「CI キャッシュ」に、リポジトリ全体の使用量（GitHub API の集計値）と、直近の PR の Windows CI に含まれる Linux・Windows の Cargo 復元結果を表示する。完了した直近 20 件のうち初回で成功・失敗した最大 5 件を対象にする。完全一致と代替キーによる部分一致を復元成功とし、明示的なミスを分母に加える。所要時間はヒットから展開成功までの中央値で、依存の再構築は含まない。ログ取得失敗・中断はミスに数えない。集計値と実行 ID は `latest.json` の `history.cache` に残り、検査の合否には使わない。
 - **複雑度:** [rust-code-analysis](https://github.com/mozilla/rust-code-analysis) の固定コミットを CI でビルドし、`crates/` のテスト以外の関数を数える。ビルド結果は `dev` と `main` でキャッシュする。ローカルでは `python tools/quality_complexity.py . out.json --cli path/to/rust-code-analysis-cli` で同じ集計ができる。
 - **プレビュー:** 各実行の `quality-page-preview` 成果物に、その実行の値で作ったページが入る。
 
