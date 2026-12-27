@@ -38,12 +38,16 @@ impl Links {
     }
 
     fn ready(&mut self, current: Option<LinkPoint>) -> Option<&str> {
+        self.ready_at(current, Instant::now())
+    }
+
+    fn ready_at(&mut self, current: Option<LinkPoint>, now: Instant) -> Option<&str> {
         let (click, when) = self.clicked?;
         let result = self.shown.as_ref()?;
         self.clicked = None;
         if result.point != click
             || current != Some(click)
-            || when.elapsed() > Duration::from_secs(1)
+            || now.duration_since(when) > Duration::from_secs(1)
         {
             return None;
         }
@@ -202,6 +206,61 @@ mod tests {
         LinkResult {
             point: point(),
             link: Some((url.into(), 0..=4)),
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn link_actions_follow_gesture_and_reply_order(ops in proptest::collection::vec(0u8..9,1..48)) {
+            let mut pointer = super::super::Pointer::default();
+            let url = "https://example.org/";
+            let mut current = point();
+            let mut pressed = None;
+            let mut waiting = None;
+            let mut shown = None;
+            for op in ops {
+                match op {
+                    0 => {
+                        pointer.links.cancel_click();
+                        pointer.links.pressed = Some(current);
+                        pressed = Some(current);
+                        waiting = None;
+                    }
+                    1 => {
+                        pointer.finish_link_selection(Some(current));
+                        waiting = pressed.take().filter(|start| *start == current);
+                    }
+                    2 | 3 => {
+                        let mut reply = response(url);
+                        reply.point = current;
+                        if op == 3 {reply.point.revision += 1;}
+                        shown = Some(reply.point);
+                        pointer.links.shown = Some(reply);
+                    }
+                    4 => {
+                        pointer.links.cancel_click();
+                        pressed = None;
+                        waiting = None;
+                    }
+                    5 => {
+                        pointer.links.clear();
+                        pressed = None;
+                        waiting = None;
+                        shown = None;
+                    }
+                    6 => current.pane ^= 1,
+                    7 => current.offset ^= 1,
+                    _ => {}
+                }
+                // No response leaves a click queued. A response consumes it even
+                // on mismatch. Probe again to catch duplicate launches.
+                let elapsed = if op == 8 {1001} else {1000};
+                let now = pointer.links.clicked.map_or_else(Instant::now, |(_, t)| t + Duration::from_millis(elapsed));
+                let open = shown.is_some() && waiting.take() == Some(current)
+                    && shown == Some(current) && elapsed <= 1000;
+                proptest::prop_assert_eq!(pointer.links.ready_at(Some(current),now),open.then_some(url));
+                proptest::prop_assert_eq!(pointer.links.ready_at(Some(current),now),None);
+            }
         }
     }
 

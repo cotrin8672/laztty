@@ -51,6 +51,12 @@ Linux で `cargo install --locked --version 0.68.0 kani-verifier`、`cargo kani 
 ヒットテスト、飽和、固定個数のペインの余白を対象とし、浮動小数点の半径とスクロール曲線は
 `cargo test --locked -p laztty-geometry` のプロパティテストで検査する。
 
+### セッションの証明と操作列
+
+- Linux で同じ Kani をセットアップ後、`kani --output-format terse tools/kani_session.rs` を実行する。差分の参照行と破棄行、停止済み自動ワークスペースの保持順位・猶予・マーカー再照合、ドラッグの向きと速度上限、端数スクロール時の先頭行を検証する。順位付け、ロック、実ファイルの削除、OS の入力経路は証明に含まれない。時刻はミリ秒、順位は 0 始まり。ポインターは正のセル高、行選択は非負の符号付き 32 ビット範囲の Y と 1 セル未満のずれを前提とする。
+- `cargo test --locked --manifest-path fuzz/Cargo.toml --features session --test corpus replays_session_wire_corpus` で分割読み取り、途中切断、古い基準・壊れた差分の拒否、完全フレームによる復帰、画像の再利用を確認する。セルは JSON と CBOR、画像は CBOR で転送する。通常 PR は保存入力を再生し、定期・手動の Runtime quality では `cargo +nightly fuzz run --features fuzzing,session session_wire -- -max_len=32 -runs=5000` 相当の探索を追加する。
+- Windows で `cargo test --locked -p laztty --lib -- link_actions_follow async_action_batches` を実行する。リンクの応答・取消・期限と、複数のペインで待機した TypeScript ハンドラーが順に完了したときの送信先を照合する。
+
 ### Windows の実行環境を使う検査
 
 ソース上で `#[ignore]` を指定したテストは `python tools/test_inventory.py` で列挙する。CI の計画時に未分類・重複・消えた宣言があれば失敗する。実行結果は各ジョブで確認する。[実行区分と手動検証](test-inventory.md)
