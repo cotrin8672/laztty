@@ -41,6 +41,12 @@ class CacheTests(unittest.TestCase):
                            "Cache restored successfully", job=job)
             self.assertEqual(list(archive_rows(data)), [(group, "exact", 1)])
 
+    def test_replay_keeps_its_own_row_with_shared_downloads(self):
+        key = "v0-rust-linux-cargo-deny-sources-Linux-x64-example"
+        data = archive("Cache Key:", key, "Cache hit for: " + key, "Cache restored successfully",
+                       job="runtime _ loom-and-fuzz")
+        self.assertEqual(list(archive_rows(data)), [("linux.corpus", "exact", 1)])
+
     def test_median_excludes_misses(self):
         rows = [("windows.debug", k, t) for k, t in (("miss", None), ("exact", 5), ("partial", 10))]
         self.assertEqual(summarize(rows)["windows.debug"]["median_s"], 7.5)

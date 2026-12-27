@@ -43,6 +43,8 @@ def restores(lines, job=""):
         message = message.strip()
         if rust_key:
             linux = group(message)
+            if linux == "linux.sources" and "loom-and-fuzz" in job:
+                linux = "linux.corpus"
             if linux == "linux.mutation":
                 if "Orzma changed-line mutations" in job:
                     linux = "linux.orzma"

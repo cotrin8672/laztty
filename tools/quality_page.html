@@ -616,7 +616,7 @@ function cacheStats() {
     "windows.debug": "Windows · debug", "windows.distribution": "Windows · 配布",
     "windows.coverage": "Windows · カバレッジ", "linux.sources": "Linux · Cargo ソース",
     "linux.coverage": "Linux · カバレッジ", "linux.mutation": "Linux · Scroll・APC 変異検査",
-    "linux.extended": "Linux · 拡張変異検査", "linux.orzma": "Linux · Orzma 変異検査", "linux.miri": "Linux · Miri", "linux.corpus": "Linux · 保存入力",
+    "linux.extended": "Linux · 拡張変異検査", "linux.orzma": "Linux · Orzma 変異検査", "linux.miri": "Linux · Miri", "linux.corpus": "Linux · 保存入力・Loom",
   };
   const headings = ["対象", "復元率", "完全一致", "部分一致", "ミス", "復元時間（中央値）"];
   const body = rows.map(([key, r]) => {

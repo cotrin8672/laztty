@@ -68,10 +68,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ghostty-vt
         id: ghostty
-      # Replay builds are cheaper than keeping another copy of Cargo home.
-      # The full suite can still reuse the shared source-only archive.
-      - name: Restore shared Cargo downloads for the full suite
-        if: ${{ !inputs.corpus_only }}
+      # Replay and Loom both resolve Git dependencies, including rune.
+      - name: Restore shared Cargo downloads for replay and runtime checks
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: linux-cargo-deny-sources
