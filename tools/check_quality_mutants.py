@@ -53,9 +53,9 @@ SCOPES = {
          r"replace Live::candidates .* with Default|replace Session::use_shell .* with Ok|replace != with == in Session::finish_choice"),
     ),
     "retention": (
-        ("laztty", "crates/laztty/src/persistence/retention.rs",
-         ("prune_at", "matches_marker"),
-         r"replace < with <= in Store::prune_at$|replace && with \|\| in Candidate::matches_marker$"),
+        ("laztty", "crates/laztty/src/persistence/retention/policy.rs",
+         ("eligible", "matches_marker"),
+         r"replace < with <= in eligible$|replace && with \|\| in matches_marker$"),
     ),
     "recovery": (
         ("laztty", "crates/laztty/src/session_server/session/recovery.rs",

@@ -203,11 +203,8 @@ fn collect_viewport_changes(
     }
 }
 
-fn source_row(index: usize, rows: usize, shift: i8) -> Option<usize> {
-    index
-        .checked_add_signed(isize::from(shift))
-        .filter(|&row| row < rows)
-}
+mod rows;
+use rows::{discarded_row, source_row};
 
 fn row_at(cells: &[Cell], width: usize, row: usize) -> &[Cell] {
     &cells[row * width..][..width]
@@ -225,11 +222,7 @@ fn removed_text_bytes(
     shift: i8,
     rows: &[u16],
 ) -> usize {
-    let discarded = match shift {
-        1 => text_bytes(row_at(old, cols, 0)),
-        -1 => text_bytes(row_at(old, cols, depth - 1)),
-        _ => 0,
-    };
+    let discarded = discarded_row(depth, shift).map_or(0, |row| text_bytes(row_at(old, cols, row)));
     discarded
         + rows
             .iter()
