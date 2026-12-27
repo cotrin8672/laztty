@@ -22,15 +22,16 @@ impl Preedit {
 }
 
 /// Detaches the IME from the terminal window while the key after `<leader>` is
-/// awaited, so an active IME never captures that key as composition text or
-/// candidates.
+/// awaited or a key table (a mode such as resize) is active, so an active IME
+/// never captures those keys as composition text or candidates.
 ///
 /// Windows hands a key to the IME when the thread dequeues it, using the
 /// input context associated with the focus window at that moment. The leader
-/// is recognised while its own messages are dispatched, before the next key is
-/// dequeued, so detaching then needs no hook before `TranslateMessage`. The
-/// window's default context, with its open and conversion state, is
-/// associated again once the leader sequence ends.
+/// and the action that enters a key table are handled while their own
+/// messages are dispatched, before the next key is dequeued, so detaching
+/// then needs no hook before `TranslateMessage`. The window's default
+/// context, with its open and conversion state, is associated again once the
+/// leader sequence ends and no key table remains.
 #[derive(Default)]
 pub(crate) struct LeaderImeGate {
     detached: Cell<bool>,
@@ -41,10 +42,12 @@ impl LeaderImeGate {
     pub(crate) fn sync(
         &self,
         leader_deadline: Option<Instant>,
+        key_table_active: bool,
         webview_focused: bool,
         now: Instant,
     ) -> Option<bool> {
-        let detach = !webview_focused && leader_deadline.is_some_and(|end| now < end);
+        let modal = key_table_active || leader_deadline.is_some_and(|end| now < end);
+        let detach = !webview_focused && modal;
         (self.detached.replace(detach) != detach).then_some(!detach)
     }
 }

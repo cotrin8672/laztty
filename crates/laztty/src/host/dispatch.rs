@@ -233,10 +233,12 @@ impl WindowDispatch {
 
     fn sync_ime(&self, model: &AttachedWindow) {
         let now = Instant::now();
-        if let Some(allowed) =
-            self.ime_gate
-                .sync(model.leader_deadline(), model.webview_focused(), now)
-        {
+        if let Some(allowed) = self.ime_gate.sync(
+            model.leader_deadline(),
+            model.key_table_active(),
+            model.webview_focused(),
+            now,
+        ) {
             self.ime_allowed.set(Some(allowed));
         }
     }

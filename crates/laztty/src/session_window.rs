@@ -146,6 +146,10 @@ impl AttachedWindow {
         self.shortcut.borrow().leader_deadline
     }
 
+    pub(crate) fn key_table_active(&self) -> bool {
+        !self.shortcut.borrow().key_tables.is_empty()
+    }
+
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,

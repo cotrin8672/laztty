@@ -149,23 +149,42 @@ fn leader_ime_gate_detaches_only_while_terminal_awaits_leader_key() {
     let active = Some(now + std::time::Duration::from_secs(1));
 
     // Nothing changes until a leader is pending.
-    assert_eq!(gate.sync(None, false, now), None);
+    assert_eq!(gate.sync(None, false, false, now), None);
     // The leader detaches the IME once, however often the state is synced.
-    assert_eq!(gate.sync(active, false, now), Some(false));
-    assert_eq!(gate.sync(active, false, now), None);
+    assert_eq!(gate.sync(active, false, false, now), Some(false));
+    assert_eq!(gate.sync(active, false, false, now), None);
     // The key after the leader ends the sequence and attaches it again.
-    assert_eq!(gate.sync(None, false, now), Some(true));
-    assert_eq!(gate.sync(None, false, now), None);
+    assert_eq!(gate.sync(None, false, false, now), Some(true));
+    assert_eq!(gate.sync(None, false, false, now), None);
 
     // A deadline that passed without a key attaches it again too.
-    assert_eq!(gate.sync(active, false, now), Some(false));
-    assert_eq!(gate.sync(Some(now), false, now), Some(true));
+    assert_eq!(gate.sync(active, false, false, now), Some(false));
+    assert_eq!(gate.sync(Some(now), false, false, now), Some(true));
 
     // The WebView keeps the IME: never detach for it, and attach again if it
     // takes focus while the leader is pending.
-    assert_eq!(gate.sync(active, true, now), None);
-    assert_eq!(gate.sync(active, false, now), Some(false));
-    assert_eq!(gate.sync(active, true, now), Some(true));
+    assert_eq!(gate.sync(active, false, true, now), None);
+    assert_eq!(gate.sync(active, false, false, now), Some(false));
+    assert_eq!(gate.sync(active, false, true, now), Some(true));
+}
+
+#[test]
+fn leader_ime_gate_stays_detached_while_a_key_table_is_active() {
+    let gate = LeaderImeGate::default();
+    let now = Instant::now();
+    let active = Some(now + std::time::Duration::from_secs(1));
+
+    // `<leader>r` enters a resize table: the IME stays detached across the
+    // end of the leader, so repeated `j` presses never compose.
+    assert_eq!(gate.sync(active, false, false, now), Some(false));
+    assert_eq!(gate.sync(None, true, false, now), None);
+    assert_eq!(gate.sync(None, true, false, now), None);
+    // Leaving the table attaches it again.
+    assert_eq!(gate.sync(None, false, false, now), Some(true));
+
+    // A table entered without the leader detaches too, except for the WebView.
+    assert_eq!(gate.sync(None, true, false, now), Some(false));
+    assert_eq!(gate.sync(None, true, true, now), Some(true));
 }
 
 #[test]
