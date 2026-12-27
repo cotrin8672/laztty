@@ -4,7 +4,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MANIFEST = ROOT / "bucket" / "laztty.json"
+# Template for the release manifest. The public bucket is cotrin8672/laztty-packages.
+DEFAULT_MANIFEST = ROOT / "packaging" / "scoop" / "laztty.json"
 REQUIRED_FILES = (
     "laztty.exe",
     "OpenConsole.exe",

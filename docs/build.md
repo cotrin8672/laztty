@@ -53,15 +53,17 @@ Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・�
 
 ### Scoop bucket の更新
 
-配布用 bucket はこのリポジトリの `main` に置き、`bucket/laztty.json` に Scoop 公式の `checkver`（`github`）と `autoupdate` を定義して正本とする。正式版の GitHub Release を公開すると、[Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) が固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir bucket -Update` を実行し、`main` 宛ての配布 PR を自動作成する。
+配布用 bucket は別リポジトリ [cotrin8672/laztty-packages](https://github.com/cotrin8672/laztty-packages) の `bucket/laztty.json` に置く。このリポジトリの [`packaging/scoop/laztty.json`](../packaging/scoop/laztty.json) はリリース用マニフェストの雛形で、Scoop 公式の `checkver`（`github`）と `autoupdate` を定義する。版・URL・ハッシュはリリースのたびに書き換えないので、古い版のままでよい。
 
-手動で更新する場合は、GitHub Actions の `Scoop autoupdate` を手動実行するか、リリースの `laztty.json` を `bucket/laztty.json` へ反映して `main` 宛ての PR を作る。
+正式版を公開すると、[リリースのワークフロー](../.github/workflows/release.yml)が [Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) を呼ぶ。固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir target/packages/bucket -Update` で laztty-packages のマニフェストを更新し、公開物と照合してから laztty-packages の `main` に直接 push する。書き込みにはシークレット `PACKAGES_TOKEN`（laztty-packages だけに Contents の読み書きを許した fine-grained トークン）を使う。
+
+手動で更新する場合は、GitHub Actions の `Scoop autoupdate` を手動実行する。
 
 ```powershell
 gh workflow run scoop-autoupdate.yml --ref main
 ```
 
-公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty` と `scoop install laztty/laztty` で確認する。
+公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty-packages` と `scoop install laztty/laztty` で確認する。
 
 ## 開発時のコマンド
 
