@@ -47,6 +47,8 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・版・チェックサム）単位で共有する。ビルド済み依存のキーは Cargo が解決した外部依存の機能、プロファイル、vendor の内容も含む。内部クレート名だけの変更はキーを変えない。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
 
+Linux の変異検査は Scroll・APC が保存した依存を拡張検査と Orzma の各分割でも復元する。履歴検索の時間計測と Runtime quality のフル実行は cargo-deny・cargo-shear と取得物だけを共有する。保存済み入力の再生だけを行うジョブは Cargo キャッシュを使わない。コアのカバレッジ用キャッシュは既定ブランチ `main` だけで保存する。古いキーは自然失効に任せる。
+
 `dev` への push と自動マージの後は [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI がビルド済み依存を保存する。別の作業ブランチに向けた子 PR も既定の `main` にあるキャッシュを参照できる。このため、週 2 回 `main` の取得物とビルド済み依存を確認し、不足分を補う。手動で補充するときは `Windows Cargo sources`、`Windows build cache` の順で対象ブランチを選んで実行する。PR の効果測定では、実行作成から必須の `check` が完了するまでを測り、再実行の有無と各ジョブのキャッシュ復元結果を併記する。
 
 ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)

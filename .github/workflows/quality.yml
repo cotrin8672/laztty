@@ -259,7 +259,8 @@ jobs:
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+          # The default branch cache is readable from dev and pull requests.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: linux-core-coverage-ghostty-${{ steps.ghostty.outputs.fingerprint }}
           cache-bin: 'false'
           workspaces: . -> target/llvm-cov-target
@@ -669,8 +670,9 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
-          shared-key: linux-test-timing-sources
+          # Reuse the source-only archive without warming the timed build.
+          save-if: 'false'
+          shared-key: linux-cargo-deny-sources
           cache-bin: 'false'
           cache-targets: 'false'
       - name: Time initial and warm history regression tests
@@ -871,7 +873,7 @@ jobs:
             printf 'label=%s\n' "$label"
             printf 'base=%s\n' "$base"
           } >> "$GITHUB_OUTPUT"
-      - name: Find recent runtime and desktop checks
+      - name: Collect recent runtime, desktop and cache results
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/quality_history.py --repo "$GITHUB_REPOSITORY" --output target/quality/history.json
