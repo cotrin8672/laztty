@@ -1,5 +1,5 @@
 //! Import browser-owned NT textures on the same adapter as the composition atlas.
-use super::{SurfaceDevice, draw};
+use super::{PixelRect, SurfaceDevice, draw_tiles};
 use windows::{
     Win32::{
         Foundation::{E_INVALIDARG, S_OK},
@@ -53,28 +53,27 @@ impl SharedTexture {
         &self,
         device: &SurfaceDevice,
         surface: &IDCompositionSurface,
+        size: (u32, u32),
+        tiles: &[PixelRect],
     ) -> Result<()> {
         // SAFETY: This is a live IDXGIKeyedMutex. Preserve the raw HRESULT:
         // windows-rs maps positive WAIT_TIMEOUT and WAIT_ABANDONED to Ok(()).
         let status = unsafe { (self.mutex.vtable().AcquireSync)(self.mutex.as_raw(), 0, 8) };
         acquired(status)?;
-        let copied = draw(surface, |destination, offset| {
-            let x = u32::try_from(offset.x).map_err(|_| E_INVALIDARG)?;
-            let y = u32::try_from(offset.y).map_err(|_| E_INVALIDARG)?;
-            // SAFETY: The source matches this surface's dimensions and format;
-            // the producer cannot write until ReleaseSync after submission.
+        let copied = draw_tiles(device, surface, size, tiles, |destination, dst, src| {
+            // SAFETY: source dimensions were checked at import and the producer
+            // cannot write until ReleaseSync after submission.
             unsafe {
                 device.context.CopySubresourceRegion(
                     destination,
                     0,
-                    x,
-                    y,
+                    dst.left,
+                    dst.top,
                     0,
                     &self.texture,
                     0,
-                    None,
+                    Some(&src),
                 );
-                device.context.Flush();
             }
             Ok(())
         });

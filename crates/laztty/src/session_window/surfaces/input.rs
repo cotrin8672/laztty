@@ -43,9 +43,14 @@ impl Surfaces {
             .iter()
             .rev()
             .filter(|t| !captured || Some(t.id) == self.focused)
-            .find_map(|&target| {
+            .find_map(|target| {
                 let (local, inside) = pointer_in_viewport(target.placement, point);
-                (captured || inside).then_some((target, local))
+                let occupied = target.tiles.is_empty()
+                    || target.tiles.iter().any(|tile| {
+                        (tile.left..tile.right).contains(&local.x)
+                            && (tile.top..tile.bottom).contains(&local.y)
+                    });
+                (captured || (inside && occupied)).then(|| (target.clone(), local))
             })
     }
 }

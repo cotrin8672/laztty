@@ -4,6 +4,7 @@ use laztty_geometry::{PixelRect, SurfacePlacement};
 fn target(id: u64) -> Target {
     Target {
         id: (1, id),
+        tiles: Default::default(),
         zindex: 0,
         placement: SurfacePlacement {
             bounds: PixelRect {
@@ -41,6 +42,28 @@ fn clipped_page_uses_full_origin_and_capture_survives_reordering() {
     assert_eq!(hit.1.x, 95);
     surfaces.targets.remove(0);
     assert!(surfaces.hit(clipped).is_none());
+}
+
+#[test]
+fn only_surviving_cells_receive_input_at_original_page_coordinates() {
+    let anchor = laztty_terminal_api::WebviewPlacement {
+        cols: 4,
+        rows: 2,
+        occupied: vec![0b1001_1111],
+        ..Default::default()
+    };
+    let mut page = target(1);
+    page.tiles = super::super::layout::cell_tiles(&anchor, (25, 30));
+    let surfaces = Surfaces {
+        targets: vec![page],
+        ..Default::default()
+    };
+    assert!(surfaces.hit(POINT { x: 34, y: 10 }).is_some());
+    assert!(surfaces.hit(POINT { x: 35, y: 10 }).is_none());
+    assert!(surfaces.hit(POINT { x: 84, y: 10 }).is_none());
+    let (_, p) = surfaces.hit(POINT { x: 85, y: 10 }).unwrap();
+    assert_eq!((p.x, p.y), (75, 30));
+    assert!(surfaces.hit(POINT { x: 40, y: 9 }).is_some());
 }
 
 #[test]

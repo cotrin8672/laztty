@@ -1,13 +1,14 @@
 //! Browser views upload directly to the composition atlas on the UI thread.
 mod shared;
 use super::{SurfaceDevice, draw};
+use laztty_geometry::PixelRect;
 use shared::SharedTexture;
 use std::rc::{Rc, Weak};
 use windows::{
     Win32::{
-        Foundation::{E_INVALIDARG, POINT},
+        Foundation::{E_INVALIDARG, POINT, RECT},
         Graphics::{
-            Direct3D11::D3D11_BOX,
+            Direct3D11::{D3D11_BOX, ID3D11Resource},
             DirectComposition::{IDCompositionSurface, IDCompositionVisual},
             Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM},
         },
@@ -39,6 +40,7 @@ impl BgraSurface {
         width: u32,
         height: u32,
         source: BgraSource<'_>,
+        tiles: &[PixelRect],
     ) -> Result<()> {
         let pitch = match source {
             BgraSource::Pixels(pixels) => row_pitch(width, height, pixels.len())?,
@@ -50,7 +52,7 @@ impl BgraSurface {
             && current.size == size
             && current.belongs_to(device)
         {
-            return current.write(device, source, pitch);
+            return current.write(device, source, pitch, tiles);
         }
         // SAFETY: The factory belongs to this visual's composition device.
         let surface = unsafe {
@@ -67,7 +69,7 @@ impl BgraSurface {
             size,
             shared: None,
         };
-        next.write(device, source, pitch)?;
+        next.write(device, source, pitch, tiles)?;
         // SAFETY: Publish only a fully initialized surface. Keep the old one
         // attached if the upload or the replacement fails.
         unsafe { visual.SetContent(&next.surface)? };
@@ -75,38 +77,107 @@ impl BgraSurface {
         Ok(())
     }
 
-    fn write(&mut self, device: &SurfaceDevice, source: BgraSource<'_>, pitch: u32) -> Result<()> {
+    fn write(
+        &mut self,
+        device: &SurfaceDevice,
+        source: BgraSource<'_>,
+        pitch: u32,
+        tiles: &[PixelRect],
+    ) -> Result<()> {
         let pixels = match source {
             BgraSource::Shared(name) => {
                 let texture = match self.shared.take() {
                     Some(texture) if texture.name == name => texture,
                     _ => SharedTexture::open(device, name, self.size)?,
                 };
-                texture.copy(device, &self.surface)?;
+                texture.copy(device, &self.surface, self.size, tiles)?;
                 self.shared = Some(texture);
                 return Ok(());
             }
             BgraSource::Pixels(pixels) => pixels,
         };
         self.shared = None;
-        draw(&self.surface, |destination, offset| {
-            let region = atlas_region(offset, self.size)?;
-            // SAFETY: The checked buffer covers every row of this exact rectangle.
-            // UpdateSubresource consumes the CPU bytes before it returns.
-            unsafe {
-                device.context.UpdateSubresource(
-                    destination,
-                    0,
-                    Some(&region),
-                    pixels.as_ptr().cast(),
-                    pitch,
-                    0,
-                );
-                device.context.Flush();
-            }
-            Ok(())
-        })
+        draw_tiles(
+            device,
+            &self.surface,
+            self.size,
+            tiles,
+            |destination, region, source| {
+                let start = u64::from(source.top) * u64::from(pitch) + u64::from(source.left) * 4;
+                let bytes = &pixels[usize::try_from(start).map_err(|_| E_INVALIDARG)?..];
+                // SAFETY: source is clipped to the checked buffer, with full row pitch.
+                unsafe {
+                    device.context.UpdateSubresource(
+                        destination,
+                        0,
+                        Some(&region),
+                        bytes.as_ptr().cast(),
+                        pitch,
+                        0,
+                    );
+                }
+                Ok(())
+            },
+        )
     }
+}
+
+/// A virtual page is a set of runs cut from one full-size texture. Initialize
+/// only this allocation in the shared atlas, never the neighboring surfaces.
+fn draw_tiles(
+    device: &SurfaceDevice,
+    surface: &IDCompositionSurface,
+    size: (u32, u32),
+    tiles: &[PixelRect],
+    mut copy: impl FnMut(&ID3D11Resource, D3D11_BOX, D3D11_BOX) -> Result<()>,
+) -> Result<()> {
+    draw(surface, |destination, offset| {
+        let atlas = atlas_region(offset, size)?;
+        if tiles.is_empty() {
+            copy(destination, atlas, atlas_region(POINT::default(), size)?)?;
+        } else {
+            let mut view = None;
+            let rect = RECT {
+                left: offset.x,
+                top: offset.y,
+                right: i32::try_from(atlas.right).map_err(|_| E_INVALIDARG)?,
+                bottom: i32::try_from(atlas.bottom).map_err(|_| E_INVALIDARG)?,
+            };
+            // SAFETY: BeginDraw supplies a live render target until EndDraw.
+            unsafe {
+                device
+                    .device11
+                    .CreateRenderTargetView(destination, None, Some(&mut view))?;
+                device
+                    .context
+                    .ClearView(&view.ok_or(E_INVALIDARG)?, &[0.; 4], Some(&[rect]));
+            }
+            for tile in tiles {
+                let src = D3D11_BOX {
+                    left: tile.left.cast_unsigned(),
+                    top: tile.top.cast_unsigned(),
+                    front: 0,
+                    right: tile.right.cast_unsigned().min(size.0),
+                    bottom: tile.bottom.cast_unsigned().min(size.1),
+                    back: 1,
+                };
+                if src.left >= src.right || src.top >= src.bottom {
+                    continue;
+                }
+                let dst = D3D11_BOX {
+                    left: atlas.left + src.left,
+                    top: atlas.top + src.top,
+                    right: atlas.left + src.right,
+                    bottom: atlas.top + src.bottom,
+                    ..src
+                };
+                copy(destination, dst, src)?;
+            }
+        }
+        // SAFETY: all copies have been submitted on this device's UI context.
+        unsafe { device.context.Flush() };
+        Ok(())
+    })
 }
 
 fn row_pitch(width: u32, height: u32, length: usize) -> Result<u32> {

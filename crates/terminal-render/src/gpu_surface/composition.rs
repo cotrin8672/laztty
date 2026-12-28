@@ -113,6 +113,7 @@ impl Composition {
             layers: self.layers.clone(),
             visual,
             pixels: None,
+            tiles: Default::default(),
             dirty: Rc::clone(&self.dirty),
         })
     }
@@ -124,6 +125,7 @@ pub struct CompositionOverlay {
     layers: Rc<WebViewLayers>,
     visual: IDCompositionVisual,
     pixels: Option<BgraSurface>,
+    tiles: Rc<[laztty_geometry::PixelRect]>,
     dirty: Rc<Cell<bool>>,
 }
 
@@ -133,6 +135,16 @@ impl CompositionOverlay {
     pub fn needs_bgra_upload(&self) -> bool {
         let drawing = self.layers.drawing.borrow();
         matches!((&self.pixels, &*drawing), (Some(frame), Some(device)) if !frame.belongs_to(device))
+    }
+
+    /// Full-page local rectangles occupied by virtual cells. A solid page
+    /// takes the original single-copy path. Re-upload even static pages on change.
+    pub fn set_tiles(&mut self, tiles: Rc<[laztty_geometry::PixelRect]>) -> bool {
+        if self.tiles == tiles {
+            return false;
+        }
+        self.tiles = tiles;
+        true
     }
 
     /// Upload one tightly packed premultiplied BGRA8 view. The next composition
@@ -157,6 +169,7 @@ impl CompositionOverlay {
             width,
             height,
             source,
+            &self.tiles,
         )?;
         self.mark_changed();
         Ok(())

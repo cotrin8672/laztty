@@ -80,13 +80,25 @@ impl WebView {
         self.sync_size()
     }
 
-    pub fn place(&mut self, placement: Option<SurfacePlacement>) -> Result<()> {
+    pub fn place(
+        &mut self,
+        next_page: Option<(SurfacePlacement, std::rc::Rc<[laztty_geometry::PixelRect]>)>,
+    ) -> Result<()> {
+        let (placement, changed) = match next_page {
+            Some((placement, tiles)) => (Some(placement), self.overlay.set_tiles(tiles)),
+            None => (None, false),
+        };
         let next = placement.filter(|p| p.has_visible_area());
         if next.is_some()
-            && self.overlay.needs_bgra_upload()
+            && (changed || self.overlay.needs_bgra_upload())
             && let Some(size) = self.painted
         {
             if let Some(token) = self.texture {
+                // A failed keyed-mutex acquisition schedules another paint.
+                // Until that succeeds, suppress both stale pixels and new hits.
+                if changed {
+                    self.painted = None;
+                }
                 if !self.software && self.retries == 0 {
                     self.import(size, token)?;
                 }
