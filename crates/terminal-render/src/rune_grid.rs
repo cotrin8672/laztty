@@ -117,6 +117,7 @@ pub(crate) struct RuneGrid {
     foreground: Range<u32>,
     overlays: overlays::Overlays,
     frame_text: Vec<Instance>,
+    upload: Vec<Instance>,
     fitted_quads: Vec<rune::text::GlyphQuad>,
     pane_tint: pane_tint::PaneTint,
 }
@@ -151,6 +152,7 @@ impl RuneGrid {
             foreground: 0..0,
             overlays: Default::default(),
             frame_text: Vec::new(),
+            upload: Vec::new(),
             fitted_quads: Vec::new(),
             pane_tint: Default::default(),
         }
