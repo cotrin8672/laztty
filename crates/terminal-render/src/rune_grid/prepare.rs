@@ -136,27 +136,37 @@ impl RuneGrid {
             .prepare(text, cells, (cols, rows), p, size, cursors);
         self.pipeline
             .upload_images(&self.device, &self.queue, &mut rt.images);
-        let ranges = self.pipeline.prepare_lists(
+        // The grid owns this renderer exclusively. prepare_lists would discard
+        // its run bounds and block flags after every upload, even on a cache hit.
+        let lists = [
+            self.overlays.backgrounds.as_slice(),
+            self.overlays.underlines.as_slice(),
+            text.as_slice(),
+            self.overlays.top.as_slice(),
+        ];
+        let count = lists
+            .iter()
+            .try_fold(0u32, |sum, list| {
+                sum.checked_add(u32::try_from(list.len()).ok()?)
+            })
+            .ok_or(E_INVALIDARG)?;
+        self.upload.clear();
+        self.upload.reserve(count as usize);
+        for list in lists {
+            self.upload.extend_from_slice(list);
+        }
+        self.pipeline.prepare(
             &self.device,
             &self.queue,
             &mut rt.text.atlas,
-            &[
-                &self.overlays.backgrounds,
-                &self.overlays.underlines,
-                text,
-                &self.overlays.top,
-            ],
+            &self.upload,
             p.viewport,
         );
-        self.background = ranges[0].clone();
-        self.foreground = ranges[1].start..ranges[3].end;
-        self.remember_cursor(
-            anchor,
-            cells,
-            cursors.active,
-            ranges[3].start + decorations as u32,
-            row_change,
-        );
+        let background_end = self.overlays.backgrounds.len() as u32;
+        self.background = 0..background_end;
+        self.foreground = background_end..count;
+        let cursor_start = count - (self.overlays.top.len() - decorations) as u32;
+        self.remember_cursor(anchor, cells, cursors.active, cursor_start, row_change);
         Ok(())
     }
 }
