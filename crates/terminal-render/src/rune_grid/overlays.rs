@@ -107,7 +107,7 @@ impl Overlays {
         p: GridPlacement,
         (cw, ch): (u32, u32),
         cursors: GridCursors<'_>,
-    ) {
+    ) -> usize {
         self.backgrounds.clear();
         self.underlines.clear();
         self.top.clear();
@@ -121,6 +121,7 @@ impl Overlays {
         self.push_decorations(cells, cursors, metrics);
         let decorations = self.top.len();
         self.push_cursors(glyphs, cells, cursors, metrics, decorations);
+        decorations
     }
 
     fn push_backgrounds(&mut self, cells: &[Cell], cursors: GridCursors<'_>, m: OverlayMetrics) {

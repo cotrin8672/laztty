@@ -165,6 +165,7 @@ impl Offscreen {
             texture.size(),
         );
         self.queue.submit([encoder.finish()]);
+        self.grid.grid_submitted();
         let (tx, rx) = std::sync::mpsc::channel();
         buffer
             .slice(..)

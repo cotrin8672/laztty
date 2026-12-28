@@ -433,3 +433,66 @@ fn animated_cursor_pixels() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn stationary_blink_reuses_only_submitted_pixels() -> TestResult {
+    let mut gpu = Offscreen::with_adapter(RuneFont::new(96, Some("Consolas"), 11., true)?, true)?;
+    let mut cells = vec![cell("A"); 16];
+    cells[2].strikeout = true;
+    let cursor = GridCursor {
+        cursor: Cursor {
+            col: 2,
+            row: 0,
+            shape: CursorShape::Block,
+            blinking: true,
+        },
+        foreground: BG,
+        background: FG,
+        border: FG,
+        focused: true,
+    };
+    let hidden = GridCursors {
+        caret: Some((2, 0)),
+        ..Default::default()
+    };
+    let visible = GridCursors {
+        active: Some(cursor),
+        ..hidden
+    };
+    let off = gpu.render(&cells, 8, hidden)?;
+    let on = gpu.render(&cells, 8, visible)?;
+    assert!(on != off);
+    let seq = gpu.grid.upload_sequence();
+    assert!(gpu.render(&cells, 8, hidden)? == off);
+    assert!(gpu.render(&cells, 8, visible)? == on);
+    assert_eq!(seq, gpu.grid.upload_sequence());
+
+    let mut changed = cursor;
+    changed.cursor.shape = CursorShape::Beam;
+    let beam = GridCursors {
+        active: Some(changed),
+        ..hidden
+    };
+    assert!(gpu.render(&cells, 8, beam)? != on);
+    let updated = gpu.grid.upload_sequence();
+    assert_ne!(updated, seq);
+    cells[7].text = "B".into();
+    let edited = gpu.render(&cells, 8, hidden)?;
+    assert!(edited != off);
+    assert_ne!(updated, gpu.grid.upload_sequence());
+    gpu.grid.clear_cache();
+    assert!(gpu.render(&cells, 8, hidden)? == edited);
+
+    // Preparing without submitting must not arm reuse.
+    let (cw, ch) = gpu.font.cell_size();
+    let place = GridPlacement {
+        origin: (0, 0),
+        viewport: (cw * 8, ch * 2),
+    };
+    gpu.grid
+        .prepare(&mut gpu.font, &cells, 8, 2, place, visible)?;
+    let pending = gpu.grid.upload_sequence();
+    assert!(gpu.render(&cells, 8, hidden)? == edited);
+    assert_ne!(pending, gpu.grid.upload_sequence());
+    Ok(())
+}
