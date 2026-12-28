@@ -182,6 +182,31 @@ fn motion_off_cancels_an_active_split_and_disables_cursor_animation() {
 }
 
 #[test]
+fn stationary_scroll_background_tracks_palette_size_and_copy_on_write() {
+    let stationary = |width, bg| {
+        let mut f = frame(width, 2, "x");
+        f.default_bg = bg;
+        f.preceding = Some(PrecedingRow {
+            cells: f.cells[..usize::from(width)].to_vec(),
+            selection: vec![],
+            cursor: None,
+        });
+        scroll_pane(pane(1, 0, 0, width, 2), &mut f, 3, true).unwrap();
+        f
+    };
+    let dark = Rgb { r: 1, g: 2, b: 3 };
+    let mut a = stationary(4, dark);
+    let b = stationary(4, dark);
+    assert!(std::sync::Arc::ptr_eq(&a.cells, &b.cells));
+    a.cells_mut()[0].text = "error".into();
+    assert!(stationary(4, dark).cells[0].text.is_empty());
+    let light = Rgb { r: 210, ..dark };
+    assert_eq!(stationary(4, light).cells[0].bg, light);
+    assert_eq!(stationary(5, light).cells.len(), 10);
+    assert_eq!(b.cells[0].bg, dark);
+}
+
+#[test]
 fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
     let left = frame(3, 2, "L");
     let mut right = frame(4, 2, "R");
