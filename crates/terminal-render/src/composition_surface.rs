@@ -5,7 +5,12 @@ use rune_gpu::d3d11_interop::{
     create_shared_fence, create_shared_render_target, d3d12_device_luid,
 };
 use rune_gpu::win_com::{D3D12_RESOURCE_STATE_COMMON, DxWrapper, ID3D12Device};
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+mod bgra;
+pub(crate) use bgra::BgraSurface;
 use windows::{
     Win32::{
         Foundation::{E_FAIL, POINT},
@@ -41,11 +46,11 @@ pub(super) struct CompositionSurfaces {
 impl CompositionSurfaces {
     pub(super) fn new(
         device: &rune_gpu::Device,
-        compositor: &IDCompositionDevice,
+        drawing: Rc<SurfaceDevice>,
         config: &rune_gpu::SurfaceConfiguration,
         layered: bool,
     ) -> Result<Self> {
-        let bridge = Bridge::new(device, compositor)?;
+        let bridge = Bridge::new(drawing)?;
         let foreground = Layer::new(device, &bridge, config)?;
         let background = layered
             .then(|| Layer::new(device, &bridge, config))
@@ -269,16 +274,29 @@ impl Drop for CompositionSurfaces {
     }
 }
 
-struct Bridge {
+/// One D3D11 context on Rune's adapter serves both terminal and browser
+/// surfaces. Keep synchronization fences scoped to each terminal raster.
+pub(crate) struct SurfaceDevice {
     d3d12: ID3D12Device,
     factory: IDCompositionSurfaceFactory,
     d3d11: D3d11Device,
     device11: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     context: ID3D11DeviceContext4,
+}
+
+struct Bridge {
+    drawing: Rc<SurfaceDevice>,
     ready: SharedFence,
     ready11: ID3D11Fence,
     release: SharedFence,
     release11: ID3D11Fence,
+}
+
+impl std::ops::Deref for Bridge {
+    type Target = SurfaceDevice;
+    fn deref(&self) -> &Self::Target {
+        &self.drawing
+    }
 }
 
 /// Adopt an owned COM reference produced by a Rune COM wrapper.
@@ -292,8 +310,8 @@ unsafe fn to_windows<T: Interface>(raw: *mut core::ffi::c_void) -> T {
     unsafe { T::from_raw(raw) }
 }
 
-impl Bridge {
-    fn new(device: &rune_gpu::Device, compositor: &IDCompositionDevice) -> Result<Self> {
+impl SurfaceDevice {
+    pub(crate) fn new(device: &rune_gpu::Device, compositor: &IDCompositionDevice) -> Result<Self> {
         let (d3d12, luid) = d3d12_device_luid(device)
             .ok_or_else(|| Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED))?;
         let d3d11 = create_d3d11_device_for_luid(luid, false, false).map_err(|message| {
@@ -303,26 +321,10 @@ impl Bridge {
                 failure(&message)
             }
         })?;
-        let ready = create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| {
-            if d3d12_removed(&d3d12) || d3d11_removed(&d3d11) {
-                device_lost()
-            } else {
-                failure(&message)
-            }
-        })?;
-        let release = create_shared_fence(&d3d12, &d3d11.device5).map_err(|message| {
-            if d3d12_removed(&d3d12) || d3d11_removed(&d3d11) {
-                device_lost()
-            } else {
-                failure(&message)
-            }
-        })?;
         // SAFETY: each clone/into_raw pair yields one owned COM reference from Rune's wrapper.
-        let (context, ready11, release11, device11) = unsafe {
+        let (context, device11) = unsafe {
             (
                 to_windows::<ID3D11DeviceContext4>(d3d11.context.clone().into_raw()),
-                to_windows::<ID3D11Fence>(ready.d3d11.clone().into_raw()),
-                to_windows::<ID3D11Fence>(release.d3d11.clone().into_raw()),
                 to_windows::<windows::Win32::Graphics::Direct3D11::ID3D11Device>(
                     d3d11.device.clone().into_raw(),
                 ),
@@ -338,6 +340,32 @@ impl Bridge {
             d3d11,
             device11,
             context,
+        })
+    }
+}
+
+impl Bridge {
+    fn new(drawing: Rc<SurfaceDevice>) -> Result<Self> {
+        let fence = || {
+            create_shared_fence(&drawing.d3d12, &drawing.d3d11.device5).map_err(|message| {
+                if d3d12_removed(&drawing.d3d12) || d3d11_removed(&drawing.d3d11) {
+                    device_lost()
+                } else {
+                    failure(&message)
+                }
+            })
+        };
+        let ready = fence()?;
+        let release = fence()?;
+        // SAFETY: transfer one owned D3D11 fence reference per Rune clone.
+        let (ready11, release11) = unsafe {
+            (
+                to_windows(ready.d3d11.clone().into_raw()),
+                to_windows(release.d3d11.clone().into_raw()),
+            )
+        };
+        Ok(Self {
+            drawing,
             ready,
             ready11,
             release,
@@ -548,35 +576,36 @@ impl Layer {
     }
 
     fn stage(&self, bridge: &Bridge) -> Result<()> {
-        let mut offset = POINT::default();
-        // SAFETY: Request the full surface. DComp returns the destination
-        // atlas location for those pixels, which can be shifted from (0, 0).
-        let dxgi: IDXGISurface = unsafe { self.surface.BeginDraw(None, &mut offset)? };
-        let drawing = Drawing(Some(&self.surface));
-        let result = (|| {
-            let destination: ID3D11Resource = dxgi.cast()?;
+        draw(&self.surface, |destination, offset| {
             let x = u32::try_from(offset.x).map_err(|_| failure("invalid composition atlas x"))?;
             let y = u32::try_from(offset.y).map_err(|_| failure("invalid composition atlas y"))?;
             // SAFETY: The shared texture is already readable by D3D11 and both
             // resources use the same format. The ready-fence wait precedes this copy.
             unsafe {
-                bridge.context.CopySubresourceRegion(
-                    &destination,
-                    0,
-                    x,
-                    y,
-                    0,
-                    &self.d3d11,
-                    0,
-                    None,
-                );
+                bridge
+                    .context
+                    .CopySubresourceRegion(destination, 0, x, y, 0, &self.d3d11, 0, None);
                 bridge.context.Flush();
             }
             Ok(())
-        })();
-        drop(dxgi);
-        result.and(drawing.end())
+        })
     }
+}
+
+fn draw(
+    surface: &IDCompositionSurface,
+    upload: impl FnOnce(&ID3D11Resource, POINT) -> Result<()>,
+) -> Result<()> {
+    let mut offset = POINT::default();
+    // SAFETY: Request the full surface. DComp returns the destination
+    // atlas location for those pixels, which can be shifted from (0, 0).
+    let dxgi: IDXGISurface = unsafe { surface.BeginDraw(None, &mut offset)? };
+    let drawing = Drawing(Some(surface));
+    let result = dxgi
+        .cast()
+        .and_then(|destination| upload(&destination, offset));
+    drop(dxgi);
+    result.and(drawing.end())
 }
 
 struct Drawing<'a>(Option<&'a IDCompositionSurface>);

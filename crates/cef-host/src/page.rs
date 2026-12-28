@@ -1,0 +1,157 @@
+use crate::{
+    LIVE, finish_if_idle, input,
+    offline::{self, Offline},
+};
+use cef::*;
+use laztty_webview_protocol::{Command, Reply, Size, send};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone)]
+pub(super) struct Page {
+    host: BrowserHost,
+    size: Arc<Mutex<Size>>,
+}
+impl Page {
+    pub fn new(id: u64, size: Size, bytes: Vec<u8>, svg: bool) -> Result<Self, &'static str> {
+        let offline = Offline::new(bytes, svg);
+        let entry = offline.entry();
+        let size = Arc::new(Mutex::new(size));
+        let mut client = Document::new(id, size.clone(), offline);
+        let mut context =
+            request_context_create_context(Some(&RequestContextSettings::default()), None)
+                .ok_or("create private context")?;
+        let window = WindowInfo {
+            windowless_rendering_enabled: 1,
+            ..Default::default()
+        };
+        let browser = browser_host_create_browser_sync(
+            Some(&window),
+            Some(&mut client),
+            Some(&entry),
+            Some(&offline::browser_settings()),
+            None,
+            Some(&mut context),
+        )
+        .ok_or("create browser")?;
+        let host = browser.host().ok_or("get browser host")?;
+        Ok(Self { host, size })
+    }
+    pub fn update(&self, cmd: Command) {
+        match cmd {
+            Command::Resize(size) => {
+                *self.size.lock().unwrap() = size;
+                self.host.was_resized();
+            }
+            Command::Visible(visible) => self.host.was_hidden((!visible).into()),
+            Command::Focus(owned) => self.host.set_focus(owned.into()),
+            Command::Input(event) => input::send(&self.host, event),
+            Command::Open { .. } | Command::Close => {}
+        }
+    }
+    pub fn close(self) {
+        self.host.close_browser(1);
+    }
+}
+
+wrap_client! {
+    struct Document {
+        id: u64,
+        size: Arc<Mutex<Size>>,
+        policy: Offline,
+    }
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            Some(Paint::new(self.id, self.size.clone()))
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(Life::new())
+        }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(self.policy.request_handler(self.id))
+        }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(self.policy.context_menu_handler())
+        }
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(self.policy.dialog_handler())
+        }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.policy.download_handler())
+        }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(self.policy.jsdialog_handler())
+        }
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.policy.permission_handler())
+        }
+    }
+}
+
+wrap_render_handler! {
+    struct Paint {
+        id: u64,
+        size: Arc<Mutex<Size>>,
+    }
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            if let Some(r) = rect {
+                let size = *self.size.lock().unwrap();
+                r.width = size.width as i32;
+                r.height = size.height as i32;
+            }
+        }
+        fn on_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            kind: PaintElementType,
+            _dirty: Option<&[Rect]>,
+            buffer: *const u8,
+            width: i32,
+            height: i32,
+        ) {
+            let size = *self.size.lock().unwrap();
+            if kind != PaintElementType::VIEW
+                || buffer.is_null()
+                || (width, height) != (size.width as i32, size.height as i32)
+            {
+                return;
+            }
+            let Ok(len) = size.bytes() else { return };
+            // SAFETY: CEF guarantees a complete BGRA view during this callback. The
+            // pipe has a dedicated reader and retains no borrowed memory.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer, len) };
+            let _ = send(io::stdout().lock(), self.id, &Reply::Paint(size), bytes);
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct Life;
+    impl LifeSpanHandler {
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            LIVE.set(LIVE.get().saturating_sub(1));
+            finish_if_idle();
+        }
+        fn on_before_popup(
+            &self,
+            _b: Option<&mut Browser>,
+            _f: Option<&mut Frame>,
+            _id: i32,
+            _url: Option<&CefString>,
+            _name: Option<&CefString>,
+            _disposition: WindowOpenDisposition,
+            _gesture: i32,
+            _features: Option<&PopupFeatures>,
+            _window: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra: Option<&mut Option<DictionaryValue>>,
+            _access: Option<&mut i32>,
+        ) -> i32 {
+            1
+        }
+    }
+}

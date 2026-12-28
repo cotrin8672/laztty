@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "laztty-cef"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox", "resources"] }
+laztty-webview-protocol = { path = "../webview-protocol" }
