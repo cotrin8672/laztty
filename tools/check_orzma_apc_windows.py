@@ -42,7 +42,8 @@ PAGE = (20, 173, 147)
 CLICKED = (180, 52, 213)
 TYPED = (44, 104, 234)
 MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52),
-           (37, 207, 219), (214, 163, 53), (205, 122, 183))
+           (37, 207, 219), (214, 163, 53), (205, 122, 183), (138, 45, 214), (25, 146, 170))
+MENU = (218, 84, 29)
 ENTRY = Path(__file__).resolve()
 
 
@@ -106,7 +107,13 @@ field.addEventListener('input', e => {
     document.body.style.backgroundColor = 'rgb(44,104,234)';
 });</script>"""
         encoded = base64.b64encode(view).decode("ascii")
-        count = {"enabled": 3, "unicode": 6}[mode]
+        virtual = base64.b64encode(view + b"""<script>
+let bad = false;
+document.body.addEventListener('click', e => {
+  bad ||= e.clientX < innerWidth * .75 || e.clientY >= innerHeight * .5;
+  if (bad) document.body.style.backgroundColor = 'red';
+});</script>""").decode("ascii")
+        count = {"enabled": 3, "unicode": 8}[mode]
         for phase, marker in enumerate(MARKERS[:count]):
             while not (case / f"send-{phase}").is_file():
                 if phase == 2 and (request := case / "read-key").is_file():
@@ -128,10 +135,12 @@ field.addEventListener('input', e => {
             elif phase == 3:
                 commands = (
                     f"{fixture.ESC}_Oa=q,i=700,e=T,U=1{fixture.ST}"
-                    f"{fixture.ESC}_Oa=T,i=4,p=1,c=4,r=2,U=1,t=d;{encoded}{fixture.ST}"
+                    f"{fixture.ESC}_Oa=T,i=4,p=1,c=4,r=2,U=1,t=d;{virtual}{fixture.ST}"
                 )
-            elif phase == 4:
+            elif phase in (4, 6):
                 commands = marker_cells()
+            elif phase == 5:
+                commands = fixture.mark(2, 5, MENU, 2)
             else:
                 commands = f"{fixture.ESC}_Oa=d,d=I,i=4{fixture.ST}"
             console.send(fixture.cup(3, 3) + commands + fixture.mark(0, 0, marker, 4) + f"{fixture.ESC}[6n")
@@ -302,9 +311,39 @@ def probe(windows, case, output, report, *, hosted, unicode, keyboard=False):
         if any(bounds(frame, PAGE) for frame in registered.values()) or private_webviews(case):
             raise RuntimeError("A virtual Orzma template rendered before its marker cells arrived")
         send(4, "unicode-markers", [])
-        shown("unicode-page", 4, (4, 2, 4, 2))
-        send(5, "unicode-deleted", ["i=4;OK"])
-        removed("Unicode-marker page removed", PAGE)
+        pages = shown("unicode-page", 4, (4, 2, 4, 2))
+        send(5, "unicode-menu", [])
+        def check_cells(label, name, color, covered):
+            window = windows[label]
+            left, top, right, bottom = pages[label]
+            w, h = (right - left) // 4, (bottom - top) // 2
+
+            def capture():
+                frame = window.capture().convert("RGB")
+                for row in range(2):
+                    for col in range(4):
+                        expected = MENU if covered and row == 0 and col in (1, 2) else color
+                        point = left + col * w + w // 2, top + row * h + h // 2
+                        if frame.getpixel(point) != expected:
+                            return None
+                return frame
+
+            window.until(capture, f"{label} {name}").save(output / f"{label}-{name}.png")
+
+        for label, window in windows.items():
+            check_cells(label, "fragmented", PAGE, True)
+            left, top, right, bottom = pages[label]
+            w, h = (right - left) // 4, (bottom - top) // 2
+            window.click((left + w + w // 2, top + h // 2))
+            window.click((right - w // 2, top + h // 2))
+            check_cells(label, "fragment-click", CLICKED, True)
+        send(6, "unicode-restore", [])
+        for label in windows:
+            # All eight cells must retain the clicked DOM, including the gap.
+            check_cells(label, "restored", CLICKED, False)
+        report["unicode_partial_overwrite"] = True
+        send(7, "unicode-deleted", ["i=4;OK"])
+        removed("Unicode-marker page removed", CLICKED)
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
 
 
