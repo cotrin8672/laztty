@@ -111,14 +111,16 @@ impl RuneGrid {
                     &mut self.pane_tint,
                 );
             }
-            let (dx, dy) = (p.origin.0 as f32, p.origin.1 as f32);
-            for item in &mut self.frame_text {
-                item.rect[0] += dx;
-                item.rect[1] += dy;
-                item.clip[0] += dx;
-                item.clip[1] += dy;
-                item.clip[2] += dx;
-                item.clip[3] += dy;
+            if p.origin != (0, 0) {
+                let (dx, dy) = (p.origin.0 as f32, p.origin.1 as f32);
+                for item in &mut self.frame_text {
+                    item.rect[0] += dx;
+                    item.rect[1] += dy;
+                    item.clip[0] += dx;
+                    item.clip[1] += dy;
+                    item.clip[2] += dx;
+                    item.clip[3] += dy;
+                }
             }
             &self.frame_text
         } else {
