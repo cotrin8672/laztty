@@ -31,6 +31,7 @@ pub(crate) struct GridCursor {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GridCursors<'a> {
+    pub frame: Option<&'a Frame>,
     pub active: Option<GridCursor>,
     pub active_position: Option<[f32; 2]>,
     pub trail: Option<crate::cursor_animation::Trail>,
@@ -47,6 +48,7 @@ pub(crate) struct GridCursors<'a> {
 impl<'a> GridCursors<'a> {
     pub(crate) fn from_frame(frame: &'a Frame, focused: bool) -> Self {
         Self {
+            frame: Some(frame),
             active: frame.cursor.map(|cursor| GridCursor {
                 cursor,
                 foreground: frame.cursor_fg,

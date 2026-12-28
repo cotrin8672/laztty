@@ -1,7 +1,9 @@
 //! Replay identical grid inputs across builds. See docs/quality.md.
 use super::*;
 use crate::rune_grid::GridCursor;
+use laztty_display::RowDelta;
 use laztty_display::{Cursor, CursorShape};
+use std::sync::Arc;
 
 #[test]
 fn profile_grid() {
@@ -58,6 +60,8 @@ fn profile_grid() {
                 }
             }
 
+            let mut frame = crate::test_support::blank_frame(w, h);
+            frame.cells = Arc::new(cells.clone());
             let times =
                 std::env::var("LAZTTY_GRID_SAMPLES").map_or(2, |n| n.parse::<i32>().unwrap());
             assert!(times > 0);
@@ -85,8 +89,32 @@ fn profile_grid() {
                     cs.caret = Some((col, 2));
                     cs.active.as_mut().unwrap().cursor.col = col;
                 }
+                // Model decoded frames. Allocate outside the measured render interval.
+                if matches!(mode, "type" | "scroll" | "theme") {
+                    let next = Arc::new(cells.clone());
+                    frame.row_delta = match mode {
+                        "type" => Some(Arc::new(RowDelta::from_patch(
+                            &frame.cells,
+                            &next,
+                            (w, h),
+                            0,
+                            &[0],
+                        ))),
+                        "scroll" => Some(Arc::new(RowDelta::from_patch(
+                            &frame.cells,
+                            &next,
+                            (w, h),
+                            1,
+                            &[h - 1],
+                        ))),
+                        _ => None,
+                    };
+                    frame.cells = next;
+                }
+                cs.frame = Some(&frame);
                 let t = std::time::Instant::now();
-                grid.prepare(&mut font, &cells, w, h, place, cs).unwrap();
+                grid.prepare(&mut font, &frame.cells, w, h, place, cs)
+                    .unwrap();
                 let cpu = t.elapsed().as_nanos();
                 {
                     let encoder = encode(&device, &mut grid, &view, clear);
@@ -127,6 +155,8 @@ fn profile_pixels() -> TestResult {
             })
         })
         .collect();
+    let mut frame = crate::test_support::blank_frame(48, 8);
+    frame.cells = Arc::new(cells.clone());
     let mut out = Vec::<u8>::new();
     for i in 0u16..64 {
         if i == 8 {
@@ -182,7 +212,24 @@ fn profile_pixels() -> TestResult {
             focused: !(48..56).contains(&i),
         };
         let selected = 99..=110;
+        if matches!(i, 8 | 16 | 24 | 32 | 40) {
+            let next = Arc::new(cells.clone());
+            let (shift, row) = match i {
+                32 => (1, 7),
+                40 => (0, 0),
+                _ => (0, 2),
+            };
+            frame.row_delta = Some(Arc::new(RowDelta::from_patch(
+                &frame.cells,
+                &next,
+                (48, 8),
+                shift,
+                &[row],
+            )));
+            frame.cells = next;
+        }
         let cs = GridCursors {
+            frame: Some(&frame),
             active: (i % 2 == 0).then_some(cursor),
             caret: Some((col, 2)),
             selection: if i >= 56 {
@@ -192,7 +239,7 @@ fn profile_pixels() -> TestResult {
             },
             ..Default::default()
         };
-        let pixels = gpu.render(&cells, 48, cs)?;
+        let pixels = gpu.render(&frame.cells, 48, cs)?;
         out.extend(pixels);
     }
     let size = out.len() / 64;

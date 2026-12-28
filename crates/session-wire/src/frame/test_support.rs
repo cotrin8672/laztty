@@ -122,6 +122,7 @@ pub fn frame() -> Frame {
                 ..image
             },
         ],
+        row_delta: None,
         next_image_frame: Some(Instant::now()),
     }
 }

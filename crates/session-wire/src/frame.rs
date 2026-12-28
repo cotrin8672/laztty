@@ -105,6 +105,7 @@ pub struct CellEpoch {
 }
 
 struct AppliedCells {
+    row_delta: Option<Arc<laztty_display::RowDelta>>,
     grid: (u16, u16),
     viewport: Arc<Vec<Cell>>,
     preceding: Option<Vec<Cell>>,
@@ -392,6 +393,7 @@ impl WireFrame {
         let text_bytes = self.cell_text_bytes();
         let retained_bytes = cell_storage(cells.capacity(), preceding.as_ref(), text_bytes);
         Ok(AppliedCells {
+            row_delta: None,
             grid: (self.cols, self.rows),
             viewport: Arc::new(cells),
             preceding,
@@ -483,6 +485,7 @@ impl WireFrame {
             selection,
         });
         let frame = Frame {
+            row_delta: applied.as_ref().and_then(|c| c.row_delta.clone()),
             selection,
             cursor_fg: self.cursor_fg,
             cursor_bg: self.cursor_bg,

@@ -166,7 +166,7 @@ impl RuneGrid {
         self.background = 0..background_end;
         self.foreground = background_end..count;
         let cursor_start = count - (self.overlays.top.len() - decorations) as u32;
-        self.remember_cursor(anchor, cells, cursors.active, cursor_start, row_change);
+        self.remember_cursor(anchor, cells, cursors, cursor_start, row_change);
         Ok(())
     }
 }
