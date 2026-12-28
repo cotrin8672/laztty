@@ -26,6 +26,29 @@ pub(crate) fn color_frame_selection(frame: &mut Frame, palette: &crate::config::
     }
 }
 
+// One immutable backing per GUI thread. The stationary grid must not
+// retain an arbitrarily large allocation after a resize. Writers use COW.
+fn stationary_cells(blank: Cell, count: usize) -> std::sync::Arc<Vec<Cell>> {
+    use std::{cell::RefCell, sync::Arc};
+    thread_local! {
+        static LAST: RefCell<Option<Arc<Vec<Cell>>>> = const { RefCell::new(None) };
+    }
+    if count > crate::session_frame::CELL_CACHE_BYTES / size_of::<Cell>() {
+        return Arc::new(vec![blank; count]);
+    }
+    LAST.with_borrow_mut(|slot| {
+        if let Some(cells) = slot
+            && cells.len() == count
+            && cells.first() == Some(&blank)
+        {
+            return Arc::clone(cells);
+        }
+        let cells = Arc::new(vec![blank; count]);
+        *slot = Some(Arc::clone(&cells));
+        cells
+    })
+}
+
 pub(super) fn scroll_pane(
     pane: PanePlacement,
     frame: &mut Frame,
@@ -76,7 +99,7 @@ pub(super) fn scroll_pane(
     };
     // Keep the pane's stationary default background in the main grid.
     let blank = Cell::blank(frame.default_fg, frame.default_bg, true);
-    frame.cells = std::sync::Arc::new(vec![blank; count]);
+    frame.cells = stationary_cells(blank, count);
     Some(ScrolledPane {
         rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
         offset,
