@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 mod cursor;
 #[cfg(feature = "gpu-audit")]
+mod grid_replay;
+#[cfg(feature = "gpu-audit")]
 mod pane_focus;
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -37,6 +39,48 @@ struct Offscreen {
     queue: rune_gpu::Queue,
     font: RuneFont,
     grid: RuneGrid,
+}
+
+fn target(device: &rune_gpu::Device, width: u32, height: u32) -> rune_gpu::Texture {
+    device.create_texture(&rune_gpu::TextureDescriptor {
+        label: Some("production ligature readback"),
+        size: rune_gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: rune_gpu::TextureDimension::D2,
+        format: rune_gpu::TextureFormat::Rgba8Unorm,
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT | rune_gpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn encode(
+    device: &rune_gpu::Device,
+    grid: &mut RuneGrid,
+    view: &rune_gpu::TextureView,
+    clear: rune_gpu::Color,
+) -> rune_gpu::CommandEncoder {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
+            color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: rune_gpu::Operations {
+                    load: rune_gpu::LoadOp::Clear(clear),
+                    store: rune_gpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        grid.draw(&mut pass);
+    }
+    encoder
 }
 
 impl Offscreen {
@@ -98,37 +142,9 @@ impl Offscreen {
             },
             cursors,
         )?;
-        let texture = self.device.create_texture(&rune_gpu::TextureDescriptor {
-            label: Some("production ligature readback"),
-            size: rune_gpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: rune_gpu::TextureDimension::D2,
-            format: rune_gpu::TextureFormat::Rgba8Unorm,
-            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT | rune_gpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let texture = target(&self.device, width, height);
         let view = texture.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
-                color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: rune_gpu::Operations {
-                        load: rune_gpu::LoadOp::Clear(clear),
-                        store: rune_gpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            self.grid.draw(&mut pass);
-        }
+        let mut encoder = encode(&self.device, &mut self.grid, &view, clear);
         let stride = (width * 4).next_multiple_of(rune_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&rune_gpu::BufferDescriptor {
             label: Some("ligature readback buffer"),

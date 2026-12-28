@@ -154,3 +154,18 @@ uv run tools/check_distribution_desktop.py path/to/laztty-windows-x64.zip --mani
 ```
 
 入手した ZIP とロードした実体を照合し、両方向のホイール操作の中間フレームとクリック先を確認する。配布物の差し替え、表示のずれ、イベント転送のずれは別々の故障として記録する。[実画面の検証条件](validation.md)
+
+## Rune グリッドの描画比較
+
+同じ Windows 端末、電源設定、フォント、アダプターで変更前後を交互に実行する。ログのアダプター名を照合し、次の例の出力ファイル名は実行ごとに変える。
+
+```powershell
+$env:LAZTTY_GRID_SAMPLES = '200'
+$env:LAZTTY_GRID_RGBA = Join-Path $env:TEMP 'grid-before.rgba'
+cargo test --locked --release -p laztty-render --features gpu-audit --lib grid_replay -- --test-threads=1 --nocapture
+Get-FileHash $env:LAZTTY_GRID_RGBA
+```
+
+`profile_grid` は 120×36 と 240×80 で各場面を6回慣らす。静止、点滅、1文字更新、原点移動、カーソル移動、行送り、色変更、全角、絵文字を測る。`BENCH` の列は列数、場面、試行番号、準備終了、送信終了、GPU 完了待ち終了。時間はすべて準備開始からの累積 ns で、実ウィンドウへの提示は含まない。プロセスを複数回起動して中央値と p95 を比較する。
+
+`profile_pixels` はカーソル形状やセル属性を変えた64フレームの RGBA を連結し、指定があれば保存する。同じアダプターの変更前後でハッシュの一致を確認する。`LAZTTY_GRID_WARP` を設定すると画像比較だけがソフトウェア描画になる。通常の GPU に戻すときは環境変数を削除する。
