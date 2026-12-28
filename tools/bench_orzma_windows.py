@@ -9,6 +9,7 @@ Times include PrintWindow sampling, not the delay until a monitor scanout.
 """
 import argparse
 import ctypes as ct
+from datetime import datetime
 import json
 import secrets
 import shutil
@@ -74,15 +75,30 @@ def memory(window, case):
             "processes": snapshot}
 
 
-def trial(source, case, output):
+def startup_phases(window, stage, trace, start_wall, visible):
+    # Creation times and the native log use wall time. Keep the end-to-end
+    # interval on the monotonic clock, independent of this diagnostic.
+    broker, = (child for child in psutil.Process(window.pid).children()
+               if (stage / "cef/laztty-cef.exe").samefile(child.exe()))
+    line = next(line for line in trace.read_text(encoding="utf-8").splitlines()
+                if 'stage="gui_controller_requested"' in line)
+    request = datetime.fromisoformat(line.split()[0]).timestamp()
+    created = broker.create_time()
+    return {"gui_to_request_ms": elapsed(start_wall, request),
+            "request_to_process_ms": elapsed(request, created),
+            "process_to_visible_ms": round(visible["ms"] - elapsed(start_wall, created), 2)}
+
+
+def trial(source, case, output, stage):
     # Fresh pipe identity, matching the private desktop APC smoke test.
     if server.is_split(source):
         raise ValueError("Use the combined development binary, not a signed package")
     data = source.read_bytes()
-    binary = case / "stage" / "laztty.exe"
+    binary = stage / "laztty.exe"
     stage_conpty(binary.parent, binary_arch(data))
     install(binary, data + secrets.token_bytes(32))
-    if source.with_name("cef").is_dir():
+    cef = source.with_name("cef").is_dir()
+    if cef and not binary.with_name("cef").exists():
         shutil.copytree(source.with_name("cef"), binary.with_name("cef"))
     launch = [sys.executable, str(apc.ENTRY), "--fixture", str(case), "enabled"]
     (case / "laztty.ts").write_text(
@@ -92,11 +108,16 @@ def trial(source, case, output):
     (case / "send-0").touch()
     build = server.build_id(binary)
     with pane_input.session_server(binary, case, output, build, "bench") as (pid, desktop):
+        trace = output / "startup.log"
+        start_wall = time.time()
         start = time.perf_counter()
         window = PrivateWindow(binary, case, output / "client.log", None, desktop_name=desktop,
+                               input_trace=trace, trace_filter="warn,laztty::webview_bootstrap=debug",
                                webview_profile_override=False)
         try:
             frame, page, visible = wait_frame(window, case, apc.PAGE, start)
+            if cef:
+                visible.update(startup_phases(window, stage, trace, start_wall, visible))
             apc.wait_record(window, case / "ready", "ConPTY child",
                             lambda pane: pane_input.require_children(pid, [pane]))
             window.until(lambda: (case / "reply-0").exists(), "APC reply")
@@ -132,6 +153,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--compare", type=Path, help="Alternate order on successive pairs")
     parser.add_argument("--repeat", type=int, default=3, help="Trials per binary")
+    parser.add_argument("--reuse-runtime", action="store_true",
+                        help="Keep runtime files in place across fresh GUI processes per binary")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
@@ -143,14 +166,15 @@ def main():
         sources.append(args.compare.resolve())
     report = {"windows_build": sys.getwindowsversion().build, "fixture": server.sha256(apc.ENTRY),
               "binaries": [identity(path) for path in sources],
-              "trials": []}
+              "reuse_runtime": args.reuse_runtime, "trials": []}
     for index in range(args.repeat):
         order = list(enumerate(sources))
         for label, source in reversed(order) if index % 2 else order:
             folder = output / f"{index}-{label}"
             folder.mkdir()
             with TemporaryDirectory(prefix="laztty-bench-") as case:
-                record = trial(source, Path(case), folder)
+                stage = output / f"runtime-{label}" if args.reuse_runtime else Path(case) / "stage"
+                record = trial(source, Path(case), folder, stage)
             report["trials"].append({"binary": label, **record})
             (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     for key in ("page", "dpi", "client"):

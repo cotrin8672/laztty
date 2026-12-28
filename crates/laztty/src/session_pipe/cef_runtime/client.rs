@@ -35,16 +35,34 @@ struct Verified {
 }
 
 impl Verified {
-    fn open(root: PathBuf, expected: Inventory) -> Result<Self> {
+    fn open(root: PathBuf, mut expected: Inventory) -> Result<Self> {
         let _directories = directories(&root)?;
-        let mut pinned = BTreeMap::new();
-        for (name, digest) in expected {
+        let verify = |name: &str, digest: &str| -> Result<File> {
             let mut file =
-                pin_file(&root.join(&name)).with_context(|| format!("open CEF {name}"))?;
+                pin_file(&root.join(name)).with_context(|| format!("open CEF {name}"))?;
             ensure!(sha256(&file)? == digest, "CEF digest mismatch for {name}");
             file.rewind()?;
-            pinned.insert(name, file);
-        }
+            Ok(file)
+        };
+        // libcef.dll accounts for more than half the bytes. Verify it while
+        // the broker pins and checks the smaller DLLs and locale packs.
+        let digest = expected
+            .remove("libcef.dll")
+            .context("missing libcef.dll")?;
+        let pinned = std::thread::scope(|scope| -> Result<_> {
+            let library = std::thread::Builder::new()
+                .spawn_scoped(scope, || verify("libcef.dll", &digest))?;
+            let mut pinned = BTreeMap::new();
+            for (name, digest) in expected {
+                let file = verify(&name, &digest)?;
+                pinned.insert(name, file);
+            }
+            let file = library
+                .join()
+                .map_err(|_| anyhow::anyhow!("CEF verification worker panicked"))??;
+            pinned.insert("libcef.dll".into(), file);
+            Ok(pinned)
+        })?;
         let verified = Self {
             root,
             _directories,

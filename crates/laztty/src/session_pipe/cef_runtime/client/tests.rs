@@ -38,6 +38,9 @@ fn a_verified_helper_cannot_be_replaced_and_extra_dll_fails_closed() -> Result<(
     assert!(held.check_members().is_err());
     drop(held);
     fs::remove_file(root.join("extra.dll"))?;
+    fs::write(root.join("libcef.dll"), "changed")?;
+    assert!(Verified::open(root.clone(), expected.clone()).is_err());
+    fs::write(root.join("libcef.dll"), "libcef.dll")?;
     fs::write(root.join(DLL), "changed")?;
     assert!(Verified::open(root.clone(), expected.clone()).is_err());
     fs::remove_file(root.join(DLL))?;
