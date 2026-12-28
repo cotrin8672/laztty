@@ -76,9 +76,43 @@ Windows 26300、Ryzen 7 5700X、RTX 4060、96 DPI。release 一体版の WebView
 
 CPU 計測中は連続撮影を止め、前後の画素に埋めた番号と時刻からページの更新頻度を求める。別の 4 秒間に PrintWindow で番号の変化を数える。取得漏れがあり、BGRA の 1 回は取得自体が毎秒 48 回に落ちた。画面更新の観測値は下限で、モニターの表示 FPS や共有による FPS 向上は確定できない。
 
+### GPU コピー・同期と、端末再描画の削減
+
+同じ機材と Canvas で、ホスト側と GUI 側を別々に計時した。計測専用ビルドで D3D11_QUERY_TIMESTAMP を各コピーの直前・直後に発行し、TIMESTAMP_DISJOINT の周波数を使って換算した。初期化など先頭 12 件を除いた有効 544 件の GPU 区間は次のとおり。
+
+| GPU 区間 | 中央値 | p95 |
+| --- | ---: | ---: |
+| CEF → ホストの共有テクスチャ | 24.1 µs | 38.6 µs |
+| 共有テクスチャ → GUI の合成面 | 22.5 µs | 41.0 µs |
+
+GPU クエリの回収自体が同期を増やすため、CPU 側の経過時間は別ビルドで Instant を使い、先頭 12 件後の連続 275 件を集計した。ホストのソースを開いて検査する区間は中央値 106 µs、AcquireSync は 91 µs、CopyResource の呼び出しは 2 µs、Signal・Flush・ReleaseSync は計 116 µs、残りのフェンス待ちは 332 µs（p95 は 783 µs）。GUI は AcquireSync が 79 µs、CopySubresourceRegion が 1.7 µs、Flush が 46 µs。各区間は GPU 実行と重なり、待ち時間は CPU 使用時間とは異なる。
+
+CEF の借用期限を守るフェンスは維持した。ページの表示範囲に変化がなく、未反映の合成変更やデバイス障害、端末フレームの再試行がなければ、ページの合成だけをコミットする。初回表示、クリップ変更、復旧時には端末も描画し、表示できた範囲にクリック先を合わせる。
+
+計測コードを外して WebView2（5edf3212）、共有導入時（90d52557）、合成のみの更新を追加した版（fc20c4cb）を上と同じ条件で各 3 回測定した。各項目は中央値。
+
+| 指標 | WebView2 | 共有導入時 | 合成のみ |
+| --- | ---: | ---: | ---: |
+| 動作時 CPU（論理コア換算） | 0.125 | 0.270 | 0.246 |
+| うち GUI 本体 | 0.000 | 0.066 | 0.038 |
+| 動作時 private bytes（MiB） | 479.8 | 582.1 | 580.0 |
+| requestAnimationFrame（回/秒） | 59.99 | 59.99 | 60.00 |
+| 観測できた更新（枚/秒） | 59.3 | 53.0 | 53.6 |
+| 画面取得頻度（回/秒） | 59.3 | 60.0 | 59.6 |
+
+動作時の合計 CPU は共有導入時が 0.200 / 0.301 / 0.270、変更後が 0.096 / 0.262 / 0.246。各周で減り、中央値で約 9% 減った。GUI 単体は中央値で約 41% 減ったが、2 周目は増加し、短時間のプロセス CPU 計測にはばらつきがある。0.000 は計測の分解能を下回る場合を含む。全体はまだ WebView2 の約 2 倍。観測 FPS の差から改善は断定できない。[他の実装候補と選定条件](webview-backends.md)も参照。
+
+### 連続キー入力
+
+Windows のメッセージ処理が描画で区切られたとき、最後のキーの WM_CHAR が未処理でも空の文字列で確定され、後から到着した文字を重複として破棄していた。ページにフォーカスがあり、キーが確定待ちのときだけ、同じウィンドウの WM_CHAR / WM_SYSCHAR を取り出さずに調べる。残っていれば次のメッセージ処理で既存のスキャンコード対応付けを続ける。
+
+ローカルの --keyboard は非アクティブな分離デスクトップで jzjk を連続して送り、ページの入力値と F6 後の端末の受信文字を確認する。GitHub ホスト上の --hosted は引き続きフォーカス HWND も検査する。
+
 ### 再現
 
 ```powershell
+uv run --script tools/bench_orzma_animation_windows.py <新規出力先> <WebView2>/laztty.exe <共有導入時>/laztty.exe <合成のみ>/laztty.exe --repeat 3 --seconds 4 --expect webview2 shared shared
+uv run --script tools/check_orzma_apc_windows.py <新版>/laztty.exe <新規出力先> --unicode --keyboard
 uv run --script tools/bench_orzma_animation_windows.py <新規出力先> <WebView2>/laztty.exe <BGRA>/laztty.exe <共有>/laztty.exe --repeat 3 --seconds 4 --expect webview2 bgra shared
 uv run --script tools/check_cef_host.py <配布先>/cef/laztty-cef.exe
 uv run --script tools/check_cef_host.py <配布先>/cef/laztty-cef.exe --shared
