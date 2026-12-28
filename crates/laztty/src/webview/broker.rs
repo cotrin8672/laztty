@@ -282,7 +282,15 @@ mod tests {
             width: 8,
             height: 8,
         };
-        queue.push((1, Command::Open { size, svg: false }, vec![1]))?;
+        queue.push((
+            1,
+            Command::Open {
+                size,
+                svg: false,
+                shared: true,
+            },
+            vec![1],
+        ))?;
         for width in 1..=256 {
             queue.push((1, Command::Resize(Size { width, ..size }), vec![]))?;
         }

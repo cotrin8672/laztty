@@ -27,7 +27,14 @@ impl Size {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Command {
-    Open { size: Size, svg: bool },
+    Open {
+        size: Size,
+        svg: bool,
+        #[serde(default)]
+        shared: bool,
+    },
+    Software,
+    Repaint,
     Resize(Size),
     Visible(bool),
     Focus(bool),
@@ -37,7 +44,19 @@ pub enum Command {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
     Paint(Size),
+    Shared(Size, TextureId),
+    Unavailable(String),
     Failed(String),
+}
+
+/// The local DXGI namespace only. Neither raw handles nor arbitrary object
+/// names cross the browser pipe.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TextureId(pub [u8; 16]);
+impl TextureId {
+    pub fn name(self) -> String {
+        format!("laztty-cef-{:032x}", u128::from_be_bytes(self.0))
+    }
 }
 
 pub fn send<W: Write, H: Serialize>(
@@ -65,7 +84,8 @@ pub fn read_command(input: impl Read) -> io::Result<(u64, Command, Vec<u8>)> {
 pub fn read_reply(input: impl Read) -> io::Result<(u64, Reply, Vec<u8>)> {
     receive(input, |reply, n| match reply {
         Reply::Paint(size) => size.bytes().ok() == Some(n),
-        Reply::Failed(_) => n == 0,
+        Reply::Shared(size, _) => size.bytes().is_ok() && n == 0,
+        Reply::Failed(_) | Reply::Unavailable(_) => n == 0,
     })
 }
 
@@ -93,6 +113,26 @@ fn receive<H: DeserializeOwned>(
 mod tests {
     use super::*;
     #[test]
+    fn shared_frames_only_carry_a_bounded_size_and_opaque_id() {
+        let token = TextureId([0x7a; 16]);
+        let size = Size {
+            width: 1920,
+            height: 1080,
+        };
+        let mut frame = Vec::new();
+        send(&mut frame, 7, &Reply::Shared(size, token), &[]).unwrap();
+        let (page, reply, body) = read_reply(&frame[..]).unwrap();
+        assert_eq!(page, 7);
+        assert!(body.is_empty());
+        assert!(matches!(reply,Reply::Shared(s,t) if s==size && t==token));
+        assert_eq!(token.name(), format!("laztty-cef-{}", "7a".repeat(16)));
+        for (size, body) in [(size, &[1_u8][..]), (Size { width: 0, ..size }, &[][..])] {
+            frame.clear();
+            send(&mut frame, 7, &Reply::Shared(size, token), body).unwrap();
+            assert!(read_reply(&frame[..]).is_err());
+        }
+    }
+    #[test]
     fn page_boundaries_survive_arbitrary_bytes_and_reject_invalid_sizes() {
         let mut stream = vec![];
         let size = Size {
@@ -102,7 +142,11 @@ mod tests {
         send(
             &mut stream,
             1,
-            &Command::Open { size, svg: false },
+            &Command::Open {
+                size,
+                svg: false,
+                shared: true,
+            },
             b"hi\n\0",
         )
         .unwrap();

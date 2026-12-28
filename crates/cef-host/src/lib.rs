@@ -1,5 +1,6 @@
 //! Sandboxed CEF bootstrap client. CEF owns the UI loop on this process's
 //! main thread. Only the pipe reader may schedule work from another thread.
+mod gpu;
 mod input;
 mod offline;
 mod page;
@@ -57,12 +58,12 @@ fn dispatch((id, cmd, body): Message) {
     if EXIT.get() {
         return;
     }
-    if let Command::Open { size, svg } = cmd {
+    if let Command::Open { size, svg, shared } = cmd {
         let allowed = PAGES.with_borrow(|pages| {
             !pages.contains_key(&id) && pages.len() < laztty_webview_protocol::MAX_PAGES
         });
         let result = if allowed {
-            page::Page::new(id, size, body, svg)
+            page::Page::new(id, size, body, svg, shared)
         } else {
             Err("page limit")
         };
@@ -75,8 +76,13 @@ fn dispatch((id, cmd, body): Message) {
                 let _ = send(io::stdout().lock(), id, &Reply::Failed(reason.into()), &[]);
             }
         }
+    } else if matches!(cmd, Command::Software) {
+        if let Some(page) = PAGES.with_borrow(|pages| pages.get(&id).cloned()) {
+            page.fallback(id);
+        }
     } else if matches!(cmd, Command::Close) {
         if let Some(page) = PAGES.with_borrow_mut(|pages| pages.remove(&id)) {
+            gpu::forget(id);
             page.close();
         }
     } else if let Some(page) = PAGES.with_borrow(|pages| pages.get(&id).cloned()) {
@@ -158,6 +164,7 @@ pub extern "C" fn RunWinMain(
     let reader = thread::spawn(read_pipe);
     run_message_loop();
     let _ = reader.join();
+    gpu::shutdown();
     shutdown();
     0
 }

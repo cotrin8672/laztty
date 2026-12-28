@@ -11,7 +11,7 @@ pub(crate) use broker::Broker;
 pub(crate) use broker::finish_shutdown;
 use laztty_geometry::SurfacePlacement;
 use laztty_render::{CompositionOverlay, WebViewLayer};
-use laztty_webview_protocol::{Command, Input, MAX_DOCUMENT, Reply, Size};
+use laztty_webview_protocol::{Command, Input, MAX_DOCUMENT, Reply, Size, TextureId};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 pub(crate) struct WebView {
@@ -24,6 +24,9 @@ pub(crate) struct WebView {
     opened: Option<Size>,
     painted: Option<Size>,
     pixels: Vec<u8>,
+    texture: Option<TextureId>,
+    software: bool,
+    retries: u8,
 }
 
 impl WebView {
@@ -49,6 +52,9 @@ impl WebView {
             opened: None,
             painted: None,
             pixels: Vec::new(),
+            texture: None,
+            software: false,
+            retries: 0,
         })
     }
 
@@ -80,8 +86,14 @@ impl WebView {
             && self.overlay.needs_bgra_upload()
             && let Some(size) = self.painted
         {
-            self.overlay
-                .set_bgra(size.width, size.height, &self.pixels)?;
+            if let Some(token) = self.texture {
+                if !self.software && self.retries == 0 {
+                    self.import(size, token)?;
+                }
+            } else {
+                self.overlay
+                    .set_bgra(size.width, size.height, &self.pixels)?;
+            }
             self.clip()?;
         }
         if self.placement == next {
@@ -110,6 +122,7 @@ impl WebView {
                 Command::Open {
                     size,
                     svg: self.svg,
+                    shared: true,
                 },
                 document,
             )?;
@@ -152,19 +165,65 @@ impl WebView {
         Ok(())
     }
 
+    fn retry_or_fallback(&mut self, reason: impl std::fmt::Display) -> Result<()> {
+        if self.software {
+            return Ok(());
+        }
+        // A single contended frame should not reload an interactive page.
+        // Explicitly ask for another paint even if the document is static.
+        if self.retries < 3 {
+            self.retries += 1;
+            self.send(Command::Repaint)
+        } else {
+            tracing::warn!(page=self.id,%reason,"CEF switching to software paint");
+            self.software = true;
+            self.send(Command::Software)
+        }
+    }
+
+    fn import(&mut self, size: Size, token: TextureId) -> Result<()> {
+        if let Err(error) = self
+            .overlay
+            .set_shared_bgra(size.width, size.height, &token.name())
+        {
+            return self.retry_or_fallback(error);
+        }
+        self.retries = 0;
+        if self.texture != Some(token) {
+            tracing::debug!(target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,page=self.id,"CEF shared texture imported");
+        }
+        self.texture = Some(token);
+        self.pixels = Vec::new();
+        self.painted(size)
+    }
+
+    fn painted(&mut self, size: Size) -> Result<()> {
+        if self.painted != Some(size) {
+            self.painted = Some(size);
+            self.clip()?;
+        }
+        Ok(())
+    }
+
     pub fn poll(&mut self) -> Result<()> {
         if let Some((reply, pixels)) = self.broker.take(self.id)? {
             match reply {
                 Reply::Failed(message) => anyhow::bail!("{message}"),
+                Reply::Unavailable(reason) => self.retry_or_fallback(reason)?,
+                Reply::Shared(size, token) if Some(size) == self.opened && !self.software => {
+                    self.import(size, token)?;
+                }
                 Reply::Paint(size) if Some(size) == self.opened => {
                     self.overlay.set_bgra(size.width, size.height, &pixels)?;
-                    self.pixels = pixels;
-                    if self.painted != Some(size) {
-                        self.painted = Some(size);
-                        self.clip()?;
+                    if self.texture.is_some() || self.painted.is_none() {
+                        tracing::debug!(target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,page=self.id,"CEF software paint imported");
                     }
+                    self.texture = None;
+                    self.retries = 0;
+                    self.pixels = pixels;
+                    self.painted(size)?;
                 }
-                Reply::Paint(_) => {}
+                Reply::Paint(_) | Reply::Shared(..) => {}
             }
         }
         Ok(())

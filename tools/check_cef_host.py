@@ -10,7 +10,7 @@ import threading
 import time
 
 
-def check(exe, profile):
+def check(exe, profile, shared):
     frames = queue.Queue()
     size = {"width": 200, "height": 100}
     process = subprocess.Popen(
@@ -32,16 +32,17 @@ def check(exe, profile):
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     try:
-        send(1, {"Open": {"size": size, "svg": False}}, b"""
+        send(1, {"Open": {"size": size, "svg": False, "shared": shared}}, b"""
             <body style="background:#112233"><script>
             if ([ 'RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport' ]
                 .every(name => typeof globalThis[name] === 'undefined'))
                 document.body.style.background = '#445566'
             </script>""")
-        send(2, {"Open": {"size": size, "svg": True}}, b"""
+        send(2, {"Open": {"size": size, "svg": True, "shared": shared}}, b"""
             <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
             <rect width="200" height="100" fill="#112233"/></svg>""")
         expected = {1: bytes.fromhex("665544ff"), 2: bytes.fromhex("332211ff")}
+        textures = {}
         deadline = time.monotonic() + 20
         while expected:
             try:
@@ -51,6 +52,18 @@ def check(exe, profile):
             if frame is None:
                 raise RuntimeError("Browser closed before painting")
             page, reply, body = frame
+            if shared and "Shared" in reply:
+                dimensions, token = reply["Shared"]
+                if body or dimensions != size or len(token) != 16:
+                    raise RuntimeError("Invalid shared frame")
+                if page not in textures:
+                    if token in textures.values():
+                        raise RuntimeError("Pages shared the same texture")
+                    textures[page] = token
+                    send(page, "Software")
+                continue
+            if shared and page not in textures:
+                raise RuntimeError(f"Expected GPU paint before fallback, got {reply}")
             if reply != {"Paint": size} or len(body) != 80000:
                 raise RuntimeError((page, reply, len(body)))
             center = 4 * (50 * size["width"] + 100)
@@ -75,5 +88,7 @@ def check(exe, profile):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
+    parser.add_argument("--shared", action="store_true", help="Require two GPU pages and exercise CPU fallback")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        check(parser.parse_args().host.resolve(), directory)
+        check(args.host.resolve(), directory, args.shared)

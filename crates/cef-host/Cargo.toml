@@ -12,3 +12,4 @@ crate-type = ["cdylib"]
 [dependencies]
 cef = { version = "=158.1.1", default-features = false, features = ["sandbox", "resources"] }
 laztty-webview-protocol = { path = "../webview-protocol" }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_System_Threading"] }

@@ -5,7 +5,9 @@ use crate::{
 use cef::*;
 use laztty_webview_protocol::{Command, Reply, Size, send};
 use std::{
+    cell::Cell,
     io,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
@@ -13,9 +15,19 @@ use std::{
 pub(super) struct Page {
     host: BrowserHost,
     size: Arc<Mutex<Size>>,
+    original: Option<(Arc<Vec<u8>>, bool)>,
+    focused: Rc<Cell<bool>>,
+    visible: Rc<Cell<bool>>,
 }
 impl Page {
-    pub fn new(id: u64, size: Size, bytes: Vec<u8>, svg: bool) -> Result<Self, &'static str> {
+    pub fn new(
+        id: u64,
+        size: Size,
+        bytes: Vec<u8>,
+        svg: bool,
+        shared: bool,
+    ) -> Result<Self, &'static str> {
+        let original = shared.then(|| (Arc::new(bytes.clone()), svg));
         let offline = Offline::new(bytes, svg);
         let entry = offline.entry();
         let size = Arc::new(Mutex::new(size));
@@ -25,6 +37,7 @@ impl Page {
                 .ok_or("create private context")?;
         let window = WindowInfo {
             windowless_rendering_enabled: 1,
+            shared_texture_enabled: shared.into(),
             ..Default::default()
         };
         let browser = browser_host_create_browser_sync(
@@ -37,7 +50,31 @@ impl Page {
         )
         .ok_or("create browser")?;
         let host = browser.host().ok_or("get browser host")?;
-        Ok(Self { host, size })
+        Ok(Self {
+            host,
+            size,
+            original,
+            focused: Rc::new(Cell::new(false)),
+            visible: Rc::new(Cell::new(true)),
+        })
+    }
+    pub fn fallback(mut self, id: u64) {
+        let Some((body, svg)) = self.original.take() else {
+            return;
+        };
+        let size = *self.size.lock().unwrap();
+        super::dispatch((id, Command::Close, vec![]));
+        super::dispatch((
+            id,
+            Command::Open {
+                size,
+                svg,
+                shared: false,
+            },
+            Arc::unwrap_or_clone(body),
+        ));
+        super::dispatch((id, Command::Visible(self.visible.get()), vec![]));
+        super::dispatch((id, Command::Focus(self.focused.get()), vec![]));
     }
     pub fn update(&self, cmd: Command) {
         match cmd {
@@ -45,10 +82,17 @@ impl Page {
                 *self.size.lock().unwrap() = size;
                 self.host.was_resized();
             }
-            Command::Visible(visible) => self.host.was_hidden((!visible).into()),
-            Command::Focus(owned) => self.host.set_focus(owned.into()),
+            Command::Visible(visible) => {
+                self.visible.set(visible);
+                self.host.was_hidden((!visible).into());
+            }
+            Command::Focus(owned) => {
+                self.focused.set(owned);
+                self.host.set_focus(owned.into());
+            }
             Command::Input(event) => input::send(&self.host, event),
-            Command::Open { .. } | Command::Close => {}
+            Command::Repaint => self.host.invalidate(PaintElementType::VIEW),
+            Command::Open { .. } | Command::Close | Command::Software => {}
         }
     }
     pub fn close(self) {
@@ -96,6 +140,20 @@ wrap_render_handler! {
         size: Arc<Mutex<Size>>,
     }
     impl RenderHandler {
+        fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
+            _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
+            if kind != PaintElementType::VIEW || super::EXIT.get() { return }
+            let Some(info) = info else { return };
+            if !super::PAGES.with_borrow(|pages| pages.get(&self.id)
+                .is_some_and(|page| Arc::ptr_eq(&page.size, &self.size))) { return }
+            let size = *self.size.lock().unwrap();
+            let reply = match super::gpu::paint(self.id, size, info.shared_texture_handle) {
+                Ok(Some(token)) => Reply::Shared(size, token),
+                Ok(None) => return,
+                Err(e) => Reply::Unavailable(e.to_string()),
+            };
+            let _ = send(io::stdout().lock(), self.id, &reply, &[]);
+        }
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(r) = rect {
                 let size = *self.size.lock().unwrap();
