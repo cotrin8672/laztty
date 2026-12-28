@@ -2,6 +2,7 @@
 //! Its absence only shortens the draw. Never erase the stored visible end.
 use super::{GridCursor, GridCursors, GridPlacement, RuneGrid};
 use laztty_display::Cell;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Anchor {
@@ -48,6 +49,7 @@ struct Saved {
     sequence: u64,
     emit_key: u64,
     submitted: bool,
+    viewport: Option<Weak<Vec<Cell>>>,
 }
 
 impl Saved {
@@ -97,7 +99,12 @@ impl RuneGrid {
             && text.emit_key() == saved.emit_key
             && !text.atlas.has_pending_fills()
             && !text.has_pending_smoothing_change()
-            && cells == blink.cells
+            && match &saved.viewport {
+                Some(owner) => owner
+                    .upgrade()
+                    .is_some_and(|v| std::ptr::eq(v.as_slice(), cells)),
+                None => cells == blink.cells,
+            }
         {
             self.foreground.end = if cursor.is_some() {
                 saved.shown
@@ -115,14 +122,14 @@ impl RuneGrid {
         &mut self,
         anchor: Option<Anchor>,
         cells: &[Cell],
-        cursor: Option<GridCursor>,
+        cursors: GridCursors<'_>,
         hidden: u32,
         changed: bool,
     ) {
         // Avoid copying the viewport on output, motion and resize. Keep at most
         // one bounded snapshot per grid. The first stationary frame just arms it.
         let previous = std::mem::replace(&mut self.blink.anchor, anchor);
-        let (Some(key), Some(c)) = (anchor, cursor) else {
+        let (Some(key), Some(c)) = (anchor, cursors.active) else {
             return;
         };
         if changed
@@ -135,8 +142,17 @@ impl RuneGrid {
         {
             return;
         }
-        self.blink.cells.extend_from_slice(cells);
+        // A shared Frame already gives us an immutable snapshot identity.
+        // A weak reference lets the host reclaim or edit its cells via COW.
+        let viewport = cursors
+            .frame
+            .filter(|f| std::ptr::eq(f.cells.as_slice(), cells))
+            .map(|f| Arc::downgrade(&f.cells));
+        if viewport.is_none() {
+            self.blink.cells.extend_from_slice(cells);
+        }
         self.blink.saved = Some(Saved {
+            viewport,
             cursor: c,
             hidden,
             shown: self.foreground.end,

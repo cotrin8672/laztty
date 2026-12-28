@@ -496,3 +496,33 @@ fn stationary_blink_reuses_only_submitted_pixels() -> TestResult {
     assert_ne!(pending, gpu.grid.upload_sequence());
     Ok(())
 }
+
+#[test]
+fn edited_shared_viewport_cannot_replay_the_old_blink() -> TestResult {
+    let mut gpu = Offscreen::with_adapter(RuneFont::new(96, Some("Consolas"), 11., true)?, true)?;
+    let mut frame = crate::test_support::blank_frame(8, 2);
+    frame.input_position = Some((1, 0));
+    let cursor = Cursor {
+        col: 1,
+        row: 0,
+        shape: CursorShape::Block,
+        blinking: true,
+    };
+    let draw = |gpu: &mut Offscreen, f: &laztty_display::Frame| {
+        gpu.render(&f.cells, f.cols, GridCursors::from_frame(f, true))
+    };
+    let initial = draw(&mut gpu, &frame)?;
+    frame.cursor = Some(cursor);
+    draw(&mut gpu, &frame)?;
+    let seq = gpu.grid.upload_sequence();
+    frame.cursor = None;
+    assert!(draw(&mut gpu, &frame)? == initial);
+    assert_eq!(gpu.grid.upload_sequence(), seq);
+    frame.cells_mut()[3].text = "W".into();
+    let edited = draw(&mut gpu, &frame)?;
+    assert!(edited != initial);
+    assert_ne!(gpu.grid.upload_sequence(), seq);
+    gpu.grid.clear_cache();
+    assert!(draw(&mut gpu, &frame)? == edited);
+    Ok(())
+}

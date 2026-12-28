@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod frame;
+mod row_delta;
+pub use row_delta::RowDelta;
 mod user_vars;
 mod webview;
 

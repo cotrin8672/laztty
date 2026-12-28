@@ -684,6 +684,7 @@ fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame
         webviews: Vec::new(),
         images: Vec::new(),
         sized_text: Vec::new(),
+        row_delta: None,
         next_image_frame: None,
     }
 }

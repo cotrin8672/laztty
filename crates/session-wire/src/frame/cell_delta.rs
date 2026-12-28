@@ -156,7 +156,17 @@ impl CellDelta {
         } else {
             cell_storage(viewport.capacity(), preceding.as_ref(), count)
         };
+        let row_delta = (!viewport_rows.is_empty()).then(|| {
+            Arc::new(laztty_display::RowDelta::from_patch(
+                &previous.viewport,
+                &viewport,
+                (cols, rows),
+                self.shift,
+                viewport_rows,
+            ))
+        });
         Ok(AppliedCells {
+            row_delta,
             grid: (cols, rows),
             viewport,
             preceding,

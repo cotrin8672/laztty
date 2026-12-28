@@ -170,10 +170,10 @@ fn scroll_patches_each_direction_plus_overscan_and_metadata() {
         });
         content.scroll_fraction = 0.2;
         let mut rx = ReceivedCells::default();
-        receive(
+        let initial = frames(receive(
             &mut rx,
             &measure_wire(&view(5, vec![wire_frame(&content, None)])),
-        );
+        ));
         let prior = base(&content);
         if left {
             content.cells_mut().rotate_left(24);
@@ -188,6 +188,14 @@ fn scroll_patches_each_direction_plus_overscan_and_metadata() {
         assert_eq!(patch["cell_delta"]["shift"], if left { 1 } else { -1 });
         assert_eq!(patch["cell_delta"]["rows"].as_array().unwrap().len(), 2);
         let output = frames(receive(&mut rx, &measure_wire(&view(6, vec![delta]))));
+        let rows = output[0].row_delta.as_ref().unwrap();
+        assert!(rows.connects(
+            &Arc::downgrade(&initial[0].cells),
+            &Arc::downgrade(&output[0].cells),
+            (24, 36)
+        ));
+        assert_eq!(rows.source(15), Some(if left { 16 } else { 14 }));
+        assert_eq!(rows.source(if left { 35 } else { 0 }), None);
         assert_eq!(output[0].cells, content.cells);
         assert_eq!(output[0].selection, content.selection);
         assert_eq!(output[0].input_position, content.input_position);
