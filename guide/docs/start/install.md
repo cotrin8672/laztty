@@ -3,7 +3,7 @@
 ## 動作環境
 
 - Windows x64。
-- ペイン内に WebView を表示するには WebView2 Runtime が必要です。
+- 配布版にはペイン内の WebView 用に CEF が同梱されています。`cef/` ディレクトリも一緒に配置してください。
 
 ## Scoop でインストールする
 

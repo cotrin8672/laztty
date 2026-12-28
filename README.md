@@ -27,7 +27,7 @@ laztty -- powershell.exe
 
 ## ペイン内 WebView を試す
 
-WebView の表示には WebView2 Runtime が必要です。
+WebView の表示には同梱の CEF を使います。実行ファイルと一緒に `cef/` ディレクトリを保持してください。
 
 配布版には WebView と画像のデモがあります。
 
