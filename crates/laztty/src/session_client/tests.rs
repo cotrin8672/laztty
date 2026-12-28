@@ -849,6 +849,9 @@ fn fixed_binary_stream_hydrates_cached_images() {
     }];
 
     let expected_rgba = rgba.clone();
+    // PollCells acknowledges decoding, not consumption by the UI. Prevent
+    // the next snapshot or Ended from replacing the one under test.
+    let (consumed, wait_for_ui) = mpsc::channel();
     let mock = thread::spawn(move || {
         let Request::Hello {
             version: wire::VERSION,
@@ -944,6 +947,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
                 after: Some(10)
             }
         ));
+        wait_for_ui.recv_timeout(TIMEOUT).unwrap();
         confirmed.touch_or_confirm(&sent_1);
 
         let mut budget2 = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
@@ -1002,6 +1006,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
                 after: Some(11)
             }
         ));
+        wait_for_ui.recv_timeout(TIMEOUT).unwrap();
         wire::write_window(
             &Mutex::new(&mut server),
             WireCodec::Binary,
@@ -1053,6 +1058,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             .rgba[..],
         &expected_rgba[..]
     );
+    consumed.send(()).unwrap();
 
     ready.recv_timeout(TIMEOUT).unwrap();
     let Ok(WindowUpdate::Snapshot(s2)) = window.take_update().unwrap() else {
@@ -1072,6 +1078,7 @@ fn fixed_binary_stream_hydrates_cached_images() {
             .rgba[..],
         &expected_rgba[..]
     );
+    consumed.send(()).unwrap();
 
     ready.recv_timeout(TIMEOUT).unwrap();
     assert!(matches!(
