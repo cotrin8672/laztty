@@ -142,6 +142,24 @@ impl Hash for CellKey<'_> {
     }
 }
 
+// A direct-mapped hint for repeated glyphs. A slot collision must never
+// change dictionary order or merge cells with different attributes.
+const CACHE_SLOTS: usize = 512;
+const CACHE_MASK: usize = CACHE_SLOTS - 1;
+const SAMPLE: usize = 128;
+
+#[inline]
+fn cache_slot(cell: &Cell) -> usize {
+    let (b0, b1) = match cell.text.as_bytes() {
+        [b1] => (0, *b1),
+        [.., b0, b1] => (*b0, *b1),
+        [] => (0, 0),
+    };
+    let upper = u64::from(u32::from_le_bytes([b0, cell.fg.r, cell.fg.g, cell.fg.b]));
+    let mix = (upper.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 55) as usize;
+    (mix ^ usize::from(b1)) & CACHE_MASK
+}
+
 impl CellRuns {
     pub(super) fn encode<'a>(
         cells: impl Iterator<Item = &'a Cell>,
@@ -150,6 +168,8 @@ impl CellRuns {
         let mut ids = HashMap::new();
         let mut dictionary = Vec::new();
         let mut runs = Vec::<u64>::new();
+        let mut hot: Vec<Option<(&Cell, u64)>> = Vec::new();
+        let mut hits = 0;
         let mut previous = None;
         let mut count = 0;
         let mut text_bytes = 0;
@@ -172,11 +192,38 @@ impl CellRuns {
                 continue;
             }
             previous = Some(cell);
+            // Sample runs, not cells: long blank runs bypass the dictionary.
+            // Avoid allocating for short patches and high-cardinality grids.
+            if runs.len() == SAMPLE && expected - count >= 2 * SAMPLE && ids.len() <= SAMPLE * 3 / 4
+            {
+                hot.resize(CACHE_SLOTS, None);
+            }
+            let slot = if hot.is_empty() {
+                None
+            } else {
+                if runs.len().is_multiple_of(SAMPLE) && runs.len() > SAMPLE {
+                    if hits < SAMPLE / 8 {
+                        hot.clear();
+                    }
+                    hits = 0;
+                }
+                hot.get_mut(cache_slot(cell))
+            };
+            if let Some(Some((cached, id))) = slot.as_deref()
+                && *cached == cell
+            {
+                hits += 1;
+                runs.push(*id);
+                continue;
+            }
             let id = *ids.entry(CellKey(cell)).or_insert_with(|| {
                 let id = dictionary.len() as u64;
                 dictionary.push(CellValue::encode(cell));
                 id
             });
+            if let Some(slot) = slot {
+                *slot = Some((cell, id));
+            }
             runs.push(id);
         }
         ensure!(count == expected, "terminal frame is missing cells");
@@ -459,4 +506,33 @@ fn take_varint(bytes: &mut &[u8]) -> Result<u64> {
         shift += 7;
     }
     anyhow::bail!("truncated varint in binary terminal cell table")
+}
+
+#[test]
+fn repeated_glyphs_and_slot_collisions_keep_first_seen_ids() {
+    let mut a = Cell::blank(Rgb { r: 1, g: 2, b: 3 }, Rgb { r: 4, g: 5, b: 6 }, true);
+    a.text = "界".into();
+    let b = Cell {
+        bold: true,
+        ..a.clone()
+    };
+    let c = Cell {
+        text: "A".into(),
+        ..a.clone()
+    };
+    assert_eq!(cache_slot(&a), cache_slot(&b));
+    let pattern = [a.clone(), c.clone(), c, b];
+    let mut cells = Vec::new();
+    for _ in 0..256 {
+        cells.extend_from_slice(&pattern);
+    }
+    for i in 0..512 {
+        let mut unique = a.clone();
+        unique.text = format!("glyph{i}").into();
+        cells.push(unique);
+    }
+    let encoded = CellRuns::encode(cells.iter(), cells.len()).unwrap();
+    assert_eq!(encoded.dictionary.0.len(), 515);
+    assert_eq!(encoded.runs.0[..768], [0, REPEAT_UNIT + 1, 2].repeat(256));
+    assert_eq!(encoded.decode(cells.len()).unwrap(), cells);
 }
