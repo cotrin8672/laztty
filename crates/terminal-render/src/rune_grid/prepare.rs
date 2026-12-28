@@ -37,6 +37,11 @@ impl RuneGrid {
         }
         let size = font.cell_size();
         font.begin_frame();
+        let anchor = super::blink::Anchor::new((cols, rows), size, p, row_stride, cursors);
+        self.blink.encoded = false;
+        if self.replay(anchor, cells, cursors.active) {
+            return Ok(());
+        }
         let mut scene = std::mem::take(&mut self.runtime.state);
         let row_change = rune::text::lend(&mut self.runtime.text, || {
             self.rows
@@ -126,7 +131,8 @@ impl RuneGrid {
         } else {
             &rt.instances
         };
-        self.overlays
+        let decorations = self
+            .overlays
             .prepare(text, cells, (cols, rows), p, size, cursors);
         self.pipeline
             .upload_images(&self.device, &self.queue, &mut rt.images);
@@ -144,6 +150,13 @@ impl RuneGrid {
         );
         self.background = ranges[0].clone();
         self.foreground = ranges[1].start..ranges[3].end;
+        self.remember_cursor(
+            anchor,
+            cells,
+            cursors.active,
+            ranges[3].start + decorations as u32,
+            row_change,
+        );
         Ok(())
     }
 }

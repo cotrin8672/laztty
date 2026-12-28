@@ -91,6 +91,7 @@ fn profile_grid() {
                 {
                     let encoder = encode(&device, &mut grid, &view, clear);
                     queue.submit([encoder.finish()]);
+                    grid.grid_submitted();
                 }
                 let sent = t.elapsed().as_nanos();
                 {
