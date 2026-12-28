@@ -332,6 +332,13 @@ jobs:
           if (Test-Path -LiteralPath $instrumentedExe) { Remove-Item -LiteralPath $instrumentedExe }
           "COVERAGE_EXE=$instrumentedExe" >> $env:GITHUB_ENV
           "COVERAGE_STAGE=$env:RUNNER_TEMP/host-coverage-e2e" >> $env:GITHUB_ENV
+      - name: Prepare the sandboxed CEF runtime for the coverage client
+        shell: pwsh
+        run: |
+          # Build the independent host outside the llvm-cov environment.
+          $manifest = python tools/build_cef.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LAZTTY_CEF_MANIFEST=$manifest" >> $env:GITHUB_ENV
       - name: Build instrumented workspace tests
         shell: pwsh
         run: |
@@ -365,6 +372,7 @@ jobs:
         run: |
           python tools/build_windows.py --conpty-only --binary $env:COVERAGE_EXE --output-dir $env:COVERAGE_STAGE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Recurse -LiteralPath (Join-Path (Split-Path $env:LAZTTY_CEF_MANIFEST) 'cef') -Destination $env:COVERAGE_STAGE
           python -m pip install psutil==7.2.2 "cbor2>=5.6,<6" "pillow>=11.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Measure native resize grips with and without a borrowed model
@@ -393,7 +401,7 @@ jobs:
           cargo +stable llvm-cov report --locked --object $env:COVERAGE_EXE --json --summary-only `
             --output-path target/quality/host-coverage/pre-orzma-apc-summary.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_orzma_apc_windows.py $env:COVERAGE_EXE target/quality/host-coverage/orzma-apc --hosted --unicode
+          python tools/check_orzma_apc_windows.py (Join-Path $env:COVERAGE_STAGE 'laztty.exe') target/quality/host-coverage/orzma-apc --hosted --unicode
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate Windows workspace coverage reports
         if: ${{ !cancelled() && (success() || steps.apc.outcome == 'failure') }}
