@@ -62,11 +62,6 @@ impl NativeInput {
         matches!(self.message, WM_CHAR | WM_SYSCHAR | WM_UNICHAR)
     }
 
-    pub fn is_system_close(&self) -> bool {
-        self.message == WM_SYSKEYDOWN
-            && is_window_close_chord(self.wp as u16, self.system_modifiers())
-    }
-
     fn system_modifiers(&self) -> KeyModifiers {
         KeyModifiers {
             alt: self.physical_mods.alt || self.lp & (1 << 29) != 0,

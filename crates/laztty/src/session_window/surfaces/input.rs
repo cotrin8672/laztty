@@ -14,8 +14,20 @@ use winit::{
     window::CursorIcon,
 };
 
+mod keyboard;
 #[cfg(test)]
 mod tests;
+
+fn cancel_buttons(held: &mut u32, mut release: impl FnMut(u32, u32)) {
+    let mut buttons = std::mem::take(held);
+    for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+        let (mask, _, kind) = button_message(button);
+        if buttons & mask != 0 {
+            buttons &= !mask;
+            release(kind, buttons);
+        }
+    }
+}
 
 impl Surfaces {
     fn pane_changed(&self, active_pane: Option<u64>) -> (bool, bool) {
@@ -39,26 +51,6 @@ impl Surfaces {
 }
 
 impl AttachedWindow {
-    pub(in crate::session_window) fn focus_terminal_hwnd(&self) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            GetActiveWindow, GetFocus, SetFocus,
-        };
-        if let Ok(hwnd) = crate::session_window::hwnd(&self.window) {
-            // SAFETY: The HWND is live on this thread. Preserve another app's focus.
-            unsafe {
-                let focused = GetFocus();
-                if GetActiveWindow() == hwnd && focused != hwnd {
-                    // The composition controller owns its own IME context.
-                    // End preedit while that child still has keyboard focus.
-                    if windows_sys::Win32::UI::WindowsAndMessaging::IsChild(hwnd, focused) != 0 {
-                        crate::keyboard::cancel_ime_composition(focused);
-                    }
-                    SetFocus(hwnd);
-                }
-            }
-        }
-    }
-
     pub(in crate::session_window) fn surface_target(
         &self,
         point: POINT,
@@ -85,28 +77,23 @@ impl AttachedWindow {
             && let Some(page) = self.visual.surfaces.pages.get(&id)
             && let Err(error) = page.view.mouse(WM_MOUSELEAVE, 0, 0, 0, 0)
         {
-            tracing::warn!("leave Orzma WebView2: {error:#}");
+            tracing::warn!("leave Orzma CEF: {error:#}");
         }
     }
 
     #[track_caller]
     pub(in crate::session_window) fn surface_cancel_drag(&mut self) {
-        let mut buttons = std::mem::take(&mut self.visual.surfaces.buttons);
-        if buttons != 0 {
+        let surfaces = &mut self.visual.surfaces;
+        if surfaces.buttons != 0 {
             tracing::debug!(target: "laztty::webview_input",
-                pid = std::process::id(), buttons, from = %std::panic::Location::caller(),
+                pid = std::process::id(), buttons = surfaces.buttons, from = %std::panic::Location::caller(),
                 "cancel captured WebView buttons");
-        }
-        if let Some(id) = self.visual.surfaces.focused
-            && let Some(page) = self.visual.surfaces.pages.get(&id)
-        {
-            for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-                let (mask, _, kind) = button_message(button);
-                if buttons & mask != 0 {
-                    buttons &= !mask;
+            let page = surfaces.focused.and_then(|id| surfaces.pages.get(&id));
+            cancel_buttons(&mut surfaces.buttons, |kind, buttons| {
+                if let Some(page) = page {
                     let _ = page.view.mouse(kind, buttons, 0, -1, -1);
                 }
-            }
+            });
         }
         self.surface_leave();
     }
@@ -117,14 +104,13 @@ impl AttachedWindow {
             return;
         }
         self.surface_cancel_drag();
+        self.release_page_keys();
+        self.window.set_ime_allowed(true);
+        self.shortcut.borrow_mut().leader_deadline = None;
         if let Some(id) = self.visual.surfaces.focused.take()
             && let Some(page) = self.visual.surfaces.pages.get(&id)
         {
             page.view.set_input_focus(false);
-            self.shortcut.borrow_mut().leader_deadline = None;
-            if page.view.has_native_focus() {
-                self.focus_terminal_hwnd();
-            }
         }
     }
 
@@ -142,11 +128,9 @@ impl AttachedWindow {
         if self.active_pane() != Some(id.0) {
             self.send(Command::FocusPane(id.0));
         }
-        let page = &self.visual.surfaces.pages[&id];
-        page.view
-            .set_modal_shortcuts(&self.shortcut.borrow().printable_shortcuts());
-        page.view.focus()?;
-        page.view.set_input_focus(true);
+        self.visual.surfaces.pages[&id].view.focus()?;
+        // OSR has no native child IME context. Keep preedit out of the terminal.
+        self.window.set_ime_allowed(false);
         self.visual.surfaces.focused = Some(id);
         Ok(())
     }

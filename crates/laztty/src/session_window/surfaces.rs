@@ -1,15 +1,14 @@
-//! Per-attachment WebView2 controllers. Snapshots carry registration and layout,
+//! Per-attachment browser pages. Snapshots carry registration and layout,
 //! while only a successfully presented frame can publish new input targets.
 mod input;
 mod layout;
 mod protocol;
 
-use super::{AttachedWindow, Scene, Wake, hwnd};
+use super::{AttachedWindow, Scene, Wake};
 use crate::{
-    keyboard::ShortcutState,
     session_client::WindowConnection,
     session_wire::{PageAction, PageRequest, Surface},
-    webview::WebView,
+    webview::{Broker, WebView},
 };
 use anyhow::Result;
 use layout::Target;
@@ -22,7 +21,6 @@ struct Page {
     generation: u64,
     view: WebView,
     projected: bool,
-    assets: usize,
 }
 
 impl Page {
@@ -38,8 +36,9 @@ impl Page {
 
 #[derive(Default)]
 pub(super) struct Surfaces {
-    // Drop every controller before releasing this attach's environment.
     pages: HashMap<Id, Page>,
+    broker: Option<Broker>,
+    pub(super) pressed: super::keyboard::PageKeys,
     generation: u64,
     failed: HashSet<Id>,
     errors: Vec<(Id, anyhow::Error)>,
@@ -51,30 +50,21 @@ pub(super) struct Surfaces {
 }
 
 impl Surfaces {
-    pub fn cancel_pointer_on_host_blur(&self, handoff: bool) -> bool {
-        !handoff && !self.captured()
-    }
-
     pub(super) fn captured(&self) -> bool {
         self.buttons != 0 && self.focused.is_some()
     }
 
     pub fn focused(&self) -> bool {
+        self.focused_view().is_some()
+    }
+    pub(super) fn focused_view(&self) -> Option<&WebView> {
         self.focused
             .and_then(|id| self.pages.get(&id))
-            .is_some_and(|page| page.view.has_native_focus())
+            .map(|page| &page.view)
     }
 
     pub fn invalidate_order(&mut self) {
         self.order.clear();
-    }
-
-    pub fn parent_moved(&self) {
-        for page in self.pages.values() {
-            if let Err(error) = page.view.parent_moved() {
-                tracing::warn!("move Orzma WebView2: {error:#}");
-            }
-        }
     }
 }
 
@@ -98,15 +88,36 @@ impl AttachedWindow {
             .surfaces
             .failed
             .retain(|id| mounted.contains(id));
+        let visible: HashSet<_> = next
+            .surfaces
+            .iter()
+            .filter(|surface| {
+                next.pane(surface.pane).is_some_and(|pane| {
+                    pane.frame.webviews.iter().any(|w| w.id == surface.instance)
+                })
+            })
+            .map(|surface| (surface.pane, surface.id))
+            .collect();
         for surface in &next.surfaces {
             let id = (surface.pane, surface.id);
             if self.visual.surfaces.pages.contains_key(&id)
                 || self.visual.surfaces.failed.contains(&id)
-                || !next.pane(surface.pane).is_some_and(|pane| {
-                    pane.frame.webviews.iter().any(|w| w.id == surface.instance)
-                })
+                || !visible.contains(&id)
             {
                 continue;
+            }
+            if self.visual.surfaces.pages.len() >= laztty_webview_protocol::MAX_PAGES {
+                let Some((&victim, _)) = self
+                    .visual
+                    .surfaces
+                    .pages
+                    .iter()
+                    .filter(|(id, _)| !visible.contains(*id))
+                    .min_by_key(|(_, page)| page.generation)
+                else {
+                    break;
+                };
+                self.close_surface(victim);
             }
             if let Err(error) = self.open_surface(id, surface) {
                 self.surface_failed(id, error);
@@ -116,21 +127,28 @@ impl AttachedWindow {
 
     fn open_surface(&mut self, id: Id, surface: &Surface) -> Result<()> {
         let overlay = self.visual.renderer.add_terminal_webview()?;
-        let proxy = self.output_proxy.clone();
-        let view = WebView::start_session(hwnd(&self.window)?, overlay, surface, move || {
-            let _ = proxy.send_event(Wake::WebView);
-        })?;
-        ShortcutState::bind_webview(&self.shortcut, &view);
+        let broker = self.visual.surfaces.broker.get_or_insert_with(|| {
+            let proxy = self.output_proxy.clone();
+            Broker::start(move || {
+                let _ = proxy.send_event(Wake::WebView);
+            })
+        });
         self.visual.surfaces.generation += 1;
-        self.visual.surfaces.pages.insert(
+        let generation = self.visual.surfaces.generation;
+        let view = WebView::new(broker.clone(), generation, overlay, surface)?;
+        let page = Page {
+            generation,
+            view,
+            projected: false,
+        };
+        page.send(
+            &self.client,
             id,
-            Page {
-                generation: self.visual.surfaces.generation,
-                view,
-                projected: false,
-                assets: 0,
+            PageAction::Asset {
+                request: generation,
             },
-        );
+        )?;
+        self.visual.surfaces.pages.insert(id, page);
         crate::logging::webview_bootstrap(&surface.instance, "gui_controller_requested");
         Ok(())
     }
@@ -151,20 +169,16 @@ impl AttachedWindow {
             self.visual.surfaces.invalidate_order();
             self.window.request_redraw();
         }
+        if self.visual.surfaces.pages.is_empty() {
+            self.visual.surfaces.broker = None;
+        }
     }
 
     fn surface_failed(&mut self, id: Id, error: anyhow::Error) {
         self.close_surface(id);
         self.visual.surfaces.failed.insert(id);
-        tracing::warn!(?id, "Orzma WebView2: {error:#}");
-        self.show_notice(format!("Orzma WebView2: {}", error.root_cause()));
-    }
-
-    pub(super) fn update_surface_shortcuts(&self) {
-        let shortcuts = self.shortcut.borrow().printable_shortcuts();
-        for page in self.visual.surfaces.pages.values() {
-            page.view.set_modal_shortcuts(&shortcuts);
-        }
+        tracing::warn!(?id, "Orzma CEF: {error:#}");
+        self.show_notice(format!("Orzma CEF: {}", error.root_cause()));
     }
 
     pub(super) fn hide_surfaces(&mut self) {
@@ -172,7 +186,7 @@ impl AttachedWindow {
         self.visual.surfaces.targets.clear();
         for page in self.visual.surfaces.pages.values_mut() {
             if let Err(error) = page.view.place(None) {
-                tracing::warn!("hide Orzma WebView2: {error:#}");
+                tracing::warn!("hide Orzma CEF: {error:#}");
             }
         }
     }

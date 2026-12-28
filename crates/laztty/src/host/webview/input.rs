@@ -1,10 +1,6 @@
 use laztty_terminal_api::{Modifiers, MouseButton};
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL as CTRL_MASK,
-    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON as LEFT_MASK,
-    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_MIDDLE_BUTTON as MIDDLE_MASK,
-    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON as RIGHT_MASK,
-    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT as SHIFT_MASK,
+use windows_sys::Win32::System::SystemServices::{
+    MK_CONTROL, MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
@@ -12,9 +8,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use winit::event::{ElementState, MouseScrollDelta};
 pub(crate) fn mouse_keys(buttons: u32, modifiers: Modifiers) -> u32 {
-    buttons
-        | (u32::from(modifiers.shift) * SHIFT_MASK.0 as u32)
-        | (u32::from(modifiers.ctrl) * CTRL_MASK.0 as u32)
+    buttons | (u32::from(modifiers.shift) * MK_SHIFT) | (u32::from(modifiers.ctrl) * MK_CONTROL)
 }
 
 pub(crate) fn wheel_deltas(delta: MouseScrollDelta) -> (i32, i32) {
@@ -25,8 +19,9 @@ pub(crate) fn wheel_deltas(delta: MouseScrollDelta) -> (i32, i32) {
         }
         MouseScrollDelta::PixelDelta(pixels) => (pixels.x, pixels.y),
     };
-    // Winit reverses WM_MOUSEHWHEEL to report positive travel to the left.
-    ((-x).round() as i32, y.round() as i32)
+    // Winit already inverted WM_MOUSEHWHEEL. CEF OSR also uses positive
+    // left/up, so these deltas are ready for SendMouseWheelEvent.
+    (x.round() as i32, y.round() as i32)
 }
 
 pub(crate) fn wheel_events(delta: MouseScrollDelta) -> impl Iterator<Item = (u32, u32)> {
@@ -41,9 +36,9 @@ pub(crate) fn wheel_events(delta: MouseScrollDelta) -> impl Iterator<Item = (u32
 
 pub(crate) fn button_message(button: MouseButton) -> (u32, u32, u32) {
     match button {
-        MouseButton::Left => (LEFT_MASK.0 as u32, WM_LBUTTONDOWN, WM_LBUTTONUP),
-        MouseButton::Middle => (MIDDLE_MASK.0 as u32, WM_MBUTTONDOWN, WM_MBUTTONUP),
-        MouseButton::Right => (RIGHT_MASK.0 as u32, WM_RBUTTONDOWN, WM_RBUTTONUP),
+        MouseButton::Left => (MK_LBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP),
+        MouseButton::Middle => (MK_MBUTTON, WM_MBUTTONDOWN, WM_MBUTTONUP),
+        MouseButton::Right => (MK_RBUTTON, WM_RBUTTONDOWN, WM_RBUTTONUP),
     }
 }
 
@@ -72,7 +67,7 @@ mod tests {
 
     #[test]
     fn negative_scroll_delta_preserves_twos_complement() {
-        let events: Vec<_> = wheel_events(MouseScrollDelta::LineDelta(1.0, -1.0)).collect();
+        let events: Vec<_> = wheel_events(MouseScrollDelta::LineDelta(-1.0, -1.0)).collect();
         let negative = (-i32::try_from(WHEEL_DELTA).unwrap()).cast_unsigned();
         assert_eq!(
             events,

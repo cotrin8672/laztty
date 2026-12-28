@@ -32,7 +32,7 @@ mod logging;
 mod options;
 #[cfg(all(windows, feature = "server"))]
 mod output_wake;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "server"))]
 mod page_asset;
 #[cfg(all(windows, feature = "client"))]
 mod palette;

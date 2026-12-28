@@ -1,4 +1,4 @@
-//! Keep the ownership record outside WebView2's data tree. A locked
+//! Keep the ownership record outside CEF's data tree. A locked
 //! descriptor protects a live attachment, even when no controllers are open.
 use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::process::{ProcessState, poll_exit};
@@ -14,7 +14,7 @@ use windows_sys::Win32::{
 };
 
 const PREFIX: &str = "attach-";
-const MARKER: &str = "laztty-offline-webview2-v1";
+const MARKER: &str = "laztty-offline-cef-v1";
 pub(super) struct Profile {
     pub(super) path: PathBuf,
     lease: File,
@@ -57,17 +57,6 @@ impl Profile {
         self.lease.sync_data()
     }
 
-    pub(super) fn matches(&self, actual: &str) -> bool {
-        let Ok(path) = self.path.canonicalize() else {
-            return false;
-        };
-        self.path.parent().is_some_and(|dir| plain(dir).is_ok())
-            && plain(&self.path).is_ok()
-            && Path::new(actual)
-                .canonicalize()
-                .is_ok_and(|other| other == path)
-    }
-
     pub(super) fn cleanup(self) {
         for attempt in 0..4 {
             if attempt != 0 {
@@ -80,12 +69,12 @@ impl Profile {
                     if let Err(error) =
                         fs::remove_file(dir.join("owner")).and_then(|_| fs::remove_dir(dir))
                     {
-                        tracing::warn!("Offline WebView2 ownership record cleanup: {error}");
+                        tracing::warn!("Offline CEF ownership record cleanup: {error}");
                     }
                     return;
                 }
                 Err(error) => tracing::warn!(
-                    "Offline WebView2 cleanup deferred at {} (attempt {}): {error}",
+                    "Offline CEF cleanup deferred at {} (attempt {}): {error}",
                     self.path.display(),
                     attempt + 1
                 ),
@@ -158,7 +147,7 @@ fn recover(root: &Path) {
         }
         match recover_profile(root, name) {
             Ok(profile) => profile.cleanup(),
-            Err(error) => tracing::debug!("retain Offline WebView2 folder {name}: {error}"),
+            Err(error) => tracing::debug!("retain Offline CEF folder {name}: {error}"),
         }
     }
 }
@@ -183,7 +172,7 @@ fn recover_profile(root: &Path, name: &str) -> Result<Profile> {
         "unrecognized offline profile"
     );
     for pid in lines {
-        ensure!(exited(pid.parse()?)?, "WebView2 is still running");
+        ensure!(exited(pid.parse()?)?, "CEF is still running");
     }
     Ok(Profile {
         path: dir.join("profile"),
@@ -231,7 +220,11 @@ mod tests {
         }
         let temp = tempfile::tempdir()?;
         let output = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "webview::offline::profile::tests::profile_first_creates_a_user_owned_application_parent", "--nocapture"])
+            .args([
+                "--exact",
+                "webview::profile::tests::profile_first_creates_a_user_owned_application_parent",
+                "--nocapture",
+            ])
             .env(CHILD, temp.path())
             .env("LOCALAPPDATA", temp.path())
             .output()?;
@@ -287,8 +280,7 @@ mod tests {
         let first = Profile::allocate(root.path())?;
         let second = Profile::allocate(root.path())?;
         assert_ne!(first.path, second.path);
-        assert!(first.matches(first.path.to_str().unwrap()));
-        assert!(!first.matches(second.path.to_str().unwrap()));
+        assert_ne!(first.path.canonicalize()?, second.path.canonicalize()?);
         let path = first.path.clone();
         let active = second.path.clone();
         second.record(std::process::id())?;

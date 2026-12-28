@@ -21,6 +21,16 @@ fn embed_resources() {
         let policy = r#"<consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>"#;
         manifest.insert_str(end, policy);
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        // The split signature authenticates the client image. Bind the exact
+        // sidecar inventory to that image, never to an installed JSON file.
+        println!("cargo:rerun-if-env-changed=LAZTTY_CEF_MANIFEST");
+        let mut inventory = Vec::new();
+        if let Some(path) = std::env::var_os("LAZTTY_CEF_MANIFEST") {
+            println!("cargo:rerun-if-changed={}", path.display());
+            inventory = std::fs::read(path).expect("read CEF package inventory");
+            assert!(!inventory.is_empty(), "empty CEF package inventory");
+        }
+        std::fs::write(out.join("cef.json"), inventory).expect("embed CEF inventory");
         std::fs::write(out.join("laztty.manifest"), manifest)
             .expect("write Windows application manifest");
         // Resource embedding also works with SDKs whose manifest validator

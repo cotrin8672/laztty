@@ -57,18 +57,6 @@ impl ShortcutState {
         }
     }
 
-    pub(crate) fn bind_webview(
-        state: &std::rc::Rc<std::cell::RefCell<Self>>,
-        view: &crate::webview::WebView,
-    ) {
-        let keys = state.borrow().printable_shortcuts();
-        view.set_modal_shortcuts(&keys);
-        let state = std::rc::Rc::clone(state);
-        view.set_shortcuts(std::rc::Rc::new(move |vk, mods, repeat| {
-            state.borrow_mut().resolve_webview(vk, mods, repeat)
-        }));
-    }
-
     pub(crate) fn resolve_webview(
         &mut self,
         vk: u16,

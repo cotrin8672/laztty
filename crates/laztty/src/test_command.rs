@@ -15,10 +15,7 @@ enum DemoMode {
 }
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "laztty test",
-    about = "Try WebView2 and Kitty Graphics in laztty."
-)]
+#[command(name = "laztty test", about = "Try CEF and Kitty Graphics in laztty.")]
 struct Args {
     /// Feature to try.
     #[arg(value_enum, default_value = "all")]

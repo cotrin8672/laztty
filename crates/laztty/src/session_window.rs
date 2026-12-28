@@ -46,9 +46,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_SETTINGCHANGE};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,22 +124,6 @@ impl AttachedWindow {
 
     pub(crate) fn webview_focused(&self) -> bool {
         self.visual.webview_focused()
-    }
-
-    fn attachment_foreground(&self) -> bool {
-        // Moving focus to the controller sends WM_KILLFOCUS to the terminal
-        // HWND, even though the same top-level window remains foreground.
-        hwnd(&self.window).is_ok_and(|handle| {
-            // SAFETY: Neither query has preconditions. A non-input desktop
-            // can lack a foreground HWND while the thread has an active one.
-            unsafe {
-                events::attachment_active(
-                    handle,
-                    GetForegroundWindow(),
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(),
-                )
-            }
-        })
     }
 
     pub(crate) fn leader_deadline(&self) -> Option<Instant> {
@@ -297,11 +279,6 @@ impl AttachedWindow {
             }
             GuiEvent::Wake(Wake::WebView) => {
                 self.poll_surfaces()?;
-                if !self.focused
-                    && let Err(error) = self.client.focus(self.attachment_foreground())
-                {
-                    self.show_notice(error.to_string());
-                }
                 false
             }
             GuiEvent::Wake(Wake::PointerCancelled) => {
@@ -445,9 +422,6 @@ impl AttachedWindow {
         }
         self.sync_surfaces(&next);
         self.scene = Some(next);
-        if former.is_none() {
-            self.update_surface_shortcuts();
-        }
         if former != self.active_pane() || former_terminal != self.active_terminal() {
             self.surface_pane_changed();
             self.pointer_focus_changed();
@@ -543,7 +517,6 @@ impl AttachedWindow {
             WindowEvent::RedrawRequested => self.paint()?,
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Moved(_) => {
-                self.visual.surfaces.parent_moved();
                 self.frame_interval = crate::gui::monitor_interval(&self.window)
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
@@ -553,9 +526,7 @@ impl AttachedWindow {
                 let Some(input) = self.focus_event(focused) else {
                     return Ok(());
                 };
-                // Moving focus to this window's WebView keeps the attachment active.
-                let handoff = !focused && self.attachment_foreground();
-                if let Err(error) = self.client.focus(focused || handoff) {
+                if let Err(error) = self.client.focus(focused) {
                     self.show_notice(error.to_string());
                 }
                 if !focused {
@@ -563,16 +534,13 @@ impl AttachedWindow {
                     self.cancel_wheel();
                     self.visual.renderer.reset_cursor_animation();
                     self.flush_keyboard(true)?;
+                    // OSR pages have no child HWND. Host blur ends both the
+                    // page's input lease and any captured pointer gesture.
+                    self.blur_surface();
+                    self.release_pointer();
                     self.release_keys();
                     if let Ok(handle) = hwnd(&self.window) {
                         cancel_ime_composition(handle);
-                    }
-                    // MoveFocus can take the host's keyboard focus between
-                    // a WebView button down and up, before GotFocus arrives.
-                    // Capture loss and the controller's own LostFocus still
-                    // cancel the drag when it actually leaves the attachment.
-                    if self.visual.surfaces.cancel_pointer_on_host_blur(handoff) {
-                        self.release_pointer();
                     }
                     self.shortcut.borrow_mut().leader_deadline = None;
                     self.blink.stop();

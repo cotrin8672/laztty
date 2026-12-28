@@ -33,7 +33,7 @@ fn layout(mode: DemoMode, here: bool, id: u32) -> String {
         text.push_str("\r\n\r\n\r\n\r\n");
     }
     if mode != DemoMode::Kgp {
-        text.push_str("WebView2\r\n  ");
+        text.push_str("CEF\r\n  ");
         // This demo never opens any connection other than its output stream.
         let header = format!("a=T,i={id},r=8,c=48,C=1,q=2");
         text.extend(apc_frames('O', &header, HTML.as_bytes()));
@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(STANDARD.decode(payload).unwrap(), HTML.as_bytes());
         let kgp = layout(DemoMode::Kgp, false, 9);
         assert!(kgp.contains(STRIPES));
-        assert!(!kgp.contains("WebView2"));
+        assert!(!kgp.contains("CEF"));
         let webview = layout(DemoMode::Webview, false, 9);
         assert!(!webview.contains(STRIPES));
         assert_eq!(
