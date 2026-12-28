@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "laztty-cef-osr-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "8cde66d57930264490b291a00c7b5e5819ae954d", default-features = false, features = ["wgsl-compiler"] }
