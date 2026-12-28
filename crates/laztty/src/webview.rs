@@ -134,6 +134,10 @@ impl WebView {
         Ok(())
     }
 
+    pub fn needs_upload(&self) -> bool {
+        self.overlay.needs_bgra_upload()
+    }
+
     pub fn placement(&self) -> Option<SurfacePlacement> {
         // During resize keep only the part backed by the previous bitmap
         // available for both presentation and hit testing.

@@ -45,15 +45,26 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn poll_surfaces(&mut self) -> Result<()> {
+        // Never commit a pending layout or a partially presented terminal frame
+        // separately from its hit targets. Only pixels may change on this path.
+        let mut pixels_only = !self.retrying_present && !self.visual.renderer.composition_pending();
         let ids: Vec<_> = self.visual.surfaces.pages.keys().copied().collect();
         for id in ids {
-            if let Some(page) = self.visual.surfaces.pages.get_mut(&id)
-                && let Err(error) = page.view.poll()
-            {
+            let Some(page) = self.visual.surfaces.pages.get_mut(&id) else {
+                continue;
+            };
+            let before = page.view.placement();
+            pixels_only &= !page.view.needs_upload();
+            if let Err(error) = page.view.poll() {
+                pixels_only = false;
                 self.surface_failed(id, error);
+            } else {
+                pixels_only &= before == page.view.placement();
             }
         }
-        self.window.request_redraw();
+        if !pixels_only || !self.visual.renderer.try_commit_overlay() {
+            self.window.request_redraw();
+        }
         Ok(())
     }
 }

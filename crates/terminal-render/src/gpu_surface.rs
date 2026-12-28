@@ -239,6 +239,13 @@ impl GpuSurface {
             .is_some_and(|composition| composition.dirty.get())
     }
 
+    // Leave faults for the normal frame path, which owns device recovery.
+    pub(super) fn can_commit_overlay(&self) -> bool {
+        !self.raster_incomplete
+            && !self.lost.load(Ordering::Acquire)
+            && self.fault.lock().is_ok_and(|fault| fault.is_none())
+    }
+
     pub fn has_background(&self) -> bool {
         self.background.is_some()
     }

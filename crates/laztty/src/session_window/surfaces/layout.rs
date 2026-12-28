@@ -62,11 +62,15 @@ impl Surfaces {
                 self.errors.push((id, error));
             }
         }
-        targets.retain(|t| {
-            self.pages
-                .get(&t.id)
-                .is_some_and(|p| p.view.placement().is_some())
-                && !self.errors.iter().any(|(id, _)| *id == t.id)
+        targets.retain_mut(|t| {
+            let Some(view) = self.pages.get(&t.id).map(|p| &p.view) else {
+                return false;
+            };
+            let Some(painted) = view.placement() else {
+                return false;
+            };
+            t.placement = painted;
+            !view.needs_upload() && !self.errors.iter().any(|(id, _)| *id == t.id)
         });
         let order = stack_order(targets);
         if order == self.order {
@@ -150,7 +154,14 @@ impl AttachedWindow {
         targets
     }
 
-    pub(in crate::session_window) fn present_surfaces(&mut self, targets: Vec<Target>) {
+    pub(in crate::session_window) fn present_surfaces(&mut self, mut targets: Vec<Target>) {
+        // The terminal paint can rebuild the device after stage(). Re-stage
+        // static pages too, even when CEF never sends another frame.
+        let staged = targets.len();
+        targets.retain(|t| !self.visual.surfaces.pages[&t.id].view.needs_upload());
+        if staged != targets.len() {
+            self.window.request_redraw();
+        }
         self.visual.surfaces.targets = targets;
         for (id, error) in std::mem::take(&mut self.visual.surfaces.errors) {
             self.surface_failed(id, error);
