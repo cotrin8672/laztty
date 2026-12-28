@@ -448,6 +448,27 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
 }
 
 #[test]
+fn scrolling_preserves_shared_glyphs_and_moves_unique_ones() {
+    for shared in [false, true] {
+        let mut source = frame(3, 2, "e\u{301}");
+        source.preceding = Some(PrecedingRow {
+            cells: frame(3, 1, "top").cells.as_ref().clone(),
+            selection: vec![],
+            cursor: None,
+        });
+        let original = shared.then(|| source.cells.clone());
+        let moving = scroll_pane(pane(1, 0, 0, 3, 2), &mut source, 1, true).unwrap();
+        assert_eq!(moving.frame.cells.len(), 9);
+        assert!(moving.frame.cells[..3].iter().all(|c| c.text == "top"));
+        assert!(moving.frame.cells[3..].iter().all(|c| c.text == "e\u{301}"));
+        if let Some(original) = original {
+            assert_eq!(original.as_slice(), &moving.frame.cells[3..]);
+        }
+        assert!(source.cells.iter().all(|c| c.text.is_empty()));
+    }
+}
+
+#[test]
 fn copy_cursor_can_animate_in_history_and_pins_only_during_the_edge_scroll() {
     let mut cursor = PaintCursor {
         focused: true,
