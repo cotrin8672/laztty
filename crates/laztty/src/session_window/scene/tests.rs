@@ -47,6 +47,35 @@ fn snapshot(layout: u64, title: &str) -> Snapshot {
 }
 
 #[test]
+fn selection_repaint_shares_only_the_matching_palette_and_snapshot() {
+    let mut scene = Scene::decode(snapshot(1, "selected"), None).unwrap();
+    let pane = &scene.panes[0];
+    let mut palette = crate::config::Palette::default();
+    let original = pane.frame.cells.clone();
+    let mut expected = pane.frame.clone();
+    color_frame_selection(&mut expected, &palette);
+    let mut first = pane.paint_frame(&palette);
+    let second = pane.paint_frame(&palette);
+    assert!(std::sync::Arc::ptr_eq(&first.cells, &second.cells));
+    assert!(!std::sync::Arc::ptr_eq(&original, &second.cells));
+    assert_eq!(second.cells, expected.cells);
+    assert_eq!(
+        second.preceding.as_ref().unwrap().cells,
+        expected.preceding.unwrap().cells
+    );
+    first.cells_mut()[0].text = "overlay".into();
+    assert_eq!(pane.paint_frame(&palette).cells, second.cells);
+    palette.selection_bg = Some(Rgb { r: 3, g: 4, b: 5 });
+    assert_eq!(
+        pane.paint_frame(&palette).cells[0].bg,
+        palette.selection_bg.unwrap()
+    );
+    let next = Scene::decode(snapshot(1, "new"), Some(&mut scene)).unwrap();
+    assert_eq!(next.panes[0].frame.cells, original);
+    assert!(next.panes[0].selected.get().is_none());
+}
+
+#[test]
 fn running_only_snapshot_omits_dormant_and_accepts_an_older_sender() {
     let mut snapshot = snapshot(1, "running");
     for pane in &mut snapshot.panes {
