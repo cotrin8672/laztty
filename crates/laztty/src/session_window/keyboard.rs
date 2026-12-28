@@ -73,6 +73,26 @@ impl AttachedWindow {
         Ok(())
     }
 
+    pub(super) fn finish_keyboard_batch(&mut self) -> Result<()> {
+        // A redraw can end a winit batch between a burst of key presses and
+        // their translated characters. Keep the pending scan slots until the
+        // normal message pump has delivered those characters in order.
+        if self.webview_focused() && self.keys.waiting_for_key_data() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                MSG, PM_NOREMOVE, PeekMessageW, WM_CHAR, WM_SYSCHAR,
+            };
+            let window = hwnd(&self.window)?;
+            let mut message = MSG::default();
+            for id in [WM_CHAR, WM_SYSCHAR] {
+                // SAFETY: live window on this thread and writable MSG storage.
+                if unsafe { PeekMessageW(&mut message, window, id, id, PM_NOREMOVE) } != 0 {
+                    return Ok(());
+                }
+            }
+        }
+        self.flush_keyboard(true)
+    }
+
     pub(super) fn flush_keyboard(&mut self, finish_batch: bool) -> Result<()> {
         let mut text = String::new();
         let mut commit = false;

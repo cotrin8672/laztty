@@ -311,12 +311,14 @@ impl Keyboard {
         }
     }
 
+    pub fn waiting_for_key_data(&self) -> bool {
+        matches!(self.pending.front(),
+            Some(Pending::Key(key)) if key.event.is_none() || key.wait_text)
+    }
+
     pub fn next(&mut self, finish_batch: bool) -> Option<KeyboardEvent> {
         loop {
-            if !finish_batch
-                && matches!(self.pending.front(),
-                Some(Pending::Key(key)) if key.event.is_none() || key.wait_text)
-            {
+            if !finish_batch && self.waiting_for_key_data() {
                 return None;
             }
             match self.pending.pop_front()? {

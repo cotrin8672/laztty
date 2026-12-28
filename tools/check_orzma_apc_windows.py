@@ -167,7 +167,8 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(windows, case, output, report, *, hosted, unicode):
+def probe(windows, case, output, report, *, hosted, unicode, keyboard=False):
+    aligned = use_hosted_cursor_alignment(hosted)
     brokers = {}
 
     def send(phase, name, expected):
@@ -251,15 +252,17 @@ def probe(windows, case, output, report, *, hosted, unicode):
             window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
             # CEF OSR has no focus HWND. Verify actual input destinations on
             # both sides of F6 rather than inferring focus from GetFocus.
-            window.until(lambda: window.owned_focus() == window.hwnd, f"{label} GUI owns keyboard")
+            if aligned:
+                window.until(lambda: window.owned_focus() == window.hwnd, f"{label} GUI owns keyboard")
             for key in "JZJK":  # both a mismatch and a terminal-only 'jk' mapping
                 window.key(ord(key))
             window.until(lambda: bounds(window.capture(), TYPED),
                          f"{label} page received the complete native text jzjk")
             report.setdefault("webview_native_edit", {})[label] = "jzjk"
             window.key(0x75)  # F6 routes to ReleaseWebViewFocus.
-            window.until(lambda: window.owned_focus() == window.hwnd,
-                         f"{label} focus returned to its terminal")
+            if aligned:
+                window.until(lambda: window.owned_focus() == window.hwnd,
+                             f"{label} focus returned to its terminal")
             key = "v" if label == "owner" else "u"
             (case / "read-key").touch(exist_ok=False)
             window.key(ord(key.upper()))
@@ -271,16 +274,19 @@ def probe(windows, case, output, report, *, hosted, unicode):
                 raise RuntimeError(f"{label}: expected {key!r} only after F6, got {received!r}")
             report.setdefault("post_release_key", {})[label] = received
             window.until(lambda: bounds(window.capture(), TYPED), f"{label} page still visible")
-            report.setdefault("native_focus_release", {})[label] = True
+            if aligned:
+                report.setdefault("native_focus_release", {})[label] = True
 
-        after = verify_focus_release if use_hosted_cursor_alignment(hosted) else None
+        after = verify_focus_release if aligned else None
         point = ((left + right) // 2, (top + bottom) // 2)
         with (record_fixture_click(window, output, report, label, point, moved[label]),
               window.aligned_click(hosted, after=after) as click):
             click(point)
-            # In the hosted path the after-callback has already checked CLICKED
-            # and then typed jzjk. Do not demand the superseded color again.
-            final_color = TYPED if after else CLICKED
+            # On an inactive private desktop we can post keys and verify both
+            # destinations, but GetGUIThreadInfo requires the input desktop.
+            if keyboard and not aligned:
+                verify_focus_release()
+            final_color = TYPED if aligned or keyboard else CLICKED
             window.until(lambda: bounds(window.capture(), final_color), f"{label} final page state")
             window.capture().save(output / f"{label}-clicked.png")
         if label == "owner" and "ssh_guest" in windows:
@@ -288,7 +294,7 @@ def probe(windows, case, output, report, *, hosted, unicode):
             if not bounds(windows["ssh_guest"].capture(), PAGE):
                 raise RuntimeError("The owner's in-page click changed the guest's private WebView")
     send(2, "deleted", ["i=3;OK"])
-    removed("deleted page removed", TYPED if use_hosted_cursor_alignment(hosted) else CLICKED)
+    removed("deleted page removed", TYPED if aligned or keyboard else CLICKED)
     report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
 
     if unicode:
@@ -429,7 +435,8 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                                             lambda _send, _exchange, _read: None)
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
-                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
+                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode,
+                      keyboard=args.keyboard)
                 evidence = application_parent_evidence(case)
                 print("application_parent", json.dumps(evidence), flush=True)
                 if args.hosted and evidence["integrity"] != "S-1-16-12288":
@@ -447,6 +454,8 @@ def main():
     parser.add_argument("--bridge-fixture", type=Path, help="prebuilt test-only SSH relay executable")
     parser.add_argument("--hosted", action="store_true",
                         help="use the existing hosted-only native cursor alignment")
+    parser.add_argument("--keyboard", action="store_true",
+                        help="exercise rapid page typing and F6 routing on an inactive desktop")
     parser.add_argument("--unicode", action="store_true",
                         help="also verify virtual placement using a 4-by-2 block of Unicode markers")
     args = parser.parse_args()

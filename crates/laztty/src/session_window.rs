@@ -270,7 +270,7 @@ impl AttachedWindow {
                 false
             }
             GuiEvent::FlushKeyboard => {
-                self.flush_keyboard(true)?;
+                self.finish_keyboard_batch()?;
                 false
             }
             GuiEvent::Wake(Wake::ConfigChanged) => {
