@@ -76,8 +76,13 @@ pub(super) struct Blink {
 
 impl RuneGrid {
     pub(crate) fn grid_submitted(&mut self) {
+        if !self.blink.encoded {
+            return;
+        }
+        // The host submits the shared command buffer, so Rune cannot observe it directly.
+        self.pipeline.note_first_frame_submitted();
         if let Some(saved) = &mut self.blink.saved {
-            saved.submitted |= self.blink.encoded;
+            saved.submitted = true;
         }
     }
 
