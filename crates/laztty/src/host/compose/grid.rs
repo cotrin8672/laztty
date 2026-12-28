@@ -26,6 +26,29 @@ pub(crate) fn color_frame_selection(frame: &mut Frame, palette: &crate::config::
     }
 }
 
+// One immutable backing per GUI thread. The stationary grid must not
+// retain an arbitrarily large allocation after a resize. Writers use COW.
+fn stationary_cells(blank: Cell, count: usize) -> std::sync::Arc<Vec<Cell>> {
+    use std::{cell::RefCell, sync::Arc};
+    thread_local! {
+        static LAST: RefCell<Option<Arc<Vec<Cell>>>> = const { RefCell::new(None) };
+    }
+    if count > crate::session_frame::CELL_CACHE_BYTES / size_of::<Cell>() {
+        return Arc::new(vec![blank; count]);
+    }
+    LAST.with_borrow_mut(|slot| {
+        if let Some(cells) = slot
+            && cells.len() == count
+            && cells.first() == Some(&blank)
+        {
+            return Arc::clone(cells);
+        }
+        let cells = Arc::new(vec![blank; count]);
+        *slot = Some(Arc::clone(&cells));
+        cells
+    })
+}
+
 pub(super) fn scroll_pane(
     pane: PanePlacement,
     frame: &mut Frame,
@@ -39,9 +62,14 @@ pub(super) fn scroll_pane(
         return None;
     }
     let mut cells = preceding.cells;
-    let normal_cells = frame.take_cells();
-    let count = normal_cells.len();
-    cells.extend(normal_cells);
+    let count = frame.cells.len();
+    // A displayed scene usually still owns the viewport. Copy shared cells
+    // directly into the moving grid and move them when we have sole ownership.
+    if let Some(viewport) = std::sync::Arc::get_mut(&mut frame.cells) {
+        cells.append(viewport);
+    } else {
+        cells.extend_from_slice(&frame.cells);
+    }
     let mut selection = preceding.selection;
     selection.extend(
         frame
@@ -76,7 +104,7 @@ pub(super) fn scroll_pane(
     };
     // Keep the pane's stationary default background in the main grid.
     let blank = Cell::blank(frame.default_fg, frame.default_bg, true);
-    frame.cells = std::sync::Arc::new(vec![blank; count]);
+    frame.cells = stationary_cells(blank, count);
     Some(ScrolledPane {
         rect: [pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h],
         offset,
@@ -119,7 +147,25 @@ fn place_sized_text(
     blocks.retain(|block| !block.clips.is_empty());
 }
 
+/// Window-local workspace. Only capacity survives presentation. Never
+/// retain text from a previous pane or modify an outstanding frame.
+#[derive(Default)]
+pub(crate) struct SplitBuffers {
+    cells: Vec<Cell>,
+    occupied: Vec<bool>,
+}
+
+impl SplitBuffers {
+    pub(super) fn recycle(&mut self, frame: &mut Frame) {
+        if let Some(cells) = std::sync::Arc::get_mut(&mut frame.cells) {
+            cells.clear();
+            self.cells = std::mem::take(cells);
+        }
+    }
+}
+
 pub(super) fn compose_frames(
+    scratch: &mut SplitBuffers,
     grid: (u16, u16),
     active_id: PaneId,
     mut frames: Vec<(PanePlacement, Frame)>,
@@ -138,6 +184,7 @@ pub(super) fn compose_frames(
         && (placement.rect.w, placement.rect.h) == grid
         && (output.cols, output.rows) == grid
     {
+        *scratch = SplitBuffers::default();
         return ComposedFrame {
             frame: output,
             active: active_id,
@@ -151,10 +198,13 @@ pub(super) fn compose_frames(
     let grid = (grid.0.max(1), grid.1.max(1));
     let blank = Cell::blank(output.default_fg, output.default_bg, true);
     let original_size = (output.cols, output.rows);
-    let mut original_cells = std::mem::replace(
-        &mut output.cells,
-        std::sync::Arc::new(vec![blank; usize::from(grid.0) * usize::from(grid.1)]),
-    );
+    let mut cells = std::mem::take(&mut scratch.cells);
+    let len = usize::from(grid.0) * usize::from(grid.1);
+    if cells.capacity() > len.saturating_mul(2) {
+        cells = Vec::new();
+    }
+    cells.resize(len, blank);
+    let mut original_cells = std::mem::replace(&mut output.cells, std::sync::Arc::new(cells));
     let original_selection = std::mem::take(&mut output.selection);
     place_sized_text(&mut output.sized_text, placement.rect, grid);
     output.cols = grid.0;
@@ -174,10 +224,12 @@ pub(super) fn compose_frames(
     output.input_position = output
         .input_position
         .and_then(|(col, row)| place_cell(col, row, placement.rect, grid));
-    let mut occupied = vec![false; output.cells.len()];
+    let occupied = &mut scratch.occupied;
+    occupied.clear();
+    occupied.resize(len, false);
     blit(
         &mut output,
-        &mut occupied,
+        occupied,
         &mut original_cells,
         original_size,
         &original_selection,
@@ -205,7 +257,7 @@ pub(super) fn compose_frames(
         });
         blit(
             &mut output,
-            &mut occupied,
+            occupied,
             &mut frame.cells,
             (frame.cols, frame.rows),
             &frame.selection,
@@ -232,7 +284,7 @@ pub(super) fn compose_frames(
         }
     }
     let separator = split_color.unwrap_or(output.default_fg * 0.66);
-    let dividers = paint_dividers(&mut output, &occupied, split, cards, separator);
+    let dividers = paint_dividers(&mut output, occupied, split, cards, separator);
     ComposedFrame {
         frame: output,
         active: active_id,
