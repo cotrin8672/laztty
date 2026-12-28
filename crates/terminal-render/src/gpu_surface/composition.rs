@@ -1,6 +1,6 @@
 //! DirectComposition visual tree and overlay layers for the terminal HWND.
 
-use crate::composition_surface::{BgraSurface, SurfaceDevice};
+use crate::composition_surface::{BgraSource, BgraSurface, SurfaceDevice};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -138,6 +138,16 @@ impl CompositionOverlay {
     /// Upload one tightly packed premultiplied BGRA8 view. The next composition
     /// commit presents its pixels together with placement and clipping changes.
     pub fn set_bgra(&mut self, width: u32, height: u32, pixels: &[u8]) -> Result<()> {
+        self.update_bgra(width, height, BgraSource::Pixels(pixels))
+    }
+
+    /// Copy a named keyed-mutex texture from the browser host. Callers can
+    /// switch to CPU frames if import or synchronization fails.
+    pub fn set_shared_bgra(&mut self, width: u32, height: u32, name: &str) -> Result<()> {
+        self.update_bgra(width, height, BgraSource::Shared(name))
+    }
+
+    fn update_bgra(&mut self, width: u32, height: u32, source: BgraSource<'_>) -> Result<()> {
         let drawing = self.layers.drawing.borrow();
         let device = drawing.as_ref().ok_or(windows::Win32::Foundation::E_FAIL)?;
         BgraSurface::upload(
@@ -146,7 +156,7 @@ impl CompositionOverlay {
             &self.visual,
             width,
             height,
-            pixels,
+            source,
         )?;
         self.mark_changed();
         Ok(())

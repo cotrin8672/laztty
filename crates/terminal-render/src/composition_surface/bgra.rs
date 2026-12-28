@@ -1,5 +1,7 @@
-//! CPU-painted views upload directly to the composition atlas on the UI thread.
+//! Browser views upload directly to the composition atlas on the UI thread.
+mod shared;
 use super::{SurfaceDevice, draw};
+use shared::SharedTexture;
 use std::rc::{Rc, Weak};
 use windows::{
     Win32::{
@@ -17,6 +19,12 @@ pub(crate) struct BgraSurface {
     surface: IDCompositionSurface,
     device: Weak<SurfaceDevice>,
     size: (u32, u32),
+    shared: Option<SharedTexture>,
+}
+
+pub(crate) enum BgraSource<'a> {
+    Pixels(&'a [u8]),
+    Shared(&'a str),
 }
 
 impl BgraSurface {
@@ -30,15 +38,19 @@ impl BgraSurface {
         visual: &IDCompositionVisual,
         width: u32,
         height: u32,
-        pixels: &[u8],
+        source: BgraSource<'_>,
     ) -> Result<()> {
-        let pitch = row_pitch(width, height, pixels.len())?;
+        let pitch = match source {
+            BgraSource::Pixels(pixels) => row_pitch(width, height, pixels.len())?,
+            BgraSource::Shared(_) if width == 0 || height == 0 => return Err(E_INVALIDARG.into()),
+            BgraSource::Shared(_) => 0,
+        };
         let size = (width, height);
         if let Some(current) = slot
             && current.size == size
             && current.belongs_to(device)
         {
-            return current.write(device, pixels, pitch);
+            return current.write(device, source, pitch);
         }
         // SAFETY: The factory belongs to this visual's composition device.
         let surface = unsafe {
@@ -49,12 +61,13 @@ impl BgraSurface {
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?
         };
-        let next = Self {
+        let mut next = Self {
             surface,
             device: Rc::downgrade(device),
             size,
+            shared: None,
         };
-        next.write(device, pixels, pitch)?;
+        next.write(device, source, pitch)?;
         // SAFETY: Publish only a fully initialized surface. Keep the old one
         // attached if the upload or the replacement fails.
         unsafe { visual.SetContent(&next.surface)? };
@@ -62,7 +75,20 @@ impl BgraSurface {
         Ok(())
     }
 
-    fn write(&self, device: &SurfaceDevice, pixels: &[u8], pitch: u32) -> Result<()> {
+    fn write(&mut self, device: &SurfaceDevice, source: BgraSource<'_>, pitch: u32) -> Result<()> {
+        let pixels = match source {
+            BgraSource::Shared(name) => {
+                let texture = match self.shared.take() {
+                    Some(texture) if texture.name == name => texture,
+                    _ => SharedTexture::open(device, name, self.size)?,
+                };
+                texture.copy(device, &self.surface)?;
+                self.shared = Some(texture);
+                return Ok(());
+            }
+            BgraSource::Pixels(pixels) => pixels,
+        };
+        self.shared = None;
         draw(&self.surface, |destination, offset| {
             let region = atlas_region(offset, self.size)?;
             // SAFETY: The checked buffer covers every row of this exact rectangle.

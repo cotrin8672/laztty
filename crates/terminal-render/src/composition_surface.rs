@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod bgra;
-pub(crate) use bgra::BgraSurface;
+pub(crate) use bgra::{BgraSource, BgraSurface};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, POINT},
