@@ -217,7 +217,7 @@ impl TerminalSession {
         self.worker.try_query(move |screen| {
             let history = screen
                 .ghostty
-                .search_capture()
+                .recent_capture(lines)
                 .ok_or_else(|| anyhow::anyhow!("terminal text is unavailable"))?;
             history.recent_text(lines)
         })?

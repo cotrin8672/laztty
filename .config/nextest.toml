@@ -1,0 +1,5 @@
+# The program-resume mutation sample uses immediate fail-fast. Run the
+# rollback check before unrelated PTY launches can consume its test budget.
+[[profile.default.overrides]]
+filter = 'test(=session_server::tests::saved_workspace::programs::failed_choice_keeps_candidate_then_two_views_can_start_only_one_shell)'
+priority = 100
