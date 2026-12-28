@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from split_managed_smoke import (
-    active_pane, check_runner, fixture_env, owned_process, require_absent, require_tampered_rejection, verify_source,
+    active_pane, check_runner, fixture_env, managed_directory, owned_process, require_absent,
+    require_tampered_rejection, verify_source,
 )
 
 HOSTED = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Windows", RUNNER_ARCH="X64")
@@ -20,6 +21,19 @@ def reply(value, exit_code=0, stderr=b""):
 
 
 class ManagedSmokeTests(unittest.TestCase):
+    def test_cleanup_waits_for_image_unlock_but_propagates_persistent_denial(self):
+        with (patch("split_managed_smoke.tempfile.TemporaryDirectory") as create,
+              patch("split_managed_smoke.time.sleep") as sleep,
+              patch("split_managed_smoke.time.monotonic", side_effect=[0, 1, 2, 7])):
+            cleanup = create.return_value.cleanup
+            cleanup.side_effect = [PermissionError(), None, PermissionError()]
+            with managed_directory():
+                pass
+            self.assertEqual(cleanup.call_count, 2)
+            with self.assertRaises(PermissionError), managed_directory():
+                pass
+            sleep.assert_called_once()
+
     def test_absent_server_requires_failed_authenticated_client_not_empty_list(self):
         require_absent(reply(None, 1, b"could not connect: the local session server is not running"))
         for result in (reply([]), reply({"error": "missing"}, 1), reply(None, 1, b"wrong peer")):
