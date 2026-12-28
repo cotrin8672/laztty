@@ -16,6 +16,7 @@ from zipfile import ZipFile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+import build_cef
 from build_split_fixture_windows import (
     IMAGES, PAIR_FILES, cargo_argv, cargo_image, main, package_fixture, run_native, verify_installed,
 )
@@ -43,6 +44,36 @@ class SplitFixtureTest(unittest.TestCase):
         self.key = Ed25519PrivateKey.generate()
         for name in IMAGES:
             (self.stage / name).write_bytes(pe_placeholder(name.encode()))
+
+    def stage_cef(self):
+        (self.stage / "cef/locales").mkdir(parents=True)
+        for name in build_cef.FILES:
+            (self.stage / "cef" / name).write_bytes(name.encode())
+        with (self.stage / "laztty.exe").open("ab") as client:
+            client.write(build_cef.encode({name: build_cef.digest(self.stage / "cef" / name)
+                                           for name in build_cef.FILES}))
+
+    def test_stage_bootstrap_and_client_binding(self):
+        runtime = self.root / "release"
+        runtime.mkdir()
+        names = ("laztty-cef.exe", "laztty-cef.dll", "libcef.dll", "locales/ja.pak")
+        for name in ("bootstrap.exe", "laztty_cef.dll", "libcef.dll", "locales/ja.pak", "old.dll"):
+            source = runtime / name
+            source.parent.mkdir(exist_ok=True)
+            source.write_bytes(pe_placeholder(name.encode()))
+        with patch.object(build_cef, "FILES", names):
+            manifest = build_cef.prepare(runtime, self.stage)
+            with self.assertRaisesRegex(ValueError, "does not embed"):
+                build_cef.stage(manifest, b"old client", self.dest)
+            client = b"client" + manifest.read_bytes()
+            build_cef.stage(manifest, client, self.dest)
+            root = self.dest / "cef"
+            self.assertEqual((root / "laztty-cef.exe").read_bytes(), (runtime / "bootstrap.exe").read_bytes())
+            self.assertEqual((root / "laztty-cef.dll").read_bytes(), (runtime / "laztty_cef.dll").read_bytes())
+            self.assertFalse((root / "old.dll").exists())
+            (root / "injected.dll").touch()
+            with self.assertRaisesRegex(ValueError, "unexpected CEF layout"):
+                build_cef.stage(manifest, client, self.dest)
 
     def test_development_build_signs_only_with_a_fresh_ephemeral_key(self):
         from unittest.mock import patch
@@ -128,6 +159,7 @@ class SplitFixtureTest(unittest.TestCase):
         self.assertIn(generation_id, stdout.getvalue())
 
     def test_archive_contains_signed_pair_without_any_private_key_or_release_update(self):
+        self.stage_cef()
         archive, identity = package_fixture(self.stage, self.dest, self.key)
         manifest = json.loads((self.dest / "laztty.json").read_bytes())
         self.assertEqual(identity["layout"], "laztty-split-v1")
@@ -155,6 +187,8 @@ class SplitFixtureTest(unittest.TestCase):
             verify_installed(archive, self.root / "installed", shims)
 
     def test_archive_verifier_checks_the_bytes_written_after_signing(self):
+        self.stage_cef()
+
         def sign(body):
             # A freshly staged image must still match the signature after ZIP creation.
             with (self.stage / "laztty-server.exe").open("ab") as stream:
@@ -162,6 +196,17 @@ class SplitFixtureTest(unittest.TestCase):
             return self.key.sign(body)
 
         with self.assertRaisesRegex(RuntimeError, "manifest does not describe"):
+            package_fixture(self.stage, self.dest, Mock(sign=sign))
+        self.assertFalse((self.dest / "laztty.json").exists())
+
+    def test_changed_cef_after_signing_is_rejected(self):
+        self.stage_cef()
+
+        def sign(body):
+            (self.stage / "cef/laztty-cef.exe").write_bytes(b"changed after staging")
+            return self.key.sign(body)
+
+        with self.assertRaisesRegex(ValueError, "CEF payload differs"):
             package_fixture(self.stage, self.dest, Mock(sign=sign))
         self.assertFalse((self.dest / "laztty.json").exists())
 

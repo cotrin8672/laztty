@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8", "cbor2>=5.6,<6"]
+# dependencies = ["pillow>=11.2", "psutil>=6", "cbor2>=5.6,<6"]
 # ///
 """Verify native scrollback, WebView input and pane input routing using a Windows ZIP."""
 
@@ -10,29 +10,26 @@ import ctypes as ct
 import json
 from pathlib import Path
 import shutil
-import socket
 import sys
 from tempfile import TemporaryDirectory
 import time
 import traceback
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
 from PIL import ImageChops
-from websocket import create_connection
 
-from distribution_desktop import fixture, pane_input
+from distribution_desktop import dom_pixels, fixture, pane_input
 from distribution_desktop.captured_release import verify_capture
 from distribution_desktop.bundle import (
     RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_generation_manifest,
 )
-from distribution_desktop.pointer_evidence import POINTER_TRACE, use_hosted_cursor_alignment, verify_click
+from distribution_desktop.pointer_evidence import use_hosted_cursor_alignment, verify_click
 from distribution_desktop.wheel_capture import visible_client
 from distribution_desktop.wheel_evidence import intermediate_offsets, presented_offsets
 from distribution_desktop.window import (
     PrivateWindow, bounds, check, child_processes, client_area_animations, enable_client_area_animations,
-    input_desktop_name, private_webviews, reap, set_thread_dpi, webview2_runner_policy,
+    cef_broker, input_desktop_name, reap, set_thread_dpi,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -51,55 +48,25 @@ def translated(rect, offset, clip_y):
 
 
 class WebView:
-    def __init__(self, window, port):
-        loopback = f"127.0.0.1:{port}"
-        opener = build_opener(ProxyHandler({}))
-        last_response = None
-
-        def endpoint():
-            nonlocal last_response
-            try:
-                with opener.open(f"http://{loopback}/json/list", timeout=0.4) as response:
-                    pages = json.load(response)
-            except OSError as error:
-                last_response = str(error)
-                return None
-            last_response = [urlsplit(page.get("url", "")).path for page in pages]
-            matches = [page["webSocketDebuggerUrl"] for page in pages
-                       if page.get("type") == "page"
-                       and urlsplit(page["url"]).scheme == "orzma"
-                       and (urlsplit(page["url"]).hostname or "").startswith("apc-")
-                       and urlsplit(page["url"]).path == "/index.html"]
-            if len(matches) > 1:
-                raise RuntimeError(f"Expected one WebView fixture page, observed {matches}")
-            return matches[0] if matches else None
-
-        try:
-            address = window.until(endpoint, "local WebView2 debugger endpoint", timeout=20)
-        except RuntimeError as error:
-            raise RuntimeError(f"{error} at {loopback}. Last response: {last_response}") from error
-        if not address.startswith(f"ws://{loopback}/devtools/page/"):
-            raise RuntimeError(f"Expected the test page on {loopback}, got {address}")
-        self.wire = create_connection(address, timeout=3, suppress_origin=True)
-        self.request_id = 0
+    def __init__(self, window):
+        self.window = window
 
     def state(self):
-        self.request_id += 1
-        self.wire.send(json.dumps({
-            "id": self.request_id,
-            "method": "Runtime.evaluate",
-            "params": {"returnByValue": True, "expression":
-                       "({documentId, clicks, dpr:devicePixelRatio, viewport:[innerWidth,innerHeight], "
-                       f"pointerEvents:(window.lazttyPointerTrace ??= {POINTER_TRACE}), "
-                       "userAgent:navigator.userAgent})"},
-        }))
-        while True:
-            reply = json.loads(self.wire.recv())
-            if reply.get("id") == self.request_id:
-                value = reply.get("result", {}).get("result", {}).get("value")
-                if value is None:
-                    raise RuntimeError(f"Could not read the WebView fixture: {reply}")
-                return value
+        def visible_state():
+            frame = self.window.capture()
+            rect = bounds(frame, fixture.COLORS["webview"])
+            if not rect:
+                return None
+            left, top = rect[0], rect[1] + dom_pixels.TOP
+            strip = frame.crop((left, top, left + dom_pixels.WIDTH, top + dom_pixels.HEIGHT))
+            return dom_pixels.decode(strip.tobytes())
+
+        state = self.window.until(visible_state, "CEF DOM pixel trace", timeout=20)
+        url = urlsplit(state["url"])
+        if (url.scheme != "https" or not url.netloc.startswith("orzma-")
+                or not url.netloc.endswith(".invalid") or url.path != "/" or url.query or url.fragment):
+            raise RuntimeError(f"Expected the offline CEF origin, got {url}")
+        return state
 
 
 class Motion:
@@ -336,7 +303,7 @@ class Motion:
         with self.window.aligned_pointer(True, seed) as aligned:
             aligned(self.point)
 
-    def run(self, port, binaries, owner):
+    def run(self, binaries, owner):
         self.seed()
         children = [json.loads((self.case / pane / "ready").read_bytes()) for pane in ("left", "right")]
         pane_input.require_children(owner, children)
@@ -344,55 +311,46 @@ class Motion:
                  if child.name().casefold() == "laztty.exe" and child.cmdline()[1:] == ["__surface-host"]]
         if hosts:
             raise RuntimeError(f"Unexpected server-side WebView hosts: {hosts}")
-        # Elevated WebView2 may use a broker outside the GUI process tree.
-        # The exclusive test profile and the DOM checks below identify the browser.
-        browsers = [child.pid for child in private_webviews(self.case)
-                    if child.name().casefold() == "msedgewebview2.exe"
-                    and not any(arg.startswith("--type=") for arg in child.cmdline())]
-        if len(browsers) != 1:
-            raise RuntimeError(f"Expected one local WebView2 browser for GUI {self.window.pid}, found {browsers}")
-        self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=browsers[0],
+        broker, _ = cef_broker(self.window, self.case)
+        self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=broker.pid,
                            loaded_runtime=loaded_runtime(owner, binaries))
-        browser = WebView(self.window, port)
-        try:
-            self.report["webview"] = browser.state()
-            # Seed history well above the latest position before either evaluated notch.
-            starting_offset = 3 * self.cell_height
-            self.wait_for_start("seed", 0)
-            self.seed_wheel()
-            moved = self.wheel("up", 120, starting_offset)
-            clipped = self.expected(moved)["webview"]
-            if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
-                raise RuntimeError(f"The scrolled WebView should be clipped at the pane bottom: {clipped}")
-            self.click(browser, "previous-location", 0, blocked=True)
-            self.click(browser, "clipped-webview", moved)
-            self.window.focus_terminal()
-            self.window.click(self.point)
-            restored = self.wheel("down", -120, moved)
-            self.click(browser, "restored-webview", restored)
-            self.window.focus_terminal()
-            self.window.click(self.point)
-            fractional = self.wheel("fractional", 20, restored, animated=False)
-            self.click(browser, "fractional-webview", fractional, align=True)
-            self.window.focus_terminal()
-            self.window.click(self.point)
-            final_offset = self.wheel("fractional-return", -20, fractional, animated=False)
-            if len(browser.state()["clicks"]) != 3:
-                raise RuntimeError("The WebView received an extra click")
-            verify_capture(self.window, browser, self.expected(final_offset)["webview"],
-                           self.report.setdefault("captured_releases", {}))
-        finally:
-            browser.wire.close()
+        browser = WebView(self.window)
+        self.report["webview"] = browser.state()
+        # Seed history well above the latest position before either evaluated notch.
+        starting_offset = 3 * self.cell_height
+        self.wait_for_start("seed", 0)
+        self.seed_wheel()
+        moved = self.wheel("up", 120, starting_offset)
+        clipped = self.expected(moved)["webview"]
+        if clipped[3] != self.pane_y[1] or clipped[3] - clipped[1] >= fixture.VIEW_ROWS * self.cell_height:
+            raise RuntimeError(f"The scrolled WebView should be clipped at the pane bottom: {clipped}")
+        self.click(browser, "previous-location", 0, blocked=True)
+        self.click(browser, "clipped-webview", moved)
+        self.window.focus_terminal()
+        self.window.click(self.point)
+        restored = self.wheel("down", -120, moved)
+        self.click(browser, "restored-webview", restored)
+        self.window.focus_terminal()
+        self.window.click(self.point)
+        fractional = self.wheel("fractional", 20, restored, animated=False)
+        self.click(browser, "fractional-webview", fractional, align=True)
+        self.window.focus_terminal()
+        self.window.click(self.point)
+        final_offset = self.wheel("fractional-return", -20, fractional, animated=False)
+        if len(browser.state()["clicks"]) != 3:
+            raise RuntimeError("The WebView received an extra click")
+        verify_capture(self.window, browser, self.expected(final_offset)["webview"],
+                       self.report.setdefault("captured_releases", {}))
 
 
-def run_motion(args, case, binaries, port, report, output, cols):
+def run_motion(args, case, binaries, report, output, cols):
     binary = Path(binaries["laztty.exe"]["path"])
     build = report["runtime_identity"]["generation_id"]
     try:
-        with pane_input.session_server(binary, case, output, build, "motion", port=port) as (owner, desktop):
+        with pane_input.session_server(binary, case, output, build, "motion") as (owner, desktop):
             log = output / "webview-input.log"
             report["native_pointer_log"] = log.name
-            window = PrivateWindow(binary, case, output / "process.log", port, desktop_name=desktop,
+            window = PrivateWindow(binary, case, output / "process.log", None, desktop_name=desktop,
                                    input_trace=log, trace_filter="warn,laztty::wheel_present=trace",
                                    webview_profile_override=False)
             try:
@@ -402,7 +360,7 @@ def run_motion(args, case, binaries, port, report, output, cols):
                     raise RuntimeError("The Windows input desktop changed before the measurement")
                 Motion(window, case, output, report, acrylic_cards=args.acrylic_cards,
                        cols=cols,
-                       align_hosted_cursor=args.configure_hosted_runner).run(port, binaries, owner)
+                       align_hosted_cursor=args.configure_hosted_runner).run(binaries, owner)
             finally:
                 children = child_processes(window.pid)
                 report["gui_exit"] = window.close()
@@ -427,16 +385,12 @@ def run(args, report, output):
         report["runtime_identity"] = verify_generation_manifest(case / "bundle", binaries)
         cols = fixture.HOSTED_MOTION_COLS if use_hosted_cursor_alignment(args.configure_hosted_runner) else fixture.COLS
         fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards, cols=cols)
-        with socket.socket() as reservation:
-            reservation.bind(("127.0.0.1", 0))
-            port = reservation.getsockname()[1]
         report["client_area_animations_before"] = client_area_animations()
         with ExitStack() as settings:
             if args.configure_hosted_runner:
                 settings.enter_context(enable_client_area_animations())
-                settings.enter_context(webview2_runner_policy(port))
             report["client_area_animations_during"] = client_area_animations()
-            run_motion(args, case, binaries, port, report, output, cols)
+            run_motion(args, case, binaries, report, output, cols)
         report["pane_input"] = {}
         pane_input.run(case / "pane-input", ENTRY, binaries, output, report["pane_input"])
         verify_archive(args.archive, args.manifest, report)
@@ -454,7 +408,7 @@ def main():
     parser.add_argument("--manifest", type=Path, help="matching laztty.json Scoop manifest")
     parser.add_argument("--acrylic-cards", action="store_true", help="test with the Acrylic pane backdrop")
     parser.add_argument("--configure-hosted-runner", action="store_true",
-                        help="enable animations and per-app WebView2 debugging for this run, then restore both")
+                        help="enable animations for this run, then restore the previous setting")
     parser.add_argument("--output", type=Path, help="new directory for screenshots and the JSON report")
     args = parser.parse_args()
     args.archive = args.archive.resolve()

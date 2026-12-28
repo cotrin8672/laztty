@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -33,7 +34,7 @@ from distribution_desktop import bundle, fixture, pane_input, server
 from distribution_desktop.orzma_geometry import complete_placements
 from distribution_desktop.pointer_evidence import record_fixture_click, use_hosted_cursor_alignment
 from distribution_desktop.window import (
-    PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
+    PrivateWindow, WindowEnum, api, bounds, cef_broker, check, child_processes, enum_desktop,
     input_desktop_name, kernel32, owner, private_webviews, reap, set_thread_dpi, window_class,
 )
 
@@ -65,7 +66,12 @@ def raw_replies():
                 return data
         raise RuntimeError("ConPTY input exceeded the probe reply bound")
 
-    return through_dsr
+    def key():
+        char, count = ct.create_unicode_buffer(1), wt.DWORD()
+        check(read(stdin, char, 1, ct.byref(count), None))
+        return char[:count.value]
+
+    return through_dsr, key
 
 
 def marker_cells():
@@ -81,7 +87,7 @@ def marker_cells():
 def child(case, mode):
     try:
         console = fixture.Console()
-        read = raw_replies()
+        read, read_key = raw_replies()
         console.send(f"{fixture.ESC}[?25l{fixture.ESC}[2J")
         fixture.mark_ready(case)
         view = b"""<!doctype html><meta charset="utf-8">
@@ -103,6 +109,11 @@ field.addEventListener('input', e => {
         count = {"enabled": 3, "unicode": 6}[mode]
         for phase, marker in enumerate(MARKERS[:count]):
             while not (case / f"send-{phase}").is_file():
+                if phase == 2 and (request := case / "read-key").is_file():
+                    request.unlink()
+                    note = case / "terminal-key.tmp"
+                    note.write_text(read_key(), encoding="utf-8")
+                    note.rename(case / "terminal-key")
                 time.sleep(0.02)
             if phase == 0:
                 commands = (
@@ -138,13 +149,14 @@ field.addEventListener('input', e => {
 def require_no_modal(window):
     """Only inspect windows owned by our test process on its private desktop."""
     candidates = []
+    owners = {window.pid, *(p.pid for p in child_processes(window.pid))}
 
     @WindowEnum
     def visit(candidate, _):
         pid = wt.DWORD()
         name = ct.create_unicode_buffer(32)
         owner(candidate, ct.byref(pid))
-        if pid.value == window.pid:
+        if pid.value in owners:
             window_class(candidate, name, len(name))
             if name.value == "#32770":
                 candidates.append(candidate)
@@ -156,6 +168,8 @@ def require_no_modal(window):
 
 
 def probe(windows, case, output, report, *, hosted, unicode):
+    brokers = {}
+
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
         frames = {}
@@ -203,8 +217,13 @@ def probe(windows, case, output, report, *, hosted, unicode):
             raise RuntimeError(f"{name}: last (grid marker, page) rectangles: {last}") from error
         for label, frame in frames.items():
             frame.save(output / f"{label}-{name}.png")
-        if not private_webviews(case):
-            raise RuntimeError(f"{name}: rendered page did not use a private browser profile")
+        for label, window in windows.items():
+            broker, profile = cef_broker(window, case)
+            if brokers.setdefault(label, (broker, profile)) != (broker, profile):
+                raise RuntimeError(f"{name}: placement replaced the {label} broker")
+        if len({profile for _, profile in brokers.values()}) != len(windows):
+            raise RuntimeError(f"{name}: GUI attachments shared a browser profile")
+        report.setdefault("cef_pids", {})[name] = {k: p.pid for k, (p, _) in brokers.items()}
         report.setdefault("placements", {})[name] = locations
         return locations
 
@@ -212,7 +231,11 @@ def probe(windows, case, output, report, *, hosted, unicode):
         for label, window in windows.items():
             window.until(lambda: not bounds(window.capture(), color), f"{label} {name}")
             require_no_modal(window)
-        windows["owner"].until(lambda: not private_webviews(case), f"{name}: private browser closed")
+        windows["owner"].until(
+            lambda: all(not p.is_running() and not path.exists() for p, path in brokers.values())
+            and not private_webviews(case), f"{name}: private browser and profile removed",
+        )
+        brokers.clear()
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
     mounted = shown("page", 0, (3, 3, 22, 7))
@@ -226,18 +249,27 @@ def probe(windows, case, output, report, *, hosted, unicode):
 
         def verify_focus_release():
             window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
-            window.until(
-                lambda: (hwnd := window.owned_focus()) and hwnd != window.hwnd,
-                f"{label} native focus in the WebView child",
-            )
+            # CEF OSR has no focus HWND. Verify actual input destinations on
+            # both sides of F6 rather than inferring focus from GetFocus.
+            window.until(lambda: window.owned_focus() == window.hwnd, f"{label} GUI owns keyboard")
             for key in "JZJK":  # both a mismatch and a terminal-only 'jk' mapping
-                window.key(ord(key), focused_child=True)
+                window.key(ord(key))
             window.until(lambda: bounds(window.capture(), TYPED),
                          f"{label} page received the complete native text jzjk")
             report.setdefault("webview_native_edit", {})[label] = "jzjk"
-            window.key(0x75, focused_child=True)  # F6 routes to ReleaseWebViewFocus.
+            window.key(0x75)  # F6 routes to ReleaseWebViewFocus.
             window.until(lambda: window.owned_focus() == window.hwnd,
                          f"{label} focus returned to its terminal")
+            key = "v" if label == "owner" else "u"
+            (case / "read-key").touch(exist_ok=False)
+            window.key(ord(key.upper()))
+            reply = case / "terminal-key"
+            window.until(reply.is_file, f"{label} ConPTY read the post-F6 key")
+            received = reply.read_text(encoding="utf-8")
+            reply.unlink()
+            if received != key:
+                raise RuntimeError(f"{label}: expected {key!r} only after F6, got {received!r}")
+            report.setdefault("post_release_key", {})[label] = received
             window.until(lambda: bounds(window.capture(), TYPED), f"{label} page still visible")
             report.setdefault("native_focus_release", {})[label] = True
 
@@ -323,6 +355,7 @@ def run(args, output, case, report, *, ssh_share):
         # The complete image identifies the pipe. Do not risk hitting an existing
         # user's session even if running this fixture with the same release binary.
         install(binary, data + secrets.token_bytes(32))
+        shutil.copytree(source.with_name("cef"), binary.with_name("cef"))
     binaries = server.images(binary)
     build = server.build_id(binary)
     report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)

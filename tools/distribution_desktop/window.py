@@ -11,7 +11,6 @@ import threading
 import time
 from ctypes import wintypes as wt
 from uuid import uuid4
-import winreg
 
 from PIL import Image, ImageChops
 import psutil
@@ -168,12 +167,51 @@ def child_processes(pid):
         return []
 
 
+def cef_profile(process, case):
+    """Identify a broker by its disposable profile, not by executable name alone."""
+    try:
+        if process.name().casefold() != "laztty-cef.exe":
+            return None
+        if not Path(process.exe()).resolve().is_relative_to(case.resolve()):
+            return None
+        if any(arg.startswith("--type=") for arg in process.cmdline()):
+            return None
+        directory = process.environ().get("LAZTTY_CEF_PROFILE")
+        if directory:
+            profile = Path(directory).resolve()
+            root = case.resolve() / "laztty" / "offline-webviews"
+            if (profile.name == "profile" and profile.parent.name.startswith("attach-")
+                    and profile.parent.parent == root):
+                return profile
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+        pass
+    return None
+
+
+def cef_broker(window, case):
+    candidates = [(child, profile) for child in psutil.Process(window.pid).children()
+                  if (profile := cef_profile(child, case)) and profile.is_dir()]
+    if len(candidates) != 1:
+        raise RuntimeError(f"Expected one private CEF broker for GUI {window.pid}, found {candidates}")
+    broker, profile = candidates[0]
+    expected = Path(psutil.Process(window.pid).exe()).with_name("cef") / "laztty-cef.exe"
+    if not expected.samefile(broker.exe()):
+        raise RuntimeError(f"Expected CEF broker {expected}, found {broker.exe()}")
+    return broker, profile
+
+
 def private_webviews(case):
-    # WebView2 can start a browser outside the Laztty process tree. Match its
-    # exclusive test profile so cleanup is limited to this run.
+    # Keep the old profile match for benchmarks against WebView2 baselines.
     processes = set()
     root = case.resolve()
     for process in psutil.process_iter(["name"]):
+        if process.info["name"] == "laztty-cef.exe" and cef_profile(process, case):
+            processes.add(process)
+            try:
+                processes.update(process.children(recursive=True))
+            except psutil.NoSuchProcess:
+                pass
+            continue
         if process.info["name"] != "msedgewebview2.exe":
             continue
         try:
@@ -221,32 +259,6 @@ def enable_client_area_animations():
     finally:
         if not previous:
             check(system_parameters(SPI_SETCLIENTAREAANIMATION, 0, None, 0))
-
-
-def debug_arguments(port):
-    return f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
-
-
-@contextmanager
-def webview2_runner_policy(port):
-    # Elevated WebView2 ignores browser arguments supplied by the environment.
-    path = r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
-    name = "laztty.exe"
-    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
-    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, access=access) as key:
-        try:
-            previous = winreg.QueryValueEx(key, name)
-        except FileNotFoundError:
-            previous = None
-        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, debug_arguments(port))
-        try:
-            yield
-        finally:
-            if previous is None:
-                winreg.DeleteValue(key, name)
-            else:
-                value, value_type = previous
-                winreg.SetValueEx(key, name, 0, value_type, value)
 
 
 def start_on_desktop(process, desktop_name, binary, launch, case, env, log_path):
@@ -302,8 +314,6 @@ def private_environment(case, port, *, webview_profile_override=True):
     env["LOCALAPPDATA"] = str(case)
     if webview_profile_override:
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(case / "profile")
-    if port is not None:
-        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = debug_arguments(port)
     return env
 
 
@@ -500,13 +510,9 @@ class PrivateWindow:
             return state.focus
         return None
 
-    def key(self, vk, *, focused_child=False):
+    def key(self, vk):
         self.require_owner()
         hwnd = self.hwnd
-        if focused_child:
-            hwnd = self.owned_focus()
-            if not hwnd or hwnd == self.hwnd:
-                raise RuntimeError("The owned WebView child is not focused")
         scan = check(map_key(vk, 0))
         # Queue keys with other input without switching the input desktop.
         check(post(hwnd, 0x0100, vk, 1 | (scan << 16)))

@@ -1,0 +1,169 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pillow>=11.2", "psutil==7.2.2", "cbor2>=5.6,<6"]
+# ///
+"""Measure a real APC page in fresh Windows clients on a private desktop.
+
+The session server is already listening at the start of each measurement.
+Times include PrintWindow sampling, not the delay until a monitor scanout.
+"""
+import argparse
+import ctypes as ct
+import json
+import secrets
+import shutil
+import statistics
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import psutil
+
+import check_orzma_apc_windows as apc
+from build_windows import binary_arch, install, stage_conpty
+from distribution_desktop import pane_input, server
+from distribution_desktop.orzma_geometry import complete_placements
+from distribution_desktop.window import (
+    PrivateWindow, bounds, check, child_processes, private_webviews, reap, set_thread_dpi,
+)
+
+
+def elapsed(start, end):
+    return round((end - start) * 1000, 2)
+
+
+def identity(binary):
+    cef = binary.with_name("cef")
+    runtime = {path.name: server.sha256(path) for path in cef.glob("*")
+               if path.suffix.lower() in {".dll", ".exe"}}
+    return {"path": str(binary), "sha256": server.sha256(binary), "cef": runtime}
+
+
+def wait_frame(window, case, color, start):
+    """Require the full 22x7 placement, not just any matching pixel."""
+    previous, count = start, 0
+    while time.perf_counter() - start < 20:
+        error = case / "child-error.txt"
+        if error.exists():
+            raise RuntimeError(error.read_text(encoding="utf-8"))
+        frame = window.capture()
+        captured = time.perf_counter()
+        count += 1
+        page = bounds(frame, color)
+        if page and complete_placements({"owner": (bounds(frame, apc.MARKERS[0]), page)},
+                                        (3, 3, 22, 7)):
+            return frame, page, {"ms": elapsed(start, captured), "captures": count,
+                                 "last_sample_gap_ms": elapsed(previous, captured)}
+        previous = captured
+        time.sleep(0.003)
+    raise RuntimeError(f"Missing complete APC page {color} after {count} captures")
+
+
+def memory(window, case):
+    """Deduplicate any browser processes outside the client's tree by private profile."""
+    processes = {psutil.Process(window.pid), *child_processes(window.pid)} | private_webviews(case)
+    snapshot = []
+    for process in processes:
+        try:
+            snapshot.append({"image": process.name(), "pid": process.pid,
+                             "private": process.memory_info().private})
+        except psutil.NoSuchProcess:
+            continue
+    return {"private_mib": round(sum(p["private"] for p in snapshot) / 2**20, 2),
+            "processes": snapshot}
+
+
+def trial(source, case, output):
+    # Fresh pipe identity, matching the private desktop APC smoke test.
+    if server.is_split(source):
+        raise ValueError("Use the combined development binary, not a signed package")
+    data = source.read_bytes()
+    binary = case / "stage" / "laztty.exe"
+    stage_conpty(binary.parent, binary_arch(data))
+    install(binary, data + secrets.token_bytes(32))
+    if source.with_name("cef").is_dir():
+        shutil.copytree(source.with_name("cef"), binary.with_name("cef"))
+    launch = [sys.executable, str(apc.ENTRY), "--fixture", str(case), "enabled"]
+    (case / "laztty.ts").write_text(
+        'import {config} from "laztty";\n'
+        'config({script:{timeLimit:1000},font:{family:"Consolas",size:12},'
+        f'shell:{{program:{json.dumps(launch, ensure_ascii=False)}}}}});\n', encoding="utf-8")
+    (case / "send-0").touch()
+    build = server.build_id(binary)
+    with pane_input.session_server(binary, case, output, build, "bench") as (pid, desktop):
+        start = time.perf_counter()
+        window = PrivateWindow(binary, case, output / "client.log", None, desktop_name=desktop,
+                               webview_profile_override=False)
+        try:
+            frame, page, visible = wait_frame(window, case, apc.PAGE, start)
+            apc.wait_record(window, case / "ready", "ConPTY child",
+                            lambda pane: pane_input.require_children(pid, [pane]))
+            window.until(lambda: (case / "reply-0").exists(), "APC reply")
+            if json.loads((case / "reply-0").read_bytes()) != ["i=700,e=T;OK", "i=3,p=1;OK"]:
+                raise RuntimeError("Unexpected query or mount reply")
+            time.sleep(0.5)
+            before = memory(window, case)
+            left, top, right, bottom = page
+            point = ((left + right) // 2, (top + bottom) // 2)
+            start = time.perf_counter()
+            window.click(point)
+            changed, _, click = wait_frame(window, case, apc.CLICKED, start)
+            frame.save(output / "visible.png")
+            changed.save(output / "clicked.png")
+            result = {"fixture_sha256": build, "client": window.size(), "dpi": window.dpi(),
+                      "page": page, "click_point": point, "startup": visible, "click": click,
+                      "before_click": before}
+        except BaseException:
+            window.capture().save(output / "failure.png")
+            raise
+        finally:
+            children = child_processes(window.pid)
+            status = window.close()
+            reap(children)
+        if status != 0:
+            raise RuntimeError(f"GUI exited with {status}")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--compare", type=Path, help="Alternate order on successive pairs")
+    parser.add_argument("--repeat", type=int, default=3, help="Trials per binary")
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    check(set_thread_dpi(ct.c_void_p(-4)))
+    output = args.output.resolve()
+    output.mkdir(parents=True)
+    sources = [args.binary.resolve()]
+    if args.compare:
+        sources.append(args.compare.resolve())
+    report = {"windows_build": sys.getwindowsversion().build, "fixture": server.sha256(apc.ENTRY),
+              "binaries": [identity(path) for path in sources],
+              "trials": []}
+    for index in range(args.repeat):
+        order = list(enumerate(sources))
+        for label, source in reversed(order) if index % 2 else order:
+            folder = output / f"{index}-{label}"
+            folder.mkdir()
+            with TemporaryDirectory(prefix="laztty-bench-") as case:
+                record = trial(source, Path(case), folder)
+            report["trials"].append({"binary": label, **record})
+            (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    for key in ("page", "dpi", "client"):
+        if any(row[key] != report["trials"][0][key] for row in report["trials"]):
+            raise RuntimeError(f"Trials have different {key} geometry")
+    if [identity(path) for path in sources] != report["binaries"] or server.sha256(apc.ENTRY) != report["fixture"]:
+        raise RuntimeError("Benchmark artifacts changed while measuring")
+    for label, source in enumerate(sources):
+        rows = [record for record in report["trials"] if record["binary"] == label]
+        print(source, "median", {name: statistics.median(r[name][key] for r in rows)
+                                 for name, key in [("startup", "ms"), ("click", "ms"),
+                                                   ("before_click", "private_mib")]})
+
+
+if __name__ == "__main__":
+    main()

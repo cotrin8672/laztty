@@ -8,9 +8,10 @@ import re
 import subprocess
 
 from windows_split_build import ROLES, TARGET, split_artifact, split_options
-CLIENT = {"laztty-render", "webview2-com", "winit", "rune", "rune-gpu", "embed-resource", "embed-manifest"}
+CLIENT = {"laztty-render", "laztty-webview-protocol", "winit", "rune", "rune-gpu", "embed-resource", "embed-manifest"}
 SERVER = {"laztty-core", "laztty-ghostty", "libghostty-vt", "libghostty-vt-sys", "portable-pty"}
 LEGACY_GRAPHICS = {"wgpu", "wgpu-hal", "naga", "parley_engine"}
+BROWSER_LIBS = {"webview2-com", "webview2-com-sys", "cef", "cef-dll-sys"}
 SHARED = {"laztty", "laztty-wire", "laztty-terminal-api", "laztty-session", "laztty-win-ipc"}
 REJECTED = {
     "client": [("__session-server",)],
@@ -24,14 +25,15 @@ def check_graph(role, packages):
     wrong = packages & forbidden
     if role != "client":
         wrong |= {name for name in packages if name == "rune" or name.startswith("rune-")}
-    wrong |= packages & LEGACY_GRAPHICS
+    wrong |= packages & (LEGACY_GRAPHICS | BROWSER_LIBS)
     if missing or wrong:
         raise ValueError(f"{role}: missing {sorted(missing)}, forbidden {sorted(wrong)}")
 
 
 def check_imports(role, output):
     dlls = set(re.findall(r"(?im)^\s*([\w.-]+\.dll)\s*$", output.lower()))
-    forbidden = ("ghostty", "conpty") if role == "client" else ("webview2", "d3d", "dxgi", "dcomp")
+    forbidden = ("ghostty", "conpty") if role == "client" else ("d3d", "dxgi", "dcomp")
+    forbidden += ("webview2", "libcef", "laztty-cef", "chrome_elf")
     wrong = sorted(name for name in dlls if any(part in name for part in forbidden))
     if not dlls or wrong:
         raise ValueError(f"{role}: empty or forbidden direct imports: {wrong}")

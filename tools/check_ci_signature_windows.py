@@ -28,7 +28,7 @@ def main():
         root = Path(temp)
         stage = root / "unsigned"
         candidate = root / "fixture"
-        stage_distribution(cargo_image("laztty", "client", "8.3", env), "x64", stage)
+        stage_distribution(cargo_image("laztty", "client", "8.3", env), "x64", stage, env)
         (stage / release.SPLIT_SERVER).write_bytes(cargo_image("laztty-server", "server-bin", "8.3", env))
         body = release.runtime_body(lambda name: (stage / name).read_bytes())
         (stage / release.RUNTIME_MANIFEST).write_bytes(body)

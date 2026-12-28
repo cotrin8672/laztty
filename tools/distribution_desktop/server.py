@@ -33,6 +33,8 @@ def copy_package(client, directory):
     """Copy the signed set unchanged. Its throwaway key already separates it from installed builds."""
     for name in (*RUNTIME, SERVER_IMAGE, RUNTIME_MANIFEST, SIGNATURE):
         shutil.copy2(client.with_name(name), directory / name)
+    if client.with_name("cef").is_dir():
+        shutil.copytree(client.with_name("cef"), directory / "cef")
     return directory / client.name
 
 

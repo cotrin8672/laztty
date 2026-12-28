@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import build_cef
 import stage_split_release as release
 
 
@@ -23,6 +24,9 @@ class SplitRelease(unittest.TestCase):
             item = self.stage / name
             item.parent.mkdir(exist_ok=True, parents=True)
             item.write_bytes(b"\0" * 60 + b"\x40\0\0\0PE\0\0\x64\x86" + name.encode())
+        with (self.stage / "laztty.exe").open("ab") as client:
+            client.write(build_cef.encode({name: build_cef.digest(self.stage / "cef" / name)
+                                           for name in build_cef.FILES}))
         self.body = release.runtime_body(lambda name: (self.stage / name).read_bytes())
         (self.stage / release.RUNTIME_MANIFEST).write_bytes(self.body)
         self.sig.write_bytes(self.key.sign(self.body))
@@ -65,6 +69,19 @@ class SplitRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.assemble()
 
+    def test_cef_is_bound_by_the_signed_client(self):
+        for name in ("laztty-cef.dll", "libcef.dll", "locales/ja.pak", "resources.pak"):
+            with self.subTest(name=name):
+                item = self.stage / "cef" / name
+                data = item.read_bytes()
+                try:
+                    item.write_bytes(data + b"modified")
+                    with self.assertRaisesRegex(ValueError, "CEF payload differs"):
+                        self.assemble()
+                    self.assertFalse(self.candidate.exists())
+                finally:
+                    item.write_bytes(data)
+
     def test_stage_rejects_missing_license(self):
         try:
             from package_windows import REQUIRED_FILES
@@ -84,7 +101,7 @@ class SplitRelease(unittest.TestCase):
                     path.write_bytes(data)
 
     def test_stage_rejects_extra_files(self):
-        for name in ("laztty-view.exe", "integrations/neovim/Laztty-Server.exe"):
+        for name in ("laztty-view.exe", "integrations/neovim/Laztty-Server.exe", "cef/extra.dll"):
             with self.subTest(name=name):
                 path = self.stage / name
                 path.parent.mkdir(parents=True, exist_ok=True)
