@@ -20,9 +20,10 @@
     ]
   },
   {
-    "label": "interior overwrite leaves no visual or pointer rectangle",
+    "label": "interior overwrite preserves only the two outer cells",
+    "occupied": [5],
     "stream": "\u001b_Oa=T,i=42,p=7,U=1,r=1,c=3;PHA+T0s8L3A+\u001b\\\u001b[2;2H\u001b[38;5;42;58;5;7m􎻯̅̅􎻯􎻯\u001b[0m\u001b[2;3HX",
-    "origins": []
+    "origins": [[1, 1]]
   },
   {
     "label": "restoration uses original declaration",

@@ -189,7 +189,37 @@ fn viewport_cells(
 struct VirtualCandidate {
     placement: Placement,
     shape: Shape,
-    cells: Vec<(i32, usize)>,
+    cells: Vec<(i32, usize, usize)>,
+    bare: Vec<(i32, usize, Marker)>,
+}
+
+impl VirtualCandidate {
+    fn record(&mut self, row: i32, col: usize, marker: Marker) {
+        let index =
+            usize::from(marker.row) * usize::from(self.placement.cols) + usize::from(marker.col);
+        self.shape
+            .add((i32::try_from(col).expect("grid column"), row), marker);
+        self.cells.push((row, col, index));
+    }
+
+    fn resolve_bare(&mut self) {
+        for (row, col, mut marker) in std::mem::take(&mut self.bare) {
+            if let Some((x, y)) = self.shape.origin() {
+                let (Ok(dx), Ok(dy)) = (
+                    u16::try_from(i32::try_from(col).expect("grid column") - x),
+                    u16::try_from(row - y),
+                ) else {
+                    continue;
+                };
+                if dx >= self.placement.cols || dy >= self.placement.rows {
+                    continue;
+                }
+                marker.col = dx;
+                marker.row = dy;
+            }
+            self.record(row, col, marker);
+        }
+    }
 }
 
 fn mark_virtual_row(
@@ -218,10 +248,16 @@ fn mark_virtual_row(
         let candidate = candidates.entry(id).or_insert_with(|| VirtualCandidate {
             placement,
             shape: Shape::default(),
+            bare: Vec::new(),
             cells: Vec::new(),
         });
-        candidate.shape.add((i32::try_from(col).ok()?, row), marker);
-        candidate.cells.push((row, col));
+        if cell.text.len() == BASE.len_utf8() {
+            // The first marker after a TUI overwrite lost its left neighbor.
+            // Resolve it against explicit coordinates from any surviving row.
+            candidate.bare.push((row, col, marker));
+        } else {
+            candidate.record(row, col, marker);
+        }
     }
     Some(())
 }
@@ -290,19 +326,37 @@ fn project_virtual(
     // Stable order even when the native viewport returns different hash seeds.
     let mut candidates: Vec<_> = candidates.into_iter().collect();
     candidates.sort_unstable_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-    for (id, candidate) in candidates {
+    for (id, mut candidate) in candidates {
+        let positioned = !candidate.cells.is_empty();
+        candidate.resolve_bare();
         let p = candidate.placement;
-        let Some((col, row)) = candidate
-            .shape
-            .rectangle(cols, rows, preceding, (p.cols, p.rows))
-        else {
+        let Some((col, row)) = candidate.shape.origin() else {
             continue;
         };
         // Pixel offsets can move the hit region past marked cells.
         if p.offset != (0, 0) {
             continue;
         }
+        // Keep page size and origin stable. Only a fragmented projection
+        // needs extra wire data. Off-screen cells are clipped by the client.
+        let mut occupied = Vec::new();
+        if candidate
+            .shape
+            .rectangle(cols, rows, preceding, (p.cols, p.rows))
+            .is_none()
+        {
+            // A partial run of bare markers alone cannot locate its missing
+            // leading cells. Never shift the DOM origin to the first survivor.
+            if !positioned {
+                continue;
+            }
+            occupied.resize((usize::from(p.cols) * usize::from(p.rows)).div_ceil(8), 0u8);
+            for &(_, _, index) in &candidate.cells {
+                occupied[index / 8] |= 1 << (index % 8);
+            }
+        }
         webviews.push(WebviewPlacement {
+            occupied,
             id: id.as_str().to_owned(),
             col,
             row,
@@ -311,7 +365,7 @@ fn project_virtual(
             zindex: p.z,
             ..WebviewPlacement::default()
         });
-        for (row, col) in candidate.cells {
+        for (row, col, _) in candidate.cells {
             let cell = if row == -1 {
                 viewport
                     .preceding
@@ -722,7 +776,7 @@ impl Terminal {
 
 #[cfg(test)]
 #[test]
-fn virtual_place_requires_every_visible_cell_and_preserves_other_text() {
+fn virtual_place_preserves_other_text_and_only_loses_overwritten_cells() {
     let mut screen = Screen::new(crate::Size::new(10, 4).unwrap()).unwrap();
     assert!(screen.ghostty.enable_apc_v2());
     screen
@@ -742,7 +796,7 @@ fn virtual_place_requires_every_visible_cell_and_preserves_other_text() {
     assert_eq!(frame.cells[14].text, "X");
     screen.ghostty.write(b"\x1b[2;4HY");
     let frame = screen.frame();
-    assert!(frame.webviews.is_empty());
+    assert_eq!(frame.webviews[0].occupied, [1]);
     assert_eq!(frame.cells[13].text, "Y");
 }
 
@@ -788,12 +842,24 @@ mod virtual_regressions {
             )
             .as_bytes(),
         );
-        assert!(screen.frame().webviews.is_empty());
+        assert_eq!(screen.frame().webviews[0].occupied, [7]);
         // Only fill the omitted interior cell. The out-of-range marker remains.
         screen
             .ghostty
             .write("\x1b[2;2H\x1b[38;5;42;58;5;1m\u{10eeef}\u{30d}\u{30d}\x1b[0m".as_bytes());
         assert_view(&screen.frame(), id, (0, 0), (2, 2));
+    }
+
+    #[test]
+    fn overwriting_a_gap_keeps_the_right_hand_run_at_its_dom_offset() {
+        let mut screen = preview();
+        let id = register(&mut screen, 42, 4, 1);
+        screen.ghostty.write("\x1b[1;1H\x1b[38;5;42;58;5;1m\u{10eeef}\u{305}\u{305}\u{10eeef}\u{10eeef}\u{10eeef}\x1b[0m\x1b[1;2H  ".as_bytes());
+        let frame = screen.frame();
+        assert_view(&frame, id, (0, 0), (4, 1));
+        assert_eq!(frame.webviews[0].occupied, [9]);
+        screen.ghostty.write(b"\x1b[1;1HX");
+        assert!(screen.frame().webviews.is_empty());
     }
 
     #[test]
@@ -864,7 +930,7 @@ mod virtual_regressions {
         controls.advance(&mut screen, b"\x1b[?2026h\x1b[2;3HX");
         assert_view(&screen.frame(), id, (1, 1), (2, 1));
         controls.advance(&mut screen, b"\x1b[?2026l");
-        assert!(screen.frame().webviews.is_empty());
+        assert_eq!(screen.frame().webviews[0].occupied, [1]);
         controls.advance(&mut screen, b"\x1b_Oa=d,d=I,i=42\x1b\\");
         assert!(!screen.ghostty.apc_virtual_active());
         assert!(!screen.ghostty.is_apc_virtual(id.as_str()));
