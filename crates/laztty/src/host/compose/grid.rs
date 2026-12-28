@@ -39,9 +39,14 @@ pub(super) fn scroll_pane(
         return None;
     }
     let mut cells = preceding.cells;
-    let normal_cells = frame.take_cells();
-    let count = normal_cells.len();
-    cells.extend(normal_cells);
+    let count = frame.cells.len();
+    // A displayed scene usually still owns the viewport. Copy shared cells
+    // directly into the moving grid and move them when we have sole ownership.
+    if let Some(viewport) = std::sync::Arc::get_mut(&mut frame.cells) {
+        cells.append(viewport);
+    } else {
+        cells.extend_from_slice(&frame.cells);
+    }
     let mut selection = preceding.selection;
     selection.extend(
         frame
