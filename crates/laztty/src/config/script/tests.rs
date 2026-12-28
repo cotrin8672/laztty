@@ -1449,6 +1449,7 @@ fn event_handlers_receive_selected_pane_user_vars() {
     let cfg = evaluate(
         Path::new("vars.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 on("userVarChanged", (event) => {
   if (event.pane.userVars.IS_NVIM !== "true") throw new Error("user vars");
   if (event.name !== "laztty_cmd" || event.value !== "split-right") throw new Error("fields");
@@ -1484,6 +1485,7 @@ fn event_actions_before_a_failing_handler_are_preserved() {
     let cfg = evaluate(
         Path::new("partial.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 on("commandFinished", () => action.newTab());
 on("commandFinished", () => { throw new Error("boom"); });
 on("commandFinished", () => action.search());
@@ -1507,6 +1509,7 @@ fn event_handler_can_unsubscribe_itself_and_later_handlers() {
     let cfg = evaluate(
         Path::new("unsubscribe.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 let offFirst = () => {};
 let offSecond = () => {};
 offFirst = on("commandFinished", () => {
