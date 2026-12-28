@@ -519,10 +519,12 @@ impl AttachedWindow {
             std::time::Instant::now(),
         );
         let mut scroll_offsets = HashMap::new();
+        let body = self.body_grid();
         let mut composite = compose_viewport(
+            &mut self.split_buffers,
             Viewport {
                 cards: self.visual.renderer.card_inset() != 0,
-                body: self.body_grid(),
+                body,
                 cell_size: self.visual.renderer.cell_size(),
                 grid: scene.grid,
                 active: scene.active,
@@ -569,6 +571,7 @@ impl AttachedWindow {
                 compose_color: self.options.palette.compose_cursor,
                 cursor_color: self.cursor_color,
             },
+            &mut self.split_buffers,
         )?;
         super::SplitTransition::after_paint(
             &mut self.split_transition,
