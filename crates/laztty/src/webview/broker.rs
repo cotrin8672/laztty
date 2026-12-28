@@ -141,6 +141,7 @@ fn browser_job(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
     if raw.is_null() {
         return Err(std::io::Error::last_os_error());
     }
+    // SAFETY: CreateJobObjectW returned a non-null handle with sole ownership.
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;

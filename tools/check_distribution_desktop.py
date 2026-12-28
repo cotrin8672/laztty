@@ -22,7 +22,7 @@ from PIL import ImageChops
 from distribution_desktop import dom_pixels, fixture, pane_input
 from distribution_desktop.captured_release import verify_capture
 from distribution_desktop.bundle import (
-    RUNTIME, extract, loaded_runtime, sha256, verify_archive, verify_generation_manifest,
+    extract, loaded_runtime, sha256, verify_archive, verify_generation_manifest,
 )
 from distribution_desktop.pointer_evidence import use_hosted_cursor_alignment, verify_click
 from distribution_desktop.wheel_capture import visible_client
@@ -312,6 +312,12 @@ class Motion:
         if hosts:
             raise RuntimeError(f"Unexpected server-side WebView hosts: {hosts}")
         broker, _ = cef_broker(self.window, self.case)
+        modules = [Path(broker.exe()), *(Path(item.path) for item in broker.memory_maps())]
+        for name in ("laztty-cef.exe", "laztty-cef.dll", "libcef.dll"):
+            paths = {path for path in modules if path.name.casefold() == name}
+            entry = binaries["cef/" + name]
+            if len(paths) != 1 or not paths.pop().samefile(entry["path"]):
+                raise RuntimeError(f"Broker {broker.pid} must load {entry['path']}")
         self.report.update(children=children, webview_gui_pid=self.window.pid, browser_pid=broker.pid,
                            loaded_runtime=loaded_runtime(owner, binaries))
         browser = WebView(self.window)
@@ -383,6 +389,10 @@ def run(args, report, output):
         binaries = extract(args.archive, case / "bundle", allow_split=True)
         report["binaries"] = binaries
         report["runtime_identity"] = verify_generation_manifest(case / "bundle", binaries)
+        for path in (case / "bundle/cef").rglob("*"):
+            if path.is_file():
+                name = path.relative_to(case / "bundle").as_posix()
+                binaries[name] = {"path": str(path), "sha256": sha256(path)}
         cols = fixture.HOSTED_MOTION_COLS if use_hosted_cursor_alignment(args.configure_hosted_runner) else fixture.COLS
         fixture.prepare(case, ENTRY, acrylic_cards=args.acrylic_cards, cols=cols)
         report["client_area_animations_before"] = client_area_animations()
