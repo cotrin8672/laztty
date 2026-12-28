@@ -187,6 +187,7 @@ fn panes_share_one_grid_with_local_cursor_and_selection_offsets() {
     let mut right = frame(4, 2, "R");
     right.selection.push(0..=2);
     let composed = compose_frames(
+        &mut SplitBuffers::default(),
         (8, 2),
         2,
         vec![(pane(1, 0, 0, 3, 2), left), (pane(2, 4, 0, 4, 2), right)],
@@ -216,7 +217,15 @@ fn card_gutter_keeps_divider_hit_cells_without_drawing_box_characters() {
         (pane(1, 0, 0, 2, 1), frame(2, 1, "A")),
         (pane(2, 3, 0, 2, 1), frame(2, 1, "B")),
     ];
-    let composed = compose_frames((5, 1), 1, panes, None, None, true);
+    let composed = compose_frames(
+        &mut SplitBuffers::default(),
+        (5, 1),
+        1,
+        panes,
+        None,
+        None,
+        true,
+    );
     assert_eq!(composed.focus.unwrap().dividers, [2]);
     assert!(composed.frame.cells[2].text.is_empty());
     assert_eq!(composed.frame.cells[3].text, "B");
@@ -255,6 +264,7 @@ fn card_split_keeps_the_stationary_sibling_background() {
 
     let compose = |split: Option<&SplitFrame>| {
         compose_viewport(
+            &mut SplitBuffers::default(),
             Viewport {
                 body,
                 cell_size,
@@ -297,10 +307,42 @@ fn card_split_keeps_the_stationary_sibling_background() {
 }
 
 #[test]
+fn split_workspace_clears_old_cells_and_occupancy_before_reuse() {
+    let mut scratch = SplitBuffers::default();
+    let compose = |scratch: &mut SplitBuffers, x| {
+        compose_frames(
+            scratch,
+            (5, 1),
+            1,
+            vec![
+                (pane(1, 0, 0, 2, 1), frame(2, 1, "L")),
+                (pane(2, x, 0, 2, 1), frame(2, 1, "R")),
+            ],
+            None,
+            None,
+            true,
+        )
+    };
+    let mut first = compose(&mut scratch, 2);
+    let ptr = first.frame.cells.as_ptr();
+    scratch.recycle(&mut first.frame);
+    let mut second = compose(&mut scratch, 3);
+    assert_eq!(ptr, second.frame.cells.as_ptr());
+    assert_eq!(second.focus.unwrap().dividers, [2]);
+    assert!(second.frame.cells[2].text.is_empty());
+    let held = second.frame.cells.clone();
+    scratch.recycle(&mut second.frame);
+    let next = compose(&mut scratch, 2);
+    assert_eq!(next.frame.cells[2].text, "R");
+    assert!(held[2].text.is_empty());
+}
+
+#[test]
 fn nested_dividers_join_and_wide_cells_do_not_bleed_between_panes() {
     let mut top = frame(4, 1, "日");
     top.cells_mut()[2].wide = true;
     let composed = compose_frames(
+        &mut SplitBuffers::default(),
         (8, 3),
         1,
         vec![
@@ -382,6 +424,7 @@ fn split_clips_composed_history_layers_and_hides_the_new_caret_until_visible() {
         let motion = split.sample(progress);
         let mut surface_rows = Vec::new();
         let composed = compose_viewport(
+            &mut SplitBuffers::default(),
             Viewport {
                 cards: false,
                 body,
@@ -538,6 +581,7 @@ fn closing_viewport_draws_detached_ink_without_placing_its_surfaces() {
     .sample(0.5);
     let mut routed = Vec::new();
     let composed = compose_viewport(
+        &mut SplitBuffers::default(),
         Viewport {
             cards: true,
             body,
@@ -613,6 +657,7 @@ fn extra_cursors_offset_in_split_panes_and_animate_when_main_cursor_is_hidden() 
     right.cursor = None;
 
     let composed = compose_frames(
+        &mut SplitBuffers::default(),
         (8, 2),
         2,
         vec![(pane(1, 0, 0, 3, 2), left), (pane(2, 4, 0, 4, 2), right)],

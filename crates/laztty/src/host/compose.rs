@@ -8,7 +8,7 @@ use super::{
 };
 use crate::input_state::Blink;
 use anyhow::Result;
-pub(crate) use grid::color_frame_selection;
+pub(crate) use grid::{SplitBuffers, color_frame_selection};
 use grid::{compose_frames, scroll_pane, viewport_cursor_position};
 use images::ComposedImages;
 use laztty_geometry::ExtentRect;
@@ -111,7 +111,9 @@ impl ComposedFrame {
         window: &Window,
         blink: &mut Blink,
         cursor: PaintCursor,
+        scratch: &mut SplitBuffers,
     ) -> Result<bool> {
+        let combined = self.focus.is_some();
         renderer.set_pane_focus(self.focus);
         let mut active = self.scrolled.iter_mut().find(|pane| pane.active);
         let splitting = !self.split.backgrounds.is_empty();
@@ -198,7 +200,11 @@ impl ComposedFrame {
         if splitting {
             request = request.with_split(self.split.layers());
         }
-        Ok(renderer.paint(request)?)
+        let presented = renderer.paint(request)?;
+        if combined {
+            scratch.recycle(&mut self.frame);
+        }
+        Ok(presented)
     }
 }
 
@@ -215,6 +221,7 @@ pub(crate) fn body_grid(renderer: &Renderer, (width, height): (u32, u32)) -> Gri
 /// Compose the same cell, image, cursor and scroll layers for every source of pane frames.
 /// Local surfaces use the same pane snapshot and scroll phase as the renderer.
 pub(crate) fn compose_viewport(
+    scratch: &mut SplitBuffers,
     viewport: Viewport,
     mut frames: Vec<(PanePlacement, Frame)>,
     split: Option<&SplitFrame>,
@@ -296,6 +303,7 @@ pub(crate) fn compose_viewport(
         }
     }
     let mut composed = compose_frames(
+        scratch,
         viewport.grid,
         viewport.active,
         frames,
