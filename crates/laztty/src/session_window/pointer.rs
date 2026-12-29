@@ -63,7 +63,7 @@ pub(super) struct Pointer {
     /// move waits for the server's reply to it, since a command naming an
     /// older layout is rejected.
     divider_sent: Option<(u64, std::time::Instant)>,
-    ui_captured: bool,
+    ui_captured: Option<MouseButton>,
     ui_hovering: bool,
     ui_cursor: Option<CursorIcon>,
 }
@@ -128,7 +128,7 @@ fn pointer_target(
         Target::Body
     } else if chrome() {
         Target::Chrome
-    } else if pointer.ui_captured {
+    } else if pointer.ui_captured.is_some() {
         Target::Sidebar
     } else if divider() {
         Target::Divider
@@ -272,6 +272,19 @@ fn ui_cursor_icon(cursor: UiCursor) -> CursorIcon {
         UiCursor::ResizeNs => CursorIcon::NsResize,
         UiCursor::ResizeNwse => CursorIcon::NwseResize,
         UiCursor::ResizeNesw => CursorIcon::NeswResize,
+        UiCursor::ResizeN => CursorIcon::NResize,
+        UiCursor::ResizeE => CursorIcon::EResize,
+        UiCursor::ResizeS => CursorIcon::SResize,
+        UiCursor::ResizeW => CursorIcon::WResize,
+        UiCursor::Alias => CursorIcon::Alias,
+        UiCursor::Copy => CursorIcon::Copy,
+        UiCursor::Crosshair => CursorIcon::Crosshair,
+        UiCursor::Cell => CursorIcon::Cell,
+        UiCursor::ZoomIn => CursorIcon::ZoomIn,
+        UiCursor::ZoomOut => CursorIcon::ZoomOut,
+        UiCursor::Wait => CursorIcon::Wait,
+        UiCursor::Help => CursorIcon::Help,
+        UiCursor::Progress => CursorIcon::Progress,
         _ => CursorIcon::Default,
     }
 }
@@ -293,10 +306,10 @@ impl AttachedWindow {
     }
 
     pub(super) fn cancel_ui_pointer_state(&mut self) {
-        if self.pointer.ui_captured || self.pointer.ui_hovering {
+        if self.pointer.ui_captured.is_some() || self.pointer.ui_hovering {
             let _ = self.dispatch_ui_pointer(UiPointer::Cancel);
         }
-        self.pointer.ui_captured = false;
+        self.pointer.ui_captured = None;
         self.pointer.ui_hovering = false;
         self.pointer.ui_cursor = None;
         self.chrome_cursor();
@@ -372,15 +385,15 @@ impl AttachedWindow {
 
     pub(super) fn leave_pointer(&mut self) {
         self.surface_leave();
-        if self.pointer.ui_captured || self.pointer.ui_hovering {
-            let event = if self.pointer.ui_captured {
+        if self.pointer.ui_captured.is_some() || self.pointer.ui_hovering {
+            let event = if self.pointer.ui_captured.is_some() {
                 UiPointer::Cancel
             } else {
                 UiPointer::Leave
             };
             let _ = self.dispatch_ui_pointer(event);
         }
-        self.pointer.ui_captured = false;
+        self.pointer.ui_captured = None;
         self.pointer.ui_hovering = false;
         self.pointer.ui_cursor = None;
         if let Some(previous) = self.pointer.position.take() {
@@ -435,15 +448,15 @@ impl AttachedWindow {
         self.surface_cancel_drag();
         self.pointer.selection = None;
         self.pointer.drag = None;
-        if self.pointer.ui_captured || self.pointer.ui_hovering {
-            let event = if self.pointer.ui_captured {
+        if self.pointer.ui_captured.is_some() || self.pointer.ui_hovering {
+            let event = if self.pointer.ui_captured.is_some() {
                 UiPointer::Cancel
             } else {
                 UiPointer::Leave
             };
             let _ = self.dispatch_ui_pointer(event);
         }
-        self.pointer.ui_captured = false;
+        self.pointer.ui_captured = None;
         self.pointer.ui_hovering = false;
         self.pointer.ui_cursor = None;
         if self.chrome.cancel_press(std::time::Instant::now()) {
@@ -505,7 +518,7 @@ impl AttachedWindow {
             self.sidebar_button(state, button);
             return;
         }
-        if self.release_ui_capture(state) {
+        if self.release_ui_capture(state, button) {
             return;
         }
         self.target_button(target, state, button);
@@ -540,7 +553,9 @@ impl AttachedWindow {
     }
 
     fn sidebar_button(&mut self, state: ElementState, button: MouseButton) {
-        if !matches!(button, MouseButton::Left | MouseButton::Middle) {
+        if !matches!(button, MouseButton::Left | MouseButton::Middle)
+            || self.pointer.ui_captured.is_some_and(|held| held != button)
+        {
             return;
         }
         if state == ElementState::Pressed {
@@ -560,27 +575,29 @@ impl AttachedWindow {
                 x: point.x as f32,
                 y: point.y as f32,
             },
-            (ElementState::Released, None) if self.pointer.ui_captured => UiPointer::Cancel,
+            (ElementState::Released, None) if self.pointer.ui_captured.is_some() => {
+                UiPointer::Cancel
+            }
             _ => return,
         };
         let result = self.dispatch_ui_pointer(event);
-        self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
+        self.pointer.ui_cursor = result.consumed.then(|| ui_cursor_icon(result.cursor));
         if state == ElementState::Pressed {
-            self.pointer.ui_captured = result.consumed;
+            self.pointer.ui_captured = result.consumed.then_some(button);
             self.pointer.ui_hovering = result.consumed;
         } else {
-            self.pointer.ui_captured = false;
+            self.pointer.ui_captured = None;
             self.pointer.ui_hovering = result.consumed;
         }
         self.chrome_cursor();
     }
 
-    fn release_ui_capture(&mut self, state: ElementState) -> bool {
-        if !(self.pointer.ui_captured && state == ElementState::Released) {
+    fn release_ui_capture(&mut self, state: ElementState, button: MouseButton) -> bool {
+        if !(self.pointer.ui_captured == Some(button) && state == ElementState::Released) {
             return false;
         }
         let _ = self.dispatch_ui_pointer(UiPointer::Cancel);
-        self.pointer.ui_captured = false;
+        self.pointer.ui_captured = None;
         self.pointer.ui_hovering = false;
         self.pointer.ui_cursor = None;
         self.chrome_cursor();
@@ -739,7 +756,7 @@ impl AttachedWindow {
                     y: point.y as f32,
                     delta_y,
                 });
-                self.pointer.ui_cursor = Some(ui_cursor_icon(result.cursor));
+                self.pointer.ui_cursor = result.consumed.then(|| ui_cursor_icon(result.cursor));
                 self.chrome_cursor();
             }
             return Ok(());

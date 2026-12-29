@@ -13,6 +13,7 @@ pub struct UiMedia(Rc<Media>);
 #[derive(Default)]
 struct Media {
     scale: Cell<f32>,
+    reduced_motion: Cell<bool>,
     cache: OnceCell<ImageCache>,
     images: RefCell<Vec<Image>>,
     icons: RefCell<Vec<(String, OwnedIcon)>>,
@@ -26,6 +27,20 @@ struct Player {
 }
 
 impl UiMedia {
+    pub fn reduced_motion(&self) -> bool {
+        self.0.reduced_motion.get()
+    }
+
+    pub(crate) fn set_reduced_motion(&self, reduced: bool) {
+        self.0.reduced_motion.set(reduced);
+    }
+
+    pub fn discard_frame(&self) {
+        self.0.images.borrow_mut().clear();
+        self.0.next.set(0);
+        self.0.players.borrow_mut().clear();
+    }
+
     pub(crate) fn begin(&self, scale: f32) {
         self.0.scale.set(scale);
         self.0.images.borrow_mut().clear();
@@ -93,7 +108,7 @@ impl UiMedia {
 
     pub(crate) fn step(&self, now: f64) -> bool {
         for player in self.0.players.borrow().iter() {
-            player.control.step(now, false, true);
+            player.control.step(now, self.reduced_motion(), true);
         }
         let mut images = self.0.images.borrow_mut();
         let before = images.len();
@@ -103,11 +118,12 @@ impl UiMedia {
 
     pub(crate) fn active(&self) -> bool {
         !self.0.images.borrow().is_empty()
-            || self
-                .0
-                .players
-                .borrow()
-                .iter()
-                .any(|p| p.control.is_playing())
+            || !self.reduced_motion()
+                && self
+                    .0
+                    .players
+                    .borrow()
+                    .iter()
+                    .any(|p| p.control.is_playing() && !p.control.is_completed())
     }
 }

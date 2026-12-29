@@ -69,6 +69,7 @@ fn render_sidebar(state: &UiState) -> laztty_render::El {
         state.request_scroll_into_view(key);
     }
     if let Some(message) = outcome.error {
+        state.media.discard_frame();
         let mut shared = host.shared.borrow_mut();
         if outcome.fatal {
             shared.failures = shared.failures.saturating_add(1);
@@ -158,6 +159,9 @@ impl AttachedWindow {
         if self.sidebar_active {
             let state = SidebarHost::ui_state(Rc::clone(&self.sidebar_shared));
             self.visual.renderer.set_ui(Some(state));
+            self.visual
+                .renderer
+                .set_ui_reduced_motion(!self.animations_enabled);
             self.place_sidebar_ui();
         } else {
             self.cancel_ui_pointer_state();
@@ -257,6 +261,10 @@ impl AttachedWindow {
                 self.mark_sidebar_dirty();
             }
             self.window.request_redraw();
+            // A callback can close the sidebar and cancel capture during dispatch.
+            if !self.sidebar_active || self.visual.renderer.sidebar_width_for(self.size.0) == 0 {
+                return UiPointerResult::default();
+            }
         }
         result
     }
@@ -754,6 +762,12 @@ config({
                 break;
             }
         }
+        renderer.set_ui_reduced_motion(true);
+        renderer.render_rgba(&frame).unwrap();
+        assert!(renderer.ui_deadline().is_none());
+        renderer.set_ui_reduced_motion(false);
+        renderer.render_rgba(&frame).unwrap();
+        assert!(renderer.ui_deadline().is_some());
         let guard = cfg.shell_handlers.callback_guard();
         renderer.ui_pointer(UiPointer::Down { x: 16., y: 16. });
         renderer.ui_pointer(UiPointer::Up { x: 16., y: 16. });

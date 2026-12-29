@@ -141,6 +141,8 @@ impl UiLayer {
         CREATED.with(|count| count.set(count.get() + 1));
         let mut runtime = Runtime::new(state, ui_view, (1.0, 1.0), Env::new(true, 1.0));
         runtime.set_transparent(true);
+        runtime.core_mut().set_autoscroll_enabled(false);
+        runtime.set_system_reduced_motion(runtime.state.media.reduced_motion());
         let mut pipeline = RuneRenderer::new(device, format);
         // The generic shader can occupy WARP for seconds on its first draw.
         if device.adapter_info().device_type == rune_gpu::DeviceType::Cpu {
@@ -505,6 +507,17 @@ impl Renderer {
     pub fn set_ui(&mut self, state: Option<UiState>) {
         self.ui_layer = None;
         self.ui = state;
+    }
+
+    pub fn set_ui_reduced_motion(&mut self, reduced: bool) {
+        if let Some(state) = &self.ui {
+            state.media.set_reduced_motion(reduced);
+        }
+        if let Some(layer) = &mut self.ui_layer {
+            layer.runtime.state.media.set_reduced_motion(reduced);
+            layer.runtime.set_system_reduced_motion(reduced);
+            layer.dirty = true;
+        }
     }
 
     /// Show the UI layer at a physical rectangle, or hide it while retaining resources.

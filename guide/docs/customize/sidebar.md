@@ -169,6 +169,8 @@ export const Header = () => (
 );
 ```
 
+`virtualList` は行の内容を再利用します。件数が同じままタイトルや選択が変わるときは `version` を更新するか、`rowVersions` で変更した行を示してください。継続して再生する `lottie` は、行の再利用で再生位置が失われることがあるためリストの外に置いてください。
+
 `src` に SVG 文字列を返す TS 関数を渡す場合は `src={makeIcon()}` と書きます。npm の素材を使う場合は、使う SVG を設定フォルダー内に書き出すか、依存を含む TS/JS モジュールを事前にまとめて相対パスで import します。設定 VM には Node.js のパッケージ解決、React、ブラウザー DOM はありません。
 
 自分の画像を使うには `import logo from "./logo.svg";` で上の `const logo` を置き換えます。写真を加えるなら `import photo from "./avatar.png";` で読み込み、`<image src={photo} size={24} fit="cover" radius={12} />` と書きます。

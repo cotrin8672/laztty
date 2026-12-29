@@ -665,6 +665,10 @@ impl ShellHandlers {
                     scroll: None,
                 };
             };
+            runtime_ref
+                .loaded
+                .script
+                .set_reduced_motion(media.reduced_motion());
             runtime_ref.loaded.state.borrow_mut().media = media.clone();
             runtime_ref.loaded.state.borrow_mut().clear_pending_scroll();
             let _guard = CallGuard::new(&runtime_ref.loaded.state);
@@ -1181,7 +1185,7 @@ return (orig, runResult) => {
     if (!obj || typeof obj !== "object") return obj;
     const hasPress = typeof obj.onPress === "function";
     const hasMiddle = typeof obj.onMiddlePress === "function";
-    const hasHover = typeof obj.onHover === "function";
+    const callbacks = ["onHover", "onDrag", "onScroll", "onVisibleRows", "onLink"];
     const hasScroll = Object.prototype.hasOwnProperty.call(obj, "scrollIntoView");
     const align = obj.textAlign === "left" ? "start" : obj.textAlign === "right" ? "end" : obj.textAlign;
     if (hasScroll && obj.key !== undefined && obj.key !== null) {
@@ -1199,12 +1203,12 @@ return (orig, runResult) => {
         if (requested === keyText) requested = null;
       }
     }
-    if (!hasPress && !hasMiddle && !hasHover && !hasScroll && align === obj.textAlign) return obj;
+    if (!hasPress && !hasMiddle && !hasScroll && align === obj.textAlign && !callbacks.some(k => typeof obj[k] === "function")) return obj;
     const copy = {};
     for (const k in obj) copy[k] = obj[k];
     if (hasPress) copy.onPress = wrapPress(obj.onPress);
     if (hasMiddle) copy.onMiddlePress = wrapPress(obj.onMiddlePress);
-    if (hasHover) copy.onHover = wrapHover(obj.onHover);
+    for (const k of callbacks) if (typeof obj[k] === "function") copy[k] = wrapHover(obj[k]);
     if (hasScroll) delete copy.scrollIntoView;
     if (align !== obj.textAlign) copy.textAlign = align;
     return copy;
