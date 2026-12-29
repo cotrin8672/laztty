@@ -1983,6 +1983,27 @@ config({ sidebar: { render: () => { throw new Error("boom"); } } });
 }
 
 #[test]
+fn sidebar_media_imports_are_values_and_watchable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.tsx");
+    let svg = dir.path().join("icon.svg");
+    let png = dir.path().join("image.png");
+    std::fs::write(&svg, "<svg>\"'</svg>").unwrap();
+    std::fs::write(&png, [0, 255, 1]).unwrap();
+    let source = r#"
+import logo from "./icon.svg";
+import picture from "./image.png";
+import { config } from "laztty";
+if (logo !== "<svg>\"'</svg>" || picture !== "data:image/png;base64,AP8B") throw Error("incorrect import");
+config({sidebar:{render:()=> <text>ok</text>}});
+"#;
+    let cfg = evaluate(&path, source).unwrap();
+    assert!(cfg.shell_handlers.render_sidebar().error.is_none());
+    let paths = super::load::recovery_watch_paths(&path, source);
+    assert!(paths.contains(&svg) && paths.contains(&png));
+}
+
+#[test]
 fn sidebar_configuration_validates_width_and_render_function() {
     let path = Path::new("sidebar-config.tsx");
     let cfg = evaluate(

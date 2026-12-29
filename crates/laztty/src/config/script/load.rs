@@ -242,6 +242,12 @@ impl<'a> ScanState<'a> {
         };
         let stripped = imported.trim_start_matches('\u{feff}').to_owned();
         let module_name = normalize_extension(&found);
+        if self.sources.get(&module_name).is_some() {
+            self.record_error(anyhow!(
+                "configuration module name collision: {module_name}"
+            ));
+            return;
+        }
         let normalized = normalize_imports(&stripped, &module_name);
         self.imported_names
             .insert(key.clone(), (spec.to_owned(), module_name.clone()));
@@ -331,6 +337,20 @@ fn read_import_file(file_path: &Path, real: &Path) -> Result<String> {
             file_path.display()
         ));
     }
+    if let Some(mime) = file_path.to_str().and_then(asset_mime) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let value = if mime == "image/svg+xml" {
+            String::from_utf8(bytes)?
+                .trim_start_matches('\u{feff}')
+                .to_owned()
+        } else {
+            format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+        };
+        return Ok(format!(
+            "export default {};",
+            serde_json::to_string(&value)?
+        ));
+    }
     String::from_utf8(bytes).map_err(|cause| {
         read_error(
             file_path,
@@ -403,6 +423,18 @@ fn ends_with_ci(value: &str, suffix: &str) -> bool {
     strip_suffix_ci(value, suffix).is_some()
 }
 
+fn asset_mime(path: &str) -> Option<&'static str> {
+    [
+        (".svg", "image/svg+xml"),
+        (".png", "image/png"),
+        (".jpg", "image/jpeg"),
+        (".jpeg", "image/jpeg"),
+        (".webp", "image/webp"),
+    ]
+    .into_iter()
+    .find_map(|(ext, mime)| ends_with_ci(path, ext).then_some(mime))
+}
+
 fn is_script_path(path: &str) -> bool {
     [".js", ".jsx", ".tsx", ".json"]
         .iter()
@@ -428,6 +460,9 @@ const SUFFIXES: [&str; 13] = [
 
 fn candidate_paths(base: &str) -> Vec<String> {
     let mut candidates = Vec::new();
+    if asset_mime(base).is_some() {
+        return vec![base.to_owned()];
+    }
     if is_script_path(base) {
         candidates.push(base.to_owned());
     }
@@ -449,9 +484,10 @@ fn candidate_paths(base: &str) -> Vec<String> {
 }
 
 fn find_file(folder: &Path, base: &str) -> Option<String> {
-    candidate_paths(base)
-        .into_iter()
-        .find(|candidate| is_script_path(candidate) && folder.join(candidate).is_file())
+    candidate_paths(base).into_iter().find(|candidate| {
+        (asset_mime(candidate).is_some() || is_script_path(candidate))
+            && folder.join(candidate).is_file()
+    })
 }
 
 fn path_key(path: &Path) -> String {
@@ -492,6 +528,9 @@ fn path_starts_with(path: &Path, base: &Path) -> bool {
 }
 
 fn normalize_extension(name: &str) -> String {
+    if asset_mime(name).is_some() {
+        return format!("{name}.ts");
+    }
     for suffix in [".tsx", ".jsx", ".json", ".ts", ".js"] {
         if let Some(stem) = strip_suffix_ci(name, suffix) {
             return format!("{stem}{suffix}");

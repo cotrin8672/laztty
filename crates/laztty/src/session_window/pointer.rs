@@ -540,13 +540,18 @@ impl AttachedWindow {
     }
 
     fn sidebar_button(&mut self, state: ElementState, button: MouseButton) {
-        if button != MouseButton::Left {
+        if !matches!(button, MouseButton::Left | MouseButton::Middle) {
             return;
         }
         if state == ElementState::Pressed {
             self.blur_surface();
         }
         let event = match (state, self.pointer.position) {
+            (_, Some(point)) if button == MouseButton::Middle => UiPointer::Middle {
+                x: point.x as f32,
+                y: point.y as f32,
+                down: state == ElementState::Pressed,
+            },
             (ElementState::Pressed, Some(point)) => UiPointer::Down {
                 x: point.x as f32,
                 y: point.y as f32,
