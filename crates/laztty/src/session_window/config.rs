@@ -177,9 +177,6 @@ impl AttachedWindow {
             self.window.set_decorations(!new.resize_only);
         }
         apply_render_options(&mut self.visual.renderer, &new);
-        self.visual
-            .renderer
-            .set_sidebar_columns(new.sidebar_width.unwrap_or(0));
         new.shell_handlers
             .set_waker(Some(Self::script_waker(&self.output_proxy)));
         new.shell_handlers.set_view(self.script_view.clone());
@@ -220,7 +217,7 @@ impl AttachedWindow {
         }
         self.options.palette = self.options.theme.theme(appearance).palette();
         self.apply_session_config(&self.options, true)?;
-        apply_render_options(&mut self.visual.renderer, &self.options);
+        crate::gui::apply_render_palette(&mut self.visual.renderer, &self.options);
         if let Some(scene) = &mut self.scene {
             scene.clear_waiting();
         }
