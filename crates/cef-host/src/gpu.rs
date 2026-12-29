@@ -47,8 +47,13 @@ pub fn shutdown() {
 
 pub fn forget(page: u64) {
     BRIDGE.with_borrow_mut(|bridge| {
-        if let Some(bridge) = bridge {
-            bridge.targets.remove(&page);
+        let Some(bridge) = bridge else { return };
+        // Drop the shared texture before flushing. Remaining pages may all be
+        // hidden, so there may be no later paint to submit deferred releases.
+        let removed = bridge.targets.remove(&page).is_some();
+        if removed {
+            // SAFETY: the CEF UI thread owns this immediate context.
+            unsafe { bridge.context.Flush() };
         }
     });
 }
