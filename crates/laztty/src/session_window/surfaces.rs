@@ -1,5 +1,6 @@
 //! Per-attachment browser pages. Snapshots carry registration and layout,
 //! while only a successfully presented frame can publish new input targets.
+mod cache;
 mod input;
 mod layout;
 mod protocol;
@@ -24,6 +25,7 @@ struct Page {
     generation: u64,
     view: WebView,
     projected: bool,
+    hidden_since: Option<Instant>,
 }
 
 impl Page {
@@ -112,25 +114,6 @@ impl AttachedWindow {
     pub(super) fn sync_surfaces(&mut self, next: &Scene) {
         // Every delivered surface uses the same fail-closed offline controller,
         // including a surface from an authenticated SSH-share attachment.
-        let mounted: HashSet<_> = next.surfaces.iter().map(|s| (s.pane, s.id)).collect();
-        let mut removed: Vec<_> = self
-            .visual
-            .surfaces
-            .pages
-            .keys()
-            .copied()
-            .filter(|id| !mounted.contains(id))
-            .collect();
-        // The last removal decides whether the host is reusable. A batch
-        // that painted any page must not depend on HashMap iteration order.
-        removed.sort_unstable_by_key(|id| self.visual.surfaces.pages[id].view.has_painted());
-        for id in removed {
-            self.close_surface(id);
-        }
-        self.visual
-            .surfaces
-            .failed
-            .retain(|id| mounted.contains(id));
         let visible: HashSet<_> = next
             .surfaces
             .iter()
@@ -141,6 +124,11 @@ impl AttachedWindow {
             })
             .map(|surface| (surface.pane, surface.id))
             .collect();
+        self.reconcile_pages(next, &visible);
+        self.visual
+            .surfaces
+            .failed
+            .retain(|id| visible.contains(id));
         for surface in &next.surfaces {
             let id = (surface.pane, surface.id);
             if self.visual.surfaces.pages.contains_key(&id)
@@ -150,17 +138,7 @@ impl AttachedWindow {
                 continue;
             }
             if self.visual.surfaces.pages.len() >= laztty_webview_protocol::MAX_PAGES {
-                let Some((&victim, _)) = self
-                    .visual
-                    .surfaces
-                    .pages
-                    .iter()
-                    .filter(|(id, _)| !visible.contains(*id))
-                    .min_by_key(|(_, page)| page.generation)
-                else {
-                    break;
-                };
-                self.close_surface(victim);
+                break;
             }
             if let Err(error) = self.open_surface(id, surface) {
                 self.surface_failed(id, error);
@@ -187,6 +165,7 @@ impl AttachedWindow {
             generation,
             view,
             projected: false,
+            hidden_since: None,
         };
         page.send(
             &self.client,
@@ -201,7 +180,7 @@ impl AttachedWindow {
         Ok(())
     }
 
-    fn close_surface(&mut self, id: Id) {
+    fn release_surface_input(&mut self, id: Id) {
         if self.visual.surfaces.focused == Some(id) {
             self.blur_surface();
         }
@@ -212,6 +191,10 @@ impl AttachedWindow {
             .surfaces
             .targets
             .retain(|target| target.id != id);
+    }
+
+    fn close_surface(&mut self, id: Id) {
+        self.release_surface_input(id);
         if let Some(page) = self.visual.surfaces.pages.remove(&id) {
             let _ = page.send(&self.client, id, PageAction::Closed);
             self.visual.surfaces.invalidate_order();

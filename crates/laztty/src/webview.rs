@@ -150,6 +150,16 @@ impl WebView {
         self.painted.is_some()
     }
 
+    // A resize can leave the previous texture in use until a new paint.
+    pub fn retained_pixels(&self) -> usize {
+        [self.opened, self.painted]
+            .into_iter()
+            .flatten()
+            .map(|size| size.width as usize * size.height as usize)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn needs_upload(&self) -> bool {
         self.overlay.needs_bgra_upload()
     }

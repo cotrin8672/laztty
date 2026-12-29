@@ -38,6 +38,8 @@ impl AttachedWindow {
             }
             PagePush::Asset { .. } => {}
             PagePush::Closed => {
+                tracing::debug!(target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,
+                    page = page.generation, hidden = page.hidden_since.is_some(), "CEF document removed");
                 self.close_surface(id);
                 self.visual.surfaces.failed.insert(id);
             }
@@ -55,7 +57,9 @@ impl AttachedWindow {
                 continue;
             };
             let before = page.view.placement();
-            pixels_only &= !page.view.needs_upload();
+            // A hidden texture lost on a device reset can be uploaded only
+            // when it is shown again. Keep draining its broker replies.
+            pixels_only &= before.is_none() || !page.view.needs_upload();
             if let Err(error) = page.view.poll() {
                 pixels_only = false;
                 self.surface_failed(id, error);
