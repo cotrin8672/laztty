@@ -27,6 +27,8 @@ pub(crate) mod test_support;
 #[cfg(all(test, feature = "gpu-audit"))]
 mod trial;
 mod ui_layer;
+mod ui_media;
+pub use ui_media::UiMedia;
 
 pub use chrome_shapes::ChromeShape;
 pub use cursor_animation::CursorAnimation;
@@ -38,6 +40,8 @@ pub use layers::{
 };
 pub use laztty_geometry::GridPlacement;
 pub use paint::PaintRequest;
+/// Rune primitives for TypeScript sidebar host nodes.
+pub use rune as ui;
 pub use rune::{Color, Cursor as UiCursor, El, Spring, TextStyle};
 pub use rune::{col, text};
 pub use ui_layer::{UiPlacement, UiPointer, UiPointerResult, UiState};
