@@ -352,6 +352,18 @@ declare module "laztty" {
        */
       startMaximized?: boolean;
       /**
+       * GUI と同時に CEF ホストを起動する。
+       * @defaultValue false
+       * 反映: 起動時のみ
+       */
+      webviewPrewarm?: boolean;
+      /**
+       * 最後のページを閉じてからホストを保持する秒数。0〜300 の整数。
+       * @defaultValue 30
+       * 反映: 各ウィンドウの起動・再読み込み時
+       */
+      webviewKeepAliveSeconds?: number;
+      /**
        * 分割・カーソル・履歴スクロール・タイトルバーのアニメーション。
        * "system" は Windows の設定に従う。"off" は laztty だけ無効にする。
        * @defaultValue "system"

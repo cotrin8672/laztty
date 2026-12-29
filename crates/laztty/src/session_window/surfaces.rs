@@ -13,7 +13,10 @@ use crate::{
 use anyhow::Result;
 use layout::Target;
 use laztty_render::WebViewLayer;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 type Id = (u64, u64);
 
@@ -38,6 +41,9 @@ impl Page {
 pub(super) struct Surfaces {
     pages: HashMap<Id, Page>,
     broker: Option<Broker>,
+    // A prewarmed host is pinned until first use. Only an actual last
+    // page removal starts the bounded reuse interval.
+    idle_since: Option<Instant>,
     pub(super) pressed: super::keyboard::PageKeys,
     generation: u64,
     failed: HashSet<Id>,
@@ -50,6 +56,31 @@ pub(super) struct Surfaces {
 }
 
 impl Surfaces {
+    pub(super) fn new(broker: Option<Broker>) -> Self {
+        Self {
+            broker,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn browser_timer(&mut self, now: Instant, seconds: u16) -> Option<Instant> {
+        let since = self.idle_since?;
+        let deadline = since + Duration::from_secs(u64::from(seconds));
+        if now < deadline {
+            return Some(deadline);
+        }
+        self.idle_since = None;
+        self.broker = None;
+        None
+    }
+
+    fn discard_failed_standby(&mut self) {
+        if self.pages.is_empty() && self.broker.as_ref().is_some_and(Broker::exited) {
+            self.idle_since = None;
+            self.broker = None;
+        }
+    }
+
     pub(super) fn captured(&self) -> bool {
         self.buttons != 0 && self.focused.is_some()
     }
@@ -69,6 +100,13 @@ impl Surfaces {
 }
 
 impl AttachedWindow {
+    pub(crate) fn start_browser(proxy: &winit::event_loop::EventLoopProxy<Wake>) -> Broker {
+        let proxy = proxy.clone();
+        Broker::start(move || {
+            let _ = proxy.send_event(Wake::WebView);
+        })
+    }
+
     pub(super) fn sync_surfaces(&mut self, next: &Scene) {
         // Every delivered surface uses the same fail-closed offline controller,
         // including a surface from an authenticated SSH-share attachment.
@@ -127,12 +165,16 @@ impl AttachedWindow {
 
     fn open_surface(&mut self, id: Id, surface: &Surface) -> Result<()> {
         let overlay = self.visual.renderer.add_terminal_webview()?;
-        let broker = self.visual.surfaces.broker.get_or_insert_with(|| {
-            let proxy = self.output_proxy.clone();
-            Broker::start(move || {
-                let _ = proxy.send_event(Wake::WebView);
-            })
-        });
+        self.visual.surfaces.discard_failed_standby();
+        // The open event can precede the timer after a delayed wake.
+        self.visual
+            .surfaces
+            .browser_timer(Instant::now(), self.options.webview_keep_alive_seconds);
+        let broker = self
+            .visual
+            .surfaces
+            .broker
+            .get_or_insert_with(|| Self::start_browser(&self.output_proxy));
         self.visual.surfaces.generation += 1;
         let generation = self.visual.surfaces.generation;
         let view = WebView::new(broker.clone(), generation, overlay, surface)?;
@@ -148,6 +190,7 @@ impl AttachedWindow {
                 request: generation,
             },
         )?;
+        self.visual.surfaces.idle_since = None;
         self.visual.surfaces.pages.insert(id, page);
         crate::logging::webview_bootstrap(&surface.instance, "gui_controller_requested");
         Ok(())
@@ -168,14 +211,23 @@ impl AttachedWindow {
             let _ = page.send(&self.client, id, PageAction::Closed);
             self.visual.surfaces.invalidate_order();
             self.window.request_redraw();
-        }
-        if self.visual.surfaces.pages.is_empty() {
-            self.visual.surfaces.broker = None;
+            if self.visual.surfaces.pages.is_empty() {
+                // Do not repeatedly reuse a stalled host if a page never painted.
+                if page.view.has_painted() && self.options.webview_keep_alive_seconds != 0 {
+                    self.visual.surfaces.idle_since = Some(Instant::now());
+                } else {
+                    self.visual.surfaces.broker = None;
+                }
+            }
         }
     }
 
     fn surface_failed(&mut self, id: Id, error: anyhow::Error) {
         self.close_surface(id);
+        if self.visual.surfaces.pages.is_empty() {
+            self.visual.surfaces.broker = None;
+            self.visual.surfaces.idle_since = None;
+        }
         self.visual.surfaces.failed.insert(id);
         tracing::warn!(?id, "Orzma CEF: {error:#}");
         self.show_notice(format!("Orzma CEF: {}", error.root_cause()));

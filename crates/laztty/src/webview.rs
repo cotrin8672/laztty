@@ -146,6 +146,10 @@ impl WebView {
         Ok(())
     }
 
+    pub fn has_painted(&self) -> bool {
+        self.painted.is_some()
+    }
+
     pub fn needs_upload(&self) -> bool {
         self.overlay.needs_bgra_upload()
     }

@@ -176,7 +176,7 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(windows, case, output, report, *, hosted, unicode, keyboard=False):
+def probe(windows, case, output, report, *, hosted, unicode, prewarm=False, keyboard=False):
     aligned = use_hosted_cursor_alignment(hosted)
     brokers = {}
 
@@ -237,15 +237,33 @@ def probe(windows, case, output, report, *, hosted, unicode, keyboard=False):
         report.setdefault("placements", {})[name] = locations
         return locations
 
-    def removed(name, color):
+    def removed(name, color, retain=False):
         for label, window in windows.items():
             window.until(lambda: not bounds(window.capture(), color), f"{label} {name}")
             require_no_modal(window)
+        if retain:
+            if not all(p.is_running() and path.is_dir() for p, path in brokers.values()):
+                raise RuntimeError("Last page deletion terminated a retained broker")
+            return
         windows["owner"].until(
             lambda: all(not p.is_running() and not path.exists() for p, path in brokers.values())
             and not private_webviews(case), f"{name}: private browser and profile removed",
         )
         brokers.clear()
+        report["browser_closed"] = True
+
+    if prewarm:
+        for label, window in windows.items():
+            def ready():
+                try:
+                    return bool(cef_broker(window, case)[0].children())
+                except RuntimeError:
+                    return False
+            window.until(ready, f"{label} prewarmed browser")
+            brokers[label] = cef_broker(window, case)
+        report["cef_pids"] = {"prewarm": {k: p.pid for k, (p, _) in brokers.items()}}
+    elif private_webviews(case):
+        raise RuntimeError("CEF started before the first page with prewarm disabled")
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
     mounted = shown("page", 0, (3, 3, 22, 7))
@@ -303,12 +321,12 @@ def probe(windows, case, output, report, *, hosted, unicode, keyboard=False):
             if not bounds(windows["ssh_guest"].capture(), PAGE):
                 raise RuntimeError("The owner's in-page click changed the guest's private WebView")
     send(2, "deleted", ["i=3;OK"])
-    removed("deleted page removed", TYPED if aligned or keyboard else CLICKED)
-    report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
+    removed("deleted page removed", TYPED if aligned or keyboard else CLICKED, retain=unicode)
+    report.update(no_modal=True, rendered=True, page_click=True, deleted=True)
 
     if unicode:
         registered = send(3, "virtual-template", ["i=700,e=T,U=1;OK", "i=4,p=1;OK"])
-        if any(bounds(frame, PAGE) for frame in registered.values()) or private_webviews(case):
+        if any(bounds(frame, PAGE) for frame in registered.values()):
             raise RuntimeError("A virtual Orzma template rendered before its marker cells arrived")
         send(4, "unicode-markers", [])
         pages = shown("unicode-page", 4, (4, 2, 4, 2))
@@ -342,8 +360,12 @@ def probe(windows, case, output, report, *, hosted, unicode, keyboard=False):
             # All eight cells must retain the clicked DOM, including the gap.
             check_cells(label, "restored", CLICKED, False)
         report["unicode_partial_overwrite"] = True
+        deleting = time.monotonic()
         send(7, "unicode-deleted", ["i=4;OK"])
         removed("Unicode-marker page removed", CLICKED)
+        report["cleanup_seconds"] = time.monotonic() - deleting
+        if report["cleanup_seconds"] < 3.9:
+            raise RuntimeError("Retained broker exited before the four-second deadline")
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
 
 
@@ -417,7 +439,7 @@ def run(args, output, case, report, *, ssh_share):
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
-
+  window: {{ webviewPrewarm: {json.dumps(args.prewarm)}, webviewKeepAliveSeconds: {4 if args.unicode else 0} }},
   script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
@@ -475,7 +497,7 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
                 probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode,
-                      keyboard=args.keyboard)
+                      keyboard=args.keyboard, prewarm=args.prewarm)
                 evidence = application_parent_evidence(case)
                 print("application_parent", json.dumps(evidence), flush=True)
                 if args.hosted and evidence["integrity"] != "S-1-16-12288":
@@ -493,6 +515,7 @@ def main():
     parser.add_argument("--bridge-fixture", type=Path, help="prebuilt test-only SSH relay executable")
     parser.add_argument("--hosted", action="store_true",
                         help="use the existing hosted-only native cursor alignment")
+    parser.add_argument("--prewarm", action="store_true")
     parser.add_argument("--keyboard", action="store_true",
                         help="exercise rapid page typing and F6 routing on an inactive desktop")
     parser.add_argument("--unicode", action="store_true",

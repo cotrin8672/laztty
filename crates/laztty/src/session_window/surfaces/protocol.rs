@@ -45,6 +45,7 @@ impl AttachedWindow {
     }
 
     pub(in crate::session_window) fn poll_surfaces(&mut self) -> Result<()> {
+        self.visual.surfaces.discard_failed_standby();
         // Never commit a pending layout or a partially presented terminal frame
         // separately from its hit targets. Only pixels may change on this path.
         let mut pixels_only = !self.retrying_present && !self.visual.renderer.composition_pending();

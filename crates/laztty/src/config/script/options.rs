@@ -473,6 +473,8 @@ struct WindowConfig {
     cols: Option<i64>,
     rows: Option<i64>,
     start_maximized: Option<bool>,
+    webview_prewarm: Option<bool>,
+    webview_keep_alive_seconds: Option<i64>,
     motion: Option<String>,
     decorations: Option<String>,
     backdrop: Option<String>,
@@ -554,6 +556,8 @@ struct WindowPatch {
     cols: Option<u16>,
     rows: Option<u16>,
     start_maximized: Option<bool>,
+    webview_prewarm: Option<bool>,
+    webview_keep_alive_seconds: Option<u16>,
     disable_motion: bool,
     decorations: Option<Decorations>,
     backdrop: Option<Backdrop>,
@@ -734,6 +738,15 @@ fn convert_window(config: WindowConfig) -> Result<WindowPatch> {
         cols,
         rows,
         start_maximized: config.start_maximized,
+        webview_prewarm: config.webview_prewarm,
+        webview_keep_alive_seconds: config
+            .webview_keep_alive_seconds
+            .map(|s| {
+                u16::try_from(s).ok().filter(|s| *s <= 300).ok_or_else(|| {
+                    anyhow::anyhow!("window.webviewKeepAliveSeconds must be between 0 and 300")
+                })
+            })
+            .transpose()?,
         disable_motion: parse_policy(config.motion.as_deref(), "window.motion", "system", "off")?,
         decorations: parse_decorations(config.decorations)?,
         backdrop: parse_backdrop(config.backdrop)?,
@@ -983,6 +996,10 @@ impl ConfigBuilder {
             config.initial_cols = window.cols.unwrap_or(80);
             config.initial_rows = window.rows.unwrap_or(25);
             config.start_maximized = window.start_maximized.unwrap_or(true);
+            config.webview_prewarm = window.webview_prewarm.unwrap_or(false);
+            if let Some(seconds) = window.webview_keep_alive_seconds {
+                config.webview_keep_alive_seconds = seconds;
+            }
             config.disable_motion = window.disable_motion;
             config.window_decorations = window.decorations.unwrap_or(Decorations::Resize);
             config.win32_system_backdrop = window.backdrop.unwrap_or(Backdrop::Acrylic);

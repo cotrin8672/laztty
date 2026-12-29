@@ -137,6 +137,7 @@ impl AttachedWindow {
         mut client: SessionClient,
         proxy: &EventLoopProxy<Wake>,
         ime_gate: std::rc::Rc<LeaderImeGate>,
+        prewarmed: Option<crate::webview::Broker>,
     ) -> Result<Self> {
         let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
         let queued = Arc::new(AtomicBool::new(false));
@@ -183,7 +184,7 @@ impl AttachedWindow {
             config: config::Config::watch(&options, proxy),
             modal: Default::default(),
             visual: VisualHost {
-                surfaces: Default::default(),
+                surfaces: surfaces::Surfaces::new(prewarmed),
                 renderer,
             },
             window,
@@ -752,6 +753,9 @@ impl AttachedWindow {
             common,
             self.config.deadline,
             wheel_deadline,
+            self.visual
+                .surfaces
+                .browser_timer(now, self.options.webview_keep_alive_seconds),
             self.software_retry,
             self.selection_timer(now),
             self.notice.as_ref().map(|(_, deadline)| *deadline),

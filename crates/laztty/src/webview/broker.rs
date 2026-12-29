@@ -107,6 +107,9 @@ impl Broker {
         });
         broker
     }
+    pub(crate) fn exited(&self) -> bool {
+        self.inbox.lock().unwrap().error.is_some()
+    }
     pub(super) fn send(&self, id: u64, command: Command, body: Vec<u8>) -> Result<()> {
         if matches!(command, Command::Open { .. }) {
             self.inbox.lock().unwrap().pages.insert(id, None);

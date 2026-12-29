@@ -657,6 +657,8 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "cols",
             "rows",
             "startMaximized",
+            "webviewPrewarm",
+            "webviewKeepAliveSeconds",
             "motion",
             "decorations",
             "backdrop",
