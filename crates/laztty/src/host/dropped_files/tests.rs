@@ -290,7 +290,6 @@ impl NativeDropTest {
             options,
             || Ok(client),
             self.proxy.clone(),
-            Default::default(),
         )?;
         let target = dispatch
             .file_drop_target

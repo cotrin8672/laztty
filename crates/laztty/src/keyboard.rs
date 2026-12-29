@@ -256,7 +256,7 @@ impl Keyboard {
         false
     }
 
-    pub fn push_key(&mut self, event: KeyEvent, mods: Modifiers, skip_late_text: bool) {
+    pub fn push_key(&mut self, event: KeyEvent, mods: Modifiers) {
         // Rune's winit also exposes bare or delayed WM_CHAR as a key event.
         // The native message already supplied its text and repeat count.
         if event.physical_key
@@ -287,14 +287,13 @@ impl Keyboard {
             mods,
             matches!(event.logical_key, WinitKey::Dead(_)),
             event.text_with_all_modifiers().is_some() || event.text.is_some(),
-            skip_late_text,
         );
         if let Some(Pending::Key(key)) = self.pending.iter_mut().find(
             |item| matches!(item, Pending::Key(key) if key.event.is_none() && key.scan == scan),
         ) {
             key.mods = mods;
             key.active = false;
-            key.wait_text = !skip_late_text && (late || key.foreign_text);
+            key.wait_text = late || key.foreign_text;
             key.event = Some(event);
         } else {
             // SAFETY: `MapVirtualKeyW` takes only value arguments.

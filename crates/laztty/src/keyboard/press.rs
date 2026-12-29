@@ -212,7 +212,6 @@ pub(super) fn should_wait_for_text(
     mods: Modifiers,
     is_dead: bool,
     has_text: bool,
-    skip_late_text: bool,
 ) -> bool {
-    !skip_late_text && scan != 0 && printable && (!mods.ctrl || mods.alt) && !is_dead && !has_text
+    scan != 0 && printable && (!mods.ctrl || mods.alt) && !is_dead && !has_text
 }

@@ -38,7 +38,7 @@ git worktree add --no-track -b codex/rune-window ../laztty-rune-window origin/de
 
 ### PR 2 の保留条件
 
-1. W1（LeaderImeGate の変換前メッセージフック）が上流にないため、PR 2 は作成しない。`rune-window` へ移行する場合は、まず上流のフックまたは同等の公開 API を合意・検証する。
+1. W1（leader 待ちに IME へキーを渡さない処理）は、変換前フックの代わりに leader 中だけ IME を外す回避策を試作中（[互換性調査](compatibility.md#w1--メッセージ変換前の-ime-制御)）。日本語 IME の実機確認で通るまで PR 2 は作成しない。通らなければ上流のフックまたは同等の公開 API を合意・検証する。
 2. 再開時は `crates/laztty/Cargo.toml` の `client` だけで `rune-window`（Windows）を有効化し、イベントループ・Wake・HWND・テストホストをまとめて置換。PR 1 と異なる Rune SHA が必要なら先に G1–G3 を再実施する。`rune-transfer` は HWND・Unicode・競合・空文字クリアの既存試験条件を満たす場合に採用する。UI クロームの `El` 化は別提案にする。
 
 **戻し方**：未統合なら該当 PR と後続を止める。統合後の入力回帰は PR 2、描画回帰は PR 1 まで依存の逆順に revert PR を作る。manifest・lock・更新規則・試験を同じ版に揃える。公開版の修正は混ぜない。
