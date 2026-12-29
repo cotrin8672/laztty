@@ -274,7 +274,7 @@ fn imports_strip_a_utf8_bom_but_keep_raw_content_for_change_detection() {
     let source = "import { size } from \"./colors\";";
     let (sources, files) = load_sources(&entry, source).unwrap();
     assert_eq!(sources.get("colors.ts").unwrap(), "export const size = 17;");
-    assert_eq!(files[1].1, "\u{feff}export const size = 17;");
+    assert_eq!(files[1].1, "\u{feff}export const size = 17;".as_bytes());
 }
 
 #[test]

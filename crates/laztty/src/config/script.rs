@@ -1504,7 +1504,7 @@ fn build_loaded(
     }
 }
 
-type LoadedConfig = (Config, Vec<(PathBuf, String)>);
+type LoadedConfig = (Config, crate::config::ConfigFiles);
 
 pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<PathBuf>) {
     let (loaded_sources, watch) = load::load_sources_with_watch(path, source);

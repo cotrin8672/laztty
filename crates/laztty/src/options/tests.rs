@@ -781,6 +781,25 @@ fn config_source_precedence_and_reload_preserve_cli_overrides() {
 }
 
 #[test]
+fn imported_assets_are_compared_with_their_original_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("laztty.ts");
+    let svg = dir.path().join("icon.svg");
+    let png = dir.path().join("icon.png");
+    std::fs::write(&svg, "<svg/>").unwrap();
+    std::fs::write(&png, [0x89, 0xff]).unwrap();
+    std::fs::write(&entry, ts(r#"import a from "./icon.svg"; import b from "./icon.png"; config({font:{size:a && b ? 14 : 18}});"#)).unwrap();
+    let options = parse(&["--config-file", entry.to_str().unwrap()]).unwrap();
+    assert!(options.config_is_unchanged());
+    std::fs::write(&svg, "<svg />").unwrap();
+    assert!(!options.config_is_unchanged());
+    let reloaded = options.reload().unwrap();
+    assert!(reloaded.config_is_unchanged());
+    std::fs::write(&png, [0x89, 0xfe]).unwrap();
+    assert!(!reloaded.config_is_unchanged());
+}
+
+#[test]
 fn imported_file_changes_are_detected_and_reloaded() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("laztty.ts");
