@@ -21,7 +21,7 @@ pub(super) struct Page {
 }
 impl Page {
     pub fn new(
-        id: u64,
+        id: Option<u64>,
         size: Size,
         bytes: Vec<u8>,
         svg: bool,
@@ -95,6 +95,11 @@ impl Page {
             Command::Open { .. } | Command::Close | Command::Software => {}
         }
     }
+    pub fn release_memory(&self) {
+        // Fixed local CDP command on the internal page only. No debugging
+        // port or page-controlled parameters. Rejection is non-fatal.
+        self.host.send_dev_tools_message(Some(br#"{"id":1,"method":"Memory.simulatePressureNotification","params":{"level":"critical"}}"#));
+    }
     pub fn close(self) {
         self.host.close_browser(1);
     }
@@ -102,7 +107,7 @@ impl Page {
 
 wrap_client! {
     struct Document {
-        id: u64,
+        id: Option<u64>,
         size: Arc<Mutex<Size>>,
         policy: Offline,
     }
@@ -136,7 +141,7 @@ wrap_client! {
 
 wrap_render_handler! {
     struct Paint {
-        id: u64,
+        id: Option<u64>,
         size: Arc<Mutex<Size>>,
     }
     impl RenderHandler {
@@ -144,15 +149,16 @@ wrap_render_handler! {
             _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
             if kind != PaintElementType::VIEW || super::EXIT.get() { return }
             let Some(info) = info else { return };
-            if !super::PAGES.with_borrow(|pages| pages.get(&self.id)
+            let Some(id) = self.id else { return };
+            if !super::PAGES.with_borrow(|pages| pages.get(&id)
                 .is_some_and(|page| Arc::ptr_eq(&page.size, &self.size))) { return }
             let size = *self.size.lock().unwrap();
-            let reply = match super::gpu::paint(self.id, size, info.shared_texture_handle) {
+            let reply = match super::gpu::paint(id, size, info.shared_texture_handle) {
                 Ok(Some(token)) => Reply::Shared(size, token),
                 Ok(None) => return,
                 Err(e) => Reply::Unavailable(e.to_string()),
             };
-            let _ = send(io::stdout().lock(), self.id, &reply, &[]);
+            let _ = send(io::stdout().lock(), id, &reply, &[]);
         }
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(r) = rect {
@@ -170,6 +176,7 @@ wrap_render_handler! {
             width: i32,
             height: i32,
         ) {
+            let Some(id) = self.id else { return };
             let size = *self.size.lock().unwrap();
             if kind != PaintElementType::VIEW
                 || buffer.is_null()
@@ -181,7 +188,7 @@ wrap_render_handler! {
             // SAFETY: CEF guarantees a complete BGRA view during this callback. The
             // pipe has a dedicated reader and retains no borrowed memory.
             let bytes = unsafe { std::slice::from_raw_parts(buffer, len) };
-            let _ = send(io::stdout().lock(), self.id, &Reply::Paint(size), bytes);
+            let _ = send(io::stdout().lock(), id, &Reply::Paint(size), bytes);
         }
     }
 }

@@ -109,7 +109,7 @@ impl Offline {
         self.0.url.as_str().into()
     }
 
-    pub fn request_handler(&self, id: u64) -> RequestHandler {
+    pub fn request_handler(&self, id: Option<u64>) -> RequestHandler {
         Navigation::new(self.clone(), id)
     }
 
@@ -137,12 +137,13 @@ impl Offline {
 }
 
 wrap_request_handler! {
-    struct Navigation { page: Offline, id:u64 }
+    struct Navigation { page: Offline, id:Option<u64> }
     impl RequestHandler {
         fn on_render_process_terminated(&self, _browser:Option<&mut Browser>,
             _status:TerminationStatus, code:i32, _message:Option<&CefString>) {
             use laztty_webview_protocol::{send,Reply};
-            let _ = send(std::io::stdout().lock(),self.id,
+            let Some(id) = self.id else { return };
+            let _ = send(std::io::stdout().lock(),id,
                 &Reply::Failed(format!("CEF renderer terminated ({code})")), &[]);
         }
         fn on_before_browse(

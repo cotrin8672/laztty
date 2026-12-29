@@ -1,6 +1,7 @@
 //! Sandboxed CEF bootstrap client. CEF owns the UI loop on this process's
 //! main thread. Only the pipe reader may schedule work from another thread.
 mod gpu;
+mod idle;
 mod input;
 mod offline;
 mod page;
@@ -40,13 +41,18 @@ wrap_app! {
 }
 
 fn finish_if_idle() {
-    if EXIT.get() && LIVE.get() == 0 {
-        quit_message_loop();
+    if LIVE.get() == 0 {
+        if EXIT.get() {
+            quit_message_loop();
+        } else {
+            idle::last_browser_closed();
+        }
     }
 }
 
 fn close_all() {
     EXIT.set(true);
+    idle::cancel();
     let pages = PAGES.take();
     for (_, page) in pages {
         page.close()
@@ -63,7 +69,8 @@ fn dispatch((id, cmd, body): Message) {
             !pages.contains_key(&id) && pages.len() < laztty_webview_protocol::MAX_PAGES
         });
         let result = if allowed {
-            page::Page::new(id, size, body, svg, shared)
+            idle::cancel();
+            page::Page::new(Some(id), size, body, svg, shared)
         } else {
             Err("page limit")
         };
@@ -84,6 +91,9 @@ fn dispatch((id, cmd, body): Message) {
         if let Some(page) = PAGES.with_borrow_mut(|pages| pages.remove(&id)) {
             gpu::forget(id);
             page.close();
+            if PAGES.with_borrow(HashMap::is_empty) {
+                idle::schedule();
+            }
         }
     } else if let Some(page) = PAGES.with_borrow(|pages| pages.get(&id).cloned()) {
         page.update(cmd);
