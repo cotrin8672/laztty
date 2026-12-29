@@ -177,6 +177,9 @@ impl AttachedWindow {
             self.window.set_decorations(!new.resize_only);
         }
         apply_render_options(&mut self.visual.renderer, &new);
+        self.visual
+            .renderer
+            .set_sidebar_columns(new.sidebar_width.unwrap_or(0));
         new.shell_handlers
             .set_waker(Some(Self::script_waker(&self.output_proxy)));
         new.shell_handlers.set_view(self.script_view.clone());

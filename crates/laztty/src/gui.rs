@@ -220,6 +220,7 @@ pub(crate) fn create_gui_window(
         )?
     };
     apply_render_options(&mut renderer, options);
+    renderer.set_sidebar_columns(options.sidebar_width.unwrap_or(0));
     let (cw, ch) = renderer.cell_size();
     let (cols, rows) = options.initial_grid;
     let terminal_width = cw * u32::from(cols) + 2 * renderer.card_inset();
@@ -237,7 +238,6 @@ pub(crate) fn apply_render_options(renderer: &mut Renderer, options: &Options) {
     renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
     renderer.set_synthetic_bold(options.synthetic_bold);
     renderer.set_ligatures(options.ligatures);
-    renderer.set_sidebar_columns(options.sidebar_width.unwrap_or(0));
 }
 
 pub(crate) fn zoom_font(

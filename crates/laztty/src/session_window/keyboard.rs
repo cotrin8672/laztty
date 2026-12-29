@@ -407,6 +407,14 @@ impl AttachedWindow {
                 direction,
                 cells: i32::from(cells),
             },
+            Action::SetSidebarOpen(open) => {
+                let renderer = &mut self.visual.renderer;
+                let open = open.unwrap_or_else(|| !renderer.sidebar_open());
+                if renderer.set_sidebar_open(open) {
+                    self.resize()?;
+                }
+                return Ok(());
+            }
             Action::AdjustSidebarWidth(columns) => {
                 if self
                     .visual
