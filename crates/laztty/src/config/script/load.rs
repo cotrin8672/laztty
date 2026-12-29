@@ -14,6 +14,7 @@ use rune_psychoscript::Sources;
 use super::{MAX_FILE_BYTES, MAX_FILES};
 use crate::watch::normalize_path;
 
+mod bun;
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +77,7 @@ struct ScanState<'a> {
     seen: HashMap<String, String>,
     imported_names: HashMap<String, (String, String)>,
     queue: Vec<(String, String)>,
+    packages: Vec<String>,
     error: Option<anyhow::Error>,
 }
 
@@ -91,6 +93,7 @@ impl<'a> ScanState<'a> {
             seen: HashMap::new(),
             imported_names: HashMap::new(),
             queue: Vec::new(),
+            packages: Vec::new(),
             error: None,
         };
         state.add_watch(entry_path);
@@ -142,9 +145,20 @@ impl<'a> ScanState<'a> {
         if spec == "laztty" || spec == "laztty/defaults" || spec == "laztty/themes" {
             return;
         }
+        if bun::package(spec) {
+            if self.packages.iter().any(|name| name == spec) {
+                return;
+            }
+            if self.packages.len() >= MAX_FILES {
+                self.record_error(anyhow!("too many package imports"));
+            } else {
+                self.packages.push(spec.to_owned());
+            }
+            return;
+        }
         if !(spec.starts_with("./") || spec.starts_with("../")) {
             self.record_error(anyhow!(
-                "{from_file}: only relative imports inside the configuration folder are supported: {spec:?}"
+                "{from_file}: expected a relative import or an installed npm package: {spec:?}"
             ));
             return;
         }
@@ -300,6 +314,12 @@ fn scan(path: &Path, source: &str) -> Scan {
         index += 1;
         for spec in import_specs(&text, &from_file) {
             state.process_import(&from_file, &spec);
+        }
+    }
+    if state.error.is_none() && !state.packages.is_empty() {
+        let specs = std::mem::take(&mut state.packages);
+        if let Err(error) = bun::load(&mut state, &specs) {
+            state.record_error(error);
         }
     }
     state.into_scan()
@@ -533,6 +553,8 @@ fn normalize_imports(source: &str, file: &str) -> String {
             "@self/__laztty_defaults".to_owned()
         } else if name.as_str() == "laztty/themes" {
             "@self/__laztty_themes".to_owned()
+        } else if bun::package(name.as_str()) {
+            format!("@self/{}", bun::module(name.as_str()))
         } else {
             normalize_extension(name.as_str())
         };
