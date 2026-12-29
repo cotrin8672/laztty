@@ -748,14 +748,14 @@ fn webview_startup_and_retention_options() {
     let path = Path::new("laztty.ts");
     let defaults = evaluate(path, &ts("")).unwrap();
     assert!(!defaults.webview_prewarm);
-    assert_eq!(defaults.webview_keep_alive_seconds, 30);
+    assert_eq!(defaults.webview_keep_alive_seconds, None);
     for seconds in [0, 300] {
         let source = ts(&format!(
             "config({{window:{{webviewPrewarm:true,webviewKeepAliveSeconds:{seconds}}}}});"
         ));
         let cfg = evaluate(path, &source).unwrap();
         assert!(cfg.webview_prewarm);
-        assert_eq!(cfg.webview_keep_alive_seconds, seconds);
+        assert_eq!(cfg.webview_keep_alive_seconds, Some(seconds));
     }
     for value in ["-1", "301", "1.5"] {
         let source = ts(&format!(

@@ -123,7 +123,7 @@ config({ theme: mine });
 | `rows` | 整数 `1`〜`32767` | `25` | 起動時のみ |
 | `startMaximized` | 真偽値 | `true` | 起動時のみ |
 | `webviewPrewarm` | 真偽値 | `false` | 起動時に CEF を起動し、初回表示まで待機。ページを使わない場合もメモリを消費 |
-| `webviewKeepAliveSeconds` | 0〜300 の整数 | `30` | 最後のページを閉じた後に CEF ホストを保持する秒数。0 で即終了。再読み込み時も閉じた時点から計算 |
+| `webviewKeepAliveSeconds` | 0〜300 の整数 | GUI 終了まで | 描画済みの最後のページを閉じた後に CEF ホストを保持する秒数。0 で即終了。再読み込み時も閉じた時点から計算 |
 | `motion` | `"system"` / `"off"` | `"system"` | 各ウィンドウの起動・再読み込み時 |
 | `decorations` | `"resize"` / `"title-resize"` | `"resize"` | 各ウィンドウの起動・再読み込み時 |
 | `backdrop` | `"acrylic"` / `"none"` | `"acrylic"` | 各ウィンドウの起動・再読み込み時 |

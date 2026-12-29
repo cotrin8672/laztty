@@ -358,8 +358,8 @@ declare module "laztty" {
        */
       webviewPrewarm?: boolean;
       /**
-       * 最後のページを閉じてからホストを保持する秒数。0〜300 の整数。
-       * @defaultValue 30
+       * 描画済みの最後のページを閉じてからホストを保持する秒数。0〜300 の整数。
+       * 省略すると GUI 終了まで保持する。0 なら即終了。
        * 反映: 各ウィンドウの起動・再読み込み時
        */
       webviewKeepAliveSeconds?: number;

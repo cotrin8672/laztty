@@ -997,9 +997,7 @@ impl ConfigBuilder {
             config.initial_rows = window.rows.unwrap_or(25);
             config.start_maximized = window.start_maximized.unwrap_or(true);
             config.webview_prewarm = window.webview_prewarm.unwrap_or(false);
-            if let Some(seconds) = window.webview_keep_alive_seconds {
-                config.webview_keep_alive_seconds = seconds;
-            }
+            config.webview_keep_alive_seconds = window.webview_keep_alive_seconds;
             config.disable_motion = window.disable_motion;
             config.window_decorations = window.decorations.unwrap_or(Decorations::Resize);
             config.win32_system_backdrop = window.backdrop.unwrap_or(Backdrop::Acrylic);

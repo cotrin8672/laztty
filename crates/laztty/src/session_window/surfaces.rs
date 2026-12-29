@@ -42,7 +42,7 @@ pub(super) struct Surfaces {
     pages: HashMap<Id, Page>,
     broker: Option<Broker>,
     // A prewarmed host is pinned until first use. Only an actual last
-    // page removal starts the bounded reuse interval.
+    // page removal starts the optional reuse interval.
     idle_since: Option<Instant>,
     pub(super) pressed: super::keyboard::PageKeys,
     generation: u64,
@@ -63,9 +63,11 @@ impl Surfaces {
         }
     }
 
-    pub(super) fn browser_timer(&mut self, now: Instant, seconds: u16) -> Option<Instant> {
+    pub(super) fn browser_timer(&mut self, now: Instant, seconds: Option<u16>) -> Option<Instant> {
         let since = self.idle_since?;
-        let deadline = since + Duration::from_secs(u64::from(seconds));
+        // Keep the original close time even without a deadline: a config
+        // reload can add a limit to an already idle host.
+        let deadline = since + Duration::from_secs(u64::from(seconds?));
         if now < deadline {
             return Some(deadline);
         }
@@ -111,7 +113,7 @@ impl AttachedWindow {
         // Every delivered surface uses the same fail-closed offline controller,
         // including a surface from an authenticated SSH-share attachment.
         let mounted: HashSet<_> = next.surfaces.iter().map(|s| (s.pane, s.id)).collect();
-        let removed: Vec<_> = self
+        let mut removed: Vec<_> = self
             .visual
             .surfaces
             .pages
@@ -119,6 +121,9 @@ impl AttachedWindow {
             .copied()
             .filter(|id| !mounted.contains(id))
             .collect();
+        // The last removal decides whether the host is reusable. A batch
+        // that painted any page must not depend on HashMap iteration order.
+        removed.sort_unstable_by_key(|id| self.visual.surfaces.pages[id].view.has_painted());
         for id in removed {
             self.close_surface(id);
         }
@@ -213,7 +218,7 @@ impl AttachedWindow {
             self.window.request_redraw();
             if self.visual.surfaces.pages.is_empty() {
                 // Do not repeatedly reuse a stalled host if a page never painted.
-                if page.view.has_painted() && self.options.webview_keep_alive_seconds != 0 {
+                if page.view.has_painted() && self.options.webview_keep_alive_seconds != Some(0) {
                     self.visual.surfaces.idle_since = Some(Instant::now());
                 } else {
                     self.visual.surfaces.broker = None;
@@ -241,5 +246,28 @@ impl AttachedWindow {
                 tracing::warn!("hide Orzma CEF: {error:#}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reloading_retention_uses_the_original_close_time() {
+        let closed = Instant::now();
+        let later = closed + Duration::from_secs(600);
+        let mut surfaces = Surfaces {
+            idle_since: Some(closed),
+            ..Surfaces::default()
+        };
+        assert_eq!(
+            surfaces.browser_timer(closed, Some(30)),
+            Some(closed + Duration::from_secs(30))
+        );
+        assert_eq!(surfaces.browser_timer(later, None), None);
+        assert_eq!(surfaces.idle_since, Some(closed));
+        assert_eq!(surfaces.browser_timer(later, Some(300)), None);
+        assert_eq!(surfaces.idle_since, None);
     }
 }

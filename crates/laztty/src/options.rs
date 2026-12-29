@@ -63,7 +63,7 @@ pub struct Options {
     pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
     pub webview_prewarm: bool,
-    pub webview_keep_alive_seconds: u16,
+    pub webview_keep_alive_seconds: Option<u16>,
     pub disable_motion: bool,
     #[allow(dead_code)]
     pub status_line: crate::status_line::StatusLineOptions,

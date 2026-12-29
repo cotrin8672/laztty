@@ -176,7 +176,7 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(windows, case, output, report, *, hosted, unicode, prewarm=False, keyboard=False):
+def probe(windows, case, output, report, *, hosted, unicode, prewarm=False, keyboard=False, keep_until_exit=False):
     aligned = use_hosted_cursor_alignment(hosted)
     brokers = {}
 
@@ -321,7 +321,8 @@ def probe(windows, case, output, report, *, hosted, unicode, prewarm=False, keyb
             if not bounds(windows["ssh_guest"].capture(), PAGE):
                 raise RuntimeError("The owner's in-page click changed the guest's private WebView")
     send(2, "deleted", ["i=3;OK"])
-    removed("deleted page removed", TYPED if aligned or keyboard else CLICKED, retain=unicode)
+    removed("deleted page removed", TYPED if aligned or keyboard else CLICKED,
+            retain=unicode or keep_until_exit)
     report.update(no_modal=True, rendered=True, page_click=True, deleted=True)
 
     if unicode:
@@ -367,6 +368,7 @@ def probe(windows, case, output, report, *, hosted, unicode, prewarm=False, keyb
         if report["cleanup_seconds"] < 3.9:
             raise RuntimeError("Retained broker exited before the four-second deadline")
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
+    return brokers
 
 
 
@@ -434,12 +436,14 @@ def run(args, output, case, report, *, ssh_share):
             source = ENTRY.with_name("distribution_desktop") / "orzma_ssh_fixture.rs"
             subprocess.run(["rustc", "--edition=2024", str(source), "-o", str(ssh)], check=True, cwd=case)
     mode = "unicode" if args.unicode else "enabled"
+    keep_until_exit = not (args.unicode or args.no_retention)
+    retention = "" if keep_until_exit else f", webviewKeepAliveSeconds: {4 if args.unicode else 0}"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
-  window: {{ webviewPrewarm: {json.dumps(args.prewarm)}, webviewKeepAliveSeconds: {4 if args.unicode else 0} }},
+  window: {{ webviewPrewarm: {json.dumps(args.prewarm)}{retention} }},
   script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
@@ -471,13 +475,20 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                 def close():
                     children = child_processes(window.pid)
                     report.setdefault("gui_exits", {})[label] = window.close()
-                    reap(children)
+                    try:
+                        if label in retained:
+                            broker, profile = retained[label]
+                            if broker.is_running() or profile.exists():
+                                raise RuntimeError(f"{label}: retained host or profile survived GUI exit")
+                    finally:
+                        reap(children)
                     if report["gui_exits"][label] != 0:
                         raise RuntimeError(f"{label} GUI exited with {report['gui_exits'][label]}")
 
                 fixtures.callback(close)
                 return window
 
+            retained = {}
             with ExitStack() as fixtures:
                 owner = open_window("owner", owner_args)
                 wait_record(owner, case / "ready", "owned ConPTY child",
@@ -496,13 +507,15 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                                             lambda _send, _exchange, _read: None)
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
-                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode,
-                      keyboard=args.keyboard, prewarm=args.prewarm)
+                retained = probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode,
+                                 keyboard=args.keyboard, prewarm=args.prewarm, keep_until_exit=keep_until_exit)
                 evidence = application_parent_evidence(case)
                 print("application_parent", json.dumps(evidence), flush=True)
                 if args.hosted and evidence["integrity"] != "S-1-16-12288":
                     raise RuntimeError("Hosted ownership regression must use High integrity")
                 report["application_parent"] = evidence
+            if keep_until_exit:
+                report.update(browser_closed=True, retained_until_exit=True)
 
 
 def main():
@@ -518,8 +531,10 @@ def main():
     parser.add_argument("--prewarm", action="store_true")
     parser.add_argument("--keyboard", action="store_true",
                         help="exercise rapid page typing and F6 routing on an inactive desktop")
-    parser.add_argument("--unicode", action="store_true",
-                        help="also verify virtual placement using a 4-by-2 block of Unicode markers")
+    lifetime = parser.add_mutually_exclusive_group()
+    lifetime.add_argument("--no-retention", action="store_true", help="test zero-second host retention")
+    lifetime.add_argument("--unicode", action="store_true",
+                          help="verify virtual placement and four-second retention")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
