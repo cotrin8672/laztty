@@ -31,7 +31,13 @@ impl Page {
         let offline = Offline::new(bytes, svg);
         let entry = offline.entry();
         let size = Arc::new(Mutex::new(size));
-        let mut client = Document::new(id, size.clone(), offline);
+        let mut client = Document::new(
+            ReplyTarget {
+                id,
+                size: size.clone(),
+            },
+            offline,
+        );
         let mut context =
             request_context_create_context(Some(&RequestContextSettings::default()), None)
                 .ok_or("create private context")?;
@@ -95,31 +101,104 @@ impl Page {
             Command::Open { .. } | Command::Close | Command::Software => {}
         }
     }
-    pub fn release_memory(&self) {
+    pub fn release_memory(&self) -> Result<(), &'static str> {
         // Fixed local CDP command on the internal page only. No debugging
         // port or page-controlled parameters. Rejection is non-fatal.
-        self.host.send_dev_tools_message(Some(br#"{"id":1,"method":"Memory.simulatePressureNotification","params":{"level":"critical"}}"#));
+        let result = Arc::new(std::sync::OnceLock::new());
+        let mut observer = PressureObserver::new(result.clone());
+        let registration = self
+            .host
+            .add_dev_tools_message_observer(Some(&mut observer));
+        let message = br#"{"id":1,"method":"Memory.simulatePressureNotification","params":{"level":"critical"}}"#;
+        if self.host.send_dev_tools_message(Some(message)) == 0 {
+            return Err("pressure message not submitted");
+        }
+        if registration.is_none() {
+            return Err("cannot register pressure observer");
+        }
+        // Chromium currently replies inline. Never block the UI thread or
+        // claim that a successfully queued request released any VRAM.
+        match result.get() {
+            Some(true) => Ok(()),
+            Some(false) => Err("pressure command rejected"),
+            None => Err("pressure result unconfirmed before close"),
+        }
     }
     pub fn close(self) {
         self.host.close_browser(1);
     }
 }
 
+wrap_dev_tools_message_observer! {
+    struct PressureObserver { result: Arc<std::sync::OnceLock<bool>>, }
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, id: i32,
+            success: i32, _result: Option<&[u8]>) {
+            if id == 1 { let _ = self.result.set(success != 0); }
+        }
+    }
+}
+
+// Fallback reuses the wire ID but allocates a new size cell. Only the
+// current browser instance may reply, including on renderer termination.
+#[derive(Clone)]
+pub(super) struct ReplyTarget {
+    id: Option<u64>,
+    size: Arc<Mutex<Size>>,
+}
+
+impl ReplyTarget {
+    pub(super) fn internal(&self) -> bool {
+        self.id.is_none()
+    }
+
+    pub(super) fn current_id(&self) -> Option<u64> {
+        let id = self.id?;
+        if super::EXIT.get() {
+            return None;
+        }
+        super::PAGES.with_borrow(|pages| self.resolve(pages.get(&id).map(|page| &page.size)))
+    }
+
+    fn resolve(&self, registered: Option<&Arc<Mutex<Size>>>) -> Option<u64> {
+        self.id
+            .filter(|_| registered.is_some_and(|size| Arc::ptr_eq(size, &self.size)))
+    }
+}
+
+#[test]
+fn stale_callbacks_cannot_target_a_reopened_page() {
+    let size = Size {
+        width: 16,
+        height: 16,
+    };
+    let old = ReplyTarget {
+        id: Some(7),
+        size: Arc::new(Mutex::new(size)),
+    };
+    let replacement = ReplyTarget {
+        id: old.id,
+        size: Arc::new(Mutex::new(size)),
+    };
+    assert_eq!(old.resolve(None), None);
+    assert_eq!(old.resolve(Some(&replacement.size)), None);
+    assert_eq!(replacement.resolve(Some(&replacement.size)), Some(7));
+}
+
 wrap_client! {
     struct Document {
-        id: Option<u64>,
-        size: Arc<Mutex<Size>>,
+        target: ReplyTarget,
         policy: Offline,
     }
     impl Client {
         fn render_handler(&self) -> Option<RenderHandler> {
-            Some(Paint::new(self.id, self.size.clone()))
+            Some(Paint::new(self.target.clone()))
         }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(Life::new())
         }
         fn request_handler(&self) -> Option<RequestHandler> {
-            Some(self.policy.request_handler(self.id))
+            Some(self.policy.request_handler(self.target.clone()))
         }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(self.policy.context_menu_handler())
@@ -141,18 +220,15 @@ wrap_client! {
 
 wrap_render_handler! {
     struct Paint {
-        id: Option<u64>,
-        size: Arc<Mutex<Size>>,
+        target: ReplyTarget,
     }
     impl RenderHandler {
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
             _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
-            if kind != PaintElementType::VIEW || super::EXIT.get() { return }
+            if kind != PaintElementType::VIEW { return }
             let Some(info) = info else { return };
-            let Some(id) = self.id else { return };
-            if !super::PAGES.with_borrow(|pages| pages.get(&id)
-                .is_some_and(|page| Arc::ptr_eq(&page.size, &self.size))) { return }
-            let size = *self.size.lock().unwrap();
+            let Some(id) = self.target.current_id() else { return };
+            let size = *self.target.size.lock().unwrap();
             let reply = match super::gpu::paint(id, size, info.shared_texture_handle) {
                 Ok(Some(token)) => Reply::Shared(size, token),
                 Ok(None) => return,
@@ -162,7 +238,7 @@ wrap_render_handler! {
         }
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(r) = rect {
-                let size = *self.size.lock().unwrap();
+                let size = *self.target.size.lock().unwrap();
                 r.width = size.width as i32;
                 r.height = size.height as i32;
             }
@@ -176,8 +252,8 @@ wrap_render_handler! {
             width: i32,
             height: i32,
         ) {
-            let Some(id) = self.id else { return };
-            let size = *self.size.lock().unwrap();
+            let Some(id) = self.target.current_id() else { return };
+            let size = *self.target.size.lock().unwrap();
             if kind != PaintElementType::VIEW
                 || buffer.is_null()
                 || (width, height) != (size.width as i32, size.height as i32)

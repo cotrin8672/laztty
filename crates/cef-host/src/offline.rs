@@ -1,6 +1,7 @@
 //! One browser, one navigation, one in-memory document. Chromium must never
 //! fall back to a network loader, even if creating our response fails.
 mod prompts;
+use super::page::ReplyTarget;
 
 use cef::{
     wrapper::byte_read_handler::{ByteReadHandler, ByteStream},
@@ -109,8 +110,8 @@ impl Offline {
         self.0.url.as_str().into()
     }
 
-    pub fn request_handler(&self, id: Option<u64>) -> RequestHandler {
-        Navigation::new(self.clone(), id)
+    pub fn request_handler(&self, target: ReplyTarget) -> RequestHandler {
+        Navigation::new(self.clone(), target)
     }
 
     fn allow_navigation(&self, main: bool, redirect: bool, method: &str, url: &str) -> bool {
@@ -137,12 +138,15 @@ impl Offline {
 }
 
 wrap_request_handler! {
-    struct Navigation { page: Offline, id:Option<u64> }
+    struct Navigation { page: Offline, target: ReplyTarget }
     impl RequestHandler {
         fn on_render_process_terminated(&self, _browser:Option<&mut Browser>,
             _status:TerminationStatus, code:i32, _message:Option<&CefString>) {
             use laztty_webview_protocol::{send,Reply};
-            let Some(id) = self.id else { return };
+            if self.target.internal() && !super::EXIT.get() {
+                super::idle::diagnostic(&format!("internal renderer terminated ({code})"));
+            }
+            let Some(id) = self.target.current_id() else { return };
             let _ = send(std::io::stdout().lock(),id,
                 &Reply::Failed(format!("CEF renderer terminated ({code})")), &[]);
         }
