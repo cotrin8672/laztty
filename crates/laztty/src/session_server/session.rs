@@ -621,8 +621,15 @@ impl Live {
                 };
             if visible_dirty || dirty_shell_views.contains(&id) || label_changed {
                 view.changed();
-            } else if self.clipboard.has_pending(id) || self.dnd.has_pending(id) {
-                view.wake.notify();
+            } else {
+                if !dirty_panes.is_empty() {
+                    self.launch
+                        .surfaces
+                        .retire_hidden(id, dirty_panes, &self.mux);
+                }
+                if self.clipboard.has_pending(id) || self.dnd.has_pending(id) {
+                    view.wake.notify();
+                }
             }
         }
     }

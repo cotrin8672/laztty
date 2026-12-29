@@ -30,6 +30,16 @@ impl Surfaces {
         }
     }
 
+    pub fn retire_hidden(&mut self, view: u64, dirty: &[PaneId], mux: &SessionMux) {
+        if let Some(attachment) = self.attachments.get_mut(&view) {
+            attachment.pages.retire_hidden(dirty, |pane, instance| {
+                mux.terminal(pane)
+                    .and_then(|terminal| terminal.apc_document(instance))
+                    .is_some()
+            });
+        }
+    }
+
     pub fn subscribe(&mut self, id: u64, push: super::window::PushSink) {
         self.attachments.entry(id).or_insert_with(|| Attachment {
             connection: Arc::new(Connection::new(push)),
