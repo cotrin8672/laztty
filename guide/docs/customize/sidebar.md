@@ -29,6 +29,20 @@ import { TabList } from "laztty/defaults";
 config({ sidebar: { render: TabList } });
 ```
 
+## キーで開閉する
+
+`sidebar.render` を設定したウィンドウで使えます。たとえば次のキーを割り当てます。
+
+```ts
+import { action, keymap } from "laztty";
+
+keymap.set("n", "<C-S-b>", action.toggleSidebar());
+keymap.set("n", "<leader>so", action.openSidebar());
+keymap.set("n", "<leader>sc", action.closeSidebar());
+```
+
+開いているときの `openSidebar()` と閉じているときの `closeSidebar()` は何もしません。閉じている間は `resizeSidebar()` を無視し、開くと直前の幅に戻ります。ウィンドウが狭くて一時的に隠れている間も開閉の指定は保持されます。設定を再読み込みすると、設定した幅で開きます。
+
 ## 自分で書く
 
 設定フォルダーに `sidebar.tsx` を作り、`laztty.ts` から import します。`sidebar.tsx` の例です。

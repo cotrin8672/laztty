@@ -636,6 +636,12 @@ declare module "laztty" {
      * @param columns 変更する列数（範囲: 0 以外の -32768〜32767、正で広げる）。
      */
     resizeSidebar(columns: number): Action;
+    /** 設定済みのサイドバーを直前の幅で開く。 */
+    openSidebar(): Action;
+    /** このウィンドウのサイドバーを閉じる。 */
+    closeSidebar(): Action;
+    /** このウィンドウのサイドバーの開閉を切り替える。 */
+    toggleSidebar(): Action;
     /**
      * 相対位置でタブを切り替える。
      * @param offset 現在のタブからの相対位置。負数で前のタブ。

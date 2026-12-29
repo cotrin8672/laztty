@@ -234,10 +234,15 @@ pub(crate) fn create_gui_window(
 
 pub(crate) fn apply_render_options(renderer: &mut Renderer, options: &Options) {
     renderer.set_pane_cards(options.background == Background::Acrylic);
-    renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
+    apply_render_palette(renderer, options);
     renderer.set_synthetic_bold(options.synthetic_bold);
     renderer.set_ligatures(options.ligatures);
     renderer.set_sidebar_columns(options.sidebar_width.unwrap_or(0));
+}
+
+/// Theme changes leave the current sidebar width, visibility and terminal grid alone.
+pub(crate) fn apply_render_palette(renderer: &mut Renderer, options: &Options) {
+    renderer.set_pane_focus_glow(options.palette.pane_focus_glow());
 }
 
 pub(crate) fn zoom_font(

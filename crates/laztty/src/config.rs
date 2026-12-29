@@ -199,6 +199,8 @@ pub enum Action {
     AdjustPaneSize(Direction, u16),
     /// Widen (positive) or narrow (negative) this window's tab sidebar by columns.
     AdjustSidebarWidth(i16),
+    /// None toggles the requested state.
+    SetSidebarOpen(Option<bool>),
     ActivateTabRelative(i32),
     ActivateTab(isize),
     ActivateTabById(u64),

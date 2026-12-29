@@ -37,6 +37,18 @@ const INTERRUPT_MODIFIERS: Modifiers = Modifiers {
     ctrl: true,
 };
 
+/// Apply a window-local sidebar request and report whether the grid needs a resize.
+fn update_sidebar(renderer: &mut laztty_render::Renderer, action: Action, width: u32) -> bool {
+    match action {
+        Action::SetSidebarOpen(open) => {
+            let open = open.unwrap_or_else(|| !renderer.sidebar_open());
+            renderer.set_sidebar_open(open)
+        }
+        Action::AdjustSidebarWidth(columns) => renderer.adjust_sidebar(i32::from(columns), width),
+        _ => unreachable!("only sidebar actions reach update_sidebar"),
+    }
+}
+
 impl AttachedWindow {
     pub(super) fn set_modifiers(&mut self, state: ModifiersState) {
         self.super_pressed = state.super_key();
@@ -407,12 +419,8 @@ impl AttachedWindow {
                 direction,
                 cells: i32::from(cells),
             },
-            Action::AdjustSidebarWidth(columns) => {
-                if self
-                    .visual
-                    .renderer
-                    .adjust_sidebar(i32::from(columns), self.size.0)
-                {
+            Action::SetSidebarOpen(_) | Action::AdjustSidebarWidth(_) => {
+                if update_sidebar(&mut self.visual.renderer, action, self.size.0) {
                     self.resize()?;
                 }
                 return Ok(());
