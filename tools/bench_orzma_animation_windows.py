@@ -88,8 +88,17 @@ def measure_cpu(window, case, seconds):
     wall = time.perf_counter() - start
     if before.keys() != after.keys():
         raise RuntimeError(f"Process tree changed during CPU measurement: {before} -> {after}")
-    cpu = sum(after[p]["cpu_s"] - before[p]["cpu_s"] for p in before)
-    return {"cpu_s": cpu, "wall_s": wall, "cpu_cores": cpu / wall,
+    by_role = {}
+    for pid, sample in after.items():
+        role = "gui" if pid == window.pid else "browser"
+        try:
+            role = next((s[7:] for s in psutil.Process(pid).cmdline() if s.startswith("--type=")), role)
+        except psutil.Error:
+            role = "unknown"
+        delta = sample["cpu_s"] - before[pid]["cpu_s"]
+        by_role[role] = by_role.get(role, 0) + delta
+    cpu = sum(by_role.values())
+    return {"cpu_s": cpu, "cpu_s_by_role": by_role, "wall_s": wall, "cpu_cores": cpu / wall,
             "private_mib": sum(p["private"] for p in after.values()) / 2**20,
             "before": before, "after": after}
 
@@ -144,7 +153,7 @@ def cadence(samples):
             "max_sample_gap_ms": 1000 * max(b[0] - a[0] for a, b in pairs)}
 
 
-def run(source, case, folder, seconds):
+def run(source, case, folder, seconds, idle_delay, idle_seconds):
     data = source.read_bytes()
     binary = case / "stage/laztty.exe"
     stage_conpty(binary.parent, binary_arch(data))
@@ -178,8 +187,8 @@ def run(source, case, folder, seconds):
             elif not win.private_webviews(case):
                 raise RuntimeError("Missing isolated WebView2 profile")
             # Allow Chromium's startup work to settle before measuring idle CPU.
-            time.sleep(5)
-            idle = measure_cpu(window, case, seconds)
+            time.sleep(idle_delay)
+            idle = measure_cpu(window, case, idle_seconds)
             x, y, right, bottom = page
             window.click(((x + right) // 2, (y + bottom) // 2))
             time.sleep(1)
@@ -219,9 +228,15 @@ def main():
     parser.add_argument("binaries", nargs="+", type=Path)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--seconds", type=float, default=4)
+    parser.add_argument("--idle-delay", type=float, default=5)
+    parser.add_argument("--idle-seconds", type=float, help="Defaults to --seconds")
     parser.add_argument("--expect", nargs="+", choices=("webview2", "bgra", "shared"),
                         help="Expected backend for each binary in argument order")
     args = parser.parse_args()
+    if args.idle_seconds is None:
+        args.idle_seconds = args.seconds
+    if not 0 <= args.idle_delay <= 60 or not 1 <= args.idle_seconds <= 60:
+        parser.error("Use a 0–60 second idle delay and a 1–60 second idle sample")
     if args.repeat < 1 or not 1 <= args.seconds <= 60:
         parser.error("Use positive repeats and 1–60 seconds per phase")
     win.check(win.set_thread_dpi(ct.c_void_p(-4)))
@@ -231,14 +246,15 @@ def main():
     if args.expect and len(args.expect) != len(sources):
         parser.error("Specify one expected backend per binary")
     report = {"windows_build": sys.getwindowsversion().build, "fixture": server.sha256(ENTRY),
-              "binaries": [identity(path) for path in sources], "trials": []}
+              "idle_delay": args.idle_delay, "binaries": [identity(path) for path in sources], "trials": []}
     for index in range(args.repeat):
         for step in range(len(sources)):
             label = (step + index) % len(sources)
             folder = output / f"{index}-{label}"
             folder.mkdir()
             with TemporaryDirectory(prefix="laztty-animation-") as case:
-                result = run(sources[label], Path(case), folder, args.seconds)
+                result = run(sources[label], Path(case), folder, args.seconds,
+                             args.idle_delay, args.idle_seconds)
             if args.expect and result["backend"] != args.expect[label]:
                 raise RuntimeError(f"Expected {args.expect[label]} for {sources[label]}, got {result['backend']}")
             report["trials"].append({"binary": label, **result})

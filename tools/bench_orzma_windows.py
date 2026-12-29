@@ -89,7 +89,7 @@ def startup_phases(window, stage, trace, start_wall, visible):
             "process_to_visible_ms": round(visible["ms"] - elapsed(start_wall, created), 2)}
 
 
-def trial(source, case, output, stage):
+def trial(source, case, output, stage, *, prewarm=False):
     # Fresh pipe identity, matching the private desktop APC smoke test.
     if server.is_split(source):
         raise ValueError("Use the combined development binary, not a signed package")
@@ -101,9 +101,11 @@ def trial(source, case, output, stage):
     if cef and not binary.with_name("cef").exists():
         shutil.copytree(source.with_name("cef"), binary.with_name("cef"))
     launch = [sys.executable, str(apc.ENTRY), "--fixture", str(case), "enabled"]
+    warm_config = "window:{webviewPrewarm:true}," if prewarm else ""
     (case / "laztty.ts").write_text(
         'import {config} from "laztty";\n'
         'config({script:{timeLimit:1000},font:{family:"Consolas",size:12},'
+        f'{warm_config}'
         f'shell:{{program:{json.dumps(launch, ensure_ascii=False)}}}}});\n', encoding="utf-8")
     (case / "send-0").touch()
     build = server.build_id(binary)
@@ -153,6 +155,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--compare", type=Path, help="Alternate order on successive pairs")
     parser.add_argument("--repeat", type=int, default=3, help="Trials per binary")
+    parser.add_argument("--prewarm", action="store_true",
+                        help="Enable CEF prewarm for the first binary only")
     parser.add_argument("--reuse-runtime", action="store_true",
                         help="Keep runtime files in place across fresh GUI processes per binary")
     args = parser.parse_args()
@@ -166,7 +170,7 @@ def main():
         sources.append(args.compare.resolve())
     report = {"windows_build": sys.getwindowsversion().build, "fixture": server.sha256(apc.ENTRY),
               "binaries": [identity(path) for path in sources],
-              "reuse_runtime": args.reuse_runtime, "trials": []}
+              "prewarm_first": args.prewarm, "reuse_runtime": args.reuse_runtime, "trials": []}
     for index in range(args.repeat):
         order = list(enumerate(sources))
         for label, source in reversed(order) if index % 2 else order:
@@ -174,7 +178,7 @@ def main():
             folder.mkdir()
             with TemporaryDirectory(prefix="laztty-bench-") as case:
                 stage = output / f"runtime-{label}" if args.reuse_runtime else Path(case) / "stage"
-                record = trial(source, Path(case), folder, stage)
+                record = trial(source, Path(case), folder, stage, prewarm=args.prewarm and label == 0)
             report["trials"].append({"binary": label, **record})
             (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     for key in ("page", "dpi", "client"):
