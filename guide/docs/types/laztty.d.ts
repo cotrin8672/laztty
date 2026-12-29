@@ -979,18 +979,79 @@ declare module "laztty" {
     w?: number | "full" | `${number}%`;
     /** 高さ（論理ピクセル、`"full"`、または `"50%"` のようなパーセント）。 */
     h?: number | "full" | `${number}%`;
-    /** 最小幅（論理ピクセルまたはパーセント）。 */
-    minW?: number | `${number}%`;
-    /** 最大幅（論理ピクセルまたはパーセント）。 */
-    maxW?: number | `${number}%`;
-    /** 最小高さ（論理ピクセルまたはパーセント）。 */
-    minH?: number | `${number}%`;
-    /** 最大高さ（論理ピクセルまたはパーセント）。 */
-    maxH?: number | `${number}%`;
+    /** 最小幅（論理ピクセル）。 */
+    minW?: number;
+    /** 最大幅（論理ピクセル）。 */
+    maxW?: number;
+    /** 最小高さ（論理ピクセル）。 */
+    minH?: number;
+    /** 最大高さ（論理ピクセル）。 */
+    maxH?: number;
     /** 余った空間を広げる比率。 */
     grow?: number;
-    /** 空間が足りないときに縮む比率。 */
-    shrink?: number;
+    /** 空間が足りないときに縮める。 */
+    shrink?: boolean;
+    /** 外側の余白（全辺、左右、上下、上、右、下、左）。 */
+    m?: number;
+    mx?: number;
+    my?: number;
+    mt?: number;
+    mr?: number;
+    mb?: number;
+    ml?: number;
+    center?: boolean;
+    /** 等幅の列数。 */
+    cols?: number;
+    /** 幅を高さで割った値。 */
+    aspect?: number;
+    /** true で矩形に、数値で角丸に切り抜く。 */
+    clip?: boolean | number;
+    corners?: readonly [number, number, number, number];
+    outline?: Color;
+    outlineWidth?: number;
+    /** 放射状グラデーションの半径と中心。 */
+    radial?: number;
+    cx?: number;
+    cy?: number;
+    offset?: UiPoint;
+    origin?: UiPoint;
+    /** 回転角（度）。 */
+    rotate?: number;
+    scale?: number;
+    pressScale?: number;
+    pressOffset?: UiPoint;
+    hoverGroup?: boolean;
+    hoverGroupColor?: Color;
+    revealOnHover?: boolean;
+    /** ホバーの遷移時間（秒）。 */
+    hoverTransition?: number | "instant" | "default";
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed"
+      | "move" | "all-scroll" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize"
+      | "nwse-resize" | "nesw-resize" | "n-resize" | "e-resize" | "s-resize" | "w-resize"
+      | "alias" | "copy" | "crosshair" | "cell" | "zoom-in" | "zoom-out" | "wait";
+    shadow?: "sm" | "md" | "lg";
+    onMiddlePress?: () => Action | void | Promise<void>;
+    /** 出現・消滅時の Rune モーション指定（例 "fade"）。 */
+    enter?: string;
+    exit?: string;
+    layout?: boolean;
+    bounce?: boolean | number;
+    loop?: UiLoop | `${UiLoop}:essential`;
+    raise?: boolean;
+    fadeOut?: boolean;
+    matched?: string;
+    matchedCrop?: boolean;
+    dir?: "ltr" | "rtl" | "auto";
+    focusable?: boolean;
+    helpOpen?: boolean;
+    helpSide?: "top" | "left" | "right";
+    menuTrigger?: boolean;
+    stickBottom?: boolean;
+    /** 横スクロール領域。ホイール入力は縦方向のみ。 */
+    scrollX?: boolean;
+    dragAxis?: "x" | "y";
+    onDrag?: (e: { phase: "down" | "move" | "up"; x: number; y: number; fx: number; fy: number; dx: number; dy: number; cancelled: boolean }) => void;
+    onScroll?: (e: { x: number; y: number; maxX: number; maxY: number; fy: number }) => void;
     /** 全辺の余白（論理ピクセル）。 */
     pad?: number;
     /** 左右の余白（論理ピクセル）。 */
@@ -1080,7 +1141,48 @@ declare module "laztty" {
   /**
    * `text` 要素の props。共通 props に文字の指定を加える。
    */
+  export interface UiPoint { x?: number; y?: number }
+  export type UiLoop = `spin:${number}` | `slide:${number}:${number}:${number}` | `blink:${number}:${number}`;
+
+  export interface RichSegment {
+    text: string;
+    bold?: boolean;
+    italic?: boolean;
+    color?: Color;
+    weight?: TextProps["weight"];
+    mono?: boolean;
+    size?: number;
+    underline?: boolean | Color;
+    strike?: boolean | Color;
+    href?: string;
+  }
+  export type RichChild = string | number | RichSegment | false | null | undefined | readonly RichChild[];
+
+  export interface VirtualListProps extends Omit<BoxProps, "onPress"> {
+    count: number;
+    estimatedRowHeight: number;
+    renderRow: (index: number) => UiNode;
+    rowKey?: (index: number) => string | number;
+    version?: UiVersion;
+    rowVersions?: readonly UiVersion[];
+    scrollToIndex?: number;
+    onVisibleRows?: (e: { first: number; last: number }) => void;
+  }
+  export type UiVersion = string | number | boolean | null | readonly UiVersion[];
+
+  /** Rust が生成する描画要素でも標準の配置とクリック・ホバーを使用できる。 */
+  export type HostProps = Omit<BoxProps, "onScroll" | "onDrag" | "onMiddlePress">;
+  export interface MediaProps extends HostProps {
+    /** SVG 本文、画像のデータ URL、または Lottie JSON 本文。 */
+    src: string;
+    /** 論理ピクセル。SVG ではラスター化する基準サイズも指定する。 */
+    size?: number;
+  }
+
   export interface TextProps extends BoxProps {
+    tabular?: boolean;
+    noWrap?: boolean;
+    selectable?: boolean;
     /** 文字サイズ（論理ピクセル）。 */
     size?: number;
     /** 文字の太さ。数値は 100〜900。 */
@@ -1106,6 +1208,12 @@ declare module "laztty" {
  * JSX の型定義。
  * 要素は `col`・`row`・`box`・`text`・`spacer` だけ。
  */
+declare module "*.svg" { const svg: string; export default svg; }
+declare module "*.png" { const url: string; export default url; }
+declare module "*.jpg" { const url: string; export default url; }
+declare module "*.jpeg" { const url: string; export default url; }
+declare module "*.webp" { const url: string; export default url; }
+
 declare namespace JSX {
   /**
    * JSX 要素の型。
@@ -1153,6 +1261,22 @@ declare namespace JSX {
     };
     /** 余白を確保する。 */
     spacer: import("laztty").BoxProps;
+    rich: import("laztty").TextProps & {
+      children?: import("laztty").RichChild;
+      onLink?: (e: { href: string }) => void;
+    };
+    virtualList: import("laztty").VirtualListProps;
+    icon: import("laztty").MediaProps & { color?: import("laztty").Color };
+    svg: import("laztty").MediaProps & { fit?: "contain" | "cover" };
+    image: import("laztty").MediaProps & { fit?: "contain" | "cover" };
+    lottie: import("laztty").MediaProps & { paused?: boolean; speed?: number; repeat?: boolean };
+    hairline: import("laztty").HostProps & { color?: import("laztty").Color };
+    rule: import("laztty").HostProps & { thickness?: number; color?: import("laztty").Color };
+    canvas: import("laztty").HostProps & { children?: import("laztty").UiChildren };
+    rect: import("laztty").HostProps & { x?: number; y?: number; width?: number; height?: number; r?: number; color?: import("laztty").Color };
+    circle: import("laztty").HostProps & { r?: number; color?: import("laztty").Color };
+    line: import("laztty").HostProps & { x1?: number; y1?: number; x2?: number; y2?: number; strokeWidth?: number; color?: import("laztty").Color };
+    path: import("laztty").HostProps & { d: string; size?: number; color?: import("laztty").Color; strokeWidth?: number };
   }
 }
 

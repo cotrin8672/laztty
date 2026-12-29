@@ -17,7 +17,7 @@ use crate::watch::normalize_path;
 #[cfg(test)]
 mod tests;
 
-pub(super) type LoadedSources = (Sources, Vec<(PathBuf, String)>);
+pub(super) type LoadedSources = (Sources, crate::config::ConfigFiles);
 
 #[cfg(test)]
 pub(super) fn load_sources(path: &Path, source: &str) -> Result<LoadedSources> {
@@ -55,7 +55,7 @@ pub(crate) fn entry_watch_path(path: &Path) -> PathBuf {
 
 struct Scan {
     sources: Sources,
-    files: Vec<(PathBuf, String)>,
+    files: crate::config::ConfigFiles,
     watch: Vec<PathBuf>,
     error: Option<anyhow::Error>,
 }
@@ -72,7 +72,7 @@ struct ScanState<'a> {
     watch: Vec<PathBuf>,
     watch_seen: HashSet<String>,
     sources: Sources,
-    files: Vec<(PathBuf, String)>,
+    files: crate::config::ConfigFiles,
     seen: HashMap<String, String>,
     imported_names: HashMap<String, (String, String)>,
     queue: Vec<(String, String)>,
@@ -133,7 +133,7 @@ impl<'a> ScanState<'a> {
         let key = path_key(&entry_path);
         self.imported_names
             .insert(key.clone(), (module_name.clone(), module_name.clone()));
-        self.files.push((entry_path, source.to_owned()));
+        self.files.push((entry_path, source.as_bytes().to_vec()));
         self.seen.insert(key, normalized);
         self.queue.push((module_name, source.to_owned()));
     }
@@ -191,8 +191,9 @@ impl<'a> ScanState<'a> {
         // Watch the import as written too: replacing a symbolic link changes
         // which file it reads without touching the file read before.
         let written = std::path::absolute(&file_path).unwrap_or_else(|_| file_path.clone());
-        self.add_watch(written);
+        // Case-insensitive deduplication keeps the first spelling.
         self.add_watch(real.clone());
+        self.add_watch(written);
         let key = path_key(&real);
         if let Some(imported) = self.seen.get(&key).cloned() {
             self.handle_seen(from_file, spec, &found, key, imported);
@@ -233,7 +234,10 @@ impl<'a> ScanState<'a> {
             return;
         }
         let file_path = self.folder.join(&found);
-        let imported = match read_import_file(&file_path, &real) {
+        let (bytes, imported) = match read_import_file(&file_path, &real).and_then(|bytes| {
+            let source = import_source(&file_path, &bytes)?;
+            Ok((bytes, source))
+        }) {
             Ok(imported) => imported,
             Err(error) => {
                 self.record_error(error);
@@ -242,12 +246,18 @@ impl<'a> ScanState<'a> {
         };
         let stripped = imported.trim_start_matches('\u{feff}').to_owned();
         let module_name = normalize_extension(&found);
+        if self.sources.get(&module_name).is_some() {
+            self.record_error(anyhow!(
+                "configuration module name collision: {module_name}"
+            ));
+            return;
+        }
         let normalized = normalize_imports(&stripped, &module_name);
         self.imported_names
             .insert(key.clone(), (spec.to_owned(), module_name.clone()));
         self.seen.insert(key, normalized.clone());
         self.sources.insert(&module_name, normalized);
-        self.files.push((real, imported));
+        self.files.push((real, bytes));
         self.queue.push((module_name, stripped));
     }
 
@@ -309,7 +319,7 @@ fn read_error(file_path: &Path, cause: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(cause).context(format!("read {}", file_path.display()))
 }
 
-fn read_import_file(file_path: &Path, real: &Path) -> Result<String> {
+fn read_import_file(file_path: &Path, real: &Path) -> Result<Vec<u8>> {
     let file = std::fs::File::open(real).map_err(|cause| read_error(file_path, cause))?;
     let metadata = file
         .metadata()
@@ -331,12 +341,32 @@ fn read_import_file(file_path: &Path, real: &Path) -> Result<String> {
             file_path.display()
         ));
     }
-    String::from_utf8(bytes).map_err(|cause| {
-        read_error(
-            file_path,
-            std::io::Error::new(std::io::ErrorKind::InvalidData, cause.utf8_error()),
-        )
-    })
+    Ok(bytes)
+}
+
+fn import_source(file_path: &Path, bytes: &[u8]) -> Result<String> {
+    if let Some(mime) = file_path.to_str().and_then(asset_mime) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let value = if mime == "image/svg+xml" {
+            std::str::from_utf8(bytes)?
+                .trim_start_matches('\u{feff}')
+                .to_owned()
+        } else {
+            format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+        };
+        return Ok(format!(
+            "export default {};",
+            serde_json::to_string(&value)?
+        ));
+    }
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|cause| {
+            read_error(
+                file_path,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, cause),
+            )
+        })
 }
 
 fn invalid_specifier(spec: &str) -> bool {
@@ -403,6 +433,18 @@ fn ends_with_ci(value: &str, suffix: &str) -> bool {
     strip_suffix_ci(value, suffix).is_some()
 }
 
+fn asset_mime(path: &str) -> Option<&'static str> {
+    [
+        (".svg", "image/svg+xml"),
+        (".png", "image/png"),
+        (".jpg", "image/jpeg"),
+        (".jpeg", "image/jpeg"),
+        (".webp", "image/webp"),
+    ]
+    .into_iter()
+    .find_map(|(ext, mime)| ends_with_ci(path, ext).then_some(mime))
+}
+
 fn is_script_path(path: &str) -> bool {
     [".js", ".jsx", ".tsx", ".json"]
         .iter()
@@ -428,6 +470,9 @@ const SUFFIXES: [&str; 13] = [
 
 fn candidate_paths(base: &str) -> Vec<String> {
     let mut candidates = Vec::new();
+    if asset_mime(base).is_some() {
+        return vec![base.to_owned()];
+    }
     if is_script_path(base) {
         candidates.push(base.to_owned());
     }
@@ -449,9 +494,10 @@ fn candidate_paths(base: &str) -> Vec<String> {
 }
 
 fn find_file(folder: &Path, base: &str) -> Option<String> {
-    candidate_paths(base)
-        .into_iter()
-        .find(|candidate| is_script_path(candidate) && folder.join(candidate).is_file())
+    candidate_paths(base).into_iter().find(|candidate| {
+        (asset_mime(candidate).is_some() || is_script_path(candidate))
+            && folder.join(candidate).is_file()
+    })
 }
 
 fn path_key(path: &Path) -> String {
@@ -492,6 +538,9 @@ fn path_starts_with(path: &Path, base: &Path) -> bool {
 }
 
 fn normalize_extension(name: &str) -> String {
+    if asset_mime(name).is_some() {
+        return format!("{name}.ts");
+    }
     for suffix in [".tsx", ".jsx", ".json", ".ts", ".js"] {
         if let Some(stem) = strip_suffix_ci(name, suffix) {
             return format!("{stem}{suffix}");

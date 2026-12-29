@@ -36,6 +36,7 @@ pub(crate) fn apply_setting_change(
     renderer: &mut Renderer,
 ) -> bool {
     *animations_enabled = crate::host::motion::client_animations_enabled(disable_motion);
+    renderer.set_ui_reduced_motion(!*animations_enabled);
     if *animations_enabled {
         return true;
     }

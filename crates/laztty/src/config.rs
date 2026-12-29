@@ -248,8 +248,10 @@ pub fn default_path() -> Option<PathBuf> {
 
 pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
+pub(crate) type ConfigFiles = Vec<(PathBuf, Vec<u8>)>;
+
 pub(crate) struct ConfigEvaluation {
-    pub(crate) result: Result<(Config, Vec<(PathBuf, String)>)>,
+    pub(crate) result: Result<(Config, ConfigFiles)>,
     pub(crate) watch_paths: Vec<PathBuf>,
 }
 
@@ -290,14 +292,17 @@ pub(crate) fn evaluate_with_files(path: &Path, source: &str) -> ConfigEvaluation
     if source.trim().is_empty() {
         let file = script::load::entry_watch_path(path);
         return ConfigEvaluation {
-            result: Ok((Config::default(), vec![(file.clone(), raw_source)])),
+            result: Ok((
+                Config::default(),
+                vec![(file.clone(), raw_source.into_bytes())],
+            )),
             watch_paths: vec![file],
         };
     }
     let (result, watch_paths) = script::evaluate(path, source);
     let result = result.map(|(cfg, mut files)| {
         if let Some(entry) = files.first_mut() {
-            entry.1 = raw_source;
+            entry.1 = raw_source.into_bytes();
         }
         (cfg, files)
     });

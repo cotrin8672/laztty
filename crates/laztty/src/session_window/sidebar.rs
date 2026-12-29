@@ -64,11 +64,12 @@ fn render_sidebar(state: &UiState) -> laztty_render::El {
         return laztty_render::col();
     }
     host.shared.borrow_mut().renders += 1;
-    let outcome = handlers.render_sidebar();
+    let outcome = handlers.render_sidebar_with_media(&state.media);
     if let Some(key) = outcome.scroll {
         state.request_scroll_into_view(key);
     }
     if let Some(message) = outcome.error {
+        state.media.discard_frame();
         let mut shared = host.shared.borrow_mut();
         if outcome.fatal {
             shared.failures = shared.failures.saturating_add(1);
@@ -158,6 +159,9 @@ impl AttachedWindow {
         if self.sidebar_active {
             let state = SidebarHost::ui_state(Rc::clone(&self.sidebar_shared));
             self.visual.renderer.set_ui(Some(state));
+            self.visual
+                .renderer
+                .set_ui_reduced_motion(!self.animations_enabled);
             self.place_sidebar_ui();
         } else {
             self.cancel_ui_pointer_state();
@@ -257,6 +261,10 @@ impl AttachedWindow {
                 self.mark_sidebar_dirty();
             }
             self.window.request_redraw();
+            // A callback can close the sidebar and cancel capture during dispatch.
+            if !self.sidebar_active || self.visual.renderer.sidebar_width_for(self.size.0) == 0 {
+                return UiPointerResult::default();
+            }
         }
         result
     }
@@ -366,12 +374,12 @@ mod tests {
         renderer: &mut laztty_render::Renderer,
         frame: &laztty_terminal_api::Frame,
         name: &str,
+        (width, height): (u32, u32),
     ) {
         let Some(directory) = std::env::var_os("LAZTTY_SIDEBAR_PNG_DIR") else {
             return;
         };
         let pixels = renderer.render_rgba(frame).unwrap();
-        let (width, height) = (960_u32, 600_u32);
         let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory).unwrap();
@@ -459,7 +467,7 @@ mod tests {
         let rows = u16::try_from(height / ch).unwrap();
         let frame = blank_frame(cols, rows);
         if std::env::var_os("LAZTTY_SIDEBAR_PNG_DIR").is_some() {
-            save_png(&mut renderer, &frame, file);
+            save_png(&mut renderer, &frame, file, (width, height));
         } else {
             let _ = renderer.render_rgba(&frame).unwrap();
         }
@@ -693,6 +701,91 @@ config({
         let frame = blank_frame(60, 20);
         let _ = renderer.render_rgba(&frame).unwrap();
         (cfg, shared, renderer, frame)
+    }
+
+    #[test]
+    fn sidebar_media_draws_at_150_percent_and_handles_presses() {
+        let (cfg, shared, mut renderer, frame) =
+            render_sidebar_renderer(include_str!("sidebar_media.tsx"), demo_view());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pixels = loop {
+            let pixels = renderer.render_rgba(&frame).unwrap();
+            assert!(
+                shared.borrow().error.is_none(),
+                "{:?}",
+                shared.borrow().error
+            );
+            if (pixels[(90 * 640 + 16) * 4 + 1] > 200 && pixels[(54 * 640 + 27) * 4 + 2] > 200)
+                || Instant::now() >= deadline
+            {
+                break pixels;
+            }
+            std::thread::yield_now();
+        };
+        if std::env::var_os("LAZTTY_SIDEBAR_PNG_DIR").is_some() {
+            save_png(&mut renderer, &frame, "media.png", (640, 480));
+        }
+        for (x, y, channel) in [
+            (16, 16, 0),
+            (9, 54, 0),
+            (27, 54, 2),
+            (16, 90, 1),
+            (7, 120, 0),
+            (24, 123, 1),
+            (40, 120, 2),
+            (10, 141, 0),
+            (9, 181, 1),
+        ] {
+            let start = (y * 640 + x) * 4;
+            let rgb = &pixels[start..start + 3];
+            assert!(
+                rgb[channel] > 180 && rgb[(channel + 1) % 3] < 80 && rgb[(channel + 2) % 3] < 80,
+                "{x},{y}: {rgb:?}"
+            );
+        }
+        // The Lottie rectangle moves horizontally. Check motion inside its own row,
+        // independently of image decode, text updates and other animation deadlines.
+        let left = |pixels: &[u8]| {
+            (0usize..36)
+                .find(|x| pixels[(160 * 640 + x) * 4] > 180)
+                .expect("Lottie red rectangle")
+        };
+        let start = left(&pixels);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let wake = renderer
+                .ui_deadline()
+                .expect("playing Lottie should request a frame");
+            assert!(Instant::now() < deadline, "static Lottie at {start}");
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+            if left(&renderer.render_rgba(&frame).unwrap()).abs_diff(start) >= 2 {
+                break;
+            }
+        }
+        renderer.set_ui_reduced_motion(true);
+        renderer.render_rgba(&frame).unwrap();
+        assert!(renderer.ui_deadline().is_none());
+        renderer.set_ui_reduced_motion(false);
+        renderer.render_rgba(&frame).unwrap();
+        assert!(renderer.ui_deadline().is_some());
+        let guard = cfg.shell_handlers.callback_guard();
+        renderer.ui_pointer(UiPointer::Down { x: 16., y: 16. });
+        renderer.ui_pointer(UiPointer::Up { x: 16., y: 16. });
+        for down in [true, false] {
+            renderer.ui_pointer(UiPointer::Middle {
+                x: 15.,
+                y: 195.,
+                down,
+            });
+        }
+        drop(guard);
+        assert!(matches!(
+            cfg.shell_handlers.take_pending_actions().as_slice(),
+            [
+                crate::config::Action::SpawnTab,
+                crate::config::Action::CopyTo
+            ]
+        ));
     }
 
     #[test]

@@ -56,6 +56,7 @@ struct CallBudget {
 }
 
 pub(super) struct State {
+    pub media: laztty_render::UiMedia,
     pub loading: bool,
     pub config: ConfigBuilder,
     pub actions: Vec<Action>,
@@ -147,6 +148,7 @@ impl State {
     pub(super) fn new() -> Self {
         Self {
             loading: true,
+            media: Default::default(),
             config: ConfigBuilder::default(),
             actions: Vec::new(),
             call_actions: Vec::new(),

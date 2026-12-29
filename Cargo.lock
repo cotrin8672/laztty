@@ -1266,6 +1266,7 @@ dependencies = [
  "qwertty-term-sprite",
  "rune",
  "rune-gpu",
+ "rune-vector",
  "unicode-general-category",
  "unicode-width",
  "windows",
@@ -2505,10 +2506,18 @@ dependencies = [
  "rune-codecs",
  "rune-core",
  "rune-deflate",
+ "rune-jpeg",
  "rune-objc",
+ "rune-svg",
  "rune-vector",
+ "rune-webp",
  "rune-win32",
 ]
+
+[[package]]
+name = "rune-jpeg"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
 
 [[package]]
 name = "rune-json"
@@ -2751,6 +2760,7 @@ version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
 dependencies = [
  "rune-core",
+ "rune-deflate",
 ]
 
 [[package]]
@@ -2866,6 +2876,7 @@ source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b
 dependencies = [
  "rune-core",
  "rune-deflate",
+ "rune-json",
  "rune-motion",
  "rune-shape",
 ]
@@ -2885,6 +2896,11 @@ source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-webp"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=8cde66d57930264490b291a00c7b5e5819ae954d#8cde66d57930264490b291a00c7b5e5819ae954d"
 
 [[package]]
 name = "rune-wgsl"

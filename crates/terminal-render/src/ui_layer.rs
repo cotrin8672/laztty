@@ -13,6 +13,7 @@ type UiView = Rc<dyn Fn(&UiState, &mut Cx<UiState>) -> El>;
 /// Host state and view function for a retained Rune UI tree.
 pub struct UiState {
     host: Box<dyn Any>,
+    pub media: crate::UiMedia,
     view: UiView,
     scroll_request: Rc<std::cell::RefCell<Option<String>>>,
 }
@@ -21,6 +22,7 @@ impl UiState {
     pub fn new(host: impl Any, view: impl Fn(&UiState, &mut Cx<UiState>) -> El + 'static) -> Self {
         Self {
             host: Box::new(host),
+            media: crate::UiMedia::default(),
             view: Rc::new(view),
             scroll_request: Rc::new(std::cell::RefCell::new(None)),
         }
@@ -44,7 +46,10 @@ impl UiState {
 }
 
 fn ui_view(state: &UiState, cx: &mut Cx<UiState>) -> El {
-    (state.view)(state, cx)
+    state.media.begin(cx.env().scale);
+    let el = (state.view)(state, cx);
+    state.media.finish();
+    el
 }
 
 /// Where the UI layer appears in physical client pixels and its physical scale.
@@ -68,6 +73,7 @@ pub enum UiPointer {
     Move { x: f32, y: f32 },
     Down { x: f32, y: f32 },
     Up { x: f32, y: f32 },
+    Middle { x: f32, y: f32, down: bool },
     Leave,
     Cancel,
     Wheel { x: f32, y: f32, delta_y: f32 },
@@ -79,6 +85,7 @@ impl UiPointer {
             Self::Move { x, y }
             | Self::Down { x, y }
             | Self::Up { x, y }
+            | Self::Middle { x, y, .. }
             | Self::Wheel { x, y, .. } => Some((x, y)),
             Self::Leave | Self::Cancel => None,
         }
@@ -134,6 +141,8 @@ impl UiLayer {
         CREATED.with(|count| count.set(count.get() + 1));
         let mut runtime = Runtime::new(state, ui_view, (1.0, 1.0), Env::new(true, 1.0));
         runtime.set_transparent(true);
+        runtime.core_mut().set_autoscroll_enabled(false);
+        runtime.set_system_reduced_motion(runtime.state.media.reduced_motion());
         let mut pipeline = RuneRenderer::new(device, format);
         // The generic shader can occupy WARP for seconds on its first draw.
         if device.adapter_info().device_type == rune_gpu::DeviceType::Cpu {
@@ -204,6 +213,10 @@ impl UiLayer {
             0.0
         };
         self.last_frame = now;
+        if self.runtime.state.media.step(self.runtime.clock() + dt) {
+            self.runtime.update(|_, _| {});
+            self.dirty = true;
+        }
         let mut frame_animating = self.runtime.frame(dt);
         if let Some(key) = self.runtime.state.take_scroll_request() {
             self.runtime.update(|_, tx| {
@@ -214,7 +227,8 @@ impl UiLayer {
         }
         self.pipeline
             .set_spatial_nodes(self.runtime.spatial_nodes());
-        let animating = frame_animating || self.runtime.animating();
+        let animating =
+            frame_animating || self.runtime.animating() || self.runtime.state.media.active();
         let commits = self.runtime.stats.commits;
         let should_upload = !self.uploaded
             || self.dirty
@@ -285,6 +299,11 @@ impl UiLayer {
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
         const FRAME_INTERVAL_SECS: f64 = 1.0 / 60.0;
+        if self.runtime.state.media.active() {
+            return self
+                .last_frame
+                .checked_add(Duration::from_secs_f64(FRAME_INTERVAL_SECS));
+        }
         if !self.animating || !self.runtime.animating() {
             return None;
         }
@@ -334,8 +353,10 @@ impl UiLayer {
             UiPointer::Leave => self.pointer_leave(),
             UiPointer::Cancel => self.pointer_cancel(),
             UiPointer::Move { x, y } => self.pointer_move(placement, x, y),
-            UiPointer::Down { x, y } => self.pointer_down(placement, x, y),
-            UiPointer::Up { x, y } => self.pointer_up(placement, x, y),
+            UiPointer::Down { x, y } => self.pointer_down(placement, x, y, false),
+            UiPointer::Up { x, y } => self.pointer_up(placement, x, y, false),
+            UiPointer::Middle { x, y, down: true } => self.pointer_down(placement, x, y, true),
+            UiPointer::Middle { x, y, down: false } => self.pointer_up(placement, x, y, true),
             UiPointer::Wheel { x, y, delta_y } => self.pointer_wheel(placement, x, y, delta_y),
         }
     }
@@ -389,7 +410,13 @@ impl UiLayer {
         }
     }
 
-    fn pointer_down(&mut self, placement: UiPlacement, x: f32, y: f32) -> UiPointerResult {
+    fn pointer_down(
+        &mut self,
+        placement: UiPlacement,
+        x: f32,
+        y: f32,
+        middle: bool,
+    ) -> UiPointerResult {
         let inside = Self::contains(placement, x, y);
         if !inside && !self.captured {
             return UiPointerResult::default();
@@ -397,7 +424,11 @@ impl UiLayer {
         self.captured = true;
         self.hovering = inside;
         let (x, y) = Self::logical(placement, x, y);
-        self.runtime.pointer_down(x, y);
+        if middle {
+            self.runtime.button_down(x, y, rune::PointerButton::Middle);
+        } else {
+            self.runtime.pointer_down(x, y);
+        }
         self.step_input();
         UiPointerResult {
             consumed: true,
@@ -405,13 +436,23 @@ impl UiLayer {
         }
     }
 
-    fn pointer_up(&mut self, placement: UiPlacement, x: f32, y: f32) -> UiPointerResult {
+    fn pointer_up(
+        &mut self,
+        placement: UiPlacement,
+        x: f32,
+        y: f32,
+        middle: bool,
+    ) -> UiPointerResult {
         let inside = Self::contains(placement, x, y);
         if !self.captured && !inside {
             return UiPointerResult::default();
         }
         let (x, y) = Self::logical(placement, x, y);
-        self.runtime.pointer_up(x, y);
+        if middle {
+            self.runtime.button_up(x, y, rune::PointerButton::Middle);
+        } else {
+            self.runtime.pointer_up(x, y);
+        }
         self.step_input();
         self.captured = false;
         self.hovering = inside;
@@ -466,6 +507,17 @@ impl Renderer {
     pub fn set_ui(&mut self, state: Option<UiState>) {
         self.ui_layer = None;
         self.ui = state;
+    }
+
+    pub fn set_ui_reduced_motion(&mut self, reduced: bool) {
+        if let Some(state) = &self.ui {
+            state.media.set_reduced_motion(reduced);
+        }
+        if let Some(layer) = &mut self.ui_layer {
+            layer.runtime.state.media.set_reduced_motion(reduced);
+            layer.runtime.set_system_reduced_motion(reduced);
+            layer.dirty = true;
+        }
     }
 
     /// Show the UI layer at a physical rectangle, or hide it while retaining resources.

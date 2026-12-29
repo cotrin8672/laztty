@@ -16,6 +16,7 @@ use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
 mod budget;
+mod elements;
 mod exec;
 mod keys;
 pub(super) mod load;
@@ -629,7 +630,15 @@ impl ShellHandlers {
         fatal
     }
 
+    #[cfg(test)]
     pub(crate) fn render_sidebar(&self) -> SidebarRenderOutcome {
+        self.render_sidebar_with_media(&Default::default())
+    }
+
+    pub(crate) fn render_sidebar_with_media(
+        &self,
+        media: &laztty_render::UiMedia,
+    ) -> SidebarRenderOutcome {
         let Some(runtime) = &self.0 else {
             return SidebarRenderOutcome {
                 el: None,
@@ -656,6 +665,11 @@ impl ShellHandlers {
                     scroll: None,
                 };
             };
+            runtime_ref
+                .loaded
+                .script
+                .set_reduced_motion(media.reduced_motion());
+            runtime_ref.loaded.state.borrow_mut().media = media.clone();
             runtime_ref.loaded.state.borrow_mut().clear_pending_scroll();
             let _guard = CallGuard::new(&runtime_ref.loaded.state);
             runtime_ref
@@ -1170,7 +1184,8 @@ return (orig, runResult) => {
   const wrapProps = (obj) => {
     if (!obj || typeof obj !== "object") return obj;
     const hasPress = typeof obj.onPress === "function";
-    const hasHover = typeof obj.onHover === "function";
+    const hasMiddle = typeof obj.onMiddlePress === "function";
+    const callbacks = ["onHover", "onDrag", "onScroll", "onVisibleRows", "onLink"];
     const hasScroll = Object.prototype.hasOwnProperty.call(obj, "scrollIntoView");
     const align = obj.textAlign === "left" ? "start" : obj.textAlign === "right" ? "end" : obj.textAlign;
     if (hasScroll && obj.key !== undefined && obj.key !== null) {
@@ -1188,11 +1203,12 @@ return (orig, runResult) => {
         if (requested === keyText) requested = null;
       }
     }
-    if (!hasPress && !hasHover && !hasScroll && align === obj.textAlign) return obj;
+    if (!hasPress && !hasMiddle && !hasScroll && align === obj.textAlign && !callbacks.some(k => typeof obj[k] === "function")) return obj;
     const copy = {};
     for (const k in obj) copy[k] = obj[k];
     if (hasPress) copy.onPress = wrapPress(obj.onPress);
-    if (hasHover) copy.onHover = wrapHover(obj.onHover);
+    if (hasMiddle) copy.onMiddlePress = wrapPress(obj.onMiddlePress);
+    for (const k of callbacks) if (typeof obj[k] === "function") copy[k] = wrapHover(obj[k]);
     if (hasScroll) delete copy.scrollIntoView;
     if (align !== obj.textAlign) copy.textAlign = align;
     return copy;
@@ -1297,6 +1313,7 @@ fn evaluate_attempt(sources: Sources, slice: Duration) -> Attempt {
         .on_log(move |level, message| option_log.borrow_mut().emit(level, message))
         .setup(move |host| api::install_module(host, Rc::clone(&setup_state)))
         .start(|ctx, _, _| start_wrap_actions(ctx));
+    let options = elements::register(options, &state);
     let script = Script::with_options("laztty-config", sources, options);
     let error = script.error();
     let time_limit = state.borrow().config.time_limit();
@@ -1491,7 +1508,7 @@ fn build_loaded(
     }
 }
 
-type LoadedConfig = (Config, Vec<(PathBuf, String)>);
+type LoadedConfig = (Config, crate::config::ConfigFiles);
 
 pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<PathBuf>) {
     let (loaded_sources, watch) = load::load_sources_with_watch(path, source);
