@@ -153,7 +153,33 @@ def cadence(samples):
             "max_sample_gap_ms": 1000 * max(b[0] - a[0] for a, b in pairs)}
 
 
-def run(source, case, folder, seconds, idle_delay, idle_seconds):
+def hidden_tab(window, case, page, seconds):
+    before = counters(window, page, .01)[-1]
+    window.key(0x75)  # F6: return focus to the terminal.
+    window.key(0x73)  # F4: open a tab without a page.
+    window.until(lambda: (case / "blank").exists() and not win.bounds(window.capture(), apc.MARKERS[0]),
+                 "blank second tab")
+    time.sleep(2)
+    # A missing terminal marker alone cannot detect an orphaned overlay.
+    frame = window.capture()
+    x, y, right, bottom = page
+    if all((frame.getpixel((col, y + round((bottom - y) * .02)))[2] > 127) !=
+           (frame.getpixel((col, y + round((bottom - y) * .06)))[2] > 127)
+           for col in (x + round((right - x) * (i + .5) / 40) for i in range(40))):
+        raise RuntimeError("Canvas counter remained visible in the blank tab")
+    hidden = measure_cpu(window, case, seconds)
+    window.key(0x74)
+    window.until(lambda: win.bounds(window.capture(), apc.MARKERS[0]), "first tab")
+    time.sleep(0.5)
+    resumed = counters(window, page, 0.5)
+    cadence(resumed)
+    if resumed[0][1] <= before[1]:
+        raise RuntimeError("Animation restarted instead of resuming")
+    hidden["frames_across_switch"] = resumed[0][1] - before[1]
+    return hidden
+
+
+def run(source, case, folder, seconds, idle_delay, idle_seconds, hide):
     data = source.read_bytes()
     binary = case / "stage/laztty.exe"
     stage_conpty(binary.parent, binary_arch(data))
@@ -162,8 +188,16 @@ def run(source, case, folder, seconds, idle_delay, idle_seconds):
     if cef:
         shutil.copytree(source.with_name("cef"), binary.with_name("cef"))
     command = [sys.executable, str(ENTRY), "--child", str(case)]
+    keys = ""
+    if hide:
+        blank = [sys.executable, "-c", "import time,pathlib,sys;pathlib.Path(sys.argv[1]).touch();time.sleep(120)",
+                 str(case / "blank")]
+        keys = (f'keymap.set("n","<F4>",action.newTab({{args:{json.dumps(blank)}}}));'
+                'keymap.set("n","<F5>",action.activateTab(0));'
+                'keymap.set("n","<F6>",action.releaseWebviewFocus());')
     (case / "laztty.ts").write_text(
-        'import {config} from "laztty";\n'
+        'import {config,action,keymap} from "laztty";\n'
+        f'{keys}'
         'config({script:{timeLimit:1000},font:{family:"Consolas",size:12},'
         f'shell:{{program:{json.dumps(command, ensure_ascii=False)}}}}});\n', encoding="utf-8")
     build = server.build_id(binary)
@@ -208,6 +242,8 @@ def run(source, case, folder, seconds, idle_delay, idle_seconds):
                       "dpi": window.dpi(), "idle": idle, "active": active,
                       "sampled": cadence(samples), "samples": samples}
             window.capture().save(folder / "active.png")
+            if hide:
+                result["hidden"] = hidden_tab(window, case, page, seconds)
         except BaseException:
             window.capture().save(folder / "failure.png")
             raise
@@ -228,6 +264,8 @@ def main():
     parser.add_argument("binaries", nargs="+", type=Path)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--seconds", type=float, default=4)
+    parser.add_argument("--hidden-tab", action="store_true",
+                        help="Measure CPU with the animating page hidden and verify it resumes")
     parser.add_argument("--idle-delay", type=float, default=5)
     parser.add_argument("--idle-seconds", type=float, help="Defaults to --seconds")
     parser.add_argument("--expect", nargs="+", choices=("webview2", "bgra", "shared"),
@@ -254,7 +292,7 @@ def main():
             folder.mkdir()
             with TemporaryDirectory(prefix="laztty-animation-") as case:
                 result = run(sources[label], Path(case), folder, args.seconds,
-                             args.idle_delay, args.idle_seconds)
+                             args.idle_delay, args.idle_seconds, args.hidden_tab)
             if args.expect and result["backend"] != args.expect[label]:
                 raise RuntimeError(f"Expected {args.expect[label]} for {sources[label]}, got {result['backend']}")
             report["trials"].append({"binary": label, **result})
@@ -266,6 +304,9 @@ def main():
         raise RuntimeError("Benchmark artifacts changed while measuring")
     for label, source in enumerate(sources):
         rows = [record for record in report["trials"] if record["binary"] == label]
+        if args.hidden_tab:
+            print(source, "hidden", {k: statistics.median(r["hidden"][k] for r in rows)
+                                     for k in ("cpu_cores", "private_mib", "frames_across_switch")})
         for phase, keys in [("idle", ["cpu_cores", "private_mib"]),
                             ("active", ["cpu_cores", "private_mib", "raf_hz"]),
                             ("sampled", ["observed_hz", "capture_hz", "raf_hz"])]:
