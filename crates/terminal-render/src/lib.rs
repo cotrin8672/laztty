@@ -27,6 +27,8 @@ pub(crate) mod test_support;
 #[cfg(all(test, feature = "gpu-audit"))]
 mod trial;
 mod ui_layer;
+mod ui_media;
+pub use ui_media::UiMedia;
 
 pub use chrome_shapes::ChromeShape;
 pub use cursor_animation::CursorAnimation;
@@ -38,6 +40,8 @@ pub use layers::{
 };
 pub use laztty_geometry::GridPlacement;
 pub use paint::PaintRequest;
+/// Rune primitives for TypeScript sidebar host nodes.
+pub use rune as ui;
 pub use rune::{Color, Cursor as UiCursor, El, Spring, TextStyle};
 pub use rune::{col, text};
 pub use ui_layer::{UiPlacement, UiPointer, UiPointerResult, UiState};
@@ -78,6 +82,7 @@ pub struct Renderer {
     font_points: f32,
     opacity: f32,
     sidebar_cols: u16,
+    sidebar_open: bool,
     chrome_overlay: u32,
     chrome: [ChromeSlot; 3],
     chrome_shapes: Option<ShapePipeline>,
@@ -268,6 +273,7 @@ impl Renderer {
             font_points,
             opacity: opacity.clamp(0., 1.),
             sidebar_cols: 0,
+            sidebar_open: false,
             chrome_overlay: 0,
             chrome: Default::default(),
             chrome_shapes: None,
