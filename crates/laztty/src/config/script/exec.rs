@@ -23,6 +23,7 @@ const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const OVER_LIMIT_STDOUT: u8 = 1;
 const OVER_LIMIT_STDERR: u8 = 2;
+const OVER_LIMIT_BUNDLE: u8 = 4;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExecRequest {
@@ -283,7 +284,11 @@ fn run_raw(
             child
                 .take_stdout()
                 .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
-            OVER_LIMIT_STDOUT,
+            if owner.is_none() {
+                OVER_LIMIT_BUNDLE
+            } else {
+                OVER_LIMIT_STDOUT
+            },
             stdout_tx,
             "stdout",
         ),
@@ -350,7 +355,8 @@ fn wait_with_deadline(
 }
 
 fn output_limit_message(over: &AtomicU8) -> String {
-    match over.load(Ordering::Acquire) & (OVER_LIMIT_STDOUT | OVER_LIMIT_STDERR) {
+    match over.load(Ordering::Acquire) {
+        OVER_LIMIT_BUNDLE => "Bun response exceeded 8 MiB".into(),
         OVER_LIMIT_STDOUT => "exec stdout exceeded 1 MiB".into(),
         OVER_LIMIT_STDERR => "exec stderr exceeded 1 MiB".into(),
         _ => "exec output exceeded 1 MiB".into(),
@@ -411,7 +417,14 @@ fn spawn_reader(
                         return;
                     }
                     Ok(read) => {
-                        if bytes.len().saturating_add(read) > MAX_OUTPUT_BYTES {
+                        // JSON can expand one byte to six, plus dependency paths.
+                        // The decoded bundle has its own 1 MiB limit.
+                        let limit = if flag == OVER_LIMIT_BUNDLE {
+                            8 * MAX_OUTPUT_BYTES
+                        } else {
+                            MAX_OUTPUT_BYTES
+                        };
+                        if bytes.len().saturating_add(read) > limit {
                             over.fetch_or(flag, Ordering::AcqRel);
                             let _ = job.terminate(1);
                             let _ = tx.send(Err(output_limit_message(&over)));

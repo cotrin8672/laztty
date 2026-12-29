@@ -6,14 +6,16 @@ import { isBuiltin } from "node:module";
 
 const folder = realpathSync(process.cwd());
 const inputs = new Set();
+const inModules = path => relative(folder, path).toLowerCase().startsWith("node_modules" + sep);
 function track(path) {
   const real = realpathSync(path);
-  if (!relative(folder, real).startsWith("node_modules" + sep))
+  if (!inModules(real))
     throw new Error("package file outside configuration node_modules: " + real);
   if (statSync(real).size > limits.bytes)
     throw new Error("package file exceeds 1 MiB: " + real);
   inputs.add(real);
   if (inputs.size > limits.files) throw new Error("too many package files");
+  return real;
 }
 
 // A single entry preserves module identity across all static imports.
@@ -37,8 +39,9 @@ const result = await Bun.build({
       });
       build.onLoad({ filter: /.*/ }, ({ path }) => {
         if (path === virtual) return { contents: entry, loader: "js" };
-        track(path);
-        for (let dir = dirname(path); dir !== folder && dir !== dirname(dir); dir = dirname(dir)) {
+        const real = track(path);
+        if (!/\.(?:[cm]?[jt]sx?|json)$/i.test(real)) throw new Error("unsupported package file: " + real);
+        for (let dir = dirname(real); inModules(dir); dir = dirname(dir)) {
           const manifest = join(dir, "package.json");
           if (existsSync(manifest)) track(manifest);
         }
@@ -46,6 +49,6 @@ const result = await Bun.build({
     },
   }],
 });
-if (!result.success) throw new Error(result.logs.map(e => e.message).join("\n"));
-if (result.outputs.length !== 1) throw new Error("expected one JavaScript bundle");
-console.log(JSON.stringify({ files: [...inputs], source: await result.outputs[0].text() }));
+const error = !result.success ? result.logs.map(e => e.message).join("\n")
+  : result.outputs.length !== 1 ? "expected one JavaScript bundle" : null;
+console.log(JSON.stringify({ files: [...inputs], error, source: error === null ? await result.outputs[0].text() : "" }));

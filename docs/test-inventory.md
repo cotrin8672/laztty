@@ -21,7 +21,7 @@ Windows で `python tools/check_test_execution.py` を実行すると、`cargo +
 | conditional (--external) | 端末コア、Cargo の依存関係、関連するビルド・CI 変更時などに、固定版の Neovim、Nushell、bat で ConPTY を検証する。比較元のない手動・定期実行も両方の条件付き検査を含む。 |
 | child of … | 指定の親テストが専用の引数や環境で起動する子プロセス。単独で実行しない。 |
 | manual (desktop fixture) | `tools/check_dormant_window_windows.py` が対話デスクトップで起動する待機ペインの試験用サーバー。単独では実行しない。 |
-| manual | CI で実行しない描画検査。必要な Windows デスクトップ、DX12 デバイス、フォントを用意して個別に実行する。 |
+| manual | Bun の実行環境を使う設定検査と、CI で実行しない描画検査。必要な Windows デスクトップ、DX12 デバイス、フォントを用意して個別に実行する。 |
 
 [Windows のビルド環境](build.md)を準備し、次のコマンドで通常の追加検査と外部アプリ検査を再現できる。
 
@@ -31,6 +31,14 @@ cargo test --locked -p laztty-ghostty --test ghostty_abi -- --include-ignored
 ```
 
 ドロップ検査では OLE が返すファイル URI と作成したパスを照合する。Windows の一時ディレクトリに `RUNNER~1` のような短縮名がある場合、シェルが返す長い名前と一致しない。検査スクリプトは子プロセスの `TEMP` と `TMP` に専用ディレクトリの長いパスを渡す。
+
+Bun の設定検査は PATH に Bun を入れ、空の一時フォルダーに実パッケージを用意して実行する。Bun 1.4.2 で確認した。
+
+```powershell
+$env:LAZTTY_BUN_FIXTURE = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))).FullName
+bun add --cwd $env:LAZTTY_BUN_FIXTURE --ignore-scripts @iconify-icons/lucide@2.0.46 clsx@2.1.1
+cargo test --locked -p laztty --lib load::bun -- --ignored
+```
 
 手動の描画検査は `--list` で実際にビルドされた名前を確認し、一覧の名前を `--exact` に渡す。実行結果に対象名と `ok` があることを確認する。
 
