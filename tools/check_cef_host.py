@@ -10,12 +10,58 @@ import threading
 import time
 
 
+def check_idle(profile, frames, send, size):
+    """Synchronize with the real host, including the short internal-page lifetime."""
+    log = Path(profile) / "gpu-idle.log"
+    expected = []
+    center = 4 * ((size["height"] // 2) * size["width"] + size["width"] // 2)
+
+    def event(name):
+        expected.append(name)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            data = log.read_bytes() if log.exists() else b""
+            lines = data.splitlines() if data.endswith(b"\n") else []
+            if len(lines) >= len(expected):
+                if lines[len(expected) - 1] != name.encode():
+                    raise RuntimeError(f"Expected {expected}, got {lines}")
+                return
+            time.sleep(0.01)
+        raise RuntimeError(f"Missing idle event {name}, got {lines}")
+
+    def reopen(page):
+        send(page, {"Open": {"size": size, "svg": False, "shared": False}},
+             b'<body style="background:#123456">')
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            frame = frames.get(timeout=max(0, deadline - time.monotonic()))
+            if frame is None:
+                raise RuntimeError("Host exited during idle cleanup")
+            source, reply, body = frame
+            if 1 <= source < page and "Failed" not in reply:  # Queued before Close.
+                continue
+            if source != page or reply != {"Paint": size} or len(body) != 80000:
+                raise RuntimeError(f"Unexpected idle reply {source}: {reply}")
+            if body[center:center + 4] == bytes.fromhex("563412ff"):
+                return
+        raise RuntimeError(f"Missing reopened page {page}")
+
+    event("internal page created")
+    reopen(3)
+    event("cancelled")
+    send(3, "Close")
+    event("internal page created")
+    event("pressure acknowledged")
+    reopen(4)
+    send(4, "Close")
+
+
 def check(exe, profile, shared):
     frames = queue.Queue()
     size = {"width": 200, "height": 100}
     process = subprocess.Popen(
         [exe], cwd=exe.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        env={**os.environ, "LAZTTY_CEF_PROFILE": profile},
+        env={**os.environ, "LAZTTY_CEF_PROFILE": profile, "LAZTTY_CEF_IDLE_TRACE": "1"},
     )
 
     def read():
@@ -71,6 +117,7 @@ def check(exe, profile, shared):
                 del expected[page]
         send(1, "Close")
         send(2, "Close")
+        check_idle(profile, frames, send, size)
     finally:
         process.stdin.close()
         try:

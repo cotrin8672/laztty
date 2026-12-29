@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from package_windows import ROOT, pe_machine
 
@@ -103,6 +104,23 @@ def build(env):
     env[MANIFEST_ENV] = str(prepare(dll.parent, target / "stage"))
 
 
+def check_host(env):
+    """The sandboxed helper owns a separate Cargo workspace and lockfile."""
+    manifest = ROOT / "crates/cef-host/Cargo.toml"
+    stage_dir = Path(env[MANIFEST_ENV]).parent
+    options = ["--release", "--locked", "--manifest-path", str(manifest),
+               "--target-dir", str(stage_dir.parent)]
+    tools = tool_env(env)
+    for args in [
+        ["fmt", "--manifest-path", str(manifest), "--", "--check"],
+        ["clippy", *options, "--all-targets", "--", "-D", "warnings"],
+        ["test", *options, "--lib"],
+    ]:
+        subprocess.run(["cargo", "+stable", *args], cwd=ROOT, env=tools, check=True)
+    subprocess.run([sys.executable, ROOT / "tools/check_cef_host.py",
+                    stage_dir / "cef/laztty-cef.exe"], cwd=ROOT, env=tools, check=True)
+
+
 def stage(manifest, client, dest):
     source = manifest.parent / "cef"
     data = manifest.read_bytes()
@@ -132,7 +150,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="directory containing the built CEF host DLL")
     parser.add_argument("--output-dir", type=Path, help="directory to receive cef/ and its manifest")
+    parser.add_argument("--check", action="store_true", help="Check the built host and its workspace")
     args = parser.parse_args()
+    if args.check and (args.source or args.output_dir):
+        parser.error("--check requires a source build")
     if args.source and args.output_dir:
         print(prepare(args.source.resolve(), args.output_dir.resolve()))
     elif args.source or args.output_dir:
@@ -140,4 +161,6 @@ if __name__ == "__main__":
     else:
         env = os.environ.copy()
         build(env)
+        if args.check:
+            check_host(env)
         print(env[MANIFEST_ENV])
