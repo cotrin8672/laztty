@@ -71,6 +71,10 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn is_bound(&self) -> bool {
+        self.route.is_some()
+    }
+
     pub(super) fn bind(&mut self, subscriber: &Arc<Connection>, request: &PageRequest) -> bool {
         if self
             .generation

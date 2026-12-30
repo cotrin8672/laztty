@@ -1,14 +1,16 @@
 use super::{AttachedWindow, Id, Scene, Surfaces, WebViewLayer};
 use crate::host::split_motion::{PanePixels, SplitFrame};
+use laztty_geometry::PixelRect;
 use laztty_geometry::{GridPlacement, SurfacePlacement, place_surface, surface::SurfaceOffset};
 use laztty_terminal_api::WebviewPlacement;
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::session_window) struct Target {
     pub(super) id: Id,
     pub(super) placement: SurfacePlacement,
     pub(super) zindex: i32,
+    pub(super) tiles: Rc<[PixelRect]>,
 }
 
 impl Target {
@@ -19,6 +21,49 @@ impl Target {
             WebViewLayer::Overlay
         }
     }
+}
+
+/// Page-local spans stay fixed during fractional scrolling. Both drawing
+/// and hit testing apply the outer pane clip separately.
+pub(super) fn cell_tiles(anchor: &WebviewPlacement, cell: (u32, u32)) -> Rc<[PixelRect]> {
+    if anchor.occupied.is_empty() {
+        return Rc::default();
+    }
+    let mut tiles: Vec<PixelRect> = Vec::new();
+    // Merge identical spans across successive rows, including both sides
+    // of a rectangular TUI popup.
+    let mut previous = vec![None::<usize>; usize::from(anchor.cols)];
+    let px =
+        |n: u16, step: u32| i32::try_from(u32::from(n).saturating_mul(step)).unwrap_or(i32::MAX);
+    for row in 0..anchor.rows {
+        let mut col = 0;
+        while col < anchor.cols {
+            if !anchor.occupies(col, row) {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while anchor.occupies(col, row) {
+                col += 1;
+            }
+            let slot = &mut previous[usize::from(start)];
+            if let Some(index) = *slot {
+                let tile = &mut tiles[index];
+                if tile.right == px(col, cell.0) && tile.bottom == px(row, cell.1) {
+                    tile.bottom = px(row + 1, cell.1);
+                    continue;
+                }
+            }
+            *slot = Some(tiles.len());
+            tiles.push(PixelRect {
+                left: px(start, cell.0),
+                top: px(row, cell.1),
+                right: px(col, cell.0),
+                bottom: px(row + 1, cell.1),
+            });
+        }
+    }
+    tiles.into()
 }
 
 fn projected(
@@ -56,17 +101,35 @@ fn stack_order(targets: &mut [Target]) -> Vec<(Id, WebViewLayer)> {
 
 impl Surfaces {
     pub(in crate::session_window) fn stage(&mut self, targets: &mut Vec<Target>) {
-        let visible: HashMap<_, _> = targets.iter().map(|t| (t.id, t.placement)).collect();
+        let visible: HashMap<_, _> = targets.iter().map(|t| (t.id, t)).collect();
         for (&id, page) in &mut self.pages {
-            if let Err(error) = page.view.place(visible.get(&id).copied()) {
+            if let Err(error) = page
+                .view
+                .place(visible.get(&id).map(|t| (t.placement, t.tiles.clone())))
+            {
                 self.errors.push((id, error));
             }
         }
-        targets.retain(|t| {
-            self.pages
-                .get(&t.id)
-                .is_some_and(|p| p.view.placement().is_some())
-                && !self.errors.iter().any(|(id, _)| *id == t.id)
+        targets.retain_mut(|t| {
+            let Some(view) = self.pages.get(&t.id).map(|p| &p.view) else {
+                return false;
+            };
+            let Some(painted) = view.placement() else {
+                return false;
+            };
+            let clip = painted.clip;
+            if !t.tiles.is_empty()
+                && !t.tiles.iter().any(|tile| {
+                    tile.left < clip.right
+                        && tile.right > clip.left
+                        && tile.top < clip.bottom
+                        && tile.bottom > clip.top
+                })
+            {
+                return false;
+            }
+            t.placement = painted;
+            !view.needs_upload() && !self.errors.iter().any(|(id, _)| *id == t.id)
         });
         let order = stack_order(targets);
         if order == self.order {
@@ -143,6 +206,7 @@ impl AttachedWindow {
                         id,
                         placement,
                         zindex: anchor.zindex,
+                        tiles: cell_tiles(anchor, cell),
                     });
                 }
             }
@@ -150,7 +214,14 @@ impl AttachedWindow {
         targets
     }
 
-    pub(in crate::session_window) fn present_surfaces(&mut self, targets: Vec<Target>) {
+    pub(in crate::session_window) fn present_surfaces(&mut self, mut targets: Vec<Target>) {
+        // The terminal paint can rebuild the device after stage(). Re-stage
+        // static pages too, even when CEF never sends another frame.
+        let staged = targets.len();
+        targets.retain(|t| !self.visual.surfaces.pages[&t.id].view.needs_upload());
+        if staged != targets.len() {
+            self.window.request_redraw();
+        }
         self.visual.surfaces.targets = targets;
         for (id, error) in std::mem::take(&mut self.visual.surfaces.errors) {
             self.surface_failed(id, error);
@@ -223,6 +294,7 @@ mod tests {
     fn stack_preserves_mount_ties_and_includes_layer_even_if_ids_dont_change() {
         let mut targets = [(4, i32::MAX), (3, -1), (2, -1), (1, -9)].map(|(id, zindex)| Target {
             id: (5, id),
+            tiles: Rc::default(),
             zindex,
             placement: SurfacePlacement {
                 bounds: Default::default(),

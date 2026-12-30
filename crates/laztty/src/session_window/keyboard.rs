@@ -22,9 +22,12 @@ use windows_sys::Win32::{
 };
 use winit::{
     event::{Ime, KeyEvent},
-    keyboard::ModifiersState,
+    keyboard::{ModifiersState, PhysicalKey},
     window::Fullscreen,
 };
+
+/// Only keys whose down event reached the current page may repeat or release there.
+pub(super) type PageKeys = std::collections::HashMap<PhysicalKey, u16>;
 
 /// The legacy form of a mapped interrupt, which writes ETX like Ctrl+C.
 const INTERRUPT: Key = Key::ControlLetter {
@@ -61,9 +64,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn native_key_message(&mut self, id: u32, wp: WPARAM, lp: LPARAM) -> Result<()> {
-        if let Some(input) = NativeInput::capture(id, wp, lp)
-            && (!self.webview_focused() || input.is_system_close())
-        {
+        if let Some(input) = NativeInput::capture(id, wp, lp) {
             let character = input.is_character();
             self.keys.push_native(input, self.keys.mods, true);
             // Accumulate consecutive character messages for a single pipe
@@ -76,7 +77,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn keyboard(&mut self, event: KeyEvent, synthetic: bool) -> Result<()> {
-        if !synthetic && !self.webview_focused() {
+        if !synthetic {
             let skip_late_text = self.ime_gate.take_skipped();
             self.keys.push_key(event, self.keys.mods, skip_late_text);
             self.flush_keyboard(false)?;
@@ -84,10 +85,34 @@ impl AttachedWindow {
         Ok(())
     }
 
+    pub(super) fn finish_keyboard_batch(&mut self) -> Result<()> {
+        // A redraw can end a winit batch between a burst of key presses and
+        // their translated characters. Keep the pending scan slots until the
+        // normal message pump has delivered those characters in order.
+        if self.webview_focused() && self.keys.waiting_for_key_data() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                MSG, PM_NOREMOVE, PeekMessageW, WM_CHAR, WM_SYSCHAR,
+            };
+            let window = hwnd(&self.window)?;
+            let mut message = MSG::default();
+            for id in [WM_CHAR, WM_SYSCHAR] {
+                // SAFETY: live window on this thread and writable MSG storage.
+                if unsafe { PeekMessageW(&mut message, window, id, id, PM_NOREMOVE) } != 0 {
+                    return Ok(());
+                }
+            }
+        }
+        self.flush_keyboard(true)
+    }
+
     pub(super) fn flush_keyboard(&mut self, finish_batch: bool) -> Result<()> {
         let mut text = String::new();
         let mut commit = false;
         while let Some(input) = self.keys.next(finish_batch) {
+            if self.webview_focused() && !matches!(input, KeyboardEvent::SystemF4(_)) {
+                self.page_keyboard(input)?;
+                continue;
+            }
             match input {
                 KeyboardEvent::Text(chunk, repeats, _) if self.modal.has_palette() => {
                     self.palette_text(&chunk, repeats);
@@ -362,6 +387,7 @@ impl AttachedWindow {
     }
 
     pub(super) fn release_keys(&mut self) {
+        self.release_page_keys();
         for held in self.keys.release_all() {
             self.release_key(&held, KeyModifiers::default());
         }

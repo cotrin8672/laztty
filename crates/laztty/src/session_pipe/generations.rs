@@ -112,6 +112,8 @@ impl Registry {
         // Manifest last: only complete a previously interrupted copy. Never
         // patch up a published directory or trust the lease as authentication.
         if !dir.join(MANIFEST).try_exists()? {
+            #[cfg(feature = "client")]
+            super::cef_runtime::stage(package.directory(), &dir)?;
             let files = package.manifest().files().map(|(name, _)| name);
             for name in files.into_iter().chain([SIGNATURE, MANIFEST]) {
                 let path = dir.join(name);
@@ -250,11 +252,16 @@ pub(super) fn retire(dir: &Path, build: &str, split: bool) -> Result<()> {
     let lease = open_private_lock(&lock)?;
     lease.try_lock()?;
     let mut registrations = Vec::new();
+    let mut cef = false;
     for item in fs::read_dir(dir)? {
         let file = item?;
         let name = file.file_name();
         let name = name.to_str().context("unexpected runtime entry")?;
         if name == LEASE_FILE || runtime_files.clone().any(|known| known == name) {
+            continue;
+        }
+        if split && name == "cef" {
+            cef = true;
             continue;
         }
         let Some(hash) = name
@@ -274,6 +281,9 @@ pub(super) fn retire(dir: &Path, build: &str, split: bool) -> Result<()> {
     }
     ensure!(!registrations.is_empty(), "no confirmed previous owner");
     // Never recursively remove this directory or follow unknown entries.
+    if cef {
+        super::cef_runtime::retire(&dir.join("cef"))?;
+    }
     for name in runtime_files {
         let path = dir.join(name);
         if path.try_exists()? {

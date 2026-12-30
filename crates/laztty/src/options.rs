@@ -62,6 +62,8 @@ pub struct Options {
     default_config_path: Option<PathBuf>,
     pub(crate) config_error: Option<String>,
     pub start_maximized: bool,
+    pub webview_prewarm: bool,
+    pub webview_keep_alive_seconds: Option<u16>,
     pub disable_motion: bool,
     #[allow(dead_code)]
     pub status_line: crate::status_line::StatusLineOptions,
@@ -291,6 +293,8 @@ impl Options {
             default_config_path: selection.default_path,
             config_error,
             start_maximized: cfg.start_maximized,
+            webview_prewarm: cfg.webview_prewarm,
+            webview_keep_alive_seconds: cfg.webview_keep_alive_seconds,
             disable_motion: cfg.disable_motion,
             status_line: cfg.status_line,
             sidebar_width: cfg.sidebar_width,

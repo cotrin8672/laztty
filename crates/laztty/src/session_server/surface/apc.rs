@@ -22,6 +22,21 @@ impl View {
         self.pages.retain(|(id, _), _| *id != pane);
     }
 
+    // A hidden tab can delete a document without changing the visible
+    // snapshot. Dropping its bound slot emits the existing Closed push.
+    pub(super) fn retire_hidden(
+        &mut self,
+        dirty: &[u64],
+        mut exists: impl FnMut(u64, &str) -> bool,
+    ) {
+        self.pages.retain(|(pane, instance), page| {
+            page.visible
+                || !page.slot.is_bound()
+                || !dirty.contains(pane)
+                || exists(*pane, instance)
+        });
+    }
+
     pub(super) fn begin_snapshot(&mut self, mut has_document: impl FnMut(u64, &str) -> bool) {
         self.pages.retain(|(pane, instance), page| {
             page.visible = false;

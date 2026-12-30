@@ -11,6 +11,7 @@ import traceback
 from ctypes import wintypes as wt
 
 from .window import api, check, kernel32
+from .dom_pixels import instrument
 
 ESC = "\x1b"
 ST = ESC + "\\"
@@ -72,7 +73,7 @@ class Console:
 
 
 def mount(console, *, cols=VIEW_COLS, rows=VIEW_ROWS):
-    encoded = base64.b64encode(PAGE.read_bytes()).decode("ascii")
+    encoded = base64.b64encode(instrument(PAGE.read_bytes())).decode("ascii")
     if len(encoded) > 4096:
         raise RuntimeError("The desktop fixture must fit in one Orzma V2 APC chunk")
     console.send(cup(MARKER_ROW, VIEW_COL)

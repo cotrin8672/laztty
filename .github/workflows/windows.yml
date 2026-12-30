@@ -214,6 +214,8 @@ jobs:
         with:
           save-downloads: ${{ github.event_name != 'schedule' }}
       - run: cargo +stable fmt --all --check
+      - name: Check the separate CEF workspace and idle browser lifecycle
+        run: python tools/build_cef.py --check
       - name: Check the Windows host's terminal dependencies
         shell: pwsh
         run: |

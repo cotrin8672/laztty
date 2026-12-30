@@ -38,6 +38,9 @@ pub struct WebviewPlacement {
     pub parent_offset_y: u16,
     #[serde(default)]
     pub viewport_fixed: bool,
+    /// Row-major bits in the original page grid. Empty means a solid rectangle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occupied: Vec<u8>,
 }
 
 impl Default for WebviewPlacement {
@@ -54,11 +57,37 @@ impl Default for WebviewPlacement {
             parent_offset_x: 0,
             parent_offset_y: 0,
             viewport_fixed: false,
+            occupied: Vec::new(),
         }
     }
 }
 
 impl WebviewPlacement {
+    pub fn valid_occupancy(&self) -> bool {
+        let cells = usize::from(self.cols) * usize::from(self.rows);
+        self.occupied.is_empty()
+            || (self.cols <= 297
+                && self.rows <= 200
+                && self.occupied.len() == cells.div_ceil(8)
+                && (cells.is_multiple_of(8)
+                    || self
+                        .occupied
+                        .last()
+                        .is_some_and(|last| last >> (cells % 8) == 0))
+                && self.occupied.iter().any(|byte| *byte != 0))
+    }
+
+    pub fn occupies(&self, col: u16, row: u16) -> bool {
+        let index = usize::from(row) * usize::from(self.cols) + usize::from(col);
+        col < self.cols
+            && row < self.rows
+            && (self.occupied.is_empty()
+                || self
+                    .occupied
+                    .get(index / 8)
+                    .is_some_and(|bits| bits & (1 << (index % 8)) != 0))
+    }
+
     pub const fn default_zindex() -> i32 {
         -1
     }

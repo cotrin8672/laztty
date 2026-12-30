@@ -610,6 +610,7 @@ fn validate_view(
             && webviews.iter().all(|view| {
                 laztty_display::InlineTicket::parse(view.id.as_bytes()).is_some()
                     && view.candidate(cols, rows, scroll_fraction > 0.)
+                    && view.valid_occupancy()
                     && view.cols != 0
                     && view.rows != 0
             }),

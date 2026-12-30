@@ -20,6 +20,7 @@ pub(crate) use view_control::ViewInfo;
 pub(crate) use view_control::unix_ms;
 pub use view_control::{ViewAction, ViewInvocation, ViewList};
 // Limit page requests across the whole attachment, including all mounts.
+#[cfg(feature = "server")]
 pub(crate) const ASSET_REQUESTS: usize = 32;
 pub use self::input::{Command, Input, Physical};
 #[cfg(test)]
@@ -30,7 +31,9 @@ pub use laztty_wire::{
 };
 #[cfg(feature = "server")]
 pub use laztty_wire::{DormantPane, Lane, PaneFrame, write_window};
-pub use webview::{MountSpec, PageAction, PagePush, PageRequest, Surface, WindowPush};
+#[cfg(feature = "server")]
+pub use webview::MountSpec;
+pub use webview::{PageAction, PagePush, PageRequest, Surface, WindowPush};
 #[cfg(feature = "client")]
 pub(crate) use window::WindowReader;
 

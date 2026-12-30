@@ -32,6 +32,24 @@ fn decode(value: Value) -> Result<Frame> {
 }
 
 #[test]
+fn sparse_page_requires_occupied_cells_and_zero_padding() {
+    let mut value = wire_value();
+    value["webviews"][0]["cols"] = json!(2);
+    value["webviews"][0]["rows"] = json!(1);
+    value["webviews"][0]["row"] = json!(0);
+    for invalid in [json!([0]), json!([128]), json!([129]), json!([1, 0])] {
+        value["webviews"][0]["occupied"] = invalid;
+        assert!(decode(value.clone()).is_err());
+    }
+    value["webviews"][0]["occupied"] = json!([2]);
+    let frame = decode(value).unwrap();
+    assert_eq!(
+        encode(&frame).into_frame().unwrap().webviews[0].occupied,
+        [2]
+    );
+}
+
+#[test]
 fn signed_webview_columns_roundtrip_only_if_they_can_intersect() {
     let mut original = frame();
     original.webviews[0].col = -1;

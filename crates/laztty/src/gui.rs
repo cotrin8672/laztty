@@ -95,7 +95,7 @@ where
     };
     let result = event_loop.run_app(&mut app);
     drop(app.state.take());
-    crate::webview::finish_offline_shutdown();
+    crate::webview::finish_shutdown();
     result.context("run winit event loop")?;
     app.error.map_or(Ok(()), Err)
 }

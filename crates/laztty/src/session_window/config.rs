@@ -200,7 +200,6 @@ impl AttachedWindow {
         self.shell_events.clear();
         self.modal.close_palette();
         *self.shortcut.borrow_mut() = ShortcutState::new(self.options.keys.clone());
-        self.update_surface_shortcuts();
         self.displayed_layout = None;
         self.resize()
     }

@@ -221,6 +221,11 @@ impl Renderer {
         self.surface.composition_pending()
     }
 
+    /// Return false when the window must submit a full frame for recovery.
+    pub fn try_commit_overlay(&self) -> bool {
+        self.surface.can_commit_overlay() && self.commit_composition().is_ok()
+    }
+
     /// # Safety
     /// The HWND must remain live on this thread for the lifetime of the renderer.
     pub unsafe fn new(

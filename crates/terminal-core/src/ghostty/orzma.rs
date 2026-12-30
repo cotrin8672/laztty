@@ -502,6 +502,8 @@ mod tests {
         label: String,
         stream: String,
         origins: Vec<(i32, i32)>,
+        #[serde(default)]
+        occupied: Vec<u8>,
     }
 
     #[test]
@@ -525,6 +527,13 @@ mod tests {
                     .map(|view| (view.col, view.row))
                     .collect();
                 assert_eq!(actual, test.origins, "{} at byte {split}", test.label);
+                for view in &frame.webviews {
+                    assert_eq!(
+                        view.occupied, test.occupied,
+                        "{} at byte {split}",
+                        test.label
+                    );
+                }
             }
         }
     }

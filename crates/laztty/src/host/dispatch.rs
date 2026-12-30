@@ -106,6 +106,10 @@ impl WindowDispatch {
         ime_gate: Rc<crate::keyboard::LeaderImeGate>,
     ) -> Result<Rc<Self>> {
         let maximized = options.start_maximized;
+        // Start the isolated host in parallel with device setup and attach.
+        let prewarmed = options
+            .webview_prewarm
+            .then(|| AttachedWindow::start_browser(&proxy));
         // HWND, DX12 and fonts can be prepared without waiting for the
         // server. Do not show or bind the window until the attach succeeds.
         let gui = create_gui_window(event_loop, &mut options);
@@ -122,6 +126,7 @@ impl WindowDispatch {
             client,
             &proxy,
             Rc::clone(&ime_gate),
+            prewarmed,
         )?;
         let dispatch = Rc::new(WindowDispatch {
             model: RefCell::new(model),

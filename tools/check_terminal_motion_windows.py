@@ -1,26 +1,23 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pillow>=11.2", "psutil>=6", "websocket-client>=1.8"]
+# dependencies = ["pillow>=11.2", "psutil>=6", "cbor2>=5.6,<6"]
 # ///
 """Capture typing and pane-split motion in an owned native window on a private desktop."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack
 import ctypes as ct
 import json
 import msvcrt
 import os
 from pathlib import Path
-import socket
 import sys
 from tempfile import TemporaryDirectory
 import time
 
-import psutil
-
-from check_distribution_desktop import RUNTIME, WebView, bounds, loaded_runtime, sha256
-from distribution_desktop import fixture
-from distribution_desktop.window import PrivateWindow, check, input_desktop_name, map_key, post, set_thread_dpi
+from check_distribution_desktop import WebView, bounds, loaded_runtime
+from distribution_desktop import fixture, pane_input, server
+from distribution_desktop.window import check, input_desktop_name, map_key, post, set_thread_dpi
 
 
 CURSOR = (253, 63, 169)
@@ -56,12 +53,8 @@ def child(case):
         terminal.send(fixture.mark(15, 0, BAND, SPAN)
                       + fixture.cup(0, 3) + "\x1b[38;2;255;245;125mHHH\x1b[0m"
                       + fixture.image(height, row=1, col=0, width=SPAN * width))
-        control = fixture.connect_control()
-        try:
-            fixture.mount(terminal, control, cols=SPAN - fixture.VIEW_COL, rows=ROWS - 7)
-            record_sizes(case, 0)
-        finally:
-            control.close()
+        fixture.mount(terminal, cols=SPAN - fixture.VIEW_COL, rows=ROWS - 7)
+        record_sizes(case, 0)
 
 
 def record_sizes(case, index):
@@ -96,8 +89,7 @@ def capture_action(window, action, settled, observe=None):
 
 def run(binary, case, output, report):
     mirror = report["mirror"]
-    binaries = {name: {"path": str(binary.parent / name), "sha256": sha256(binary.parent / name)}
-                for name in RUNTIME}
+    binaries = server.images(binary)
     report["binaries"] = binaries
     animations = ct.c_int()
     check(ct.windll.user32.SystemParametersInfoW(0x1042, 0, ct.byref(animations), 0))
@@ -130,11 +122,16 @@ keymap.set("n", "<F10>", action.splitPane({json.dumps(second_split)}));
 """, encoding="utf-8")
     check(set_thread_dpi(ct.c_void_p(-4)))
     before = input_desktop_name()
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-    window = PrivateWindow(binary, case, output / "process.log", port)
-    try:
+    with ExitStack() as fixtures:
+        def unchanged_desktop():
+            if input_desktop_name() != before:
+                raise RuntimeError("The input desktop changed while measuring")
+
+        fixtures.callback(unchanged_desktop)
+        owner, desktop = fixtures.enter_context(
+            pane_input.session_server(binary, case, output, server.build_id(binary), "motion")
+        )
+        window = fixtures.enter_context(pane_input.gui(binary, case, output, desktop, "process"))
         report.update(hwnd=window.hwnd, dpi=window.dpi(), private_desktop=window.desktop_name)
         ruler = window.until(lambda: bounds(window.capture(), RULER), "ConPTY ruler")
         window.focus_terminal()
@@ -142,9 +139,9 @@ keymap.set("n", "<F10>", action.splitPane({json.dumps(second_split)}));
         window.message(0x0007)  # WM_SETFOCUS
         cw, ch = (ruler[2] - ruler[0]) // 2, ruler[3] - ruler[1]
         window.resize_client(COLS * cw, ROWS * ch)
-        report.update(cell_px=[cw, ch], client_px=window.size(), runtime=loaded_runtime(window.pid, binaries))
+        report.update(cell_px=[cw, ch], client_px=window.size(), runtime=loaded_runtime(owner, binaries))
         check_cursor(window, ruler, cw, ch, output, report)
-        check_split(window, port, case, cw, ch, output, report)
+        check_split(window, case, cw, ch, output, report)
         check_nested(window, cw, ch, output, report)
         def final_grids():
             paths = [case / f"pty-{index}.jsonl" for index in range(3)]
@@ -156,12 +153,6 @@ keymap.set("n", "<F10>", action.splitPane({json.dumps(second_split)}));
 
         report["pty_grids"] = window.until(final_grids, "all final ConPTY grid sizes after nested split")
         return all(report[name]["passed"] for name in ("cursor", "split", "nested"))
-    finally:
-        children = psutil.Process(window.pid).children(recursive=True) if psutil.pid_exists(window.pid) else []
-        window.close()
-        psutil.wait_procs(children, timeout=5)
-        if input_desktop_name() != before:
-            raise RuntimeError("The input desktop changed while measuring")
 
 
 def check_cursor(window, ruler, cw, ch, output, report):
@@ -199,7 +190,7 @@ def check_cursor(window, ruler, cw, ch, output, report):
         for run in runs)}
 
 
-def check_split(window, port, case, cw, ch, output, report):
+def check_split(window, case, cw, ch, output, report):
     mirror = report["mirror"]
     ready = case / "dimensions.tmp"
     ready.write_text(json.dumps([cw, ch]))
@@ -280,9 +271,7 @@ def check_split(window, port, case, cw, ch, output, report):
                 frame.save(output / "layer-mismatch.png")
     report["split"]["layer_mismatches"] = skew
     report["split"]["layers"] = layers
-    browser = WebView(window, port)
-    with closing(browser.wire):
-        check_clicks(window, browser, cw, ch, during_point, clicked, report)
+    check_clicks(window, WebView(window), cw, ch, during_point, clicked, report)
     report["split"]["passed"] &= (mirror or clicked) and not skew
 
 

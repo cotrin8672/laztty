@@ -59,6 +59,8 @@ Windows のビルド環境で `python tools/check_windows_native.py` を実行�
 
 ### ジョブの選択
 
+独立した CEF ホストは Windows の `debug` ジョブで `python tools/build_cef.py --check` を実行する。ホストの fmt・Clippy・単体テストと、同梱ランタイムを使う描画検査を含む。内部ページ作成後に再オープンして処理をキャンセルし、次の待機期間には Chromium の応答を確認してから再表示する。GPU 共有から CPU への切り替えも確認する場合は GPU 搭載環境で `python tools/check_cef_host.py target/cef-host/stage/cef/laztty-cef.exe --shared` を実行する。
+
 各 PR の Windows `check` はワークスペースの fmt・Clippy・通常テスト・履歴 workload と、配布 ZIP の Scoop インストールを確認する。Rust 品質ワークフローは差分から必要なジョブを選び、選んだジョブがすべて成功したことを `check` に返す。ガイドやそのビルド設定が変わる PR では、Pages 公開時と同じ Zensical ビルドを実行する。変更に必要なジョブがスキップされたときも検査は失敗する。広い探索や計装ビルドは別ジョブで実行する。
 
 Windows のホスト・端末・セッション・描画・WebView、配布ビルド、または実画面検証を変更する PR とマージキューでは、`Desktop E2E` も `check` に必要になる。実行するかどうかは Windows ワークフローの `Plan desktop E2E` が変更パスから決め、品質ワークフローの完了を待たずに `distribution` の直後に始まる。同じ実行の `windows-x64-fixture-not-release` から署名付きの分離版 ZIP を取得し、専用デスクトップでホイールと WebView のクリック座標を確認する。通常起動と既存セッションへの再接続では、左右にフォーカスを切り替えて、選んだペインの ConPTY 子プロセスだけがキーを受け取ることを照合する。結果と画像は `windows-desktop-e2e` 成果物に残る。

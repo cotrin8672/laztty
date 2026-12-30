@@ -754,6 +754,28 @@ fn every_built_in_theme_loads_and_light_themes_have_light_backgrounds() {
 }
 
 #[test]
+fn webview_startup_and_retention_options() {
+    let path = Path::new("laztty.ts");
+    let defaults = evaluate(path, &ts("")).unwrap();
+    assert!(!defaults.webview_prewarm);
+    assert_eq!(defaults.webview_keep_alive_seconds, None);
+    for seconds in [0, 300] {
+        let source = ts(&format!(
+            "config({{window:{{webviewPrewarm:true,webviewKeepAliveSeconds:{seconds}}}}});"
+        ));
+        let cfg = evaluate(path, &source).unwrap();
+        assert!(cfg.webview_prewarm);
+        assert_eq!(cfg.webview_keep_alive_seconds, Some(seconds));
+    }
+    for value in ["-1", "301", "1.5"] {
+        let source = ts(&format!(
+            "config({{window:{{webviewKeepAliveSeconds:{value}}}}});"
+        ));
+        assert!(evaluate(path, &source).is_err());
+    }
+}
+
+#[test]
 fn config_file_rejects_removed_static_webview_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laztty.ts");

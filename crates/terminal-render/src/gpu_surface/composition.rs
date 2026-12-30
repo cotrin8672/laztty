@@ -1,5 +1,6 @@
 //! DirectComposition visual tree and overlay layers for the terminal HWND.
 
+use crate::composition_surface::{BgraSource, BgraSurface, SurfaceDevice};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -18,6 +19,7 @@ pub enum WebViewLayer {
 struct WebViewLayers {
     inline: IDCompositionVisual,
     overlay: IDCompositionVisual,
+    drawing: RefCell<Option<Rc<SurfaceDevice>>>,
 }
 
 impl WebViewLayers {
@@ -59,7 +61,11 @@ impl Composition {
                 device,
                 _target: target,
                 root,
-                layers: Rc::new(WebViewLayers { inline, overlay }),
+                layers: Rc::new(WebViewLayers {
+                    inline,
+                    overlay,
+                    drawing: RefCell::default(),
+                }),
                 foreground,
                 dirty: Rc::new(Cell::new(true)),
                 transactional: Cell::new(false),
@@ -76,6 +82,24 @@ impl Composition {
         Ok(())
     }
 
+    pub(super) fn drawing(&self, device: &rune_gpu::Device) -> Result<Rc<SurfaceDevice>> {
+        let mut drawing = self.layers.drawing.borrow_mut();
+        if let Some(current) = drawing.as_ref() {
+            return Ok(Rc::clone(current));
+        }
+        let next = Rc::new(SurfaceDevice::new(device, &self.device)?);
+        *drawing = Some(Rc::clone(&next));
+        Ok(next)
+    }
+
+    pub(super) fn rebuild_drawing(&self, device: &rune_gpu::Device) -> Result<()> {
+        if self.layers.drawing.borrow().is_some() {
+            let next = SurfaceDevice::new(device, &self.device)?;
+            self.layers.drawing.replace(Some(Rc::new(next)));
+        }
+        Ok(())
+    }
+
     pub(super) fn add_overlay(&self, layer: WebViewLayer) -> Result<CompositionOverlay> {
         let parent = self.layers.parent(layer);
         // SAFETY: `self.device` is a live `IDCompositionDevice`.
@@ -88,6 +112,8 @@ impl Composition {
             parent: RefCell::new(parent.clone()),
             layers: self.layers.clone(),
             visual,
+            pixels: None,
+            tiles: Default::default(),
             dirty: Rc::clone(&self.dirty),
         })
     }
@@ -98,10 +124,57 @@ pub struct CompositionOverlay {
     parent: RefCell<IDCompositionVisual>,
     layers: Rc<WebViewLayers>,
     visual: IDCompositionVisual,
+    pixels: Option<BgraSurface>,
+    tiles: Rc<[laztty_geometry::PixelRect]>,
     dirty: Rc<Cell<bool>>,
 }
 
 impl CompositionOverlay {
+    /// A replacement drawing device cannot reuse the previous upload, even
+    /// when a static page has no pending paints and its geometry is unchanged.
+    pub fn needs_bgra_upload(&self) -> bool {
+        let drawing = self.layers.drawing.borrow();
+        matches!((&self.pixels, &*drawing), (Some(frame), Some(device)) if !frame.belongs_to(device))
+    }
+
+    /// Full-page local rectangles occupied by virtual cells. A solid page
+    /// takes the original single-copy path. Re-upload even static pages on change.
+    pub fn set_tiles(&mut self, tiles: Rc<[laztty_geometry::PixelRect]>) -> bool {
+        if self.tiles == tiles {
+            return false;
+        }
+        self.tiles = tiles;
+        true
+    }
+
+    /// Upload one tightly packed premultiplied BGRA8 view. The next composition
+    /// commit presents its pixels together with placement and clipping changes.
+    pub fn set_bgra(&mut self, width: u32, height: u32, pixels: &[u8]) -> Result<()> {
+        self.update_bgra(width, height, BgraSource::Pixels(pixels))
+    }
+
+    /// Copy a named keyed-mutex texture from the browser host. Callers can
+    /// switch to CPU frames if import or synchronization fails.
+    pub fn set_shared_bgra(&mut self, width: u32, height: u32, name: &str) -> Result<()> {
+        self.update_bgra(width, height, BgraSource::Shared(name))
+    }
+
+    fn update_bgra(&mut self, width: u32, height: u32, source: BgraSource<'_>) -> Result<()> {
+        let drawing = self.layers.drawing.borrow();
+        let device = drawing.as_ref().ok_or(windows::Win32::Foundation::E_FAIL)?;
+        BgraSurface::upload(
+            &mut self.pixels,
+            device,
+            &self.visual,
+            width,
+            height,
+            source,
+            &self.tiles,
+        )?;
+        self.mark_changed();
+        Ok(())
+    }
+
     pub fn visual(&self) -> &IDCompositionVisual {
         &self.visual
     }

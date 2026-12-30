@@ -198,10 +198,12 @@ impl GpuSurface {
     }
 
     pub fn add_composition_overlay(&self) -> Result<CompositionOverlay> {
-        self.composition
+        let composition = self
+            .composition
             .as_ref()
-            .ok_or_else(|| failure("headless surface has no composition"))?
-            .add_overlay(WebViewLayer::Overlay)
+            .ok_or_else(|| failure("headless surface has no composition"))?;
+        composition.drawing(&self.device)?;
+        composition.add_overlay(WebViewLayer::Overlay)
     }
 
     pub fn add_terminal_webview(&mut self) -> Result<CompositionOverlay> {
@@ -217,6 +219,7 @@ impl GpuSurface {
                 .ok_or_else(|| failure("headless surface has no instance"))?;
             self.background = Some(Swapchain::new(instance, &composition.root)?);
         }
+        composition.drawing(&self.device)?;
         composition.add_overlay(WebViewLayer::Inline)
     }
 
@@ -234,6 +237,13 @@ impl GpuSurface {
         self.composition
             .as_ref()
             .is_some_and(|composition| composition.dirty.get())
+    }
+
+    // Leave faults for the normal frame path, which owns device recovery.
+    pub(super) fn can_commit_overlay(&self) -> bool {
+        !self.raster_incomplete
+            && !self.lost.load(Ordering::Acquire)
+            && self.fault.lock().is_ok_and(|fault| fault.is_none())
     }
 
     pub fn has_background(&self) -> bool {
@@ -299,6 +309,7 @@ impl GpuSurface {
             .as_ref()
             .ok_or_else(|| failure("headless surface has no composition"))?;
         let resources = Resources::new(composition, self.config.width, self.config.height, false)?;
+        composition.rebuild_drawing(&resources.device)?;
         if self.background.is_some() {
             self.background = Some(Swapchain::new(&resources.instance, &composition.root)?);
         }
@@ -345,7 +356,7 @@ impl GpuSurface {
             {
                 let created = CompositionSurfaces::new(
                     &self.device,
-                    &composition.device,
+                    composition.drawing(&self.device)?,
                     &self.config,
                     layered,
                 );
@@ -718,7 +729,8 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
 
     let window = HiddenWindow::with_size(windows::core::w!("Composition shared staging"), 79, 53)?;
     let mut surface = GpuSurface::with_adapter(window.0, 79, 53, true)?;
-    let _overlay = surface.add_terminal_webview()?;
+    let mut overlay = surface.add_terminal_webview()?;
+    assert!(!overlay.needs_bgra_upload());
     assert!(surface.composition.as_ref().unwrap().transactional.get());
     for (width, height, frames) in [
         (
@@ -740,6 +752,14 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
     ] {
         surface.resize(width, height)?;
         for (index, (foreground_color, background_color)) in frames.into_iter().enumerate() {
+            // Reuse the same overlay across both same-size paints and the resize.
+            // An invalid upload must leave the pending composition unchanged.
+            let dirty = surface.composition_pending();
+            assert!(overlay.set_bgra(width, height, &[]).is_err());
+            assert_eq!(surface.composition_pending(), dirty);
+            let pixels = [0, 32, 64, 128].repeat((width * height) as usize);
+            overlay.set_bgra(width, height, &pixels)?;
+            assert!(surface.composition_pending());
             let frame = surface.acquire()?.expect("composition foreground");
             let backdrop = surface
                 .acquire_background()?
@@ -778,6 +798,15 @@ fn composition_shared_textures_stage_across_two_frames_and_resize() -> Result<()
             }
         }
     }
+    // A static page gets no paint callback after a renderer rebuild.
+    assert!(!overlay.needs_bgra_upload());
+    surface.rebuild()?;
+    assert!(overlay.needs_bgra_upload());
+    assert!(overlay.set_bgra(93, 61, &[]).is_err());
+    assert!(overlay.needs_bgra_upload());
+    overlay.set_bgra(93, 61, &[0, 32, 64, 128].repeat(93 * 61))?;
+    assert!(!overlay.needs_bgra_upload());
+    surface.commit_composition()?;
     Ok(())
 }
 

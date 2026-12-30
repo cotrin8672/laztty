@@ -13,6 +13,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from zipfile import ZipFile
+import build_cef
 from package_windows import RUNTIME_MANIFEST, pe_machine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +106,7 @@ def main():
             "-Root", str(ROOT / "target" / "ghostty-native"), "-AsJson",
         ], cwd=ROOT, encoding="utf-8"))
         build_env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
+    build_cef.build(build_env)
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "laztty",
                             "--bin", "laztty", "--message-format=json-render-diagnostics"], cwd=ROOT, env=build_env,
                            stdout=subprocess.PIPE, encoding="utf-8", check=True)
@@ -116,11 +118,12 @@ def main():
     binary = executable.read_bytes()
     arch = binary_arch(binary)
     dest = args.output_dir.resolve() if args.output_dir else ROOT / "target" / f"windows-{arch}" / "daily"
-    stage_distribution(binary, arch, dest)
+    stage_distribution(binary, arch, dest, build_env)
     print(dest / "laztty.exe")
 
 
-def stage_distribution(binary, arch, dest):
+def stage_distribution(binary, arch, dest, env):
+    build_cef.stage(Path(env[build_cef.MANIFEST_ENV]), binary, dest)
     stage_conpty(dest, arch)
     install(dest / "ConPTY-LICENSE.txt", (ROOT / "tools" / "ConPTY-LICENSE.txt").read_bytes())
     install(dest / "Ghostty-VT-LICENSE.txt", (ROOT / "tools" / "Ghostty-VT-LICENSE.txt").read_bytes())

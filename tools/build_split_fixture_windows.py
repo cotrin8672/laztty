@@ -15,6 +15,7 @@ import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+import build_cef
 from build_windows import ROOT, stage_distribution
 from distribution_desktop.bundle import RUNTIME, SERVER_IMAGE, SIGNATURE, sha256, verify_generation_manifest
 from package_windows import DEFAULT_MANIFEST, RUNTIME_MANIFEST, encode_runtime_manifest, pe_machine, render_manifest
@@ -23,7 +24,7 @@ from windows_split_build import ROLES, TARGET, split_artifact, split_options
 FIXTURE_KEY = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY"
 ARCHIVE = "laztty-windows-x64.zip"
 IMAGES = (*RUNTIME, SERVER_IMAGE)
-PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE)
+PAIR_FILES = (*IMAGES, RUNTIME_MANIFEST, SIGNATURE, *build_cef.PAYLOAD)
 
 
 def cargo_argv(binary, feature, image_version):
@@ -52,6 +53,7 @@ def build_environment(key):
             "-Root", str(ROOT / "target/ghostty-native"), "-AsJson",
         ], cwd=ROOT, encoding="utf-8"))
         env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
+    build_cef.build(env)
     env.update({FIXTURE_KEY: key})
     return env
 
@@ -103,6 +105,8 @@ def package_fixture(source, dest, signing_key):
             else:
                 package.write(path, name)
     identity = verify_generation_manifest(source, binaries)
+    with ZipFile(archive) as package:
+        build_cef.verify(package.read)
     (dest / "laztty.json").write_text(json.dumps(fixture_manifest(archive), indent=2) + "\n", encoding="utf-8")
     return archive, identity
 
@@ -113,7 +117,7 @@ def build_fixture(dest, signing_key, image_version, env):
     server = cargo_image("laztty-server", "server-bin", image_version, env)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        stage_distribution(client, "x64", stage)
+        stage_distribution(client, "x64", stage, env)
         (stage / SERVER_IMAGE).write_bytes(server)
         return package_fixture(stage, dest, signing_key)
 

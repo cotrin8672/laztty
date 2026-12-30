@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -33,7 +34,7 @@ from distribution_desktop import bundle, fixture, pane_input, server
 from distribution_desktop.orzma_geometry import complete_placements
 from distribution_desktop.pointer_evidence import record_fixture_click, use_hosted_cursor_alignment
 from distribution_desktop.window import (
-    PrivateWindow, WindowEnum, api, bounds, check, child_processes, enum_desktop,
+    PrivateWindow, WindowEnum, api, bounds, cef_broker, check, child_processes, enum_desktop,
     input_desktop_name, kernel32, owner, private_webviews, reap, set_thread_dpi, window_class,
 )
 
@@ -41,7 +42,8 @@ PAGE = (20, 173, 147)
 CLICKED = (180, 52, 213)
 TYPED = (44, 104, 234)
 MARKERS = ((38, 140, 231), (171, 202, 43), (230, 117, 52),
-           (37, 207, 219), (214, 163, 53), (205, 122, 183))
+           (37, 207, 219), (214, 163, 53), (205, 122, 183), (138, 45, 214), (25, 146, 170))
+MENU = (218, 84, 29)
 ENTRY = Path(__file__).resolve()
 
 
@@ -65,7 +67,12 @@ def raw_replies():
                 return data
         raise RuntimeError("ConPTY input exceeded the probe reply bound")
 
-    return through_dsr
+    def key():
+        char, count = ct.create_unicode_buffer(1), wt.DWORD()
+        check(read(stdin, char, 1, ct.byref(count), None))
+        return char[:count.value]
+
+    return through_dsr, key
 
 
 def marker_cells():
@@ -81,7 +88,7 @@ def marker_cells():
 def child(case, mode):
     try:
         console = fixture.Console()
-        read = raw_replies()
+        read, read_key = raw_replies()
         console.send(f"{fixture.ESC}[?25l{fixture.ESC}[2J")
         fixture.mark_ready(case)
         view = b"""<!doctype html><meta charset="utf-8">
@@ -100,9 +107,20 @@ field.addEventListener('input', e => {
     document.body.style.backgroundColor = 'rgb(44,104,234)';
 });</script>"""
         encoded = base64.b64encode(view).decode("ascii")
-        count = {"enabled": 3, "unicode": 6}[mode]
+        virtual = base64.b64encode(view + b"""<script>
+let bad = false;
+document.body.addEventListener('click', e => {
+  bad ||= e.clientX < innerWidth * .75 || e.clientY >= innerHeight * .5;
+  if (bad) document.body.style.backgroundColor = 'red';
+});</script>""").decode("ascii")
+        count = {"enabled": 3, "unicode": 8}[mode]
         for phase, marker in enumerate(MARKERS[:count]):
             while not (case / f"send-{phase}").is_file():
+                if phase == 2 and (request := case / "read-key").is_file():
+                    request.unlink()
+                    note = case / "terminal-key.tmp"
+                    note.write_text(read_key(), encoding="utf-8")
+                    note.rename(case / "terminal-key")
                 time.sleep(0.02)
             if phase == 0:
                 commands = (
@@ -117,10 +135,12 @@ field.addEventListener('input', e => {
             elif phase == 3:
                 commands = (
                     f"{fixture.ESC}_Oa=q,i=700,e=T,U=1{fixture.ST}"
-                    f"{fixture.ESC}_Oa=T,i=4,p=1,c=4,r=2,U=1,t=d;{encoded}{fixture.ST}"
+                    f"{fixture.ESC}_Oa=T,i=4,p=1,c=4,r=2,U=1,t=d;{virtual}{fixture.ST}"
                 )
-            elif phase == 4:
+            elif phase in (4, 6):
                 commands = marker_cells()
+            elif phase == 5:
+                commands = fixture.mark(2, 5, MENU, 2)
             else:
                 commands = f"{fixture.ESC}_Oa=d,d=I,i=4{fixture.ST}"
             console.send(fixture.cup(3, 3) + commands + fixture.mark(0, 0, marker, 4) + f"{fixture.ESC}[6n")
@@ -138,13 +158,14 @@ field.addEventListener('input', e => {
 def require_no_modal(window):
     """Only inspect windows owned by our test process on its private desktop."""
     candidates = []
+    owners = {window.pid, *(p.pid for p in child_processes(window.pid))}
 
     @WindowEnum
     def visit(candidate, _):
         pid = wt.DWORD()
         name = ct.create_unicode_buffer(32)
         owner(candidate, ct.byref(pid))
-        if pid.value == window.pid:
+        if pid.value in owners:
             window_class(candidate, name, len(name))
             if name.value == "#32770":
                 candidates.append(candidate)
@@ -155,7 +176,10 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(windows, case, output, report, *, hosted, unicode):
+def probe(windows, case, output, report, *, hosted, unicode, prewarm=False, keyboard=False, keep_until_exit=False):
+    aligned = use_hosted_cursor_alignment(hosted)
+    brokers = {}
+
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
         frames = {}
@@ -203,16 +227,43 @@ def probe(windows, case, output, report, *, hosted, unicode):
             raise RuntimeError(f"{name}: last (grid marker, page) rectangles: {last}") from error
         for label, frame in frames.items():
             frame.save(output / f"{label}-{name}.png")
-        if not private_webviews(case):
-            raise RuntimeError(f"{name}: rendered page did not use a private browser profile")
+        for label, window in windows.items():
+            broker, profile = cef_broker(window, case)
+            if brokers.setdefault(label, (broker, profile)) != (broker, profile):
+                raise RuntimeError(f"{name}: placement replaced the {label} broker")
+        if len({profile for _, profile in brokers.values()}) != len(windows):
+            raise RuntimeError(f"{name}: GUI attachments shared a browser profile")
+        report.setdefault("cef_pids", {})[name] = {k: p.pid for k, (p, _) in brokers.items()}
         report.setdefault("placements", {})[name] = locations
         return locations
 
-    def removed(name, color):
+    def removed(name, color, retain=False):
         for label, window in windows.items():
             window.until(lambda: not bounds(window.capture(), color), f"{label} {name}")
             require_no_modal(window)
-        windows["owner"].until(lambda: not private_webviews(case), f"{name}: private browser closed")
+        if retain:
+            if not all(p.is_running() and path.is_dir() for p, path in brokers.values()):
+                raise RuntimeError("Last page deletion terminated a retained broker")
+            return
+        windows["owner"].until(
+            lambda: all(not p.is_running() and not path.exists() for p, path in brokers.values())
+            and not private_webviews(case), f"{name}: private browser and profile removed",
+        )
+        brokers.clear()
+        report["browser_closed"] = True
+
+    if prewarm:
+        for label, window in windows.items():
+            def ready():
+                try:
+                    return bool(cef_broker(window, case)[0].children())
+                except RuntimeError:
+                    return False
+            window.until(ready, f"{label} prewarmed browser")
+            brokers[label] = cef_broker(window, case)
+        report["cef_pids"] = {"prewarm": {k: p.pid for k, (p, _) in brokers.items()}}
+    elif private_webviews(case):
+        raise RuntimeError("CEF started before the first page with prewarm disabled")
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
     mounted = shown("page", 0, (3, 3, 22, 7))
@@ -226,29 +277,43 @@ def probe(windows, case, output, report, *, hosted, unicode):
 
         def verify_focus_release():
             window.until(lambda: bounds(window.capture(), CLICKED), f"{label} page-local click result")
-            window.until(
-                lambda: (hwnd := window.owned_focus()) and hwnd != window.hwnd,
-                f"{label} native focus in the WebView child",
-            )
+            # CEF OSR has no focus HWND. Verify actual input destinations on
+            # both sides of F6 rather than inferring focus from GetFocus.
+            if aligned:
+                window.until(lambda: window.owned_focus() == window.hwnd, f"{label} GUI owns keyboard")
             for key in "JZJK":  # both a mismatch and a terminal-only 'jk' mapping
-                window.key(ord(key), focused_child=True)
+                window.key(ord(key))
             window.until(lambda: bounds(window.capture(), TYPED),
                          f"{label} page received the complete native text jzjk")
             report.setdefault("webview_native_edit", {})[label] = "jzjk"
-            window.key(0x75, focused_child=True)  # F6 routes to ReleaseWebViewFocus.
-            window.until(lambda: window.owned_focus() == window.hwnd,
-                         f"{label} focus returned to its terminal")
+            window.key(0x75)  # F6 routes to ReleaseWebViewFocus.
+            if aligned:
+                window.until(lambda: window.owned_focus() == window.hwnd,
+                             f"{label} focus returned to its terminal")
+            key = "v" if label == "owner" else "u"
+            (case / "read-key").touch(exist_ok=False)
+            window.key(ord(key.upper()))
+            reply = case / "terminal-key"
+            window.until(reply.is_file, f"{label} ConPTY read the post-F6 key")
+            received = reply.read_text(encoding="utf-8")
+            reply.unlink()
+            if received != key:
+                raise RuntimeError(f"{label}: expected {key!r} only after F6, got {received!r}")
+            report.setdefault("post_release_key", {})[label] = received
             window.until(lambda: bounds(window.capture(), TYPED), f"{label} page still visible")
-            report.setdefault("native_focus_release", {})[label] = True
+            if aligned:
+                report.setdefault("native_focus_release", {})[label] = True
 
-        after = verify_focus_release if use_hosted_cursor_alignment(hosted) else None
+        after = verify_focus_release if aligned else None
         point = ((left + right) // 2, (top + bottom) // 2)
         with (record_fixture_click(window, output, report, label, point, moved[label]),
               window.aligned_click(hosted, after=after) as click):
             click(point)
-            # In the hosted path the after-callback has already checked CLICKED
-            # and then typed jzjk. Do not demand the superseded color again.
-            final_color = TYPED if after else CLICKED
+            # On an inactive private desktop we can post keys and verify both
+            # destinations, but GetGUIThreadInfo requires the input desktop.
+            if keyboard and not aligned:
+                verify_focus_release()
+            final_color = TYPED if aligned or keyboard else CLICKED
             window.until(lambda: bounds(window.capture(), final_color), f"{label} final page state")
             window.capture().save(output / f"{label}-clicked.png")
         if label == "owner" and "ssh_guest" in windows:
@@ -256,18 +321,54 @@ def probe(windows, case, output, report, *, hosted, unicode):
             if not bounds(windows["ssh_guest"].capture(), PAGE):
                 raise RuntimeError("The owner's in-page click changed the guest's private WebView")
     send(2, "deleted", ["i=3;OK"])
-    removed("deleted page removed", TYPED if use_hosted_cursor_alignment(hosted) else CLICKED)
-    report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
+    removed("deleted page removed", TYPED if aligned or keyboard else CLICKED,
+            retain=unicode or keep_until_exit)
+    report.update(no_modal=True, rendered=True, page_click=True, deleted=True)
 
     if unicode:
         registered = send(3, "virtual-template", ["i=700,e=T,U=1;OK", "i=4,p=1;OK"])
-        if any(bounds(frame, PAGE) for frame in registered.values()) or private_webviews(case):
+        if any(bounds(frame, PAGE) for frame in registered.values()):
             raise RuntimeError("A virtual Orzma template rendered before its marker cells arrived")
         send(4, "unicode-markers", [])
-        shown("unicode-page", 4, (4, 2, 4, 2))
-        send(5, "unicode-deleted", ["i=4;OK"])
-        removed("Unicode-marker page removed", PAGE)
+        pages = shown("unicode-page", 4, (4, 2, 4, 2))
+        send(5, "unicode-menu", [])
+        def check_cells(label, name, color, covered):
+            window = windows[label]
+            left, top, right, bottom = pages[label]
+            w, h = (right - left) // 4, (bottom - top) // 2
+
+            def capture():
+                frame = window.capture().convert("RGB")
+                for row in range(2):
+                    for col in range(4):
+                        expected = MENU if covered and row == 0 and col in (1, 2) else color
+                        point = left + col * w + w // 2, top + row * h + h // 2
+                        if frame.getpixel(point) != expected:
+                            return None
+                return frame
+
+            window.until(capture, f"{label} {name}").save(output / f"{label}-{name}.png")
+
+        for label, window in windows.items():
+            check_cells(label, "fragmented", PAGE, True)
+            left, top, right, bottom = pages[label]
+            w, h = (right - left) // 4, (bottom - top) // 2
+            window.click((left + w + w // 2, top + h // 2))
+            window.click((right - w // 2, top + h // 2))
+            check_cells(label, "fragment-click", CLICKED, True)
+        send(6, "unicode-restore", [])
+        for label in windows:
+            # All eight cells must retain the clicked DOM, including the gap.
+            check_cells(label, "restored", CLICKED, False)
+        report["unicode_partial_overwrite"] = True
+        deleting = time.monotonic()
+        send(7, "unicode-deleted", ["i=4;OK"])
+        removed("Unicode-marker page removed", CLICKED)
+        report["cleanup_seconds"] = time.monotonic() - deleting
+        if report["cleanup_seconds"] < 3.9:
+            raise RuntimeError("Retained broker exited before the four-second deadline")
         report.update(unicode_markers_rendered=True, unicode_page_deleted=True)
+    return brokers
 
 
 
@@ -323,6 +424,7 @@ def run(args, output, case, report, *, ssh_share):
         # The complete image identifies the pipe. Do not risk hitting an existing
         # user's session even if running this fixture with the same release binary.
         install(binary, data + secrets.token_bytes(32))
+        shutil.copytree(source.with_name("cef"), binary.with_name("cef"))
     binaries = server.images(binary)
     build = server.build_id(binary)
     report.update(source_sha256=sha256(data).hexdigest(), fixture_sha256=build)
@@ -334,12 +436,14 @@ def run(args, output, case, report, *, ssh_share):
             source = ENTRY.with_name("distribution_desktop") / "orzma_ssh_fixture.rs"
             subprocess.run(["rustc", "--edition=2024", str(source), "-o", str(ssh)], check=True, cwd=case)
     mode = "unicode" if args.unicode else "enabled"
+    keep_until_exit = not (args.unicode or args.no_retention)
+    retention = "" if keep_until_exit else f", webviewKeepAliveSeconds: {4 if args.unicode else 0}"
     launch = ", ".join(json.dumps(arg, ensure_ascii=False)
                        for arg in (sys.executable, str(ENTRY), "--fixture", str(case), mode))
     (case / "laztty.ts").write_text(f"""import {{ action, config, keymap }} from "laztty";
 
 config({{
-
+  window: {{ webviewPrewarm: {json.dumps(args.prewarm)}{retention} }},
   script: {{ timeLimit: 1000 }},
   shell: {{ program: [{launch}] }},
   font: {{ family: "Consolas", size: 12 }},
@@ -371,13 +475,20 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                 def close():
                     children = child_processes(window.pid)
                     report.setdefault("gui_exits", {})[label] = window.close()
-                    reap(children)
+                    try:
+                        if label in retained:
+                            broker, profile = retained[label]
+                            if broker.is_running() or profile.exists():
+                                raise RuntimeError(f"{label}: retained host or profile survived GUI exit")
+                    finally:
+                        reap(children)
                     if report["gui_exits"][label] != 0:
                         raise RuntimeError(f"{label} GUI exited with {report['gui_exits'][label]}")
 
                 fixtures.callback(close)
                 return window
 
+            retained = {}
             with ExitStack() as fixtures:
                 owner = open_window("owner", owner_args)
                 wait_record(owner, case / "ready", "owned ConPTY child",
@@ -396,12 +507,15 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                                             lambda _send, _exchange, _read: None)
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
                     report["transport"] = "loopback via SSH client and laztty __session-bridge"
-                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
+                retained = probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode,
+                                 keyboard=args.keyboard, prewarm=args.prewarm, keep_until_exit=keep_until_exit)
                 evidence = application_parent_evidence(case)
                 print("application_parent", json.dumps(evidence), flush=True)
                 if args.hosted and evidence["integrity"] != "S-1-16-12288":
                     raise RuntimeError("Hosted ownership regression must use High integrity")
                 report["application_parent"] = evidence
+            if keep_until_exit:
+                report.update(browser_closed=True, retained_until_exit=True)
 
 
 def main():
@@ -414,8 +528,13 @@ def main():
     parser.add_argument("--bridge-fixture", type=Path, help="prebuilt test-only SSH relay executable")
     parser.add_argument("--hosted", action="store_true",
                         help="use the existing hosted-only native cursor alignment")
-    parser.add_argument("--unicode", action="store_true",
-                        help="also verify virtual placement using a 4-by-2 block of Unicode markers")
+    parser.add_argument("--prewarm", action="store_true")
+    parser.add_argument("--keyboard", action="store_true",
+                        help="exercise rapid page typing and F6 routing on an inactive desktop")
+    lifetime = parser.add_mutually_exclusive_group()
+    lifetime.add_argument("--no-retention", action="store_true", help="test zero-second host retention")
+    lifetime.add_argument("--unicode", action="store_true",
+                          help="verify virtual placement and four-second retention")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)

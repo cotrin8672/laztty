@@ -1,4 +1,4 @@
-//! The application parent is shared by workspace storage, signed runtimes and WebView2.
+//! The application parent is shared by workspace storage, signed runtimes and browser components.
 use anyhow::{Context, Result, ensure};
 use laztty_win_ipc::security::{create_private_directory, verify_user_directory};
 use std::{

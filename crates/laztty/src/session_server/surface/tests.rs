@@ -63,7 +63,18 @@ fn offline_page_keeps_one_visible_asset_route_and_retires_with_its_document() {
     assert!(view.request(&subscriber, &request(PANE, 5, asset(6)), lookup));
     assert_eq!(rx.recv_timeout(WAIT).unwrap().generation, 5);
 
-    view.begin_snapshot(|_, _| false);
+    view.retire_hidden(&[PANE], |_, _| panic!("visible document"));
+    view.begin_snapshot(|_, _| true);
+    view.retire_hidden(&[PANE + 1], |_, _| panic!("unrelated pane"));
+    view.retire_hidden(&[PANE], |pane, instance| lookup(pane, instance).is_some());
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    view.retire_hidden(&[PANE], |_, _| false);
+    let closed = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        (closed.pane, closed.id, closed.generation),
+        (PANE, surface.id, 5)
+    );
+    assert!(matches!(closed.action, PagePush::Closed));
     assert!(!view.request(&subscriber, &request(PANE, 6, asset(7)), |_, _| None));
 }
 

@@ -4,6 +4,7 @@ use laztty_geometry::{PixelRect, SurfacePlacement};
 fn target(id: u64) -> Target {
     Target {
         id: (1, id),
+        tiles: Default::default(),
         zindex: 0,
         placement: SurfacePlacement {
             bounds: PixelRect {
@@ -44,6 +45,28 @@ fn clipped_page_uses_full_origin_and_capture_survives_reordering() {
 }
 
 #[test]
+fn only_surviving_cells_receive_input_at_original_page_coordinates() {
+    let anchor = laztty_terminal_api::WebviewPlacement {
+        cols: 4,
+        rows: 2,
+        occupied: vec![0b1001_1111],
+        ..Default::default()
+    };
+    let mut page = target(1);
+    page.tiles = super::super::layout::cell_tiles(&anchor, (25, 30));
+    let surfaces = Surfaces {
+        targets: vec![page],
+        ..Default::default()
+    };
+    assert!(surfaces.hit(POINT { x: 34, y: 10 }).is_some());
+    assert!(surfaces.hit(POINT { x: 35, y: 10 }).is_none());
+    assert!(surfaces.hit(POINT { x: 84, y: 10 }).is_none());
+    let (_, p) = surfaces.hit(POINT { x: 85, y: 10 }).unwrap();
+    assert_eq!((p.x, p.y), (75, 30));
+    assert!(surfaces.hit(POINT { x: 40, y: 9 }).is_some());
+}
+
+#[test]
 fn removing_the_top_placement_exposes_the_page_below() {
     let mut surfaces = Surfaces {
         targets: vec![target(1), target(2)],
@@ -59,23 +82,27 @@ fn removing_the_top_placement_exposes_the_page_below() {
 }
 
 #[test]
-fn host_focus_loss_between_down_and_up_preserves_the_webview_release() {
+fn host_blur_releases_each_captured_button_once_and_stops_dragging() {
+    let (left, _, left_up) = button_message(MouseButton::Left);
+    let (right, _, right_up) = button_message(MouseButton::Right);
     let mut surfaces = Surfaces {
         targets: vec![target(7)],
         focused: Some((1, 7)),
-        buttons: 1,
+        buttons: left | right,
         ..Default::default()
     };
-    // MoveFocus may precede native GotFocus, including when the window
-    // manager cannot yet identify the foreground HWND.
-    for handoff in [true, false] {
-        assert!(!surfaces.cancel_pointer_on_host_blur(handoff));
+    let outside = POINT { x: 105, y: 20 };
+    assert!(surfaces.hit(outside).is_some());
+    let mut releases = Vec::new();
+    // A queued capture-loss event may follow the blur.
+    for _ in 0..2 {
+        cancel_buttons(&mut surfaces.buttons, |kind, held| {
+            releases.push((kind, held))
+        });
     }
-    let (target, up) = surfaces.hit(POINT { x: 73, y: 37 }).unwrap();
-    assert_eq!(target.id, (1, 7));
-    assert_eq!((up.x, up.y), (63, 57));
-    surfaces.buttons = 0;
-    assert!(surfaces.cancel_pointer_on_host_blur(false));
+    assert_eq!(releases, [(left_up, right), (right_up, 0)]);
+    assert!(!surfaces.captured());
+    assert!(surfaces.hit(outside).is_none());
 }
 
 #[test]

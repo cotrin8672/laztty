@@ -62,11 +62,6 @@ impl NativeInput {
         matches!(self.message, WM_CHAR | WM_SYSCHAR | WM_UNICHAR)
     }
 
-    pub fn is_system_close(&self) -> bool {
-        self.message == WM_SYSKEYDOWN
-            && is_window_close_chord(self.wp as u16, self.system_modifiers())
-    }
-
     fn system_modifiers(&self) -> KeyModifiers {
         KeyModifiers {
             alt: self.physical_mods.alt || self.lp & (1 << 29) != 0,
@@ -316,12 +311,14 @@ impl Keyboard {
         }
     }
 
+    pub fn waiting_for_key_data(&self) -> bool {
+        matches!(self.pending.front(),
+            Some(Pending::Key(key)) if key.event.is_none() || key.wait_text)
+    }
+
     pub fn next(&mut self, finish_batch: bool) -> Option<KeyboardEvent> {
         loop {
-            if !finish_batch
-                && matches!(self.pending.front(),
-                Some(Pending::Key(key)) if key.event.is_none() || key.wait_text)
-            {
+            if !finish_batch && self.waiting_for_key_data() {
                 return None;
             }
             match self.pending.pop_front()? {

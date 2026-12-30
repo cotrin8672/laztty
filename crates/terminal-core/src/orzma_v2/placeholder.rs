@@ -74,8 +74,7 @@ fn index(ch: char) -> Result<u16, ()> {
         .ok_or(())
 }
 
-/// One same-origin match per visible cell; duplicates or internal holes
-/// deliberately produce no projection (including no pointer hit region).
+/// All remaining markers must agree on the original page origin.
 #[derive(Default, Debug)]
 pub(crate) struct Shape {
     origin: Option<(i32, i32)>,
@@ -94,6 +93,10 @@ impl Shape {
         }
         self.origin = Some(origin);
         self.count += 1;
+    }
+
+    pub(crate) fn origin(&self) -> Option<(i32, i32)> {
+        self.origin.filter(|_| !self.ambiguous)
     }
 
     pub(crate) fn rectangle(

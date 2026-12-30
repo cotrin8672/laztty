@@ -1,6 +1,7 @@
 //! Authenticated local transport for the session server.
 
 mod build;
+pub(crate) mod cef_runtime;
 pub(crate) mod generations;
 pub(crate) mod handoff;
 mod identity;

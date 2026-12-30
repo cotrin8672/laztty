@@ -122,6 +122,8 @@ config({ theme: mine });
 | `cols` | 整数 `2`〜`32767` | `80` | 起動時のみ |
 | `rows` | 整数 `1`〜`32767` | `25` | 起動時のみ |
 | `startMaximized` | 真偽値 | `true` | 起動時のみ |
+| `webviewPrewarm` | 真偽値 | `false` | 起動時に CEF を起動し、初回表示まで待機。ページを使わない場合もメモリを消費 |
+| `webviewKeepAliveSeconds` | 0〜300 の整数 | GUI 終了まで | 描画済みの最後のページを閉じた後に CEF ホストを保持する秒数。0 で即終了。再読み込み時も閉じた時点から計算 |
 | `motion` | `"system"` / `"off"` | `"system"` | 各ウィンドウの起動・再読み込み時 |
 | `decorations` | `"resize"` / `"title-resize"` | `"resize"` | 各ウィンドウの起動・再読み込み時 |
 | `backdrop` | `"acrylic"` / `"none"` | `"acrylic"` | 各ウィンドウの起動・再読み込み時 |
@@ -368,8 +370,8 @@ Neovim 連携が送る `nvim -S <保存ファイル>` のパスは起動ごと�
 | `theme` の `foreground`・`background`・`palette`・`cursor`・`cursorText`・`cursorBorder`・`extended`、`cursor.style`・`cursor.blink` | セッションで共有。再読み込みとアプリモードの切り替えで既存の端末にも反映 |
 | `shell.colorOutput` | セッションで共有し、新しいペインから |
 | `shell.program`・`shell.env`・`history`・`selection`・`images.allowLocalMedia`・`images.storageMiB` | セッションで共有し、接続先の最も古いローカルウィンドウからの再読み込み後に作るペインから |
-| 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`・`window.motion`、`clipboard`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
-| `window.cols`・`window.rows`・`window.startMaximized` | ウィンドウの起動時のみ |
+| 上記以外の `theme`、`cursor.blinkInterval`・`cursor.jumpTrail`、`font`、`window.decorations`・`window.backdrop`・`window.opacity`・`window.toggleOpacity`・`window.titleBar`・`window.motion`・`window.webviewKeepAliveSeconds`、`clipboard`、`mouse`、`sidebar` | 各ウィンドウの起動・再読み込み時 |
+| `window.cols`・`window.rows`・`window.startMaximized`・`window.webviewPrewarm` | ウィンドウの起動時のみ |
 | `shell.resume` | 通常権限のローカルセッションの作成時・復旧時 |
 | `shell.launchMenu`、キーマップ、`on()` のハンドラ | 各ウィンドウの起動・再読み込み時 |
 

@@ -8,7 +8,7 @@ pub struct MountSpec {
 }
 
 impl MountSpec {
-    #[cfg(any(feature = "client", test))]
+    #[cfg(test)]
     pub(crate) fn entry(&self) -> String {
         let extension = if self.svg { "svg" } else { "html" };
         format!("orzma://{}/index.{extension}", self.handle)

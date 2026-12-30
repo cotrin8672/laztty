@@ -1,5 +1,7 @@
 """Verify recorded pointer failures cannot become successful gestures."""
 
+import base64
+import json
 import os
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -7,10 +9,38 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ci_quality_checks import desktop_required, required_jobs
+from distribution_desktop import dom_pixels
 from distribution_desktop.pointer_evidence import (
     align_cursor_with_retry, enable_native_pointer_log, record_fixture_click,
     use_hosted_cursor_alignment, verify_click,
 )
+
+
+class DomPixels(unittest.TestCase):
+    def test_instrumented_document_stays_in_the_single_apc_chunk(self):
+        path = Path(__file__).resolve().parents[1] / "tests/fixtures/distribution-desktop/scroll.html"
+        page = dom_pixels.instrument(path.read_bytes())
+        self.assertIn(b"ctx.putImageData", page)
+        self.assertLessEqual(len(base64.b64encode(page)), 4096)
+
+    def test_pixel_decode_keeps_document_identity_and_cancelled_pointer(self):
+        encoded = json.dumps({
+            "documentId": "page-1", "clicks": [],
+            "trace": [[5, "mouseup", [-1, -1], "", True, 0]],
+        }).encode()
+        pixels = bytes(
+            252 if value & (1 << bit) else 3
+            for value in b"\xc5\x2a" + len(encoded).to_bytes(2, "little") + encoded
+            for bit in range(9)
+        )
+        self.assertIsNone(dom_pixels.decode(bytes(len(pixels))))
+        with self.assertRaises(RuntimeError):
+            dom_pixels.decode(pixels[:-1])
+        self.assertEqual(dom_pixels.decode(pixels), {
+            "documentId": "page-1", "clicks": [],
+            "pointerEvents": [{"sequence": 5, "kind": "mouseup", "point": [-1, -1],
+                               "target": "", "trusted": True, "buttons": 0}],
+        })
 
 
 class PointerEvidence(unittest.TestCase):

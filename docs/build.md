@@ -12,7 +12,15 @@ Rust stable の MSVC ツールチェーン、Visual Studio Build Tools の「C++
 
 WebView のデモには `laztty test webview` を使う。対話シェルから通常のウィンドウを開く場合は別プロセスで起動してプロンプトを返す。名前付きの `session new`、`session attach`、`session recover` でウィンドウを開く場合は、表示開始を待って終了コード 0 を返す。起動に失敗した場合は標準エラーに理由を出力し、非ゼロで終了する。Windows 11 24H2 以降では [consoleAllocationPolicy](https://learn.microsoft.com/en-us/windows/console/console-allocation-policy) により、エクスプローラーからの起動時にコンソールを作らない。それ以前の Windows では起動時にコンソールが一瞬表示されることがある。
 
-実画面で Orzma v2 を確認するには、配布用の ConPTY と WebView2 Runtime が必要になる。[Windows での確認](validation.md#orzma-v2-の検証)
+実画面で Orzma v2 を確認するには、配布用の ConPTY と `laztty.exe` に対応する `cef/` 一式が必要になる。[Windows での確認](validation.md#orzma-v2-の検証)
+
+### CEF のビルドと同梱
+
+Windows x64 の通常ビルド、分離版の検証用 ZIP と公開候補は、先に [CEF ホスト](../crates/cef-host/Cargo.toml) を独立した Cargo ワークスペースでビルドする。CMake と Ninja を PATH に用意する。初回に `cef-dll-sys` が CEF の Windows x64 minimal SDK をダウンロードする。CEF を使う GUI を試すときは [日常ビルド](../tools/build_windows.py) か分離版の手順を使う。`--conpty-only` は既存バイナリに ConPTY だけを添える操作で、CEF は含まない。
+
+[build_cef.py](../tools/build_cef.py) は `bootstrap.exe` を `cef/laztty-cef.exe`、ホスト DLL を `cef/laztty-cef.dll` として配置する。同じフォルダーに Chromium の DLL、データ、言語パック、[CEF のライセンス](https://github.com/chromiumembedded/cef/blob/8900448/LICENSE.txt)、[cef-rs のライセンス](https://github.com/tauri-apps/cef-rs/blob/6c4b3df07387a600a2dc77e0a8cf2f4c87cdcb46/LICENSE-MIT)、`CREDITS.html` が入る。SDK 更新時はファイル一覧とライセンスを再確認する。
+
+ビルド中に `cef/` の全ファイルの相対パスと SHA-256 を一覧にし、`LAZTTY_CEF_MANIFEST` でそのパスをクライアントのビルドに渡す。分離版はこの一覧を埋め込んだクライアントを従来の 4 ファイルの一つとして署名対象に含める。配布先の JSON から CEF の検証値を取得することはない。公開候補では署名を確認後、ステージと ZIP の両方で CEF の全ファイルをクライアント内の一覧と照合する。
 
 ### 起動中のセッションを保った更新
 

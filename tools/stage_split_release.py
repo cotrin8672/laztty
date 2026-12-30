@@ -8,6 +8,7 @@ import re
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import build_cef
 from build_windows import ROOT, stage_distribution
 from package_windows import (
     DEFAULT_MANIFEST, REQUIRED_FILES, RUNTIME_MANIFEST, RUNTIME_SIGNATURE,
@@ -18,7 +19,7 @@ from windows_split_build import ROLES, TARGET, split_artifact, split_options
 
 ARCHIVE = "laztty-windows-x64.zip"
 IMAGES = (*X64_BINARIES, SPLIT_SERVER)
-PAYLOAD = {*REQUIRED_FILES, *IMAGES, RUNTIME_MANIFEST, RUNTIME_SIGNATURE}
+PAYLOAD = {*REQUIRED_FILES, *IMAGES, RUNTIME_MANIFEST, RUNTIME_SIGNATURE, *build_cef.PAYLOAD}
 PIN_SOURCE = ROOT / "crates/laztty/src/session_pipe/build.rs"
 FIXTURE_KEY = "LAZTTY_SPLIT_FIXTURE_PUBLIC_KEY"
 
@@ -86,6 +87,7 @@ def stage(out):
             "-Root", str(ROOT / "target/ghostty-native"), "-AsJson",
         ], cwd=ROOT, encoding="utf-8"))
         env.update(GHOSTTY_SOURCE_DIR=ghostty["source"], GHOSTTY_ZIG_SYSTEM_DIR=ghostty["deps"])
+    build_cef.build(env)
     images = {}
     for role, (name, _) in ROLES.items():
         result = subprocess.check_output([
@@ -94,7 +96,7 @@ def stage(out):
         ], cwd=ROOT, env=env, encoding="utf-8")
         images[name] = split_artifact(result, role, debug_assertions=False).read_bytes()
     out.mkdir()
-    stage_distribution(images["laztty"], "x64", out)
+    stage_distribution(images["laztty"], "x64", out, env)
     (out / SPLIT_SERVER).write_bytes(images["laztty-server"])
     (out / RUNTIME_MANIFEST).write_bytes(runtime_body(lambda name: (out / name).read_bytes()))
 
@@ -122,6 +124,7 @@ def verify(root, version, expected, keys):
         signed_manifest(body, package.read(RUNTIME_SIGNATURE), keys)
         if body != runtime_body(package.read):
             raise ValueError("runtime image bytes differ from the signed manifest")
+        build_cef.verify(package.read)
     actual = (root / "laztty.json").read_bytes()
     if actual != manifest_bytes(version, digest):
         raise ValueError("Scoop manifest does not describe this exact split candidate")
@@ -138,6 +141,7 @@ def assemble(source, signature, out, version, keys):
     signed_manifest(body, signature, keys)
     if body != runtime_body(lambda name: (source / name).read_bytes()):
         raise ValueError("staged runtime bytes differ from the signed manifest")
+    build_cef.verify(lambda name: (source / name).read_bytes())
     out.mkdir()
     with ZipFile(out / ARCHIVE, "x", ZIP_DEFLATED) as package:
         for name in sorted(files):
