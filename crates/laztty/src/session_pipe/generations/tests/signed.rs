@@ -1,10 +1,7 @@
 use super::super::*;
 use crate::session_pipe::PeerImage;
 
-include!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/fixtures/split-runtime-v1.rs"
-));
+include!("../../../../../../tests/fixtures/split-runtime-v1.rs");
 
 pub(in crate::session_pipe::generations) fn pins() -> &'static [[u8; 32]] {
     &[PIN]
