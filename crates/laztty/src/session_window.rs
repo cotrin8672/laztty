@@ -459,15 +459,7 @@ impl AttachedWindow {
             tracing::debug!(target: "laztty::window_lifetime", reason = "session_ended");
             return Ok(true);
         };
-        if self.awaiting_snapshot() {
-            if let Some(old) = self.scene.take() {
-                for pane in old.panes {
-                    self.visual.renderer.forget_pane_images(pane.placement.id);
-                }
-            }
-            self.displayed_layout = None;
-            self.link.as_mut().unwrap().state = reconnect::State::Paint;
-        }
+        self.begin_remote_snapshot();
         if self
             .scene
             .as_ref()

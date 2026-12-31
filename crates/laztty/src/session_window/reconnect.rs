@@ -121,6 +121,23 @@ impl AttachedWindow {
             .is_some_and(|link| !matches!(link.state, State::Ready))
     }
 
+    pub(super) fn begin_remote_snapshot(&mut self) {
+        let Some(link) = self
+            .link
+            .as_mut()
+            .filter(|link| matches!(link.state, State::Snapshot(_)))
+        else {
+            return;
+        };
+        if let Some(old) = self.scene.take() {
+            for pane in old.panes {
+                self.visual.renderer.forget_pane_images(pane.placement.id);
+            }
+        }
+        self.displayed_layout = None;
+        link.state = State::Paint;
+    }
+
     pub(super) fn awaiting_snapshot(&self) -> bool {
         self.link
             .as_ref()
