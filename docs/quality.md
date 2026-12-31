@@ -27,6 +27,24 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
 
+## セッションの状態遷移
+
+[Blood 版 sTLA+ v1.38.0](https://github.com/vjeux/stlaplus/releases/tag/v1.38.0) の `stla` を PATH に置き、[tools/models](../tools/models) で次を実行する。
+
+```sh
+stla tlc -workers 1 RemoteAttach.tla
+stla tlc -workers 1 ProgramResume.tla
+stla tlc -workers 1 WorkspaceWriter.tla
+```
+
+| モデル | 探索する順序と守る条件 |
+| --- | --- |
+| RemoteAttach | 1 窓の 2 回の接続試行で SSH と QUIC がチケットを重複消費せず、古い接続の解放や描画が新しい接続を壊さない |
+| ProgramResume | 2 窓からの承認、保存済み候補の消費、凍結・解除が重なっても、消費後かつ凍結中でない時にプログラムか代替シェルを合計 1 回まで起動する |
+| WorkspaceWriter | 2 世代の保存と削除・終了保存の再試行で、古い再試行を残さず、終了処理開始後に通常保存でディスクの状態を変えない |
+
+[Runtime quality](../.github/workflows/runtime-quality.yml) の Ubuntu ジョブが 3 件を実行する。失敗時は TLC が出力した操作列を確認する。モデルは有限範囲の安全性を検査する。Rust の処理を変えたら対応するモデルも見直し、実装上の反例は Rust の回帰テストに残す。実際のディスク障害や通信の復旧時間は対象外。
+
 ## テストが誤りを検出できるか
 
 コア側の Rust コード、依存関係、関連する検査設定の変更時は [追加の変異検査](../.github/workflows/extended-mutations.yml) が `activate`、`clear_immediately`、`reset`、`unhook`、`count` を検査する。固定範囲ではビルド可能な変異の生存を許さない。各対象は `python tools/check_quality_mutants.py session` の最後の引数を `cursors`、`control`、`search` に替えて再現できる。
