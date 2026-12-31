@@ -15,7 +15,7 @@ def chunk(data, flags=0):
 
 class WireProbeTests(unittest.TestCase):
     def test_hello_is_json_and_server_role_is_not_a_feature_offer(self):
-        hello = dict(version=3, build="fixture", server_pid=7, instance="A", host_desktop=False)
+        hello = dict(version=4, build="fixture", server_pid=7, instance="A", host_desktop=False)
         packet = wire.encode_request({"Hello": hello}, False)
         self.assertEqual(packet[4:5], b"{")
         reply = wire.receive(reader(packet), False)

@@ -173,7 +173,152 @@ struct WirePlacement {
     source: [u32; 4],
 }
 
+pub type ImageId = (u32, u64);
+pub type ImageStore = HashMap<ImageId, ImageBody>;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ImageBody {
+    id: ImageId,
+    width: u32,
+    height: u32,
+    pixels: Rgba,
+}
+
+impl ImageBody {
+    pub fn id(&self) -> ImageId {
+        self.id
+    }
+    pub fn cache(self, cache: &mut WireImagePixelCache) -> Result<()> {
+        let bytes = self.pixels.0.len();
+        check_image(self.width, self.height, bytes)?;
+        ensure!(bytes <= MAX_FRAME_IMAGE_BYTES, "oversize image");
+        cache.inner.insert(
+            WireImageKey {
+                id: self.id.0,
+                generation: self.id.1,
+                width: self.width,
+                height: self.height,
+                bytes,
+            },
+            self.pixels.0,
+        );
+        Ok(())
+    }
+}
+
+/// Holds the latest View's placements while pixels travel on another stream.
+pub struct DetachedImages(FrameImages);
+impl DetachedImages {
+    pub fn hydrate(&mut self, cache: &mut WireImagePixelCache) {
+        for a in &mut self.0.assets.0 {
+            if a.rgba.0.is_empty()
+                && let Some(pixels) =
+                    cache
+                        .inner
+                        .get_and_touch(a.id, a.generation, a.width, a.height)
+            {
+                a.rgba = Rgba(pixels.clone());
+            }
+        }
+    }
+    pub fn missing(&self) -> impl Iterator<Item = ImageId> + '_ {
+        self.0
+            .assets
+            .0
+            .iter()
+            .filter(|a| a.rgba.0.is_empty())
+            .map(|a| (a.id, a.generation))
+    }
+    pub fn visible(&self) -> Vec<ImagePlacement> {
+        self.0
+            .placements
+            .0
+            .iter()
+            .filter_map(|p| {
+                let a = &self.0.assets.0[p.asset as usize];
+                (!a.rgba.0.is_empty()).then(|| {
+                    p.place(Image {
+                        id: a.id,
+                        generation: a.generation,
+                        width: a.width,
+                        height: a.height,
+                        rgba: a.rgba.0.clone(),
+                    })
+                })
+            })
+            .collect()
+    }
+}
+
+impl WirePlacement {
+    fn place(&self, image: Image) -> ImagePlacement {
+        ImagePlacement {
+            image,
+            layer: self.layer,
+            z: self.z,
+            col: self.col,
+            row: self.row,
+            offset: self.offset,
+            size: self.size,
+            source: self.source,
+        }
+    }
+}
+
 impl FrameImages {
+    pub(super) fn separate(&mut self, store: &mut ImageStore) {
+        for a in &mut self.assets.0 {
+            let id = (a.id, a.generation);
+            let pixels = std::mem::replace(&mut a.rgba, Rgba(Arc::from([])));
+            store.insert(
+                id,
+                ImageBody {
+                    id,
+                    width: a.width,
+                    height: a.height,
+                    pixels,
+                },
+            );
+            a.cached = true;
+        }
+    }
+
+    pub(super) fn take_separate(
+        &mut self,
+        remaining: &mut usize,
+    ) -> Result<Option<DetachedImages>> {
+        if self.assets.0.is_empty() {
+            return Ok(None);
+        }
+        let mut keys = HashSet::new();
+        for a in &self.assets.0 {
+            ensure!(
+                a.cached && a.rgba.0.is_empty() && keys.insert((a.id, a.generation)),
+                "bad external image reference"
+            );
+            let bytes = (a.width as usize)
+                .checked_mul(a.height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .context("overflowing image")?;
+            check_image(a.width, a.height, bytes)?;
+            *remaining = remaining
+                .checked_sub(bytes)
+                .context("external images exceed frame limit")?;
+        }
+        for p in &self.placements.0 {
+            let a = self
+                .assets
+                .0
+                .get(p.asset as usize)
+                .context("unknown image")?;
+            check_source(p.source, p.size, a.width, a.height)?;
+        }
+        Ok(Some(DetachedImages(Self {
+            assets: BoundedVec(std::mem::take(&mut self.assets.0)),
+            placements: BoundedVec(std::mem::take(&mut self.placements.0)),
+        })))
+    }
+
     pub(super) fn encode(
         input: &[ImagePlacement],
         remaining_bytes: &mut usize,
@@ -341,16 +486,7 @@ impl FrameImages {
                     .get(placement.asset as usize)
                     .context("unknown terminal image asset")?;
                 check_source(placement.source, placement.size, image.width, image.height)?;
-                Ok(ImagePlacement {
-                    image: image.clone(),
-                    layer: placement.layer,
-                    z: placement.z,
-                    col: placement.col,
-                    row: placement.row,
-                    offset: placement.offset,
-                    size: placement.size,
-                    source: placement.source,
-                })
+                Ok(placement.place(image.clone()))
             })
             .collect()
     }
@@ -384,6 +520,7 @@ fn check_source(
     Ok(())
 }
 
+#[derive(Clone)]
 struct Rgba(Arc<[u8]>);
 
 impl Serialize for Rgba {
@@ -446,6 +583,37 @@ mod tests {
             ciborium::into_writer(&wrong, &mut data).unwrap();
             assert!(ciborium::from_reader::<Rgba, _>(&data[..]).is_err());
         }
+    }
+
+    #[test]
+    fn detached_pixels_require_the_right_generation_and_fit_the_view_budget() -> Result<()> {
+        let frame = crate::frame::test_frame();
+        let encode = || {
+            let mut budget = MAX_FRAME_IMAGE_BYTES;
+            FrameImages::encode(&frame.images, &mut budget, None, &mut Vec::new())
+        };
+        let mut store = ImageStore::new();
+        let mut view = encode()?;
+        view.separate(&mut store);
+        assert!(view.take_separate(&mut 0).is_err());
+        let mut budget = MAX_FRAME_IMAGE_BYTES;
+        let mut refs = view.take_separate(&mut budget)?.unwrap();
+        assert!(refs.visible().is_empty());
+        let key = refs.missing().next().unwrap();
+        let mut cache = WireImagePixelCache::default();
+        let mut stale = store[&key].clone();
+        stale.id.1 = stale.id.1.wrapping_add(1);
+        stale.cache(&mut cache)?;
+        refs.hydrate(&mut cache);
+        assert!(refs.visible().is_empty());
+        for body in store.into_values() {
+            body.cache(&mut cache)?;
+        }
+        refs.hydrate(&mut cache);
+        assert_eq!(refs.missing().count(), 0);
+        assert_eq!(refs.visible().len(), frame.images.len());
+        assert_eq!(refs.visible()[0].image.rgba, frame.images[0].image.rgba);
+        Ok(())
     }
 
     #[test]
