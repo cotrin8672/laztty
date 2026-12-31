@@ -28,6 +28,14 @@ pub(crate) struct WindowReader(laztty_wire::WindowReader);
 
 #[cfg(feature = "client")]
 impl WindowReader {
+    pub(crate) fn read_view(
+        &mut self,
+        reader: &mut impl Read,
+        codec: WireCodec,
+    ) -> Result<WindowReply> {
+        self.0.read_lane(reader, codec, laztty_wire::Lane::View)
+    }
+
     pub(crate) fn read(
         &mut self,
         reader: &mut impl Read,

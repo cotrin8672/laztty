@@ -66,10 +66,13 @@ enum SessionCommand {
         /// Start or use the local SSH-shared session server.
         #[arg(long)]
         ssh_share: bool,
+        /// Enable direct QUIC for this session on a specific host IP:port.
+        #[arg(long, requires = "ssh_share")]
+        quic_listen: Option<std::net::SocketAddr>,
         #[command(flatten)]
         window: WindowArgs,
         #[command(flatten)]
-        child: ChildArgs,
+        child: Box<ChildArgs>,
         /// Child program followed by its arguments.
         #[arg(last = true, value_name = "PROGRAM", conflicts_with = "ssh_host")]
         argv: Vec<String>,
@@ -82,6 +85,9 @@ enum SessionCommand {
         /// Resize the session to match this window.
         #[arg(long)]
         take_size: bool,
+        /// Remote session transport (default: ssh).
+        #[arg(long, requires = "via_ssh", value_enum)]
+        transport: Option<crate::session_client::remote::Transport>,
         #[command(flatten)]
         window: WindowArgs,
     },
@@ -369,15 +375,21 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
         SessionCommand::New {
             name,
             ssh_share,
+            quic_listen,
             window,
             child,
             argv,
         } => {
-            let options = Options::from_window_and_child(window, child, argv, window_args)?;
+            let options = Options::from_window_and_child(window, *child, argv, window_args)?;
             let scope = local_scope(ssh_share);
-            let request = Request::Create {
-                name,
-                launch: new_launch(&options, scope, crate::session_pipe::can_persist)?,
+            let launch = new_launch(&options, scope, crate::session_pipe::can_persist)?;
+            let request = match quic_listen {
+                Some(listen) => Request::CreateShared {
+                    name,
+                    launch,
+                    listen,
+                },
+                None => Request::Create { name, launch },
             };
             open_session_window(Target::Local(scope), request, options, true, false)
         }
@@ -385,11 +397,25 @@ fn execute(command: SessionCommand, window_args: Vec<String>) -> Result<()> {
             name,
             target,
             take_size,
+            transport,
             window,
         } => {
             let options = Options::from_window(window, window_args)?;
-            let request = Request::Attach { name };
-            open_session_window(target.into_target(), request, options, false, take_size)
+            let target = target.into_target();
+            if let Target::Ssh(host) = target {
+                let mut filter = options.shell_handlers.filter();
+                filter.desktop_notifications = true;
+                return host::run_connecting(options, move || {
+                    crate::session_pipe::verify_runtime()?;
+                    crate::session_client::remote::Remote::new(
+                        host,
+                        name,
+                        transport.unwrap_or_default(),
+                    )?
+                    .connect(filter, None, take_size, Default::default())
+                });
+            }
+            open_session_window(target, Request::Attach { name }, options, false, take_size)
         }
         SessionCommand::View(args) => view_control::run(args),
         command => execute_control(command),
@@ -502,37 +528,17 @@ fn open_session_window(
 ) -> Result<()> {
     let mut filter = options.shell_handlers.filter();
     filter.desktop_notifications = true;
-    let ssh = matches!(target, Target::Ssh(_));
+
     host::run_connecting(options, move || {
         // Hashing the runtime is slow. Overlap it with GUI startup, but finish it
         // before contacting or starting any server.
         crate::session_pipe::verify_runtime()?;
         target.with_connection(start, move |mut client| {
-            attach_window(&mut client, request, filter)?;
-            if take_size {
-                client.execute(Request::Command {
-                    layout: None,
-                    command: crate::session_wire::Command::TakeSize,
-                })?;
-            }
-            if ssh {
-                client.prepare_window()?;
-            }
+            client.execute(request)?;
+            client.configure_window(filter, take_size)?;
             Ok(client)
         })
     })
-}
-
-fn attach_window(
-    client: &mut SessionClient,
-    request: Request,
-    filter: crate::session_wire::ShellEventFilter,
-) -> Result<()> {
-    client.execute(request)?;
-    if !filter.is_empty() {
-        client.execute(Request::WatchShellEvents(filter))?;
-    }
-    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

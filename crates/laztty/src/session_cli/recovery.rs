@@ -35,7 +35,9 @@ pub(super) fn run(
     };
     let filter = options.shell_handlers.filter();
     host::run_connecting(options, move || {
-        attach_window(&mut client, request, filter)
+        client
+            .execute(request)
+            .and_then(|()| client.configure_window(filter, false))
             .map_err(|error| attach_hint(error, &name, client.request(Request::List)))?;
         Ok(client)
     })

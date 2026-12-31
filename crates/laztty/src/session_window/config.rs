@@ -216,7 +216,11 @@ impl AttachedWindow {
             return Ok(());
         }
         self.options.palette = self.options.theme.theme(appearance).palette();
-        self.apply_session_config(&self.options, true)?;
+        if let Err(error) = self.apply_session_config(&self.options, true)
+            && !(self.link.is_some() && self.client.closed())
+        {
+            return Err(error);
+        }
         crate::gui::apply_render_palette(&mut self.visual.renderer, &self.options);
         if let Some(scene) = &mut self.scene {
             scene.clear_waiting();

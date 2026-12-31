@@ -158,7 +158,7 @@ fn only_explicit_ask_or_auto_reaches_a_local_logon_launch() {
         else {
             panic!("expected new");
         };
-        let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+        let options = Options::from_window_and_child(window, *child, argv, window_args).unwrap();
         for (scope, can_persist, enabled) in [
             (Scope::Logon, true, expected),
             (Scope::Logon, false, false),
@@ -322,6 +322,30 @@ fn shared_actions_require_explicit_destructive_confirmation_and_unambiguous_tab_
         &["get-text", "--lines", "0"],
         &["get-text", "--lines", "10001"],
         &["new-tab", "--ssh-host", "lab", "--", "cmd.exe"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn transport_options_are_scoped_to_remote_attach_and_shared_creation() {
+    for mode in ["ssh", "auto", "quic"] {
+        assert!(parse_args(&["attach", "work", "--via-ssh", "host", "--transport", mode]).is_ok());
+    }
+    assert!(
+        parse_args(&[
+            "new",
+            "work",
+            "--ssh-share",
+            "--quic-listen",
+            "127.0.0.1:4433"
+        ])
+        .is_ok()
+    );
+    for args in [
+        &["new", "work", "--quic-listen", "127.0.0.1:4433"][..],
+        &["attach", "work", "--transport", "auto"],
+        &["attach", "work", "--via-ssh", "host", "--transport", "udp"],
     ] {
         assert!(parse_args(args).is_err(), "{args:?}");
     }
@@ -493,6 +517,7 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
             SessionCommand::New {
                 name,
                 ssh_share,
+                quic_listen: None,
                 window,
                 child,
                 argv,
@@ -529,7 +554,7 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
             "--help"
         ]
     );
-    let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+    let options = Options::from_window_and_child(window, *child, argv, window_args).unwrap();
     assert_eq!(options.font_size, 14.0);
     assert_eq!(options.cwd, cwd);
     assert_eq!(
@@ -556,7 +581,7 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
     else {
         panic!("expected new with ssh profile");
     };
-    let ssh_options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+    let ssh_options = Options::from_window_and_child(window, *child, argv, window_args).unwrap();
     assert_eq!(
         ssh_options.ssh_host.as_ref().map(SshHost::as_str),
         Some("lab-1.example")

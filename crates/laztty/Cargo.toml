@@ -31,6 +31,7 @@ client = [
     "dep:rune-psychoscript",
 ]
 server = [
+    "dep:rcgen",
     "laztty-session/runtime",
     "dep:constant_time_eq",
     "dep:laztty-core",
@@ -74,6 +75,9 @@ clipboard-win = "5.4.3"
 constant_time_eq = { optional = true, version = "0.6", default-features = false }
 data-encoding.workspace = true
 getrandom = "0.4"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio-util = { version = "0.7.20", features = ["io-util", "rt"] }
+rcgen = { version = "0.14.12", optional = true }
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true

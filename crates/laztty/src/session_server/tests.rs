@@ -1194,6 +1194,7 @@ impl Harness {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                quic: Default::default(),
                 elevated: || Ok(false),
                 frozen: Default::default(),
                 scope: crate::session_pipe::Scope::Logon,

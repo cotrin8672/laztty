@@ -16,7 +16,10 @@ use bounds::{BoundedText, BoundedVec};
 use cell_delta::CellDelta;
 use cells::CellTable;
 use images::FrameImages;
-pub use images::{WireImageKey, WireImageMetaCache, WireImagePixelCache, WireImageSent};
+pub use images::{
+    DetachedImages, ImageBody, ImageId, ImageStore, WireImageKey, WireImageMetaCache,
+    WireImagePixelCache, WireImageSent,
+};
 use laztty_display::{
     Cell, Cursor, ExtraCursor, Frame, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
     TerminalProgress, WebviewPlacement,
@@ -342,6 +345,22 @@ impl WireFrame {
     #[cfg(test)]
     fn resolve_image_cache(&mut self, cache: &mut WireImagePixelCache) -> Result<()> {
         self.images.resolve_cache(cache)
+    }
+
+    /// Animated frames retain their inline, ordered delivery.
+    pub fn separate_images(&mut self, store: &mut ImageStore) {
+        if self.next_image_delay_ns.is_none() {
+            self.images.separate(store);
+        }
+    }
+    pub fn take_separate_images(
+        &mut self,
+        remaining: &mut usize,
+    ) -> Result<Option<DetachedImages>> {
+        if self.next_image_delay_ns.is_some() {
+            return Ok(None);
+        }
+        self.images.take_separate(remaining)
     }
 
     pub fn image_byte_count(&self) -> usize {
