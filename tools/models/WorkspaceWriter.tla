@@ -1,6 +1,8 @@
 ----------------------- MODULE WorkspaceWriter -----------------------
 EXTENDS Naturals
 \* persistence/writer.rs: two layout generations, one terminal request.
+\* Generation zero is an already published layout. Initial publication
+\* and retry exhaustion are outside this safety check.
 \* next_save drops a failed layout when a newer request arrives.
 VARIABLES latest, retry, disk, barrier, snapshot, stopped
 
