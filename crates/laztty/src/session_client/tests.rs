@@ -306,8 +306,8 @@ fn window_sends_ordered_input_before_a_withheld_view_and_stops_on_eof() {
         .unwrap();
     let (window, next) = start_window(client);
     poll.recv_timeout(TIMEOUT).unwrap();
-    window.focus(true).unwrap();
-    window.focus(true).unwrap();
+    window.focus(true);
+    window.focus(true);
     for text in ["first", "second"] {
         window
             .send(Command::Input {
@@ -438,7 +438,7 @@ fn attached_window(
 fn denied_osc52_write_is_drained_but_manual_copy_is_retained() {
     let (peer, mut server) = connected_streams();
     let (window, ready) = attached_window(peer, &mut server);
-    window.focus(true).unwrap();
+    window.focus(true);
     for allow in [false, true] {
         loop {
             match read_request(&mut server).unwrap() {
@@ -482,7 +482,7 @@ fn large_clipboard_writes_and_read_replies_travel_in_ordered_parts() {
     use crate::session_wire::{ClipboardParts, ClipboardReadPrompt, clipboard_part};
     let (peer, mut server) = connected_streams();
     let (window, ready) = attached_window(peer, &mut server);
-    window.focus(true).unwrap();
+    window.focus(true);
     // Answer each poll with one reply, skipping focus updates.
     let mut reply = |clipboard: Option<ClipboardWrite>, clipboard_read| {
         loop {
@@ -740,7 +740,7 @@ fn full_input_queue_delivers_latest_focus_when_writes_resume() {
         "session input queue is full"
     );
     for focused in [true, false, true, true] {
-        window.focus(focused).unwrap();
+        window.focus(focused);
     }
     write_reply(
         &mut server,

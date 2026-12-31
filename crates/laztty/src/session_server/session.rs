@@ -267,19 +267,61 @@ impl Session {
     }
 
     pub fn attach(&self, id: u64, supports_recovery: bool, host_desktop: bool) -> Result<()> {
+        self.attach_view(id, supports_recovery, host_desktop, None, None)
+    }
+
+    pub(super) fn attach_view(
+        &self,
+        id: u64,
+        supports_recovery: bool,
+        host_desktop: bool,
+        remote: Option<super::RemoteView>,
+        preferred: Option<u64>,
+    ) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let mut view = View::new(live.last, live.geometry, host_desktop);
+        let old = remote.as_ref().and_then(|next| {
+            live.views.iter().find_map(|(&id, v)| {
+                let r = v.remote.as_ref()?;
+                (r.window == next.window).then_some((id, r.attempt, r.cancel.clone()))
+            })
+        });
+        if let Some((_, attempt, _)) = &old {
+            ensure!(
+                remote.as_ref().is_some_and(|r| r.attempt > *attempt),
+                "obsolete window attempt"
+            );
+        }
+        let location = preferred
+            .and_then(|pane| {
+                live.mux
+                    .tab_for_pane(pane)
+                    .map(|tab| Location { tab, pane })
+            })
+            .unwrap_or(live.last);
+        let mut view = View::new(location, live.geometry, host_desktop);
+        view.remote = remote;
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
+        if let Some((old_id, _, _)) = &old {
+            if live.size_owner == Some(*old_id) {
+                live.size_owner = Some(id);
+            }
+            Self::detach_view(live, *old_id);
+        }
         self.dnd.attach(id);
         live.launch.notify_ready();
         live.request_visible();
+        drop(guard);
+        if let Some((old_id, _, cancel)) = old {
+            self.dnd.detach(old_id);
+            cancel();
+        }
         Ok(())
     }
 
@@ -295,6 +337,13 @@ impl Session {
         self.dnd.detach(id);
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
+        Self::detach_view(live, id);
+    }
+
+    fn detach_view(live: &mut Live, id: u64) {
+        if !live.views.contains_key(&id) {
+            return;
+        }
         live.clipboard.detach(id);
         live.launch.surfaces.detach(id);
         live.launch.notify_ready();

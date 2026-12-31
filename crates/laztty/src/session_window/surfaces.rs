@@ -51,6 +51,12 @@ pub(super) struct Surfaces {
 }
 
 impl Surfaces {
+    pub(super) fn reset_for_reconnect(&mut self) {
+        *self = Self {
+            generation: self.generation,
+            ..Self::default()
+        };
+    }
     pub fn cancel_pointer_on_host_blur(&self, handoff: bool) -> bool {
         !handoff && !self.captured()
     }

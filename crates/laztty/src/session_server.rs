@@ -4,6 +4,7 @@ mod dnd;
 mod input;
 mod launch;
 use crate::{persistence, session_wire::NAMED_PANE_ENV};
+mod quic;
 mod recovery;
 mod registry;
 mod resume;
@@ -62,6 +63,7 @@ impl PaneSlot {
 
 enum NewName {
     Explicit(String),
+    Shared(String, std::net::SocketAddr),
     Automatic,
 }
 
@@ -86,7 +88,15 @@ impl Slot {
     }
 }
 
+type Cancel = Arc<dyn Fn() + Send + Sync>;
+struct RemoteView {
+    window: [u8; 16],
+    attempt: u64,
+    cancel: Cancel,
+}
+
 struct Server {
+    quic: Mutex<quic::Registry>,
     frozen: std::sync::atomic::AtomicBool,
     elevated: fn() -> std::io::Result<bool>,
     scope: Scope,
@@ -122,6 +132,7 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
     let instance = format!("{}-{started:x}", std::process::id());
     let store = optional_store(scope, || persistence::Store::local(&build, &instance));
     let server = Arc::new(Server {
+        quic: Default::default(),
         elevated: resume::elevated,
         frozen: Default::default(),
         scope,
@@ -133,6 +144,7 @@ pub(crate) fn run(scope: Scope) -> Result<()> {
         next_attachment: AtomicU64::new(1),
         output,
     });
+    lock_or_recover(&server.quic).owner = Arc::downgrade(&server);
     let shutdown = if scope == Scope::Logon {
         if server.store.is_some() {
             start_maintenance(&server);
@@ -247,17 +259,29 @@ impl Server {
         )?;
         let codec = wire::WireCodec::Binary;
         let mut attachment = None;
+        let mut offer = quic::OfferGuard::new(self);
         loop {
             let request = wire::read_with(pipe, codec)?;
+            if let Err(error) = offer.revoke() {
+                return wire::write_with(pipe, &Reply::Error(error.to_string()), codec);
+            }
             if matches!(request, Request::StartWindow)
                 && let Some(attachment) = &attachment
             {
                 wire::write_with(pipe, &Reply::Ok, codec)?;
                 return self.serve_window(pipe, attachment);
             }
-            let reply = self
-                .request_as(&mut attachment, request, peer_pid, host_desktop)
-                .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
+            let reply = match request {
+                Request::PrepareQuic { name, expected_id } if bridge && attachment.is_none() => {
+                    offer.prepare(&name, expected_id.as_deref())
+                }
+                Request::AttachRemote(args) if bridge && attachment.is_none() => {
+                    let stream = pipe.clone();
+                    self.attach_remote(&mut attachment, args, Arc::new(move || stream.cancel()))
+                }
+                _ => self.request_as(&mut attachment, request, peer_pid, host_desktop),
+            }
+            .unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
             wire::write_with(pipe, &reply, codec)?;
         }
     }
@@ -304,6 +328,19 @@ impl Server {
                 bail!("start a session window before sending focus or clipboard replies")
             }
             Request::List => Ok(Reply::Sessions(self.running_names())),
+            Request::AttachRemote(_) | Request::PrepareQuic { .. } => bail!("SSH bridge required"),
+            Request::CreateShared {
+                name,
+                launch,
+                listen,
+            } => {
+                ensure!(
+                    host_desktop && self.scope == Scope::SshShare,
+                    "shared server owner required"
+                );
+                *attachment = Some(self.create(NewName::Shared(name, listen), launch, None)?);
+                Ok(Reply::Ok)
+            }
             Request::Create { name, launch } => {
                 // A new session carries the host's complete shell settings, unlike
                 // an Open or Control action within an existing shared session.
@@ -374,11 +411,7 @@ impl Server {
                 session_id,
                 operation,
             } => {
-                let session = self.get(&name)?;
-                ensure!(
-                    session_id.as_deref().is_none_or(|id| id == session.id()),
-                    "session {name:?} has been replaced"
-                );
+                let session = self.get_checked(&name, session_id.as_deref())?;
                 let reply = session.control(operation)?;
                 if matches!(
                     reply,
@@ -390,7 +423,7 @@ impl Server {
                 }
                 Ok(Reply::Controlled(reply))
             }
-            Request::PollCells { .. } | Request::Scroll { .. } => {
+            Request::PollImages { .. } | Request::PollCells { .. } | Request::Scroll { .. } => {
                 bail!("start a session window before requesting a view")
             }
             Request::Command { layout, command } => self.command(
@@ -436,6 +469,15 @@ impl Server {
         Ok(reply)
     }
 
+    fn get_checked(&self, name: &str, expected: Option<&str>) -> Result<Arc<Session>> {
+        let session = self.get(name)?;
+        ensure!(
+            expected.is_none_or(|id| id == session.id()),
+            "session {name:?} has been replaced"
+        );
+        Ok(session)
+    }
+
     fn get(&self, name: &str) -> Result<Arc<Session>> {
         match lock_or_recover(&self.sessions).get(name) {
             Some(Slot::Running(session)) => Ok(session.clone()),
@@ -445,7 +487,7 @@ impl Server {
     }
 
     fn reserve(&self, name: NewName) -> Result<SessionKey> {
-        if let NewName::Explicit(name) = &name {
+        if let NewName::Explicit(name) | NewName::Shared(name, _) = &name {
             ensure!(
                 !name.trim().is_empty() && !name.chars().any(char::is_control),
                 "invalid session name"
@@ -460,17 +502,20 @@ impl Server {
             let id = next_id(&self.next_session)?;
             // Include the instance so names from a previous run can still be recovered.
             let candidate: Arc<str> = match &name {
-                NewName::Explicit(name) => name.as_str().into(),
+                NewName::Explicit(name) | NewName::Shared(name, _) => name.as_str().into(),
                 NewName::Automatic => format!("session-{}-{id}", self.instance).into(),
             };
             if let Entry::Vacant(entry) = sessions.entry(candidate.clone()) {
+                if let NewName::Shared(_, addr) = &name {
+                    lock_or_recover(&self.quic).reserve(*addr, id)?;
+                }
                 entry.insert(Slot::Starting(id));
                 return Ok(SessionKey {
                     name: candidate,
                     id,
                 });
             }
-            if let NewName::Explicit(name) = name {
+            if let NewName::Explicit(name) | NewName::Shared(name, _) = name {
                 bail!("session {name:?} already exists");
             }
         }
@@ -579,6 +624,42 @@ impl Server {
         })
     }
 
+    fn attach_remote(
+        &self,
+        slot: &mut Option<Attachment>,
+        args: wire::RemoteAttach,
+        cancel: Cancel,
+    ) -> Result<Reply> {
+        ensure!(
+            self.scope == Scope::SshShare && slot.is_none(),
+            "shared session required"
+        );
+        let session = self.get_checked(&args.name, args.expected_id.as_deref())?;
+        let id = next_id(&self.next_attachment)?;
+        session.attach_view(
+            id,
+            false,
+            false,
+            Some(RemoteView {
+                window: args.window,
+                attempt: args.attempt,
+                cancel,
+            }),
+            args.preferred_pane,
+        )?;
+        let reply = Reply::AttachedSession {
+            name: args.name,
+            id: session.id().into(),
+            ssh_share: true,
+        };
+        *slot = Some(Attachment {
+            id,
+            session,
+            host_desktop: false,
+        });
+        Ok(reply)
+    }
+
     fn remove(&self, key: &SessionKey) {
         let mut sessions = lock_or_recover(&self.sessions);
         if sessions
@@ -586,6 +667,9 @@ impl Server {
             .is_some_and(|slot| slot.id() == key.id)
         {
             sessions.remove(&key.name);
+            if self.scope == Scope::SshShare {
+                lock_or_recover(&self.quic).remove(key.id);
+            }
         }
     }
 }

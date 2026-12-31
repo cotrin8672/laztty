@@ -111,6 +111,39 @@ pub(crate) fn with_connection<T: Send + 'static>(
     host: &SshDestination,
     prepare: impl FnOnce(SessionClient) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    connect(host, Default::default(), prepare)
+}
+
+type Stop = Box<dyn FnOnce() + Send>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Attempt(Arc<Mutex<(bool, Option<Stop>)>>);
+impl Attempt {
+    pub fn cancel(&self) {
+        let mut state = lock_or_recover(&self.0);
+        state.0 = true;
+        let stop = state.1.take();
+        drop(state);
+        if let Some(stop) = stop {
+            stop()
+        }
+    }
+    pub fn register(&self, stop: impl FnOnce() + Send + 'static) {
+        let mut state = lock_or_recover(&self.0);
+        if state.0 {
+            drop(state);
+            stop()
+        } else {
+            state.1 = Some(Box::new(stop));
+        }
+    }
+}
+
+pub(crate) fn connect<T: Send + 'static>(
+    host: &SshDestination,
+    attempt: Attempt,
+    prepare: impl FnOnce(SessionClient) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let build = session_pipe::build_id()?;
     let mut child = ssh_command(host)
         .spawn()
@@ -124,6 +157,8 @@ pub(crate) fn with_connection<T: Send + 'static>(
         stderr: Arc::default(),
         stderr_done: Mutex::new(stderr_done),
     });
+    let pending = process.clone();
+    attempt.register(move || pending.cancel());
     let slot = process.stderr.clone();
     thread::Builder::new()
         .name("session SSH diagnostics".into())
@@ -153,6 +188,7 @@ pub(crate) fn with_connection<T: Send + 'static>(
     match result.recv_timeout(STARTUP_TIMEOUT) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            attempt.cancel();
             process.cancel();
             bail!("timed out preparing the SSH session")
         }

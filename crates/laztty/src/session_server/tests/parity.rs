@@ -383,7 +383,8 @@ fn request_policy(request: &Request) -> Outcome {
         Request::ListRecoverable | Request::Recover { .. } | Request::Discard { .. } => {
             Outcome::Recovery
         }
-        Request::Create { .. }
+        Request::CreateShared { .. }
+        | Request::Create { .. }
         | Request::CreateAuto { .. }
         | Request::WatchView { .. }
         | Request::ListViews { .. }
@@ -393,9 +394,12 @@ fn request_policy(request: &Request) -> Outcome {
             command_policy(command)
         }
         Request::List
+        | Request::PrepareQuic { .. }
+        | Request::AttachRemote(_)
         | Request::Attach { .. }
         | Request::WatchShellEvents(_)
         | Request::Close { .. }
+        | Request::PollImages { .. }
         | Request::PollCells { .. }
         | Request::Scroll { .. }
         | Request::StartWindow

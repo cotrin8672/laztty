@@ -15,6 +15,7 @@ use std::{
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct ViewPoll {
+    images: Vec<crate::session_frame::ImageId>,
     after: Option<u64>,
     resync: bool,
 }
@@ -49,18 +50,63 @@ impl WindowReply {
     }
 }
 
-fn subscribe_webviews(
-    pipe: &Pipe,
-    writer: &Arc<Mutex<Pipe>>,
-    codec: WireCodec,
-    attachment: &Attachment,
-) -> Result<()> {
-    let sink = push_sink(pipe, writer, codec)?;
-    attachment.session.subscribe_webviews(attachment.id, sink)
+type Output = Arc<Mutex<Box<dyn std::io::Write + Send>>>;
+fn output(writer: impl std::io::Write + Send + 'static) -> Output {
+    Arc::new(Mutex::new(Box::new(writer)))
+}
+
+pub(super) struct Outputs {
+    view: Output,
+    control: Output,
+    asset: Output,
+    image: Option<crate::session_quic::Writer>,
+    cancel: super::Cancel,
+    connection: Option<quinn::Connection>,
+}
+
+impl Outputs {
+    pub(super) fn quic(
+        view: crate::session_quic::Writer,
+        conn: &quinn::Connection,
+    ) -> Result<Self> {
+        use crate::session_quic as net;
+        laztty_win_ipc::shared_runtime()?.block_on(async {
+            Ok(Self {
+                view: output(view),
+                control: output(net::lane(conn, wire::Lane::Control).await?),
+                asset: output(net::lane(conn, wire::Lane::Asset).await?),
+                image: Some(net::lane(conn, wire::Lane::Image).await?),
+                cancel: net::cancel(conn),
+                connection: Some(conn.clone()),
+            })
+        })
+    }
 }
 
 impl Server {
     pub(super) fn serve_window(&self, pipe: &mut Pipe, attachment: &Attachment) -> Result<()> {
+        let writer = output(pipe.clone());
+        let stop = pipe.clone();
+        self.run_window(
+            pipe,
+            attachment,
+            Outputs {
+                view: writer.clone(),
+                control: writer.clone(),
+                asset: writer,
+                image: None,
+                cancel: Arc::new(move || stop.cancel()),
+                connection: None,
+            },
+        )
+    }
+
+    pub(super) fn run_window(
+        &self,
+        pipe: &mut impl std::io::Read,
+        attachment: &Attachment,
+        outputs: Outputs,
+    ) -> Result<()> {
         let codec = WireCodec::Binary;
         let (polls, pending) = mpsc::sync_channel::<ViewPoll>(1);
         let feedback = Arc::new(Mutex::new(Feedback::default()));
@@ -69,9 +115,20 @@ impl Server {
         let id = attachment.id;
         let wake = session.view_wake(id);
         let output_wake = wake.clone();
-        let writer = Arc::new(Mutex::new(pipe.clone()));
-        let cancel = pipe.clone();
-        subscribe_webviews(pipe, &writer, codec, attachment)?;
+        let Outputs {
+            view: writer,
+            control,
+            asset,
+            image,
+            cancel,
+            connection,
+        } = outputs;
+        let sink = push_sink(&cancel, &control, &asset, codec)?;
+        attachment.session.subscribe_webviews(attachment.id, sink)?;
+        let images = image
+            .map(|writer| delivery::images(writer, cancel.clone()))
+            .transpose()?;
+        let stop = cancel.clone();
         if self.scope == Scope::Logon {
             session.start_view_actions(id);
         }
@@ -80,7 +137,26 @@ impl Server {
             .spawn(move || {
                 let mut confirmed_images = WireImageMetaCache::default();
                 let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
+                let mut store = crate::session_frame::ImageStore::default();
+                let mut previous = None;
                 for poll in pending {
+                    if !poll.images.is_empty() {
+                        let Some(tx) = &images else {
+                            stop();
+                            break;
+                        };
+                        let batch = poll
+                            .images
+                            .iter()
+                            .map(|key| store.get(key).cloned())
+                            .collect::<Option<Vec<_>>>();
+                        if poll.after != previous
+                            || batch.is_none_or(|items| tx.try_send(items).is_err())
+                        {
+                            stop();
+                            break;
+                        }
+                    }
                     if let Some((sent_rev, keys)) = in_flight_images.take()
                         && poll.after == Some(sent_rev)
                     {
@@ -89,8 +165,11 @@ impl Server {
                     let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
                     let (reply, next_in_flight) = loop {
                         let seq = output_wake.as_ref().map_or(0, |w| w.seq());
-                        let outcome =
-                            session.poll_view(id, poll.capture_after(), Some(&confirmed_images));
+                        let outcome = session.poll_view(
+                            id,
+                            poll.capture_after(),
+                            images.is_none().then_some(&confirmed_images),
+                        );
                         let Feedback {
                             copied,
                             notice,
@@ -109,10 +188,17 @@ impl Server {
                         };
                         match outcome {
                             Ok(PollOutcome::Snapshot {
-                                snapshot,
+                                mut snapshot,
                                 sent_assets,
                             }) => {
-                                let next = (!sent_assets.is_empty())
+                                if images.is_some() {
+                                    previous = Some(snapshot.revision);
+                                    store.clear();
+                                    for pane in &mut snapshot.panes {
+                                        pane.frame.separate_images(&mut store);
+                                    }
+                                }
+                                let next = (images.is_none() && !sent_assets.is_empty())
                                     .then_some((snapshot.revision, sent_assets));
                                 reply.view = Reply::Snapshot(snapshot);
                                 reply.program_prompt = session.take_program_prompt(id);
@@ -148,8 +234,23 @@ impl Server {
                     };
                     in_flight_images = next_in_flight;
                     let result = wire::write_window(&writer, codec, wire::Lane::View, &reply);
+                    if matches!(reply.view, Reply::Ended)
+                        && let Some(conn) = &connection
+                    {
+                        // Let the client consume Ended before releasing the auxiliary lanes.
+                        drop(writer);
+                        if let Ok(rt) = laztty_win_ipc::shared_runtime() {
+                            rt.block_on(async {
+                                let _ =
+                                    tokio::time::timeout(crate::session_quic::GRACE, conn.closed())
+                                        .await;
+                            });
+                        }
+                        stop();
+                        break;
+                    }
                     if result.is_err() {
-                        cancel.cancel();
+                        stop();
                         break;
                     }
                 }
@@ -157,7 +258,7 @@ impl Server {
 
         let result =
             self.receive_window(pipe, attachment, codec, &polls, &feedback, wake.as_deref());
-        pipe.cancel();
+        cancel();
         if let Some(wake) = &wake {
             wake.close();
         }
@@ -166,7 +267,7 @@ impl Server {
 
     fn receive_window(
         &self,
-        pipe: &mut Pipe,
+        pipe: &mut impl std::io::Read,
         attachment: &Attachment,
         codec: WireCodec,
         polls: &mpsc::SyncSender<ViewPoll>,
@@ -199,9 +300,30 @@ impl Server {
                     }
                     continue;
                 }
+                Request::PollImages { after, keys } => {
+                    anyhow::ensure!(
+                        !keys.is_empty()
+                            && keys.len() <= wire::ASSET_REQUESTS
+                            && keys.iter().collect::<std::collections::HashSet<_>>().len()
+                                == keys.len(),
+                        "invalid image request"
+                    );
+                    polls
+                        .try_send(ViewPoll {
+                            after: Some(after),
+                            resync: false,
+                            images: keys,
+                        })
+                        .context("session window poll queue is full")?;
+                    continue;
+                }
                 Request::PollCells { after, resync } => {
                     polls
-                        .try_send(ViewPoll { after, resync })
+                        .try_send(ViewPoll {
+                            after,
+                            resync,
+                            images: Vec::new(),
+                        })
                         .context("session window poll queue is full")?;
                     continue;
                 }
