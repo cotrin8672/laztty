@@ -36,6 +36,9 @@ Next == Layout(TRUE) \/ Layout(FALSE) \/ RetryLayout
         \/ RetryTerminal
         \/ (\E kind \in {"deleted", "clean"}, ok \in BOOLEAN : Begin(kind, ok))
 
+\* next_save rejects a seal during deletion. A failed retryable seal
+\* rejects deletion in Phase::rejects_after_failed_seal.
+TerminalFixed == [][barrier = "none" \/ barrier' = barrier]_barrier
 NoStaleRetry == retry = 0 \/ retry = latest
 BarrierHolds == barrier # "none" =>
                 disk = (IF stopped THEN barrier ELSE snapshot)
