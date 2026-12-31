@@ -262,8 +262,9 @@ impl Server {
         let mut offer = quic::OfferGuard::new(self);
         loop {
             let request = wire::read_with(pipe, codec)?;
-            if let Err(error) = offer.revoke() {
-                return wire::write_with(pipe, &Reply::Error(error.to_string()), codec);
+            if offer.revoke().is_err() {
+                // A consumed offer cannot fall back on the same bridge.
+                return wire::write_with(pipe, &Reply::RetryQuic, codec);
             }
             if matches!(request, Request::StartWindow)
                 && let Some(attachment) = &attachment

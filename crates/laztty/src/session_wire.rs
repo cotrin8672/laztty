@@ -311,6 +311,7 @@ pub enum Request {
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
     QuicOffer(Option<QuicOffer>),
+    RetryQuic,
     Hello {
         version: u32,
         server_pid: u32,

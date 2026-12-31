@@ -182,6 +182,7 @@ impl SessionClient {
 
     pub fn request(&mut self, request: Request) -> Result<Reply> {
         match self.exchange(request)? {
+            Reply::RetryQuic => Err(RetryQuic.into()),
             Reply::Error(message) => Err(Rejected(message).into()),
             reply => Ok(reply),
         }
@@ -553,7 +554,6 @@ impl WindowWorker {
         }
         let mut receiver = WindowReceiver::default();
         let mut stream = wire::WindowReader::default();
-        let mut view = laztty_wire::WindowReader::default();
         loop {
             let WindowReply {
                 view_action,
@@ -566,7 +566,7 @@ impl WindowWorker {
                 copied,
                 notice,
             } = if direct {
-                view.read_lane(&mut reader, WireCodec::Binary, laztty_wire::Lane::View)?
+                stream.read_view(&mut reader, WireCodec::Binary)?
             } else {
                 stream.read(&mut reader, WireCodec::Binary, |push| {
                     self.receive_webview(push)
@@ -581,9 +581,10 @@ impl WindowWorker {
                 "unexpected remote window action"
             );
             let mut view = view;
-            if direct && let Reply::Snapshot(snapshot) = &mut view {
-                lock_or_recover(&self.state).images.snapshot(snapshot)?;
-            }
+            let panes = match &mut view {
+                Reply::Snapshot(snapshot) if direct => Some(remote::Images::separate(snapshot)?),
+                _ => None,
+            };
             let received = receiver.resolve(view)?;
             if let Some(hub) = &self.dnd {
                 // The hub wakes the window itself when it has UI work.
@@ -604,6 +605,11 @@ impl WindowWorker {
                 let mut state = lock_or_recover(&self.state);
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
+                if let Some(panes) = panes
+                    && received.resync.is_none()
+                {
+                    state.images.stage(panes);
+                }
                 state.record_view_reply(received);
                 if let Some(action) = view_action {
                     ensure!(
@@ -1019,6 +1025,7 @@ impl WindowConnection {
         let mut state = lock_or_recover(&self.window.state);
         let update = state.latest.take();
         if let Some(Ok(WindowUpdate::Snapshot(snapshot))) = &update {
+            state.images.present(snapshot.revision);
             self.displayed_layout.set(Some(snapshot.layout_revision));
             state.taken_selections = state.latest_selections;
         }
@@ -1090,6 +1097,10 @@ impl WindowConnection {
         }
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("retry QUIC preparation on a fresh SSH connection")]
+pub(crate) struct RetryQuic;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

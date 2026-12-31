@@ -89,7 +89,7 @@ Remote::connect(self, filter, preferred_pane?, take_size, cancel) → SessionCli
 
 Server::reserve で Starting と Running に共通の key.id を quic::Registry の enabled に登録する。作成失敗も通常終了も remove で処理し、sessions ロック下で予約と稼働の両方を確認する。対象がゼロなら Endpoint::set_server_config(None) で新規受付のみ停止する。サーバー終了までは同じ UDP ソケットを保持し、次の予約で受付を再開する。ポートは残るが再 bind の競合と接続数の別管理がなくなる。ハンドシェイクや終了待ちはロック外で行う。
 
-**auto の分岐は attach 前だけ。** 待受無効または UDP の接続期限切れなら QUIC 試行を中止し、開いている SSH で AttachRemote を送る。Server::serve に発行したトークンのハンドルを 1 件だけ持ち、同じ SSH の次の要求を処理する前と drop 時に取り消す。QUIC 側の消費と同じ排他処理で先着を決め、消費済みなら SSH attach は拒否して試行をやり直す。準備時に ID が確定した場合は SSH でも同じ ID を要求する。証明書不一致、トークン拒否、権限違反、版違いは停止。準備中に SSH 自体が切れたら両方を中止し、QUIC 確立後は QUIC 自体が切れたときだけ新しい試行に戻る。どの時点でも同時に二経路へ操作を送らない。
+**auto の分岐は attach 前だけ。** 待受無効または UDP の接続期限切れなら QUIC 試行を中止し、開いている SSH で AttachRemote を送る。Server::serve に発行したトークンのハンドルを 1 件だけ持ち、同じ SSH の次の要求を処理する前と drop 時に取り消す。QUIC 側の消費と同じ排他処理で先着を決め、消費済みなら SSH attach は拒否して試行をやり直す。予約枠の上限とこの競合には RetryQuic を返し、新しい SSH で再試行する。準備時に ID が確定した場合は SSH でも同じ ID を要求する。証明書不一致、トークン拒否、権限違反、版違いは停止。準備中に SSH 自体が切れたら両方を中止し、QUIC 確立後は QUIC 自体が切れたときだけ新しい試行に戻る。どの時点でも同時に二経路へ操作を送らない。
 
 ### 採用する API と変更先
 
@@ -97,7 +97,7 @@ Server::reserve で Starting と Running に共通の key.id を quic::Registry 
 
 | 使用箇所 | 依存と機能 |
 | --- | --- |
-| client と server | quinn 0.11.12 は default-features を無効にし runtime-tokio と rustls-ring を有効化。TLS の型は quinn::rustls を使用。tokio-util 0.7.20 は io-util のみ |
+| client と server | quinn 0.11.12 は default-features を無効にし runtime-tokio と rustls-ring を有効化。TLS の型は quinn::rustls を使用。tokio-util 0.7.20 は io-util と rt（起動期限タスクに AbortOnDropHandle を使用） |
 | server のみ | rcgen 0.14.12 を optional にし server から有効化。秘密鍵の生成はサーバー内で完結 |
 | 既存依存 | Tokio 1.55.1、getrandom、laztty-win-ipc、laztty-wire を流用。SSH は既存の ssh.exe に任せ、認証設定を読み直す別の SSH 実装を持たない |
 
@@ -138,7 +138,7 @@ GUI の [SessionClient::direct](../../crates/laztty/src/session_client/remote.rs
 ### 終了と再接続の境界
 
 - **通常終了と拒否。** 開始時の拒否では `SyncIoBridge::into_inner` で SendStream を回収し、[finish と stopped](https://docs.rs/quinn/0.11.12/quinn/struct.SendStream.html#method.stopped) を使う。stopped の Ok(None) は相手の QUIC 層が受信を確認した段階。直後に強制終了するとアプリが読む前に捨てられ得る。通常の Ended では View の writer を drop して FIN を送る。GUI は Ended または拒否を読み取ってから閉じ、サーバーは補助ストリームを保持したまま `Connection::closed` で相手の切断を待つ。最終送信から合計 2 秒を猶予とし、超過時のみ強制終了する。独自の終了 ACK は追加しない。
-- **中止。** 既存の ConnectionLifetime と Disconnect::close に QUIC 時の `Connection::close` を登録し、同期ワーカーの待ちを解除する。接続前は SSH を止め、進行中の Connecting は最長 3 秒で期限切れになる。中止済みの試行に接続が届いた場合は登録時に直ちに閉じる。接続ごとに共有サーバーの Endpoint を閉じない。`Endpoint::wait_idle` はプロセス終了時の送信待ちに限る。キャンセル用の状態を別の CancellationToken と二重管理しない。
+- **中止。** 既存の ConnectionLifetime と Disconnect::close に QUIC 時の `Connection::close` を登録し、同期ワーカーの待ちを解除する。接続前は SSH とその試行専用の Endpoint を閉じ、進行中の Connecting を中止する。中止後に登録された処理も直ちに止める。接続ごとに共有サーバーの Endpoint を閉じない。`Endpoint::wait_idle` はプロセス終了時の送信待ちに限る。キャンセル用の状態を別の CancellationToken と二重管理しない。
 - **エラー。** 同期側の I/O エラーは `Connection::close_reason` と照合する。[ConnectionError](https://docs.rs/quinn/0.11.12/quinn/enum.ConnectionError.html) の TimedOut と Reset は稼働後の再接続対象。未認証枠が一時的に埋まった際の ConnectionClosed(CONNECTION_REFUSED) も再試行する。LocallyClosed は中止元の判断を維持する。VersionMismatch、TLS・プロトコル違反は停止。ApplicationClosed は理由コードと最後の View を優先する。単一レーンだけの EOF で理由が未確定なら §1 の終了猶予を適用する。
 
 ### Kitty 画像は不足分だけ要求する
@@ -146,7 +146,7 @@ GUI の [SessionClient::direct](../../crates/laztty/src/session_client/remote.rs
 SSH とローカルは従来どおり画面に画像本体を含め、PollCells.after で受信を確認する。QUIC で別送する画像は View に参照と配置だけを入れる。初回の画像表示には約 1 往復増えるが、サーバーに GUI のキャッシュ状態を複製せずに済む。
 
 1. [frame/images.rs](../../crates/session-wire/src/frame/images.rs) の FrameImages::encode で既に作る WireImageKey と画素の Arc を使う。サーバーの poll ワーカーは直近に送った Snapshot に含まれる画像だけを保持する。別送分には confirmed_images と in_flight_images を使わない。
-2. [Images::snapshot](../../crates/laztty/src/session_client/remote.rs) が WindowReceiver::resolve の前に別送分の参照と配置を分離する。未着分も寸法から計算したバイト数と配置数を上限に含める。現在の revision と一致する配置にだけ画素を反映する。
+2. [Images::snapshot](../../crates/laztty/src/session_client/remote.rs) が WindowReceiver::resolve の前に別送分の参照と配置を分離する。未着分も寸法から計算したバイト数と配置数を上限に含める。セルの復元に成功した画面と一緒に配置を確定する。受信待ちと GUI が取得した画面の配置を分け、後着の画素は現在表示する revision と一致する配置にだけ反映する。
 3. WindowWorker::begin_poll で不足があれば次の PollCells を PollImages に置き換える。サーバーは新しい View を採取する前に、前の Snapshot にあるキーだけを Image 送信側へ渡す。新しい画面がなくても要求を処理する。送信完了を poll が待つことはない。画像の受信確認やキャッシュ追い出し通知は追加しない。
 4. [WebView 素材要求](../../crates/laztty/src/session_window/surfaces/protocol.rs) と同じく件数を制限し、バイト予算内で要求する。GUI は一度に 1 バッチだけ要求し、全件の受信後に次の poll で最新世代を選ぶ。切断で全枠を破棄する。後着した画素は検証後に WireImagePixelCache へ格納し、配置が残るペインだけ再描画する。画面 revision は変えない。
 5. [アニメーション](../../crates/terminal-core/src/ghostty/images.rs) では内容の generation がコマごとに進む。転送中のコマを常に最新世代との不一致で捨てると永久に空白になり得る。連続再生中は要求したコマとその配置を対で完成させ、次の完成まで維持する。欠落した中間コマは飛ばす。削除、別画像への置換、画面切替、配置変更では古い描画を除去する。画像 ID 単独では再利用を判別できないため、連続再生と判定できる場合に限る。[現行の Image](../../crates/terminal-display/src/lib.rs) に再生単位の識別子はない。そこで next_image_delay_ns があるペインは既存の画素同梱経路を維持する。

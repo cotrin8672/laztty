@@ -28,10 +28,13 @@ fn direct_window_requires_live_ticket_and_replaces_only_older_attempts() -> Resu
     )?;
     let mut guard = OfferGuard::new(&server);
     assert!(guard.prepare(name, Some("old")).is_err());
+    let mut guard = OfferGuard::new(&server);
     let Reply::QuicOffer(Some(revoked)) = guard.prepare(name, None)? else {
         panic!()
     };
     guard.revoke()?;
+    assert!(guard.prepare(name, None).is_err());
+    let mut guard = OfferGuard::new(&server);
     let dial = |ticket| SessionClient::direct(ticket, &Attempt::default());
     assert!(dial(revoked).is_err());
     let Reply::QuicOffer(Some(ticket)) = guard.prepare(name, None)? else {
@@ -47,6 +50,7 @@ fn direct_window_requires_live_ticket_and_replaces_only_older_attempts() -> Resu
     assert!(!client.host_desktop());
     assert!(guard.revoke().is_err());
     assert!(dial(ticket.clone()).is_err());
+    let mut guard = OfferGuard::new(&server);
     let Reply::QuicOffer(Some(other)) = guard.prepare(name, None)? else {
         panic!()
     };

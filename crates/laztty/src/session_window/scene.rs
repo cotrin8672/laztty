@@ -583,10 +583,18 @@ impl AttachedWindow {
         );
         self.software_retry = None;
         if presented {
+            self.retrying_present = false;
+            if self.remote_paused() {
+                // Only a fresh snapshot can release the input gate. Repainting
+                // the retained scene must not send link queries or run actions.
+                if !self.awaiting_snapshot() && !self.client.closed() {
+                    self.displayed_layout = Some(scene.layout_revision);
+                }
+                return Ok(());
+            }
             let scroll_ack = scene.scroll_ack;
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
-            self.retrying_present = false;
             self.present_surfaces(targets);
             // The cell under a stationary pointer can change when a new frame lands.
             self.update_link();
@@ -595,7 +603,9 @@ impl AttachedWindow {
         } else {
             self.schedule_present_retry();
         }
-        self.run_script_pending(None);
+        if !self.remote_paused() {
+            self.run_script_pending(None);
+        }
         Ok(())
     }
 

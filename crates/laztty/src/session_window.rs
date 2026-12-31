@@ -668,6 +668,10 @@ impl AttachedWindow {
             self.size = (w, h, dpi);
             self.displayed_layout = None;
         }
+        if self.remote_paused() && self.client.closed() {
+            self.window.request_redraw();
+            return Ok(());
+        }
         let cell_px = self.visual.renderer.cell_size();
         let grid = grid_for_client(&self.visual.renderer, w, h);
         let desired = Geometry { grid, cell_px };

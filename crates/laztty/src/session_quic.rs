@@ -3,7 +3,7 @@ use anyhow::Result;
 use laztty_win_ipc::shared_runtime;
 use quinn::{Connection, TransportConfig};
 use std::{sync::Arc, time::Duration};
-use tokio_util::io::SyncIoBridge;
+use tokio_util::{io::SyncIoBridge, task::AbortOnDropHandle};
 
 #[cfg(feature = "client")]
 pub type Reader = SyncIoBridge<quinn::RecvStream>;
@@ -45,6 +45,7 @@ pub async fn lane(connection: &Connection, lane: laztty_wire::Lane) -> Result<Wr
 #[cfg(feature = "client")]
 pub async fn connect(
     offer: &crate::session_wire::QuicOffer,
+    cancel: &crate::session_bridge::Attempt,
 ) -> Result<Option<(Connection, Writer, Reader)>> {
     use quinn::{ClientConfig, Endpoint, rustls};
     let mut roots = rustls::RootCertStore::empty();
@@ -57,6 +58,9 @@ pub async fn connect(
         "[::]:0"
     };
     let endpoint = Endpoint::client(bind.parse()?)?;
+    // The endpoint is private to this attempt, including the handshake.
+    let stop = endpoint.clone();
+    cancel.register(move || stop.close(0u32.into(), b"cancelled"));
     let connecting = endpoint.connect_with(config, offer.addr, &offer.addr.ip().to_string())?;
     let Ok(result) = tokio::time::timeout(Duration::from_secs(3), connecting).await else {
         return Ok(None);
@@ -66,17 +70,19 @@ pub async fn connect(
     Ok(Some((connection, bridge(tx)?, bridge(rx)?)))
 }
 
-pub fn startup_guard(conn: Connection) -> tokio::task::JoinHandle<()> {
-    shared_runtime()
-        .expect("QUIC runtime initialized")
-        .spawn(async move {
-            if tokio::time::timeout(Duration::from_secs(15), conn.closed())
-                .await
-                .is_err()
-            {
-                conn.close(1u32.into(), b"window startup timeout");
-            }
-        })
+pub fn startup_guard(conn: Connection) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(
+        shared_runtime()
+            .expect("QUIC runtime initialized")
+            .spawn(async move {
+                if tokio::time::timeout(Duration::from_secs(15), conn.closed())
+                    .await
+                    .is_err()
+                {
+                    conn.close(1u32.into(), b"window startup timeout");
+                }
+            }),
+    )
 }
 #[cfg(feature = "server")]
 pub fn cancel(conn: &Connection) -> Arc<dyn Fn() + Send + Sync> {

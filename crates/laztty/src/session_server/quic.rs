@@ -92,16 +92,19 @@ impl Drop for Registry {
 pub(super) struct OfferGuard<'a> {
     server: &'a Server,
     token: Option<[u8; 32]>,
+    prepared: bool,
 }
 impl<'a> OfferGuard<'a> {
     pub fn new(server: &'a Server) -> Self {
         Self {
             server,
             token: None,
+            prepared: false,
         }
     }
     pub fn prepare(&mut self, name: &str, expected: Option<&str>) -> Result<Reply> {
-        ensure!(self.token.is_none(), "duplicate QUIC offer");
+        ensure!(!self.prepared, "duplicate QUIC offer");
+        self.prepared = true;
         let session = self.server.get_checked(name, expected)?;
         let mut state = lock_or_recover(&self.server.quic);
         if !state.enabled.contains(&session.key().id) {
@@ -109,10 +112,9 @@ impl<'a> OfferGuard<'a> {
         }
         let now = Instant::now();
         state.tickets.retain(|_, (expiry, _)| *expiry > now);
-        ensure!(
-            state.tickets.len() < 128,
-            "too many pending QUIC connections"
-        );
+        if state.tickets.len() >= 128 {
+            return Ok(Reply::RetryQuic);
+        }
         let mut token = [0; 32];
         getrandom::fill(&mut token)?;
         let listener = state.listener.as_ref().context("QUIC unavailable")?;
@@ -208,7 +210,7 @@ impl Server {
         tx: quinn::SendStream,
         rx: quinn::RecvStream,
         id: String,
-        deadline: tokio::task::JoinHandle<()>,
+        deadline: tokio_util::task::AbortOnDropHandle<()>,
     ) -> Result<()> {
         let mut input = net::bridge(rx)?;
         let mut out = net::bridge(tx)?;
@@ -269,7 +271,7 @@ impl Server {
             }
         }
         let outputs = window::Outputs::quic(out, &conn)?;
-        deadline.abort();
+        drop(deadline);
         self.run_window(
             &mut input,
             slot.as_ref().context("attach required")?,

@@ -63,6 +63,9 @@ enum Retry {
 
 fn classify(error: &anyhow::Error, starting: bool) -> Retry {
     use quinn::ConnectionError;
+    if error.is::<crate::session_client::RetryQuic>() {
+        return Retry::Again;
+    }
     if error.is::<crate::session_client::Rejected>() {
         return Retry::Stop;
     }
@@ -112,6 +115,12 @@ fn classify(error: &anyhow::Error, starting: bool) -> Retry {
 }
 
 impl AttachedWindow {
+    pub(super) fn remote_paused(&self) -> bool {
+        self.link
+            .as_ref()
+            .is_some_and(|link| !matches!(link.state, State::Ready))
+    }
+
     pub(super) fn awaiting_snapshot(&self) -> bool {
         self.link
             .as_ref()
@@ -200,7 +209,7 @@ impl AttachedWindow {
                 WindowEvent::Resized(_)
                 | WindowEvent::Occluded(false)
                 | WindowEvent::ScaleFactorChanged { .. },
-            ) => self.window.request_redraw(),
+            ) => self.resize()?,
             _ => {}
         }
         self.advance_connection(event)?;
@@ -287,6 +296,8 @@ impl AttachedWindow {
                     self.resize()?;
                     self.receive_surfaces();
                     self.poll_surfaces()?;
+                    self.decide_clipboard_reads()?;
+                    self.poll_shell_events();
                     self.refresh_title();
                 }
             }
@@ -318,6 +329,10 @@ fn transport_retries_distinguish_capacity_from_authentication_and_protocol_failu
         .into()
     };
     let eof = || anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+    assert_eq!(
+        classify(&crate::session_client::RetryQuic.into(), true),
+        Retry::Again
+    );
     assert_eq!(classify(&eof(), false), Retry::Again);
     assert_eq!(classify(&eof(), true), Retry::Unknown);
     assert_eq!(

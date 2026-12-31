@@ -102,12 +102,11 @@ impl Remote {
 impl SessionClient {
     pub(crate) fn direct(offer: wire::QuicOffer, cancel: &Attempt) -> Result<Option<Self>> {
         let build = session_pipe::build_id()?;
-        let Some((conn, mut tx, rx)) = shared_runtime()?.block_on(net::connect(&offer))? else {
+        let Some((conn, mut tx, rx)) = shared_runtime()?.block_on(net::connect(&offer, cancel))?
+        else {
             return Ok(None);
         };
-        let stop = conn.clone();
-        cancel.register(move || stop.close(0u32.into(), b"cancelled"));
-        let timer = net::startup_guard(conn.clone());
+        let _timer = net::startup_guard(conn.clone());
         wire::write(
             &mut tx,
             &net::Hello {
@@ -120,7 +119,6 @@ impl SessionClient {
         let mut client = Self::unverified(rx, tx, move || stop.close(0u32.into(), b"closed"), None);
         client.quic = Some(conn);
         client.read_hello(&build)?;
-        timer.abort();
         Ok(Some(client))
     }
 }
@@ -193,48 +191,61 @@ impl WindowWorker {
 use crate::session_frame::{DetachedImages, ImageBody, ImageId};
 use std::collections::BTreeSet;
 
+pub(super) type Panes = Vec<(u64, DetachedImages)>;
+
 #[derive(Default)]
 pub(super) struct Images {
     cache: WireImagePixelCache,
-    panes: Vec<(u64, DetachedImages)>,
+    pending: Option<Panes>,
+    displayed: Panes,
     outstanding: BTreeSet<ImageId>,
     revision: Option<u64>,
     dirty: bool,
 }
 impl Images {
-    pub(super) fn snapshot(&mut self, snapshot: &mut Snapshot) -> Result<()> {
-        self.panes.clear();
+    pub(super) fn separate(snapshot: &mut Snapshot) -> Result<Panes> {
+        let mut panes = Vec::new();
         let mut budget = laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
         for pane in &mut snapshot.panes {
-            if let Some(mut images) = pane.frame.take_separate_images(&mut budget)? {
-                images.hydrate(&mut self.cache);
-                self.panes.push((pane.id, images));
+            if let Some(images) = pane.frame.take_separate_images(&mut budget)? {
+                panes.push((pane.id, images));
             } else {
                 budget = budget
                     .checked_sub(pane.frame.image_byte_count())
                     .context("image limit exceeded")?;
             }
         }
-        self.revision = Some(snapshot.revision);
-        self.dirty = !self.panes.is_empty();
-        Ok(())
+        Ok(panes)
+    }
+
+    // Commit alongside the validated cell update. A later poll may complete
+    // while the GUI is decoding the previous snapshot outside the lock.
+    pub(super) fn stage(&mut self, mut panes: Panes) {
+        for (_, images) in &mut panes {
+            images.hydrate(&mut self.cache);
+        }
+        self.pending = Some(panes);
+    }
+
+    pub(super) fn present(&mut self, revision: u64) {
+        if let Some(panes) = self.pending.take() {
+            self.displayed = panes;
+            self.revision = Some(revision);
+            self.dirty = !self.displayed.is_empty();
+        }
     }
 
     pub(super) fn poll(&mut self, after: u64) -> Option<Request> {
-        if self.revision != Some(after) || !self.outstanding.is_empty() {
+        if !self.outstanding.is_empty() {
             return None;
         }
-        for (_, pane) in &self.panes {
-            for key in pane.missing() {
-                self.outstanding.insert(key);
-                if self.outstanding.len() == wire::ASSET_REQUESTS {
-                    break;
-                }
-            }
-            if self.outstanding.len() == wire::ASSET_REQUESTS {
-                break;
-            }
-        }
+        let panes = self.pending.as_ref().unwrap_or(&self.displayed);
+        self.outstanding.extend(
+            panes
+                .iter()
+                .flat_map(|(_, pane)| pane.missing())
+                .take(wire::ASSET_REQUESTS),
+        );
         (!self.outstanding.is_empty()).then(|| Request::PollImages {
             after,
             keys: self.outstanding.iter().copied().collect(),
@@ -244,7 +255,11 @@ impl Images {
     fn receive(&mut self, body: ImageBody) -> Result<()> {
         ensure!(self.outstanding.remove(&body.id()), "unsolicited image");
         body.cache(&mut self.cache)?;
-        for (_, pane) in &mut self.panes {
+        for (_, pane) in self
+            .displayed
+            .iter_mut()
+            .chain(self.pending.iter_mut().flatten())
+        {
             pane.hydrate(&mut self.cache);
         }
         self.dirty = true;
@@ -263,9 +278,37 @@ impl WindowConnection {
         if images.revision != Some(revision) || !std::mem::take(&mut images.dirty) {
             return false;
         }
-        for (id, refs) in &images.panes {
+        for (id, refs) in &images.displayed {
             apply(*id, refs.visible());
         }
         true
     }
+}
+
+#[test]
+fn newer_snapshot_does_not_erase_images_while_gui_decodes_previous_view() -> Result<()> {
+    use crate::session_frame::{ImageStore, WireFrame, test_frame};
+    use laztty_terminal_api::MAX_FRAME_IMAGE_BYTES;
+    let mut frame = test_frame();
+    frame.next_image_frame = None;
+    let mut budget = MAX_FRAME_IMAGE_BYTES;
+    let mut wire = WireFrame::from_frame(&frame, &mut budget)?;
+    let mut store = ImageStore::new();
+    wire.separate_images(&mut store);
+    let mut images = Images::default();
+    let mut budget = MAX_FRAME_IMAGE_BYTES;
+    images.stage(vec![(7, wire.take_separate_images(&mut budget)?.unwrap())]);
+    assert!(matches!(
+        images.poll(1),
+        Some(Request::PollImages { after: 1, .. })
+    ));
+    images.present(1);
+    images.stage(vec![]);
+    for body in store.into_values() {
+        images.receive(body)?;
+    }
+    assert_eq!(images.displayed[0].1.visible().len(), frame.images.len());
+    images.present(2);
+    assert!(images.displayed.is_empty());
+    Ok(())
 }

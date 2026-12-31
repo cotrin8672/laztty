@@ -117,14 +117,14 @@ pub(crate) fn with_connection<T: Send + 'static>(
 type Stop = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
-pub(crate) struct Attempt(Arc<Mutex<(bool, Option<Stop>)>>);
+pub(crate) struct Attempt(Arc<Mutex<(bool, Vec<Stop>)>>);
 impl Attempt {
     pub fn cancel(&self) {
         let mut state = lock_or_recover(&self.0);
         state.0 = true;
-        let stop = state.1.take();
+        let stops = std::mem::take(&mut state.1);
         drop(state);
-        if let Some(stop) = stop {
+        for stop in stops {
             stop()
         }
     }
@@ -134,7 +134,7 @@ impl Attempt {
             drop(state);
             stop()
         } else {
-            state.1 = Some(Box::new(stop));
+            state.1.push(Box::new(stop));
         }
     }
 }
@@ -309,5 +309,20 @@ mod tests {
         for invalid in ["", "-oProxyCommand=x", "x y", "x\n"] {
             assert!(invalid.parse::<SshDestination>().is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn cancelling_startup_stops_ssh_and_quic_even_when_registration_races() {
+        let attempt = Attempt::default();
+        let (tx, rx) = mpsc::channel();
+        for id in 0..3 {
+            if id == 2 {
+                attempt.cancel();
+            }
+            let tx = tx.clone();
+            attempt.register(move || tx.send(id).unwrap());
+        }
+        attempt.cancel();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
     }
 }
