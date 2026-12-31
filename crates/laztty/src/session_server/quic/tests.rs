@@ -115,6 +115,13 @@ fn direct_window_requires_live_ticket_and_replaces_only_older_attempts() -> Resu
     let mut client = dial(last)?.context("no final QUIC connection")?;
     client.request(Request::AttachRemote(attach(3)))?;
     drop(replacement);
+    // Force shutdown before the WebView subscription instead of relying
+    // on the scheduler to hit this narrow startup race.
+    server.request(
+        &mut owner,
+        Request::Close { name: name.into() },
+        std::process::id(),
+    )?;
     client.prepare_window()?;
     let (tx, rx) = mpsc::channel();
     let window = client.start(
@@ -122,11 +129,6 @@ fn direct_window_requires_live_ticket_and_replaces_only_older_attempts() -> Resu
             let _ = tx.send(());
         },
         None,
-    )?;
-    server.request(
-        &mut owner,
-        Request::Close { name: name.into() },
-        std::process::id(),
     )?;
     let until = Instant::now() + Duration::from_secs(5);
     loop {

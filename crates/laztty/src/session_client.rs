@@ -302,6 +302,7 @@ impl SessionClient {
         if let Some(conn) = quic.clone() {
             remote::start_lanes(conn, window.clone())?;
         }
+        let remote = self.remote.is_some() || quic.is_some();
         let receiving = window.clone();
         let refresh = commands.clone();
         thread::Builder::new()
@@ -315,7 +316,6 @@ impl SessionClient {
                     },
                 ))
             })?;
-        let remote = self.remote.is_some();
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())

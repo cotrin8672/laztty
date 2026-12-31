@@ -373,7 +373,11 @@ impl Session {
 
     pub fn subscribe_webviews(&self, id: u64, push: super::window::PushSink) -> Result<()> {
         let mut guard = self.lock_live();
-        let live = guard.as_mut().context("session has ended")?;
+        // The session can finish between Attach and StartWindow. Keep the
+        // transport alive so the first poll can deliver the normal Ended reply.
+        let Some(live) = guard.as_mut() else {
+            return Ok(());
+        };
         let view = live.views.get_mut(&id).context("attachment has ended")?;
         live.launch.surfaces.subscribe(id, push);
         view.changed();
