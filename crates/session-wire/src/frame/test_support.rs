@@ -1,3 +1,4 @@
+pub mod delta;
 use super::*;
 use laztty_display::{
     Cell, CursorShape, Image, ImageLayer, ImagePlacement, SmolStr, Underline, UnderlineStyle,

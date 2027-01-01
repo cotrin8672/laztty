@@ -85,7 +85,8 @@ def required_jobs(check, event, paths):
         raise ValueError(f"unknown quality check {check!r}")
 
     jobs = ["mutation", "geometry"]
-    if matches(r"^crates/(window-geometry/|terminal-core/(kani/|src/orzma_v2/placeholder)|laztty/src/(keyboard/(replay|shortcuts)|session_window/keyboard\.rs))|^\.github/workflows/quality\.yml$", paths):
+    session_proofs = r"^tools/kani_session\.rs$|^crates/(session-wire/src/frame/cell_delta|laztty/src/(host/pointer|persistence/retention|session_window/pointer))"
+    if matches(session_proofs, paths) or matches(r"^crates/(window-geometry/|terminal-core/(kani/|src/orzma_v2/placeholder)|laztty/src/(keyboard/(replay|shortcuts)|session_window/keyboard\.rs))|^\.github/workflows/quality\.yml$", paths):
         jobs.append("kani")
     coverage_paths = None if paths is None else [
         path for path in paths if not path.endswith((".md", ".rst", ".adoc"))

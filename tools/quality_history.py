@@ -34,6 +34,7 @@ RUNTIME_CHECKS = {
         "fuzz · orzma_wire / orzma_deflate": "Fuzz Orzma APC control headers and compressed documents",
         "fuzz · resume_stream": "Vary OSC 7577 read boundaries alongside normal terminal output",
         "fuzz · pane_navigation": "Compare pane navigation with a cell grid after layout and focus changes",
+        "fuzz · session_wire": "Exercise session deltas, recovery and image caches over both codecs",
     },
 }
 LOOKUP_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)

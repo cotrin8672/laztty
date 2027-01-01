@@ -149,6 +149,9 @@ jobs:
           cargo kani -p laztty-geometry 2>&1 | tee target/quality/kani/geometry.log
       - name: Prove bounded key sequence and native input replay
         run: kani --output-format terse crates/laztty/src/keyboard/replay.rs 2>&1 | tee target/quality/kani/keyboard-replay.log
+      - name: Prove frame shifts, workspace retention and pointer rows
+        shell: bash
+        run: kani --output-format terse tools/kani_session.rs 2>&1 | tee target/quality/kani/session.log
       - name: Prove Orzma Unicode placeholder invariants
         run: |
           cargo kani --manifest-path crates/terminal-core/kani/Cargo.toml -Z stubbing 2>&1 |

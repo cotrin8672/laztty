@@ -1,6 +1,11 @@
 use laztty_geometry::GridPlacement;
 
 #[cfg(feature = "session")]
+mod session_wire;
+#[cfg(feature = "session")]
+pub use session_wire::check_session_wire;
+
+#[cfg(feature = "session")]
 mod pane_navigation;
 #[cfg(feature = "session")]
 pub use pane_navigation::check_pane_navigation;

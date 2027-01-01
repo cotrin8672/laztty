@@ -3084,6 +3084,9 @@ on("commandFinished", async () => {
   await new Promise((resolve) => waiting.push(resolve));
   run(action.sendText("late"));
 });
+export function releaseOne() {
+  setTimeout(() => waiting.shift()(), 0);
+}
 export function release() {
   setTimeout(() => { for (const resolve of waiting.splice(0)) resolve(); }, 0);
 }
@@ -3107,6 +3110,41 @@ fn finish_command(cfg: &Config, pane_id: u64) {
 fn call_export(cfg: &Config, name: &str) {
     let runtime = cfg.shell_handlers.0.as_ref().unwrap();
     runtime.borrow().loaded.script.query(name, []).unwrap();
+}
+
+#[test]
+fn async_action_batches_follow_pending_panes_across_polls() {
+    // Exercise real TS jobs and the production poll boundary. Resolve only
+    // the oldest handler so an ambiguous batch can become unambiguous again.
+    let cfg = evaluate(Path::new("pending.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    for arrivals in [vec![7, 7], vec![8, 7, 7], vec![7, 8, 7], vec![8, 8, 7]] {
+        for &pane in &arrivals {
+            finish_command(&cfg, pane);
+        }
+        for pending in (0..arrivals.len()).map(|i| &arrivals[i..]) {
+            call_export(&cfg, "releaseOne");
+            let polled = cfg
+                .shell_handlers
+                .poll(Instant::now() + Duration::from_secs(1));
+            if pending.iter().all(|id| *id == pending[0]) {
+                assert!(polled.error.is_none(), "{:?}", polled.error);
+                assert_eq!(polled.source_pane, Some(pending[0]));
+                assert!(
+                    matches!(polled.actions.as_slice(), [Action::SendString(s)] if s == "late")
+                );
+            } else {
+                assert!(polled.actions.is_empty());
+                assert!(polled.source_pane.is_none());
+                assert!(polled.error.unwrap().to_string().contains("several panes"));
+            }
+        }
+        call_export(&cfg, "later");
+        let timer = cfg
+            .shell_handlers
+            .poll(Instant::now() + Duration::from_secs(1));
+        assert_eq!(timer.source_pane, None);
+        assert!(matches!(timer.actions.as_slice(), [Action::SpawnTab]));
+    }
 }
 
 #[test]
