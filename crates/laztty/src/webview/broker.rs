@@ -111,10 +111,17 @@ impl Broker {
         self.inbox.lock().unwrap().error.is_some()
     }
     pub(super) fn send(&self, id: u64, command: Command, body: Vec<u8>) -> Result<()> {
-        if matches!(command, Command::Open { .. }) {
+        // Register before queueing so no reply can arrive for an unknown page.
+        let open = matches!(command, Command::Open { .. });
+        if open {
             self.inbox.lock().unwrap().pages.insert(id, None);
         }
-        self.pending.lock().unwrap().push((id, command, body))?;
+        if let Err(error) = self.pending.lock().unwrap().push((id, command, body)) {
+            if open {
+                self.inbox.lock().unwrap().pages.remove(&id);
+            }
+            return Err(error);
+        }
         match self.tx.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => Ok(()),
             Err(TrySendError::Disconnected(())) => bail!("CEF host disconnected"),
@@ -313,5 +320,43 @@ mod tests {
         assert_eq!(queue.0.len(), 1);
         assert!(matches!(queue.0[0].1, Command::Close));
         Ok(())
+    }
+
+    #[test]
+    fn rejected_open_leaves_no_page_registered() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let broker = Broker {
+            tx: Arc::new(tx),
+            pending: Arc::default(),
+            inbox: Arc::default(),
+        };
+        for id in 0..128 {
+            broker
+                .pending
+                .lock()
+                .unwrap()
+                .push((id + 10, Command::Focus(true), vec![]))
+                .unwrap();
+        }
+        let size = Size {
+            width: 8,
+            height: 8,
+        };
+        let open = Command::Open {
+            size,
+            svg: false,
+            shared: true,
+        };
+        assert!(broker.send(1, open, vec![]).is_err());
+        assert!(!broker.inbox.lock().unwrap().pages.contains_key(&1));
+        // A page that was queued stays registered for its replies.
+        broker.pending.lock().unwrap().0.clear();
+        let open = Command::Open {
+            size,
+            svg: false,
+            shared: true,
+        };
+        broker.send(2, open, vec![]).unwrap();
+        assert!(broker.inbox.lock().unwrap().pages.contains_key(&2));
     }
 }

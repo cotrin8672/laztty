@@ -58,6 +58,15 @@ pub fn forget(page: u64) {
     });
 }
 
+fn busy_error() -> windows::core::Error {
+    windows::core::HRESULT::from_win32(windows::Win32::Foundation::WAIT_TIMEOUT.0).into()
+}
+
+/// The GUI still held the destination. Only a timeout, never a device error.
+pub fn busy(error: &windows::core::Error) -> bool {
+    error.code() == busy_error().code()
+}
+
 pub fn paint(page: u64, size: Size, handle: *mut std::ffi::c_void) -> Result<Option<TextureId>> {
     BRIDGE.with_borrow_mut(|slot| {
         if slot.is_none() {
@@ -137,7 +146,7 @@ impl Bridge {
             let mutex = &target.mutex;
             let status = (mutex.vtable().AcquireSync)(mutex.as_raw(), 0, 8);
             if status.0.cast_unsigned() == windows::Win32::Foundation::WAIT_TIMEOUT.0 {
-                return Err(windows::core::HRESULT::from_win32(status.0.cast_unsigned()).into());
+                return Err(busy_error());
             }
             if status != S_OK {
                 return Err(E_FAIL.into());

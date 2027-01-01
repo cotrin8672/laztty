@@ -45,8 +45,59 @@ pub enum Command {
 pub enum Reply {
     Paint(Size),
     Shared(Size, TextureId),
+    /// The shared texture was still held by the other side. Not a failure.
+    Busy,
     Unavailable(String),
     Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    Repaint,
+    Software,
+}
+
+/// When to give up on GPU sharing. Rebuilding the page in software loses its
+/// JavaScript state, so only repeated real failures count. A frame that found
+/// the texture busy (for example while the GPU is loaded by another program)
+/// is retried without counting, unless that lasts about five seconds.
+#[derive(Debug, Default)]
+pub struct PaintRecovery {
+    failures: u8,
+    busy: u16,
+}
+
+impl PaintRecovery {
+    const FAILURES: u8 = 3;
+    // Each busy reply follows an 8 ms wait in the browser process.
+    const BUSY: u16 = 600;
+
+    pub fn failed(&mut self) -> Recovery {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures > Self::FAILURES {
+            Recovery::Software
+        } else {
+            Recovery::Repaint
+        }
+    }
+
+    pub fn busy(&mut self) -> Recovery {
+        self.busy = self.busy.saturating_add(1);
+        if self.busy > Self::BUSY {
+            Recovery::Software
+        } else {
+            Recovery::Repaint
+        }
+    }
+
+    pub fn painted(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A repaint is outstanding, so the last shared texture may be stale.
+    pub fn pending(&self) -> bool {
+        self.failures != 0 || self.busy != 0
+    }
 }
 
 /// The local DXGI namespace only. Neither raw handles nor arbitrary object
@@ -85,7 +136,7 @@ pub fn read_reply(input: impl Read) -> io::Result<(u64, Reply, Vec<u8>)> {
     receive(input, |reply, n| match reply {
         Reply::Paint(size) => size.bytes().ok() == Some(n),
         Reply::Shared(size, _) => size.bytes().is_ok() && n == 0,
-        Reply::Failed(_) | Reply::Unavailable(_) => n == 0,
+        Reply::Busy | Reply::Failed(_) | Reply::Unavailable(_) => n == 0,
     })
 }
 
@@ -132,6 +183,53 @@ mod tests {
             assert!(read_reply(&frame[..]).is_err());
         }
     }
+    #[test]
+    fn only_repeated_failures_or_a_long_busy_streak_fall_back_to_software() {
+        let mut r = PaintRecovery::default();
+        assert!(!r.pending());
+        for _ in 0..3 {
+            assert_eq!(r.failed(), Recovery::Repaint);
+            assert!(r.pending());
+        }
+        assert_eq!(r.failed(), Recovery::Software);
+
+        // Busy frames never count toward failures, and a paint resets both.
+        let mut r = PaintRecovery::default();
+        for _ in 0..3 {
+            assert_eq!(r.failed(), Recovery::Repaint);
+        }
+        for _ in 0..600 {
+            assert_eq!(r.busy(), Recovery::Repaint);
+        }
+        assert!(r.pending());
+        r.painted();
+        assert!(!r.pending());
+        for _ in 0..3 {
+            assert_eq!(r.failed(), Recovery::Repaint);
+        }
+        r.painted();
+        for _ in 0..600 {
+            assert_eq!(r.busy(), Recovery::Repaint);
+        }
+        assert_eq!(r.busy(), Recovery::Software);
+
+        let mut r = PaintRecovery::default();
+        assert_eq!(r.busy(), Recovery::Repaint);
+        assert!(r.pending());
+        r.painted();
+        assert!(!r.pending());
+    }
+
+    #[test]
+    fn busy_reply_carries_no_payload() {
+        let mut data = vec![];
+        send(&mut data, 4, &Reply::Busy, &[]).unwrap();
+        assert!(matches!(read_reply(&data[..]), Ok((4, Reply::Busy, _))));
+        let mut data = vec![];
+        send(&mut data, 4, &Reply::Busy, &[0]).unwrap();
+        assert!(read_reply(&data[..]).is_err());
+    }
+
     #[test]
     fn page_boundaries_survive_arbitrary_bytes_and_reject_invalid_sizes() {
         let mut stream = vec![];

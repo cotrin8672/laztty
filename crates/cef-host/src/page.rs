@@ -232,6 +232,7 @@ wrap_render_handler! {
             let reply = match super::gpu::paint(id, size, info.shared_texture_handle) {
                 Ok(Some(token)) => Reply::Shared(size, token),
                 Ok(None) => return,
+                Err(e) if super::gpu::busy(&e) => Reply::Busy,
                 Err(e) => Reply::Unavailable(e.to_string()),
             };
             let _ = send(io::stdout().lock(), id, &reply, &[]);

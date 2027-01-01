@@ -11,7 +11,9 @@ pub(crate) use broker::Broker;
 pub(crate) use broker::finish_shutdown;
 use laztty_geometry::SurfacePlacement;
 use laztty_render::{CompositionOverlay, WebViewLayer};
-use laztty_webview_protocol::{Command, Input, MAX_DOCUMENT, Reply, Size, TextureId};
+use laztty_webview_protocol::{
+    Command, Input, MAX_DOCUMENT, PaintRecovery, Recovery, Reply, Size, TextureId,
+};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 pub(crate) struct WebView {
@@ -26,7 +28,7 @@ pub(crate) struct WebView {
     pixels: Vec<u8>,
     texture: Option<TextureId>,
     software: bool,
-    retries: u8,
+    recovery: PaintRecovery,
 }
 
 impl WebView {
@@ -54,7 +56,7 @@ impl WebView {
             pixels: Vec::new(),
             texture: None,
             software: false,
-            retries: 0,
+            recovery: PaintRecovery::default(),
         })
     }
 
@@ -99,7 +101,7 @@ impl WebView {
                 if changed {
                     self.painted = None;
                 }
-                if !self.software && self.retries == 0 {
+                if !self.software && !self.recovery.pending() {
                     self.import(size, token)?;
                 }
             } else {
@@ -196,18 +198,22 @@ impl WebView {
     }
 
     fn retry_or_fallback(&mut self, reason: impl std::fmt::Display) -> Result<()> {
+        let step = self.recovery.failed();
+        self.recover(step, reason)
+    }
+
+    fn recover(&mut self, step: Recovery, reason: impl std::fmt::Display) -> Result<()> {
         if self.software {
             return Ok(());
         }
-        // A single contended frame should not reload an interactive page.
         // Explicitly ask for another paint even if the document is static.
-        if self.retries < 3 {
-            self.retries += 1;
-            self.send(Command::Repaint)
-        } else {
-            tracing::warn!(page=self.id,%reason,"CEF switching to software paint");
-            self.software = true;
-            self.send(Command::Software)
+        match step {
+            Recovery::Repaint => self.send(Command::Repaint),
+            Recovery::Software => {
+                tracing::warn!(page=self.id,%reason,"CEF switching to software paint");
+                self.software = true;
+                self.send(Command::Software)
+            }
         }
     }
 
@@ -218,7 +224,7 @@ impl WebView {
         {
             return self.retry_or_fallback(error);
         }
-        self.retries = 0;
+        self.recovery.painted();
         if self.texture != Some(token) {
             tracing::debug!(target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,page=self.id,"CEF shared texture imported");
         }
@@ -240,6 +246,10 @@ impl WebView {
             match reply {
                 Reply::Failed(message) => anyhow::bail!("{message}"),
                 Reply::Unavailable(reason) => self.retry_or_fallback(reason)?,
+                Reply::Busy => {
+                    let step = self.recovery.busy();
+                    self.recover(step, "shared texture stayed busy")?;
+                }
                 Reply::Shared(size, token) if Some(size) == self.opened && !self.software => {
                     self.import(size, token)?;
                 }
@@ -249,7 +259,7 @@ impl WebView {
                         tracing::debug!(target: crate::logging::WEBVIEW_BOOTSTRAP_TARGET,page=self.id,"CEF software paint imported");
                     }
                     self.texture = None;
-                    self.retries = 0;
+                    self.recovery.painted();
                     self.pixels = pixels;
                     self.painted(size)?;
                 }
