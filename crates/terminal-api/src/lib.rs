@@ -13,7 +13,7 @@ pub use input::{
     Key, KeyAction, KeyModifiers, Modifiers, MouseButton, MouseEvent, MousePixels, PhysicalKeyEvent,
 };
 pub use laztty_display::*;
-pub use link::{underline_link, web_address};
+pub use link::{file_link_path, link_address, underline_link, web_address};
 pub use physical_key::PhysicalKey;
 
 use anyhow::{Result, ensure};

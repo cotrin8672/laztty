@@ -622,6 +622,7 @@ dependencies = [
  "anyhow",
  "base64",
  "laztty-display",
+ "percent-encoding",
  "serde",
  "url",
 ]
