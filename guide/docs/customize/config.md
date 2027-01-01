@@ -68,7 +68,23 @@ import { mine } from "./theme";
 config({ theme: mine });
 ```
 
-使えるのは静的な `import` だけです。`require()` や動的な `import()` は使えません。読み込めるのは設定ファイルと同じフォルダー以下のファイルだけで、npm パッケージは直接 import できません。見つからない import や設定フォルダーの外を指す import はエラーになります。
+使えるのは静的な `import` だけです。設定から直接 `require()` や動的な `import()` は使えません。相対パスは設定フォルダー以下に限定されます。
+
+### Bun で npm パッケージを使う
+
+設定フォルダーで `bun add @iconify-icons/lucide clsx` を実行すると、次のようにパッケージ名やサブパスを指定できます。Bun 1.4.2 で確認しています。
+
+```typescript
+import terminal from "@iconify-icons/lucide/terminal";
+import { clsx } from "clsx";
+
+const svg = `<svg viewBox="0 0 ${terminal.width} ${terminal.height}">${terminal.body}</svg>`;
+const label = clsx("Terminal", "1");
+```
+
+パッケージを使う場合だけ、設定の読み込み時に PATH 上の `bun.exe` を起動し、インストール済みの依存をまとめて変換します。自動インストールはしません。パッケージのコードは設定と同じ権限で PsychoScript が実行するため、信頼できるものを選んでください。Node.js・Bun 固有の実行時 API やブラウザーの DOM はありません。
+
+設定フォルダーの `node_modules` 内で解決できる JavaScript と JSON が対象です。依存ファイルやマニフェストも変更監視に含まれます。設定と依存を合わせて 256 ファイル、各ファイルと Bun の出力はそれぞれ 1 MiB まで、変換は 10 秒までです。アイコン集は必要なアイコンのサブパスを指定すると読み込む量を抑えられます。
 
 ## エディターで補完する
 

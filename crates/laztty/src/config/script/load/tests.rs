@@ -234,14 +234,14 @@ fn uppercase_entry_and_import_extensions_are_recognized() {
 }
 
 #[test]
-fn non_relative_imports_report_the_supported_form() {
+fn node_builtin_imports_report_the_supported_form() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("laztty.ts");
     let source = "import fs from \"node:fs\";";
     let error = load_sources(&entry, source).err().unwrap();
     let message = format!("{error:#}");
     assert!(
-        message.contains("only relative imports inside the configuration folder are supported"),
+        message.contains("expected a relative import or an installed npm package"),
         "{message}"
     );
     assert!(
