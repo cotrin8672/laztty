@@ -11,6 +11,11 @@ QUALITY_WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/qual
 
 
 class QualityPlanTest(unittest.TestCase):
+    def test_session_proofs_follow_their_inputs(self):
+        for path in ("tools/kani_session.rs", "crates/session-wire/src/frame/cell_delta/rows.rs",
+                     "crates/laztty/src/persistence/retention/policy.rs", "crates/laztty/src/host/pointer/rows.rs"):
+            self.assertIn("kani", required_jobs("all", "pull_request", [path]), path)
+
     def test_desktop_runs_for_windows_behavior_packaging_and_fixture_changes(self):
         for path in (
             "crates/laztty/src/host/keyboard.rs", "crates/session/src/mux.rs",

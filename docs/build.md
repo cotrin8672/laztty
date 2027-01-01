@@ -71,6 +71,8 @@ gh workflow run scoop-autoupdate.yml --ref main
 
 ## 開発時のコマンド
 
+関数本体の編集後に型検査を短縮する実験手順は [Windows で Carnage Driver を試す](carnage.md) を参照。
+
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う（分離版の 2 exe 構成を確認するときは上記の `--one-generation` で作った開発用 ZIP の展開先から起動する）。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
 
 Cargo から Windows の共有メモリ対応版をビルドするには、次の PowerShell 7 コマンドで配布版と同じソースを指定する。固定版の上流ソースから通常どおり Cargo でビルドした場合も、直接転送と明示的に有効にしたファイル・一時ファイル転送は利用できる。

@@ -327,14 +327,22 @@ def pending(check, client, server, directory, record, label, *, left_pane=None, 
 
 
 def verify_resumed(check, client, server, directory, item, image, *, preparing=None):
-    def receipts():
+    def receipt():
         check_decision(client)
         if preparing is not None and not preparing.is_running():
             raise RuntimeError(f"approved shell {preparing.pid} exited after resize before job launch")
-        return list(check.cwd.glob("resumed-*.json"))
+        paths = list(check.cwd.glob("resumed-*.json"))
+        if not paths:
+            return None
+        path, = paths
+        try:
+            data = path.read_bytes()
+        except (FileNotFoundError, PermissionError):
+            # A newly renamed receipt can still be locked on Windows.
+            return None
+        return (json.loads(data),)
 
-    path, = wait_until(receipts, 25, "resumed child receipt")
-    proof = json.loads(path.read_bytes())
+    proof, = wait_until(receipt, 25, "readable resumed child receipt")
     process, = shells(server, image, 1)
     assert proof["pid"] == process.pid and proof["pane"] == item["id"]
     record = item["data"]["resume"]

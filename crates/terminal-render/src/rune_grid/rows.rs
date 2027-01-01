@@ -1,4 +1,5 @@
 //! Fixed-column row adaptation. Narrow text and anchored glyphs retain independent shaped rows.
+mod history;
 use super::{
     GridCursors, RuneFont, Scene, symbols,
     tiles::{self, Tile},
@@ -31,6 +32,7 @@ pub(super) fn color(rgb: Rgb, active: bool) -> Color {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    history: history::History,
     narrow: HashMap<u64, CachedRow>,
     pinned: HashMap<u64, CachedRow>,
     boundaries: Vec<u8>,
@@ -79,6 +81,7 @@ impl Cache {
         rows: u16,
         cursors: GridCursors<'_>,
     ) -> bool {
+        let reuse = self.history.begin(cells, (cols, rows), cursors);
         self.boundaries.resize(cols.into(), 0);
         let mut changed = false;
         for (row, line) in cells
@@ -86,80 +89,21 @@ impl Cache {
             .take(usize::from(rows))
             .enumerate()
         {
-            let mut narrow = DefaultHasher::new();
-            let mut wide = DefaultHasher::new();
-            cols.hash(&mut narrow);
-            cols.hash(&mut wide);
-            let has_eligible_pair = ligatures::enabled_for_row(font.ligatures(), line);
-            if has_eligible_pair {
-                ligatures::row_boundaries(
-                    &mut self.boundaries,
-                    row as u16,
-                    cursors.caret,
-                    cursors.selection,
-                    cursors.inactive,
-                    cursors.extra,
-                );
-            }
-            for (col, c) in line.iter().enumerate() {
-                if has_eligible_pair
-                    && ligatures::eligible(c)
-                    && ((col > 0 && ligatures::eligible(&line[col - 1]))
-                        || line.get(col + 1).is_some_and(ligatures::eligible))
-                {
-                    (col, self.boundaries[col]).hash(&mut narrow);
-                }
-                if c.text.is_empty() || c.text == " " || c.wide_spacer {
-                    continue;
-                }
-                let owner = if pinned(font, c) {
-                    &mut wide
-                } else {
-                    &mut narrow
-                };
-                col.hash(owner);
-                c.text.hash(owner);
-                // Batch the consecutive RGB and style bytes in their hash order.
-                owner.write(&[
-                    c.fg.r,
-                    c.fg.g,
-                    c.fg.b,
-                    u8::from(c.bold),
-                    u8::from(c.italic),
-                    u8::from(c.wide),
-                ]);
-                if is_night_blue(&c.text) {
-                    night_blue_spans_next(c, line.get(col + 1)).hash(owner);
-                }
-                if c.text
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_punctuation)
-                {
-                    owner.write(&[c.bg.r, c.bg.g, c.bg.b, u8::from(c.default_background)]);
-                    c.underline.hash(owner);
-                    c.strikeout.hash(owner);
-                }
-            }
-            let r = self.narrow.entry(narrow.finish()).or_insert_with(|| {
-                if has_eligible_pair {
-                    ligatures::candidates_into(
-                        line,
-                        &self.boundaries,
-                        font.cell_size().0,
-                        &mut self.candidates,
-                    );
-                } else {
-                    self.candidates.clear();
-                }
-                CachedRow::new(narrow_row(font, line, &self.candidates))
-            });
+            let keys = match self.history.lookup(reuse.as_ref(), row as u16) {
+                Some(keys) => keys,
+                None => self.cache_line(font, line, row as u16, cursors),
+            };
+            self.history.record(keys);
+            let r = self
+                .narrow
+                .get_mut(&keys.0)
+                .expect("current or retained narrow row");
             r.used = true;
             changed |= replace(&mut scene.narrow, row, &r.row);
             let r = self
                 .pinned
-                .entry(wide.finish())
-                .or_insert_with(|| CachedRow::new(pinned_row(font, line)));
+                .get_mut(&keys.1)
+                .expect("current or retained pinned row");
             r.used = true;
             changed |= replace(&mut scene.pinned, row, &r.row);
         }
@@ -170,6 +114,90 @@ impl Cache {
         self.narrow.retain(|_, row| std::mem::take(&mut row.used));
         self.pinned.retain(|_, row| std::mem::take(&mut row.used));
         changed
+    }
+
+    fn cache_line(
+        &mut self,
+        font: &RuneFont,
+        line: &[Cell],
+        row: u16,
+        cursors: GridCursors<'_>,
+    ) -> (u64, u64) {
+        let cols = line.len() as u16;
+        let mut narrow = DefaultHasher::new();
+        let mut wide = DefaultHasher::new();
+        cols.hash(&mut narrow);
+        cols.hash(&mut wide);
+        let has_eligible_pair = ligatures::enabled_for_row(font.ligatures(), line);
+        if has_eligible_pair {
+            ligatures::row_boundaries(
+                &mut self.boundaries,
+                row,
+                cursors.caret,
+                cursors.selection,
+                cursors.inactive,
+                cursors.extra,
+            );
+        }
+        for (col, c) in line.iter().enumerate() {
+            if has_eligible_pair
+                && ligatures::eligible(c)
+                && ((col > 0 && ligatures::eligible(&line[col - 1]))
+                    || line.get(col + 1).is_some_and(ligatures::eligible))
+            {
+                (col, self.boundaries[col]).hash(&mut narrow);
+            }
+            if c.text.is_empty() || c.text == " " || c.wide_spacer {
+                continue;
+            }
+            let owner = if pinned(font, c) {
+                &mut wide
+            } else {
+                &mut narrow
+            };
+            col.hash(owner);
+            c.text.hash(owner);
+            // Batch the consecutive RGB and style bytes in their hash order.
+            owner.write(&[
+                c.fg.r,
+                c.fg.g,
+                c.fg.b,
+                u8::from(c.bold),
+                u8::from(c.italic),
+                u8::from(c.wide),
+            ]);
+            if is_night_blue(&c.text) {
+                night_blue_spans_next(c, line.get(col + 1)).hash(owner);
+            }
+            if c.text
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_punctuation)
+            {
+                owner.write(&[c.bg.r, c.bg.g, c.bg.b, u8::from(c.default_background)]);
+                c.underline.hash(owner);
+                c.strikeout.hash(owner);
+            }
+        }
+        let key = (narrow.finish(), wide.finish());
+        self.narrow.entry(key.0).or_insert_with(|| {
+            if has_eligible_pair {
+                ligatures::candidates_into(
+                    line,
+                    &self.boundaries,
+                    font.cell_size().0,
+                    &mut self.candidates,
+                );
+            } else {
+                self.candidates.clear();
+            }
+            CachedRow::new(narrow_row(font, line, &self.candidates))
+        });
+
+        self.pinned
+            .entry(key.1)
+            .or_insert_with(|| CachedRow::new(pinned_row(font, line)));
+        key
     }
 }
 

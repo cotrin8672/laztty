@@ -23,6 +23,7 @@ const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const OVER_LIMIT_STDOUT: u8 = 1;
 const OVER_LIMIT_STDERR: u8 = 2;
+const OVER_LIMIT_BUNDLE: u8 = 4;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExecRequest {
@@ -205,7 +206,27 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub(super) fn run_once(request: ExecRequest) -> Result<String, String> {
+    let (code, stdout, stderr) = run_raw(None, &request)?;
+    if code != 0 {
+        return Err(format!("Bun exited with {code}: {stderr}"));
+    }
+    Ok(stdout)
+}
+
 fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<Data, String> {
+    let (code, stdout, stderr) = run_raw(Some((manager, id)), request)?;
+    Ok(Data::Map(BTreeMap::from([
+        ("code".into(), Data::Integer(code)),
+        ("stdout".into(), Data::String(stdout)),
+        ("stderr".into(), Data::String(stderr)),
+    ])))
+}
+
+fn run_raw(
+    owner: Option<(&ExecManager, u64)>,
+    request: &ExecRequest,
+) -> Result<(i64, String, String), String> {
     let Some(program) = request.command.first().filter(|arg| !arg.trim().is_empty()) else {
         return Err("exec command must include an executable".into());
     };
@@ -229,7 +250,9 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
         },
     )
     .map_err(|error| format!("exec {program}: {error}"))?;
-    if !manager.register_job(id, Arc::clone(&job)) {
+    if let Some((manager, id)) = owner
+        && !manager.register_job(id, Arc::clone(&job))
+    {
         let _ = job.terminate(1);
         let _ = child.kill();
         return Err("configuration is reloading".into());
@@ -261,7 +284,11 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
             child
                 .take_stdout()
                 .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
-            OVER_LIMIT_STDOUT,
+            if owner.is_none() {
+                OVER_LIMIT_BUNDLE
+            } else {
+                OVER_LIMIT_STDOUT
+            },
             stdout_tx,
             "stdout",
         ),
@@ -293,17 +320,11 @@ fn run_command(manager: &ExecManager, id: u64, request: &ExecRequest) -> Result<
     let stdout = read_output(&stdout_rx, &over, &job, deadline)?;
     let stderr = read_output(&stderr_rx, &over, &job, deadline)?;
     let code = i64::from(status);
-    let mut map = BTreeMap::new();
-    map.insert("code".into(), Data::Integer(code));
-    map.insert(
-        "stdout".into(),
-        Data::String(String::from_utf8_lossy(&stdout).into_owned()),
-    );
-    map.insert(
-        "stderr".into(),
-        Data::String(String::from_utf8_lossy(&stderr).into_owned()),
-    );
-    Ok(Data::Map(map))
+    Ok((
+        code,
+        String::from_utf8_lossy(&stdout).into_owned(),
+        String::from_utf8_lossy(&stderr).into_owned(),
+    ))
 }
 
 fn wait_with_deadline(
@@ -334,7 +355,8 @@ fn wait_with_deadline(
 }
 
 fn output_limit_message(over: &AtomicU8) -> String {
-    match over.load(Ordering::Acquire) & (OVER_LIMIT_STDOUT | OVER_LIMIT_STDERR) {
+    match over.load(Ordering::Acquire) {
+        OVER_LIMIT_BUNDLE => "Bun response exceeded 8 MiB".into(),
         OVER_LIMIT_STDOUT => "exec stdout exceeded 1 MiB".into(),
         OVER_LIMIT_STDERR => "exec stderr exceeded 1 MiB".into(),
         _ => "exec output exceeded 1 MiB".into(),
@@ -395,7 +417,14 @@ fn spawn_reader(
                         return;
                     }
                     Ok(read) => {
-                        if bytes.len().saturating_add(read) > MAX_OUTPUT_BYTES {
+                        // JSON can expand one byte to six, plus dependency paths.
+                        // The decoded bundle has its own 1 MiB limit.
+                        let limit = if flag == OVER_LIMIT_BUNDLE {
+                            8 * MAX_OUTPUT_BYTES
+                        } else {
+                            MAX_OUTPUT_BYTES
+                        };
+                        if bytes.len().saturating_add(read) > limit {
                             over.fetch_or(flag, Ordering::AcqRel);
                             let _ = job.terminate(1);
                             let _ = tx.send(Err(output_limit_message(&over)));

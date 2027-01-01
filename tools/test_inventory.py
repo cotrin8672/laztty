@@ -11,6 +11,10 @@ from check_windows_native import EXTERNAL_TESTS, GPU_TESTS, HOST_TESTS
 ROOT = Path(__file__).resolve().parents[1]
 
 # These tests need a specifically equipped machine or a controlled performance run.
+BUN_TESTS = (
+    "config::script::load::bun::tests::bun_installed_packages",
+    "config::script::load::bun::tests::bun_iconify",
+)
 MANUAL = (
     "audit::glyph_audit",
     "audit::typography::command_line_ascii_draws_at_the_fonts_natural_size",
@@ -81,6 +85,7 @@ def routes():
         ("laztty", HOST_TESTS, "debug (Win32)"),
         ("terminal-core", EXTERNAL_TESTS, "conditional (--external)"),
         ("terminal-render", MANUAL, "manual"),
+        ("laztty", BUN_TESTS, "manual"),
     ):
         for name in tests:
             yield member, name, route

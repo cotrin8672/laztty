@@ -68,7 +68,7 @@ pub(crate) struct RuneFont {
     fits: RefCell<LruCache<FitKey, (TextStyle, Option<CellFit>)>>,
 }
 
-type FitKey = (String, u16, bool, bool);
+type FitKey = (laztty_display::SmolStr, u16, bool, bool);
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct CellFit {
@@ -280,7 +280,7 @@ impl RuneFont {
     ) -> Option<CellFit> {
         // The style is cached alongside the result because callers derive it
         // from the cell (color fonts, icons) as well as from bold and italic.
-        let key = (text.to_owned(), columns, bold, style.italic);
+        let key = (text.into(), columns, bold, style.italic);
         let cached = self
             .fits
             .borrow_mut()
@@ -501,17 +501,22 @@ mod tests {
         };
         for index in 0..FIT_CACHE_CAP + 16 {
             font.memoize(
-                (format!("glyph{index}"), 1, false, false),
+                (format!("glyph{index}").into(), 1, false, false),
                 style,
                 Some(dummy.clone()),
             );
         }
         assert_eq!(font.fits.borrow().len(), FIT_CACHE_CAP);
         let fits = font.fits.borrow();
-        assert!(!fits.contains(&("glyph0".to_owned(), 1, false, false)));
-        assert!(!fits.contains(&("glyph15".to_owned(), 1, false, false)));
-        assert!(fits.contains(&("glyph16".to_owned(), 1, false, false)));
-        assert!(fits.contains(&(format!("glyph{}", FIT_CACHE_CAP + 15), 1, false, false)));
+        assert!(!fits.contains(&("glyph0".into(), 1, false, false)));
+        assert!(!fits.contains(&("glyph15".into(), 1, false, false)));
+        assert!(fits.contains(&("glyph16".into(), 1, false, false)));
+        assert!(fits.contains(&(
+            format!("glyph{}", FIT_CACHE_CAP + 15).into(),
+            1,
+            false,
+            false
+        )));
         drop(fits);
         Ok(())
     }

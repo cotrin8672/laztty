@@ -19,6 +19,9 @@ import json
 import os
 import re
 import secrets
+import socket
+
+import psutil
 import subprocess
 from pathlib import Path
 import sys
@@ -123,6 +126,11 @@ field.addEventListener('input', e => {
                 commands = marker_cells()
             else:
                 commands = f"{fixture.ESC}_Oa=d,d=I,i=4{fixture.ST}"
+            if (case / "kitty").exists():
+                if phase == 0:
+                    commands += fixture.image(28, width=48, row=3, col=32)
+                elif phase == 2:
+                    commands += f"{fixture.ESC}_Ga=d,d=I,i=70,q=2{fixture.ST}"
             console.send(fixture.cup(3, 3) + commands + fixture.mark(0, 0, marker, 4) + f"{fixture.ESC}[6n")
             replies = re.findall(r"\x1b_O([^\x1b]*)\x1b\\", read())
             note = case / f"reply-{phase}.tmp"
@@ -155,7 +163,7 @@ def require_no_modal(window):
         raise RuntimeError("Offline Orzma unexpectedly opened a dialog")
 
 
-def probe(windows, case, output, report, *, hosted, unicode):
+def probe(windows, case, output, report, *, hosted, unicode, reconnect=None):
     def send(phase, name, expected):
         (case / f"send-{phase}").touch(exist_ok=False)
         frames = {}
@@ -205,6 +213,17 @@ def probe(windows, case, output, report, *, hosted, unicode):
             frame.save(output / f"{label}-{name}.png")
         if not private_webviews(case):
             raise RuntimeError(f"{name}: rendered page did not use a private browser profile")
+        if (case / "kitty").exists() and phase == 0:
+            pixels = {}
+            for label, window in windows.items():
+                rect = window.until(lambda: bounds(window.capture(), fixture.COLORS["kitty"]),
+                                    f"{label} Kitty pixels")
+                if (rect[2] - rect[0], rect[3] - rect[1]) != (48, 32):
+                    raise RuntimeError(f"Unexpected Kitty dimensions: {rect}")
+                pixels[label] = rect
+            if len(set(pixels.values())) != 1:
+                raise RuntimeError(f"Kitty placement differs: {pixels}")
+            report.setdefault("kitty", {})[name] = pixels
         report.setdefault("placements", {})[name] = locations
         return locations
 
@@ -216,6 +235,9 @@ def probe(windows, case, output, report, *, hosted, unicode):
 
     send(0, "mounted", ["i=700,e=T;OK", "i=3,p=1;OK"])
     mounted = shown("page", 0, (3, 3, 22, 7))
+    if reconnect:
+        reconnect()
+        shown("reconnected", 0, (3, 3, 22, 7))
     send(1, "placed-again", ["i=3,p=1;OK"])
     moved = shown("moved", 1, (12, 10, 12, 3))
     if mounted["owner"] == moved["owner"]:
@@ -257,6 +279,8 @@ def probe(windows, case, output, report, *, hosted, unicode):
                 raise RuntimeError("The owner's in-page click changed the guest's private WebView")
     send(2, "deleted", ["i=3;OK"])
     removed("deleted page removed", TYPED if use_hosted_cursor_alignment(hosted) else CLICKED)
+    if (case / "kitty").exists():
+        removed("deleted Kitty image removed", fixture.COLORS["kitty"])
     report.update(no_modal=True, rendered=True, page_click=True, deleted=True, browser_closed=True)
 
     if unicode:
@@ -312,6 +336,8 @@ def wait_record(window, path, description, validate):
 
 
 def run(args, output, case, report, *, ssh_share):
+    if args.reconnect or args.transport == "quic":
+        (case / "kitty").touch()
     data = args.binary.read_bytes()
     source = args.binary.resolve()
     if server.is_split(source):
@@ -357,6 +383,10 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
     with patch.dict("os.environ", env):
         name = "orzma-apc-share" if ssh_share else None
         owner_args = ("session", "new", name, "--ssh-share") if name else ()
+        if name and args.transport == "quic":
+            with socket.socket(type=socket.SOCK_DGRAM) as udp:
+                udp.bind(("127.0.0.1", 0))
+                owner_args += ("--quic-listen", "127.0.0.1:" + str(udp.getsockname()[1]))
         with pane_input.session_server(binary, case, output, build, "orzma-apc",
                                        name=name, ssh_share=ssh_share) as (server_pid, desktop):
             @patch.dict(os.environ, RUST_LOG=env["RUST_LOG"] + ",laztty::webview_input=debug")
@@ -386,7 +416,8 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                 windows = {"owner": owner}
                 if name:
                     windows["ssh_guest"] = open_window(
-                        "ssh_guest", ("session", "attach", name, "--via-ssh", "fixture.invalid")
+                        "ssh_guest", ("session", "attach", name, "--via-ssh", "fixture.invalid",
+                                      "--transport", args.transport)
                     )
                     reply_file = binary.with_name("orzma-bridge-hello.json")
                     wait_record(windows["ssh_guest"], reply_file, "fixture-local SSH bridge Hello",
@@ -395,8 +426,26 @@ keymap.set("n", "jk", action.releaseWebviewFocus());
                         with_fixture_bridge(binary, case, env, errors, build, server_pid,
                                             lambda _send, _exchange, _read: None)
                     report["ssh_attachment_role"] = "bridge to fixture PID; host-only recovery rejected"
-                    report["transport"] = "loopback via SSH client and laztty __session-bridge"
-                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode)
+                    report["transport"] = args.transport
+                    guest = windows["ssh_guest"]
+
+                    def relays():
+                        return [p for p in psutil.Process(guest.pid).children()
+                                if p.exe().lower() == str(binary.with_name("ssh.exe")).lower()]
+
+                    if args.transport == "quic":
+                        guest.until(lambda: not relays(), "bootstrap SSH process exited")
+
+                    def reconnect():
+                        old, = relays()
+                        reply_file.unlink(missing_ok=True)
+                        old.kill()
+                        wait_record(guest, reply_file, "new bridge to same server",
+                                    lambda reply: check_hello(reply, build, server_pid, host_desktop=False))
+                        new, = relays()
+                        report["ssh_pids"] = [old.pid, new.pid]
+                probe(windows, case, output, report, hosted=args.hosted, unicode=args.unicode,
+                      reconnect=reconnect if name and args.reconnect else None)
                 evidence = application_parent_evidence(case)
                 print("application_parent", json.dumps(evidence), flush=True)
                 if args.hosted and evidence["integrity"] != "S-1-16-12288":
@@ -416,7 +465,11 @@ def main():
                         help="use the existing hosted-only native cursor alignment")
     parser.add_argument("--unicode", action="store_true",
                         help="also verify virtual placement using a 4-by-2 block of Unicode markers")
+    parser.add_argument("--transport", choices=("ssh", "auto", "quic"), default="ssh")
+    parser.add_argument("--reconnect", action="store_true", help="kill the fixture SSH client with a live page")
     args = parser.parse_args()
+    if args.reconnect and args.transport == "quic":
+        parser.error("QUIC no longer has an SSH client to kill")
     output = args.output.resolve()
     output.mkdir(parents=True)
     report = {"passed": False, "windows_build": sys.getwindowsversion().build}
@@ -441,6 +494,8 @@ def main():
                     for left, top, right, bottom in [mounts[attachment]]}
 
         expected = relative_placements(local, "owner")
+        if args.reconnect:
+            expected["reconnected"] = expected["page"]
         for attachment in ("owner", "ssh_guest"):
             actual = relative_placements(shared, attachment)
             if actual != expected:

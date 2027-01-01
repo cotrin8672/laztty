@@ -7,7 +7,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::{frame as test_frame, read_test_view, write_test_view};
+pub use test_support::{delta as test_delta, frame as test_frame, read_test_view, write_test_view};
 mod receive;
 mod text_sizing;
 
@@ -16,7 +16,10 @@ use bounds::{BoundedText, BoundedVec};
 use cell_delta::CellDelta;
 use cells::CellTable;
 use images::FrameImages;
-pub use images::{WireImageKey, WireImageMetaCache, WireImagePixelCache, WireImageSent};
+pub use images::{
+    DetachedImages, ImageBody, ImageId, ImageStore, WireImageKey, WireImageMetaCache,
+    WireImagePixelCache, WireImageSent,
+};
 use laztty_display::{
     Cell, Cursor, ExtraCursor, Frame, MAX_EXTRA_CURSORS, Modes, PrecedingRow, Rgb,
     TerminalProgress, WebviewPlacement,
@@ -105,6 +108,7 @@ pub struct CellEpoch {
 }
 
 struct AppliedCells {
+    row_delta: Option<Arc<laztty_display::RowDelta>>,
     grid: (u16, u16),
     viewport: Arc<Vec<Cell>>,
     preceding: Option<Vec<Cell>>,
@@ -343,6 +347,22 @@ impl WireFrame {
         self.images.resolve_cache(cache)
     }
 
+    /// Animated frames retain their inline, ordered delivery.
+    pub fn separate_images(&mut self, store: &mut ImageStore) {
+        if self.next_image_delay_ns.is_none() {
+            self.images.separate(store);
+        }
+    }
+    pub fn take_separate_images(
+        &mut self,
+        remaining: &mut usize,
+    ) -> Result<Option<DetachedImages>> {
+        if self.next_image_delay_ns.is_some() {
+            return Ok(None);
+        }
+        self.images.take_separate(remaining)
+    }
+
     pub fn image_byte_count(&self) -> usize {
         self.images.byte_count()
     }
@@ -392,6 +412,7 @@ impl WireFrame {
         let text_bytes = self.cell_text_bytes();
         let retained_bytes = cell_storage(cells.capacity(), preceding.as_ref(), text_bytes);
         Ok(AppliedCells {
+            row_delta: None,
             grid: (self.cols, self.rows),
             viewport: Arc::new(cells),
             preceding,
@@ -483,6 +504,7 @@ impl WireFrame {
             selection,
         });
         let frame = Frame {
+            row_delta: applied.as_ref().and_then(|c| c.row_delta.clone()),
             selection,
             cursor_fg: self.cursor_fg,
             cursor_bg: self.cursor_bg,

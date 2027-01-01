@@ -12,8 +12,7 @@ use std::{
 };
 
 const MARKER: &str = "automatic.json";
-const KEEP: usize = 10;
-const GRACE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+mod policy;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,11 +73,6 @@ impl Candidate {
             observed_ms: marker.observed_ms,
         })
     }
-
-    fn matches_marker(&self, marker: &Automatic) -> bool {
-        (self.deleted || marker.generation == self.target.generation)
-            && marker.observed_ms == self.observed_ms
-    }
 }
 
 fn remove_unused_file(path: PathBuf) {
@@ -132,10 +126,18 @@ impl Store {
             (Reverse(a.saved_ms), &a.target.name).cmp(&(Reverse(b.saved_ms), &b.target.name))
         });
         let mut removed = 0;
-        for candidate in deleted.into_iter().chain(candidates.into_iter().skip(KEEP)) {
-            if !candidate.deleted
-                && now.saturating_sub(candidate.observed_ms.max(candidate.saved_ms)) < GRACE_MS
-            {
+        for (rank, candidate) in deleted
+            .into_iter()
+            .enumerate()
+            .chain(candidates.into_iter().enumerate())
+        {
+            if !policy::eligible(
+                candidate.deleted,
+                rank,
+                now,
+                candidate.saved_ms,
+                candidate.observed_ms,
+            ) {
                 continue;
             }
             match self.remove_automatic(candidate) {
@@ -161,7 +163,11 @@ impl Store {
         let marker = Automatic::stopped(&lease)?;
         ensure!(
             (lease.state.shutdown_state == ShutdownState::Deleted) == candidate.deleted
-                && candidate.matches_marker(&marker)
+                && policy::matches_marker(
+                    candidate.deleted,
+                    (target.generation, candidate.observed_ms),
+                    (marker.generation, marker.observed_ms)
+                )
                 && disk::saved_at_unix_ms(&lease.dir)? == candidate.saved_ms,
             "automatic workspace changed during cleanup"
         );

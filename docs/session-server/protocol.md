@@ -69,7 +69,9 @@ GUI は TypeScript のハンドラに対応するユーザー変数名とコマ�
 
 ## ウィンドウのセル差分
 
-初手だけは長さ付き JSON の `Hello { version: 3, build }`（ローカルのブリッジからは `BridgeHello`）を使う。サーバーは版・ビルドの両方を照合し、JSON で `Hello { version, build, server_pid, instance, host_desktop }` またはエラーを返す。`host_desktop` はサーバーが認証結果から決めた属性で、クライアントが選ぶ機能ではない。クライアントも版とビルドを照合する。一致しなければ接続を終え、別の形式に切り替えない。以後のセッション通信は CBOR に固定する。制御 CLI の標準入出力に使う JSON Lines とは別物である。 画面内の RGBA ピクセルは CBOR のバイト列で送受信し、JSON/Base64 形式は使わない。
+共有ウィンドウは [SSH 再接続と QUIC 直接接続](remote-transport.md) に対応する。SSH のまま使う場合は既存の `--via-ssh HOST` で再接続が有効になる。QUIC を許可するセッションは作成時に `--ssh-share --quic-listen IP:PORT` を指定し、接続側で `--via-ssh HOST --transport quic` を指定する。`auto` は待受なし、または接続確立前の UDP 到達期限切れに限り SSH を使う。
+
+初手だけは長さ付き JSON の `Hello { version: 4, build }`（ローカルのブリッジからは `BridgeHello`）を使う。サーバーは版・ビルドの両方を照合し、JSON で `Hello { version, build, server_pid, instance, host_desktop }` またはエラーを返す。`host_desktop` はサーバーが認証結果から決めた属性で、クライアントが選ぶ機能ではない。クライアントも版とビルドを照合する。一致しなければ接続を終え、別の形式に切り替えない。以後のセッション通信は CBOR に固定する。制御 CLI の標準入出力に使う JSON Lines とは別物である。 画面内の RGBA ピクセルは CBOR のバイト列で送受信し、JSON/Base64 形式は使わない。
 
 画面取得は `PollCells { after, resync }` に統一する。ウィンドウでは画面・制御・アセットを別レーンで送り、初回と明示的な再同期は全セルを返す。画面の取得・スクロールにはアタッチ後の `StartWindow` が必要。制御接続からの画面取得は受け付けない。
 

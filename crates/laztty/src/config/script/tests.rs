@@ -221,6 +221,7 @@ const values = [
   action.scrollPrompts(-1), action.scrollPages(1), action.scrollLines(3),
   action.sendText("hello"), action.splitPane("right"), action.focusPane("left"),
   action.resizePane("down", 2), action.resizeSidebar(-2),
+  action.openSidebar(), action.closeSidebar(), action.toggleSidebar(),
   action.activateTabRelative(-1), action.activateTab(-1),
   action.closeTab({ confirm: false }), action.activateKeyTable("resize", { oneShot: true }),
   action.popKeyTable(), action.releaseWebviewFocus(), action.closePane({ confirm: true }),
@@ -228,10 +229,10 @@ const values = [
   action.increaseFontSize(), action.decreaseFontSize(), action.resetFontSize(),
   action.toggleFullScreen(), action.toggleBackdrop(), action.setCursorColor('#f07878'),
 ];
-if (values.length !== 38) throw new Error("action count");
+if (values.length !== 41) throw new Error("action count");
 if (action.show_launcher !== undefined || action.SpawnTab !== undefined) throw new Error("alias");
 const names = Object.keys(action).sort().join(",");
-const expected = "activateKeyTable,activateTab,activateTabRelative,clearScrollback,closePane,closeTab,commandPalette,copy,copyMode,copyOrInterrupt,decreaseFontSize,focusPane,increaseFontSize,minimizeWindow,newTab,newWindow,paste,popKeyTable,releaseWebviewFocus,reloadConfig,resetFontSize,resizePane,resizeSidebar,scrollLines,scrollPages,scrollPrompts,search,sendText,setCursorColor,showLauncher,splitPane,toggleBackdrop,toggleFullScreen,toggleMaximizeWindow";
+const expected = "activateKeyTable,activateTab,activateTabRelative,clearScrollback,closePane,closeSidebar,closeTab,commandPalette,copy,copyMode,copyOrInterrupt,decreaseFontSize,focusPane,increaseFontSize,minimizeWindow,newTab,newWindow,openSidebar,paste,popKeyTable,releaseWebviewFocus,reloadConfig,resetFontSize,resizePane,resizeSidebar,scrollLines,scrollPages,scrollPrompts,search,sendText,setCursorColor,showLauncher,splitPane,toggleBackdrop,toggleFullScreen,toggleMaximizeWindow,toggleSidebar";
 if (names !== expected) throw new Error("action names: " + names);
 for (let index = 0; index < values.length; index++) {
   keymap.set("n", "key" + index, values[index]);
@@ -239,7 +240,7 @@ for (let index = 0; index < values.length; index++) {
 keymap.set("resize", "q", action.popKeyTable());
 "#);
     let cfg = evaluate(Path::new("actions.ts"), &source).unwrap();
-    assert_eq!(cfg.keymap.bindings().count(), 39);
+    assert_eq!(cfg.keymap.bindings().count(), 42);
 }
 
 #[test]
@@ -299,6 +300,9 @@ keymap.set("n", "<F12>", action.toggleFullScreen());
 keymap.set("n", "<C-c>", action.copyOrInterrupt());
 keymap.set("resize", "<Left>", action.resizePane("left", 1));
 keymap.set("resize", "<Right>", action.resizePane("right", 2));
+keymap.set("resize", "o", action.openSidebar());
+keymap.set("resize", "c", action.closeSidebar());
+keymap.set("resize", "t", action.toggleSidebar());
 keymap.set("resize", "=", action.resizeSidebar(2));
 keymap.set("resize", "-", action.resizeSidebar(-3));
 keymap.set("resize", "<Esc>", action.popKeyTable());
@@ -363,6 +367,12 @@ keymap.set("n", "<F9>", action.activateKeyTable("resize", { oneShot: false }));
     ] {
         assert!(matches!(options.keys.table_lookup("resize", key, plain),
             Some(Action::AdjustPaneSize(got, count)) if *got == direction && *count == cells));
+    }
+    for (key, expected) in [(b'O', Some(true)), (b'C', Some(false)), (b'T', None)] {
+        assert!(
+            matches!(options.keys.table_lookup("resize", u16::from(key), plain),
+            Some(Action::SetSidebarOpen(open)) if *open == expected)
+        );
     }
     for (key, columns) in [(VK_OEM_PLUS, 2), (VK_OEM_MINUS, -3)] {
         assert!(matches!(options.keys.table_lookup("resize", key, plain),
@@ -1449,6 +1459,7 @@ fn event_handlers_receive_selected_pane_user_vars() {
     let cfg = evaluate(
         Path::new("vars.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 on("userVarChanged", (event) => {
   if (event.pane.userVars.IS_NVIM !== "true") throw new Error("user vars");
   if (event.name !== "laztty_cmd" || event.value !== "split-right") throw new Error("fields");
@@ -1484,6 +1495,7 @@ fn event_actions_before_a_failing_handler_are_preserved() {
     let cfg = evaluate(
         Path::new("partial.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 on("commandFinished", () => action.newTab());
 on("commandFinished", () => { throw new Error("boom"); });
 on("commandFinished", () => action.search());
@@ -1507,6 +1519,7 @@ fn event_handler_can_unsubscribe_itself_and_later_handlers() {
     let cfg = evaluate(
         Path::new("unsubscribe.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 let offFirst = () => {};
 let offSecond = () => {};
 offFirst = on("commandFinished", () => {
@@ -1977,6 +1990,27 @@ config({ sidebar: { render: () => { throw new Error("boom"); } } });
     assert!(message.contains("boom"), "{message}");
     assert!(message.contains("broken-sidebar.tsx:"), "{message}");
     assert!(!rendered.fatal);
+}
+
+#[test]
+fn sidebar_media_imports_are_values_and_watchable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.tsx");
+    let svg = dir.path().join("icon.svg");
+    let png = dir.path().join("image.png");
+    std::fs::write(&svg, "<svg>\"'</svg>").unwrap();
+    std::fs::write(&png, [0, 255, 1]).unwrap();
+    let source = r#"
+import logo from "./icon.svg";
+import picture from "./image.png";
+import { config } from "laztty";
+if (logo !== "<svg>\"'</svg>" || picture !== "data:image/png;base64,AP8B") throw Error("incorrect import");
+config({sidebar:{render:()=> <text>ok</text>}});
+"#;
+    let cfg = evaluate(&path, source).unwrap();
+    assert!(cfg.shell_handlers.render_sidebar().error.is_none());
+    let paths = super::load::recovery_watch_paths(&path, source);
+    assert!(paths.contains(&svg) && paths.contains(&png));
 }
 
 #[test]
@@ -3050,6 +3084,9 @@ on("commandFinished", async () => {
   await new Promise((resolve) => waiting.push(resolve));
   run(action.sendText("late"));
 });
+export function releaseOne() {
+  setTimeout(() => waiting.shift()(), 0);
+}
 export function release() {
   setTimeout(() => { for (const resolve of waiting.splice(0)) resolve(); }, 0);
 }
@@ -3073,6 +3110,41 @@ fn finish_command(cfg: &Config, pane_id: u64) {
 fn call_export(cfg: &Config, name: &str) {
     let runtime = cfg.shell_handlers.0.as_ref().unwrap();
     runtime.borrow().loaded.script.query(name, []).unwrap();
+}
+
+#[test]
+fn async_action_batches_follow_pending_panes_across_polls() {
+    // Exercise real TS jobs and the production poll boundary. Resolve only
+    // the oldest handler so an ambiguous batch can become unambiguous again.
+    let cfg = evaluate(Path::new("pending.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    for arrivals in [vec![7, 7], vec![8, 7, 7], vec![7, 8, 7], vec![8, 8, 7]] {
+        for &pane in &arrivals {
+            finish_command(&cfg, pane);
+        }
+        for pending in (0..arrivals.len()).map(|i| &arrivals[i..]) {
+            call_export(&cfg, "releaseOne");
+            let polled = cfg
+                .shell_handlers
+                .poll(Instant::now() + Duration::from_secs(1));
+            if pending.iter().all(|id| *id == pending[0]) {
+                assert!(polled.error.is_none(), "{:?}", polled.error);
+                assert_eq!(polled.source_pane, Some(pending[0]));
+                assert!(
+                    matches!(polled.actions.as_slice(), [Action::SendString(s)] if s == "late")
+                );
+            } else {
+                assert!(polled.actions.is_empty());
+                assert!(polled.source_pane.is_none());
+                assert!(polled.error.unwrap().to_string().contains("several panes"));
+            }
+        }
+        call_export(&cfg, "later");
+        let timer = cfg
+            .shell_handlers
+            .poll(Instant::now() + Duration::from_secs(1));
+        assert_eq!(timer.source_pane, None);
+        assert!(matches!(timer.actions.as_slice(), [Action::SpawnTab]));
+    }
 }
 
 #[test]

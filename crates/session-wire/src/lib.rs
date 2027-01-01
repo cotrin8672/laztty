@@ -18,4 +18,4 @@ pub use codec::{LIMIT, WireCodec, read, read_with, write, write_with};
 pub use snapshot::{DormantPane, DormantState, PaneFrame, ScrollAck, Snapshot, fits_cell_limit};
 pub use window::{Lane, WindowReader, write_window};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;

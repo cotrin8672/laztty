@@ -713,6 +713,7 @@ impl Terminal {
                 webviews,
                 images: snapshot.images(),
                 sized_text: self.collect_sized_text(&viewport.sized_rows, scroll_offset),
+                row_delta: None,
                 next_image_frame: None,
             })
         })
