@@ -177,7 +177,7 @@ uv run --script tools/check_orzma_apc_windows.py target/debug/laztty.exe target/
 
 テスト用 ssh.exe が実際の __session-bridge を起動する。再接続の検査ではページを表示した状態でその ssh.exe だけを終了する。auto の検査は待受なし。quic の検査は 127.0.0.1 に bind し、準備用 ssh.exe が終了してから操作する。別 PC や Tailscale の経路はこの検査に含まない。
 
-[RemoteAttach.tla](../../tools/remote-transport/RemoteAttach.tla) は 1 ウィンドウ、2 回の試行に限り、チケット消費と SSH への切り替え、遅延 attach、旧接続の解放、描画順序を検査する。tools/remote-transport で `stla tlc -workers 1 RemoteAttach.tla` を実行する。モデルは Rust の実行結果や通信の復旧時間を保証しない。
+[RemoteAttach.tla](../../tools/models/RemoteAttach.tla) は 1 ウィンドウ、2 回の試行に限り、チケット消費と SSH への切り替え、遅延 attach、旧接続の解放、描画順序を検査する。tools/models で `stla tlc -workers 1 RemoteAttach.tla` を実行する。モデルは Rust の実行結果や通信の復旧時間を保証しない。
 
 ### Windows での検証結果
 
