@@ -68,14 +68,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ghostty-vt
         id: ghostty
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Replay and Loom both resolve Git dependencies, including rune.
+      - name: Restore shared Cargo downloads for replay and runtime checks
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
-          shared-key: linux-corpus-${{ inputs.corpus_only && 'replay' || 'full' }}-ghostty-${{ steps.ghostty.outputs.fingerprint }}
+          shared-key: linux-cargo-deny-sources
           cache-bin: 'false'
-          workspaces: |
-            .
-            fuzz
+          cache-targets: 'false'
+          save-if: 'false'
       - name: Install sTLA+
         shell: bash
         run: |
