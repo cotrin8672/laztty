@@ -284,18 +284,15 @@ impl Session {
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let old = remote.as_ref().and_then(|next| {
-            live.views.iter().find_map(|(&id, v)| {
+        let old = if let Some(next) = &remote {
+            crate::session_transitions::replacement(&live.views, next.attempt, |v| {
                 let r = v.remote.as_ref()?;
-                (r.window == next.window).then_some((id, r.attempt, r.cancel.clone()))
+                (r.window == next.window).then(|| (r.attempt, r.cancel.clone()))
             })
-        });
-        if let Some((_, attempt, _)) = &old {
-            ensure!(
-                remote.as_ref().is_some_and(|r| r.attempt > *attempt),
-                "obsolete window attempt"
-            );
-        }
+            .map_err(anyhow::Error::msg)?
+        } else {
+            None
+        };
         let location = preferred
             .and_then(|pane| {
                 live.mux
@@ -308,7 +305,7 @@ impl Session {
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
-        if let Some((old_id, _, _)) = &old {
+        if let Some((old_id, _)) = &old {
             if live.size_owner == Some(*old_id) {
                 live.size_owner = Some(id);
             }
@@ -318,7 +315,7 @@ impl Session {
         live.launch.notify_ready();
         live.request_visible();
         drop(guard);
-        if let Some((old_id, _, cancel)) = old {
+        if let Some((old_id, cancel)) = old {
             self.dnd.detach(old_id);
             cancel();
         }
@@ -348,7 +345,7 @@ impl Session {
         live.launch.surfaces.detach(id);
         live.launch.notify_ready();
         live.programs.detach(id);
-        if let Some(view) = live.views.remove(&id) {
+        if let Some(view) = crate::session_transitions::detach(&mut live.views, id) {
             view.wake.close();
             view.input.release(&live.mux, &live.views);
             if !view.shell_event_filter.is_empty() {

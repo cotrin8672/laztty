@@ -177,14 +177,14 @@ uv run --script tools/check_orzma_apc_windows.py target/debug/laztty.exe target/
 
 テスト用 ssh.exe が実際の __session-bridge を起動する。再接続の検査ではページを表示した状態でその ssh.exe だけを終了する。auto の検査は待受なし。quic の検査は 127.0.0.1 に bind し、準備用 ssh.exe が終了してから操作する。別 PC や Tailscale の経路はこの検査に含まない。
 
-[RemoteAttach.tla](../../tools/models/RemoteAttach.tla) は 1 ウィンドウ、2 回の試行に限り、チケット消費と SSH への切り替え、遅延 attach、旧接続の解放、描画順序を検査する。tools/models で `stla tlc -workers 1 RemoteAttach.tla` を実行する。モデルは Rust の実行結果や通信の復旧時間を保証しない。
+[remote_attach](../../crates/laztty/tests/session_models.rs) は 1 ウィンドウ、2 回の試行に限り、チケット消費と SSH への切り替え、遅延 attach、旧接続の解放、描画順序を検査する。[実行方法と検証範囲](../quality.md#セッションの状態遷移) を参照。
 
 ### Windows での検証結果
 
 - 分離したデスクトップ上で、SSH 強制切断、auto の待受なしからの SSH 再接続、QUIC 直接接続を確認。各経路でホストとゲストに同じ 48×32 px の Kitty 画像が表示され、Orzma のページを移動、クリック、削除できた。再接続後の画像位置も一致した。
 - 別途、テスト用 ssh.exe を停止する前後に同じ GUI から Neovim のキー操作を送った。HWND、GUI と Neovim の PID は変わらず、未保存バッファが `unsaved!` から `unsaved!!` に変化した。
 - [Quinn のループバックテスト](../../crates/laztty/src/session_server/quic/tests.rs) で証明書違い、チケット取消・再利用、管理要求、古い試行を拒否し、通常終了は Ended を受け取ることを確認した。
-- sTLA+ v1.38.0 の TLC は 58 状態を探索し、違反なし。チケット消費を省く、試行番号を逆転可能にする、旧接続の終了時に新接続も消す、旧画面の入力を許す、という 4 通りの変更を一つずつモデルに加えると、それぞれ反例が出た。
+- Tokimori 0.6.0 は 58 状態を探索し、違反なし。チケット消費を省く、試行番号を逆転可能にする、旧接続の終了時に新接続も消す、旧画面の入力を許す、という 4 通りの変更を一つずつ共用コードのコピーに加えると、それぞれ反例が出た。
 - 上の完了条件のうち、実 OpenSSH・別 PC・Tailnet での通信、UDP 遮断時の経路選択、製品版の負荷比較は未検証。
 
 ## 実施済みの通信実験
