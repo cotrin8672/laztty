@@ -68,6 +68,23 @@ fn package_paths_and_virtual_modules_are_confined() {
 }
 
 #[test]
+fn root_manifests_are_watched_but_never_count_toward_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dunce::canonicalize(dir.path()).unwrap();
+    let entry = folder.join("config.ts");
+    fs::write(folder.join("package.json"), "{}").unwrap();
+    fs::write(folder.join("bun.lock"), vec![b' '; MAX_FILE_BYTES + 1]).unwrap();
+    let mut state = ScanState::new(&folder, vec![folder.clone()], entry.clone());
+    let files = state.files.len();
+    watch_manifests(&mut state, &folder);
+    assert_eq!(state.files.len(), files);
+    for name in ["package.json", "bun.lock"] {
+        assert!(state.watch.contains(&folder.join(name)), "{name}");
+    }
+    assert!(state.error.is_none());
+}
+
+#[test]
 #[ignore = "requires Bun on PATH"]
 fn bun_installed_packages() {
     let dir = tempfile::tempdir().unwrap();

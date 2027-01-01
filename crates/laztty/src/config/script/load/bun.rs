@@ -102,21 +102,19 @@ fn track(scan: &mut ScanState<'_>, path: &Path, real: PathBuf) -> Result<()> {
     Ok(())
 }
 
+// Resolution reads only node_modules, whose files Bun reports and `install`
+// tracks. The root manifests just signal `bun add`, so watch them without
+// reading: a large bun.lock must not count toward the file or size limits.
+fn watch_manifests(scan: &mut ScanState<'_>, folder: &Path) {
+    for name in ["package.json", "bun.lock"] {
+        scan.add_watch(folder.join(name));
+    }
+}
+
 pub(super) fn load(scan: &mut ScanState<'_>, specs: &[String]) -> Result<()> {
     let folder = dunce::canonicalize(scan.folder)?;
     let modules = folder.join("node_modules");
-    for name in ["package.json", "bun.lock"] {
-        let path = folder.join(name);
-        scan.add_watch(path.clone());
-        if path.is_file() {
-            let real = dunce::canonicalize(&path)?;
-            ensure!(
-                path_starts_with(&real, &folder),
-                "manifest outside configuration folder"
-            );
-            track(scan, &path, real)?;
-        }
-    }
+    watch_manifests(scan, &folder);
     for spec in specs {
         let count = if spec.starts_with('@') { 2 } else { 1 };
         let manifest = modules
