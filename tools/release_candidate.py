@@ -52,7 +52,7 @@ def main(argv):
         scoop = check(args.candidate, args.version, args.sha256, release.production_keys(), rollout)
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    done = "signature, Scoop manifest, update from 0.6.0, rollback and clean install" if scoop else "signature and layout"
+    done = "signature, Scoop manifest, update from 0.7.0, rollback and clean install" if scoop else "signature and layout"
     print(f"v{args.version} {args.sha256}: {done} passed.")
 
 

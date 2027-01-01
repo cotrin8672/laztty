@@ -15,7 +15,7 @@ import stage_split_release as release
 
 
 # Newer than the public release the Scoop rollout updates from.
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 def main():
@@ -38,7 +38,7 @@ def main():
         digest = release.assemble(stage, signature, candidate, VERSION, pins)
         # The release workflow runs this same check on the draft assets.
         check_candidate(candidate, VERSION, digest, pins, scoop_rollout)
-        print("Fixture signature and isolated Scoop 0.6.0 to candidate update, rollback and clean install passed.")
+        print("Fixture signature and isolated Scoop 0.7.0 to candidate update, rollback and clean install passed.")
 
 
 if __name__ == "__main__":

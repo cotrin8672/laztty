@@ -155,7 +155,7 @@ jobs:
           retention-days: 7
 
   scoop:
-    name: Install, update from 0.6.0 and roll back the draft assets with Scoop
+    name: Install, update from 0.7.0 and roll back the draft assets with Scoop
     needs: [gate, assemble, draft]
     runs-on: windows-latest
     timeout-minutes: 30
