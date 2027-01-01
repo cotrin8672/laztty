@@ -1156,7 +1156,7 @@ pub(super) fn fixture() -> Launch {
 pub(super) fn launch_fixture(argv: Vec<String>) -> Launch {
     Launch {
         program_resume: false,
-        resume_rules: Vec::new(),
+        resume_auto: false,
         default_command: argv.clone(),
         kitty_graphics: Default::default(),
         terminal_settings: Default::default(),
@@ -1194,6 +1194,7 @@ impl Harness {
         let (output, ready) = mpsc::channel();
         Self {
             server: Server {
+                quic: Default::default(),
                 elevated: || Ok(false),
                 frozen: Default::default(),
                 scope: crate::session_pipe::Scope::Logon,
@@ -1389,6 +1390,7 @@ pub(crate) fn drop_fixture(
     }) = control(
         &mut client,
         wire::Control::Split {
+            select: false,
             pane_id: left_id,
             direction: laztty_session::Direction::Right,
             argv: command,

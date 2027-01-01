@@ -6,6 +6,7 @@ use rune::render::{Instance, Renderer};
 use rune::{Cx, El, Env, Runtime, grid};
 use std::{ops::Range, rc::Rc};
 
+mod blink;
 #[cfg(all(test, feature = "gpu-audit"))]
 mod mask_probe;
 mod overlays;
@@ -30,6 +31,7 @@ pub(crate) struct GridCursor {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GridCursors<'a> {
+    pub frame: Option<&'a Frame>,
     pub active: Option<GridCursor>,
     pub active_position: Option<[f32; 2]>,
     pub trail: Option<crate::cursor_animation::Trail>,
@@ -46,6 +48,7 @@ pub(crate) struct GridCursors<'a> {
 impl<'a> GridCursors<'a> {
     pub(crate) fn from_frame(frame: &'a Frame, focused: bool) -> Self {
         Self {
+            frame: Some(frame),
             active: frame.cursor.map(|cursor| GridCursor {
                 cursor,
                 foreground: frame.cursor_fg,
@@ -109,12 +112,14 @@ pub(crate) struct RuneGrid {
     queue: rune_gpu::Queue,
     format: rune_gpu::TextureFormat,
     rows: rows::Cache,
+    blink: blink::Blink,
     configure_font: bool,
     viewport: (u32, u32),
     background: Range<u32>,
     foreground: Range<u32>,
     overlays: overlays::Overlays,
     frame_text: Vec<Instance>,
+    upload: Vec<Instance>,
     fitted_quads: Vec<rune::text::GlyphQuad>,
     pane_tint: pane_tint::PaneTint,
 }
@@ -142,12 +147,14 @@ impl RuneGrid {
             queue: queue.clone(),
             format,
             rows: Default::default(),
+            blink: Default::default(),
             configure_font: true,
             viewport: (1, 1),
             background: 0..0,
             foreground: 0..0,
             overlays: Default::default(),
             frame_text: Vec::new(),
+            upload: Vec::new(),
             fitted_quads: Vec::new(),
             pane_tint: Default::default(),
         }
@@ -155,6 +162,7 @@ impl RuneGrid {
 
     pub(crate) fn clear_cache(&mut self) {
         self.rows = Default::default();
+        self.blink = Default::default();
         self.configure_font = true;
         self.pane_tint = Default::default();
     }
@@ -191,7 +199,9 @@ impl RuneGrid {
         pass: &mut rune_gpu::RenderPass<'_>,
         clip: Option<[u32; 4]>,
     ) {
-        self.draw_range(pass, clip, self.foreground.clone());
+        if self.draw_range(pass, clip, self.foreground.clone()) {
+            self.blink.encoded = true;
+        }
     }
 
     fn draw_range(
@@ -199,9 +209,9 @@ impl RuneGrid {
         pass: &mut rune_gpu::RenderPass<'_>,
         clip: Option<[u32; 4]>,
         range: Range<u32>,
-    ) {
+    ) -> bool {
         if range.is_empty() {
-            return;
+            return false;
         }
         let [x, y, w, h] = clip.unwrap_or([0, 0, self.viewport.0, self.viewport.1]);
         let (w, h) = (
@@ -211,6 +221,8 @@ impl RuneGrid {
         if w > 0 && h > 0 {
             pass.set_scissor_rect(x, y, w, h);
             self.pipeline.draw_range(pass, self.format, range);
+            return true;
         }
+        false
     }
 }

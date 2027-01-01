@@ -97,6 +97,7 @@ pub(crate) fn fixture_frame() -> Frame {
         webviews: Vec::new(),
         sized_text: Vec::new(),
         images: Vec::new(),
+        row_delta: None,
         next_image_frame: None,
     }
 }
@@ -126,7 +127,6 @@ pub(crate) fn warp_device() -> (rune_gpu::Device, rune_gpu::Queue) {
     (device, queue)
 }
 
-#[cfg(feature = "gpu-audit")]
 pub(crate) fn blank_frame(cols: u16, rows: u16) -> Frame {
     let mut frame = fixture_frame();
     let mut blank = frame.cells[0].clone();

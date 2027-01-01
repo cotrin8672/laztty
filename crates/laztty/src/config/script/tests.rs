@@ -35,14 +35,28 @@ fn wait_script_text(cfg: &Config, name: &str) -> String {
 }
 
 #[test]
-fn resume_shorthand_is_exact_and_never_enables_unattended_launch() {
-    for (value, enabled) in [("\"off\"", false), ("\"ask\"", true)] {
+fn resume_shorthand_is_exact_and_only_auto_enables_unattended_launch() {
+    for (value, enabled, auto) in [
+        ("\"off\"", false, false),
+        ("\"ask\"", true, false),
+        ("\"auto\"", true, true),
+    ] {
         let source = ts(&format!("config({{ shell: {{ resume: {value} }} }});"));
         let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
-        assert_eq!(cfg.program_resume.enabled, enabled);
-        assert!(cfg.program_resume.rules.is_empty());
+        assert_eq!(cfg.program_resume.enabled, enabled, "{value}");
+        assert_eq!(cfg.program_resume.auto, auto, "{value}");
     }
-    for unsupported in ["\"auto\"", "\"ASK\"", "\"allowlist\"", "true", "42"] {
+    for unsupported in [
+        "\"AUTO\"",
+        "\"ASK\"",
+        "\"allowlist\"",
+        "true",
+        "42",
+        // The rule table is gone; an allowlist is a function now.
+        "{ mode: \"allowlist\", rules: [] }",
+        "{ mode: \"ask\" }",
+        "[\"ask\"]",
+    ] {
         let source = ts(&format!(
             "config({{ shell: {{ resume: {unsupported} }} }});"
         ));
@@ -86,6 +100,32 @@ on("commandFinished", (event) => {
         outcome.actions.as_slice(),
         [Action::SetCursorColor { color: None }]
     ));
+}
+
+#[test]
+fn desktop_notifications_never_reach_script_handlers() {
+    // Every handler is registered, yet the window owns notifications: the
+    // script filter does not ask for them and a stray one runs no callback.
+    let source = ts(r#"
+on("commandFinished", () => action.newTab());
+on("userVarChanged", () => action.newTab());
+"#);
+    let cfg = evaluate(Path::new("laztty.ts"), &source).unwrap();
+    let filter = cfg.shell_handlers.filter();
+    assert!(!filter.desktop_notifications);
+    assert!(filter.command_finished);
+    let outcome = cfg.shell_handlers.dispatch(
+        &PaneEvent {
+            pane_id: 3,
+            event: ShellEvent::DesktopNotification {
+                title: "Build".into(),
+                body: "done".into(),
+            },
+        },
+        &UserVars::default(),
+    );
+    assert!(outcome.error.is_none());
+    assert!(outcome.actions.is_empty());
 }
 
 #[test]
@@ -181,6 +221,7 @@ const values = [
   action.scrollPrompts(-1), action.scrollPages(1), action.scrollLines(3),
   action.sendText("hello"), action.splitPane("right"), action.focusPane("left"),
   action.resizePane("down", 2), action.resizeSidebar(-2),
+  action.openSidebar(), action.closeSidebar(), action.toggleSidebar(),
   action.activateTabRelative(-1), action.activateTab(-1),
   action.closeTab({ confirm: false }), action.activateKeyTable("resize", { oneShot: true }),
   action.popKeyTable(), action.releaseWebviewFocus(), action.closePane({ confirm: true }),
@@ -188,10 +229,10 @@ const values = [
   action.increaseFontSize(), action.decreaseFontSize(), action.resetFontSize(),
   action.toggleFullScreen(), action.toggleBackdrop(), action.setCursorColor('#f07878'),
 ];
-if (values.length !== 38) throw new Error("action count");
+if (values.length !== 41) throw new Error("action count");
 if (action.show_launcher !== undefined || action.SpawnTab !== undefined) throw new Error("alias");
 const names = Object.keys(action).sort().join(",");
-const expected = "activateKeyTable,activateTab,activateTabRelative,clearScrollback,closePane,closeTab,commandPalette,copy,copyMode,copyOrInterrupt,decreaseFontSize,focusPane,increaseFontSize,minimizeWindow,newTab,newWindow,paste,popKeyTable,releaseWebviewFocus,reloadConfig,resetFontSize,resizePane,resizeSidebar,scrollLines,scrollPages,scrollPrompts,search,sendText,setCursorColor,showLauncher,splitPane,toggleBackdrop,toggleFullScreen,toggleMaximizeWindow";
+const expected = "activateKeyTable,activateTab,activateTabRelative,clearScrollback,closePane,closeSidebar,closeTab,commandPalette,copy,copyMode,copyOrInterrupt,decreaseFontSize,focusPane,increaseFontSize,minimizeWindow,newTab,newWindow,openSidebar,paste,popKeyTable,releaseWebviewFocus,reloadConfig,resetFontSize,resizePane,resizeSidebar,scrollLines,scrollPages,scrollPrompts,search,sendText,setCursorColor,showLauncher,splitPane,toggleBackdrop,toggleFullScreen,toggleMaximizeWindow,toggleSidebar";
 if (names !== expected) throw new Error("action names: " + names);
 for (let index = 0; index < values.length; index++) {
   keymap.set("n", "key" + index, values[index]);
@@ -199,7 +240,7 @@ for (let index = 0; index < values.length; index++) {
 keymap.set("resize", "q", action.popKeyTable());
 "#);
     let cfg = evaluate(Path::new("actions.ts"), &source).unwrap();
-    assert_eq!(cfg.keymap.bindings().count(), 39);
+    assert_eq!(cfg.keymap.bindings().count(), 42);
 }
 
 #[test]
@@ -259,6 +300,9 @@ keymap.set("n", "<F12>", action.toggleFullScreen());
 keymap.set("n", "<C-c>", action.copyOrInterrupt());
 keymap.set("resize", "<Left>", action.resizePane("left", 1));
 keymap.set("resize", "<Right>", action.resizePane("right", 2));
+keymap.set("resize", "o", action.openSidebar());
+keymap.set("resize", "c", action.closeSidebar());
+keymap.set("resize", "t", action.toggleSidebar());
 keymap.set("resize", "=", action.resizeSidebar(2));
 keymap.set("resize", "-", action.resizeSidebar(-3));
 keymap.set("resize", "<Esc>", action.popKeyTable());
@@ -323,6 +367,12 @@ keymap.set("n", "<F9>", action.activateKeyTable("resize", { oneShot: false }));
     ] {
         assert!(matches!(options.keys.table_lookup("resize", key, plain),
             Some(Action::AdjustPaneSize(got, count)) if *got == direction && *count == cells));
+    }
+    for (key, expected) in [(b'O', Some(true)), (b'C', Some(false)), (b'T', None)] {
+        assert!(
+            matches!(options.keys.table_lookup("resize", u16::from(key), plain),
+            Some(Action::SetSidebarOpen(open)) if *open == expected)
+        );
     }
     for (key, columns) in [(VK_OEM_PLUS, 2), (VK_OEM_MINUS, -3)] {
         assert!(matches!(options.keys.table_lookup("resize", key, plain),
@@ -725,14 +775,16 @@ fn config_file_rejects_removed_static_webview_key() {
 }
 
 #[test]
-fn recovery_filter_is_local_single_use_and_has_no_automatic_launch_result() {
+fn recovery_function_is_local_single_use_and_only_skip_or_auto_bypass_review() {
+    use crate::config::ResumeChoice::{Ask, Auto, Skip};
     let run = |body: &str| {
         let source = ts(&format!(
             "config({{ shell: {{ resume: (p) => {{ {body} }} }} }});"
         ));
         let mut config = evaluate(Path::new("laztty.ts"), &source).unwrap();
         assert!(config.program_resume.enabled);
-        assert!(config.program_resume.rules.is_empty());
+        // The session never resumes on its own; each answer comes from the window.
+        assert!(!config.program_resume.auto);
         let review = config.shell_handlers.take_resume_review().unwrap();
         assert!(config.shell_handlers.take_resume_review().is_none());
         review
@@ -766,27 +818,31 @@ return "skip";
 "##);
     assert!(filter.first_inspection(prompt.pane));
     assert!(!filter.first_inspection(prompt.pane));
-    assert!(filter.skips(&prompt));
+    assert_eq!(filter.decide(&prompt), Skip);
     prompt.id += 1;
-    assert!(
-        !filter.skips(&prompt),
-        "reopening the pane must not call the filter again"
+    assert_eq!(
+        filter.decide(&prompt),
+        Ask,
+        "reopening the pane must not call the function again"
     );
 
     prompt.job = false;
-    assert!(
-        run(r#"if (p.owner !== "root") throw new Error("owner"); return "skip";"#).skips(&prompt)
+    assert_eq!(
+        run(r#"if (p.owner !== "root") throw new Error("owner"); return "skip";"#).decide(&prompt),
+        Skip
     );
+    assert_eq!(run(r#"return "auto";"#).decide(&prompt), Auto);
     for body in [
         r#"return "ask";"#,
-        r#"return "auto";"#,
+        r#"return "AUTO";"#,
+        r#"return "skip ";"#,
         "return true;",
         "return {};",
         "return null;",
         r#"throw new Error("failed");"#,
         r#"while (true) {} return "skip";"#,
     ] {
-        assert!(!run(body).skips(&prompt), "{body}");
+        assert_eq!(run(body).decide(&prompt), Ask, "{body}");
     }
 
     // If the server cannot verify the candidate, even a callback that always skips
@@ -795,16 +851,20 @@ return "skip";
         Path::new("laztty.ts"),
         &ts(r#"
 let n = 0;
-config({ shell: { resume: (p) => { n = n + 1; return n === 1 ? "skip" : "ask"; } } });
+config({ shell: { resume: (p) => { n = n + 1; return n === 1 ? "auto" : "ask"; } } });
 "#),
     )
     .unwrap();
     let mut filter = cfg.shell_handlers.take_resume_review().unwrap();
     prompt.policy_eligible = false;
-    assert!(!filter.skips(&prompt));
+    assert_eq!(filter.decide(&prompt), Ask);
     prompt.pane += 1;
     prompt.policy_eligible = true;
-    assert!(filter.skips(&prompt));
+    assert_eq!(filter.decide(&prompt), Auto);
+    // A candidate the server could not resolve never reaches the function either.
+    prompt.pane += 1;
+    prompt.reason = Some("The working directory is unavailable.".into());
+    assert_eq!(filter.decide(&prompt), Ask);
 }
 
 #[test]
@@ -1046,7 +1106,7 @@ fn defaults_match_the_documented_configuration_values() {
     let cfg = evaluate(Path::new("laztty.ts"), &ts("")).unwrap();
     assert_eq!(cfg.default_prog, ["nu"]);
     assert!(!cfg.program_resume.enabled);
-    assert!(cfg.program_resume.rules.is_empty());
+    assert!(!cfg.program_resume.auto);
     assert!(cfg.launch_menu.is_empty());
     assert_eq!(cfg.color_output, ColorOutput::Always);
     assert_eq!(cfg.font.as_deref(), Some("UDEV Gothic 35NFLG"));
@@ -1399,6 +1459,7 @@ fn event_handlers_receive_selected_pane_user_vars() {
     let cfg = evaluate(
         Path::new("vars.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 on("userVarChanged", (event) => {
   if (event.pane.userVars.IS_NVIM !== "true") throw new Error("user vars");
   if (event.name !== "laztty_cmd" || event.value !== "split-right") throw new Error("fields");
@@ -1434,6 +1495,7 @@ fn event_actions_before_a_failing_handler_are_preserved() {
     let cfg = evaluate(
         Path::new("partial.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 on("commandFinished", () => action.newTab());
 on("commandFinished", () => { throw new Error("boom"); });
 on("commandFinished", () => action.search());
@@ -1457,6 +1519,7 @@ fn event_handler_can_unsubscribe_itself_and_later_handlers() {
     let cfg = evaluate(
         Path::new("unsubscribe.ts"),
         &ts(r#"
+config({ script: { timeLimit: 1000 } });
 let offFirst = () => {};
 let offSecond = () => {};
 offFirst = on("commandFinished", () => {
@@ -1510,8 +1573,14 @@ config({ shell: { resume: (p) => {
         job: true,
         policy_eligible: true,
     };
-    assert!(!review.skips(&prompt(21, r"C:\Apps\slow.exe")));
-    assert!(review.skips(&prompt(22, r"C:\Apps\fast.exe")));
+    assert_eq!(
+        review.decide(&prompt(21, r"C:\Apps\slow.exe")),
+        crate::config::ResumeChoice::Ask
+    );
+    assert_eq!(
+        review.decide(&prompt(22, r"C:\Apps\fast.exe")),
+        crate::config::ResumeChoice::Skip
+    );
 }
 
 #[test]
@@ -1921,6 +1990,27 @@ config({ sidebar: { render: () => { throw new Error("boom"); } } });
     assert!(message.contains("boom"), "{message}");
     assert!(message.contains("broken-sidebar.tsx:"), "{message}");
     assert!(!rendered.fatal);
+}
+
+#[test]
+fn sidebar_media_imports_are_values_and_watchable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.tsx");
+    let svg = dir.path().join("icon.svg");
+    let png = dir.path().join("image.png");
+    std::fs::write(&svg, "<svg>\"'</svg>").unwrap();
+    std::fs::write(&png, [0, 255, 1]).unwrap();
+    let source = r#"
+import logo from "./icon.svg";
+import picture from "./image.png";
+import { config } from "laztty";
+if (logo !== "<svg>\"'</svg>" || picture !== "data:image/png;base64,AP8B") throw Error("incorrect import");
+config({sidebar:{render:()=> <text>ok</text>}});
+"#;
+    let cfg = evaluate(&path, source).unwrap();
+    assert!(cfg.shell_handlers.render_sidebar().error.is_none());
+    let paths = super::load::recovery_watch_paths(&path, source);
+    assert!(paths.contains(&svg) && paths.contains(&png));
 }
 
 #[test]
@@ -2994,6 +3084,9 @@ on("commandFinished", async () => {
   await new Promise((resolve) => waiting.push(resolve));
   run(action.sendText("late"));
 });
+export function releaseOne() {
+  setTimeout(() => waiting.shift()(), 0);
+}
 export function release() {
   setTimeout(() => { for (const resolve of waiting.splice(0)) resolve(); }, 0);
 }
@@ -3017,6 +3110,41 @@ fn finish_command(cfg: &Config, pane_id: u64) {
 fn call_export(cfg: &Config, name: &str) {
     let runtime = cfg.shell_handlers.0.as_ref().unwrap();
     runtime.borrow().loaded.script.query(name, []).unwrap();
+}
+
+#[test]
+fn async_action_batches_follow_pending_panes_across_polls() {
+    // Exercise real TS jobs and the production poll boundary. Resolve only
+    // the oldest handler so an ambiguous batch can become unambiguous again.
+    let cfg = evaluate(Path::new("pending.ts"), &ts(AWAITING_HANDLER)).unwrap();
+    for arrivals in [vec![7, 7], vec![8, 7, 7], vec![7, 8, 7], vec![8, 8, 7]] {
+        for &pane in &arrivals {
+            finish_command(&cfg, pane);
+        }
+        for pending in (0..arrivals.len()).map(|i| &arrivals[i..]) {
+            call_export(&cfg, "releaseOne");
+            let polled = cfg
+                .shell_handlers
+                .poll(Instant::now() + Duration::from_secs(1));
+            if pending.iter().all(|id| *id == pending[0]) {
+                assert!(polled.error.is_none(), "{:?}", polled.error);
+                assert_eq!(polled.source_pane, Some(pending[0]));
+                assert!(
+                    matches!(polled.actions.as_slice(), [Action::SendString(s)] if s == "late")
+                );
+            } else {
+                assert!(polled.actions.is_empty());
+                assert!(polled.source_pane.is_none());
+                assert!(polled.error.unwrap().to_string().contains("several panes"));
+            }
+        }
+        call_export(&cfg, "later");
+        let timer = cfg
+            .shell_handlers
+            .poll(Instant::now() + Duration::from_secs(1));
+        assert_eq!(timer.source_pane, None);
+        assert!(matches!(timer.actions.as_slice(), [Action::SpawnTab]));
+    }
 }
 
 #[test]

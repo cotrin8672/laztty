@@ -15,11 +15,145 @@ use std::{
 const LONG_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct ViewPoll {
+    images: Vec<crate::session_frame::ImageId>,
     after: Option<u64>,
     resync: bool,
 }
 
+// Pipe views confirm inline pixels on the next poll. A QUIC view keeps
+// only the pixels the client may request from its most recent snapshot.
+enum ImageDelivery {
+    Inline {
+        confirmed: WireImageMetaCache,
+        sent: Option<(u64, Vec<WireImageSent>)>,
+    },
+    Separate {
+        sender: mpsc::SyncSender<Vec<crate::session_frame::ImageBody>>,
+        previous: Option<u64>,
+        store: crate::session_frame::ImageStore,
+    },
+}
+
+impl ImageDelivery {
+    fn begin(&mut self, poll: &ViewPoll) -> Result<Option<&WireImageMetaCache>> {
+        match self {
+            Self::Inline { confirmed, sent } => {
+                anyhow::ensure!(poll.images.is_empty(), "no image stream");
+                if let Some((rev, keys)) = sent.take()
+                    && poll.after == Some(rev)
+                {
+                    confirmed.touch_or_confirm(&keys);
+                }
+                Ok(Some(confirmed))
+            }
+            Self::Separate {
+                sender,
+                previous,
+                store,
+            } => {
+                if !poll.images.is_empty() {
+                    anyhow::ensure!(poll.after == *previous, "stale image request");
+                    let batch = poll
+                        .images
+                        .iter()
+                        .map(|key| store.get(key).cloned())
+                        .collect::<Option<Vec<_>>>()
+                        .context("unknown image")?;
+                    sender
+                        .try_send(batch)
+                        .map_err(|_| anyhow::anyhow!("image stream unavailable"))?;
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn prepare(&mut self, snapshot: &mut wire::Snapshot, keys: Vec<WireImageSent>) {
+        match self {
+            Self::Inline { sent, .. } => {
+                *sent = (!keys.is_empty()).then_some((snapshot.revision, keys));
+            }
+            Self::Separate {
+                previous, store, ..
+            } => {
+                *previous = Some(snapshot.revision);
+                store.clear();
+                for pane in &mut snapshot.panes {
+                    pane.frame.separate_images(store);
+                }
+            }
+        }
+    }
+}
+
 impl ViewPoll {
+    fn reply(
+        &self,
+        session: &super::Session,
+        id: u64,
+        wake: Option<&ViewWake>,
+        updates: &Mutex<Feedback>,
+        confirmed_images: Option<&WireImageMetaCache>,
+    ) -> (WindowReply, Vec<WireImageSent>) {
+        let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
+        loop {
+            let seq = wake.map_or(0, |w| w.seq());
+            let outcome = session.poll_view(id, self.capture_after(), confirmed_images);
+            let Feedback {
+                copied,
+                notice,
+                link,
+            } = std::mem::take(&mut *lock_or_recover(updates));
+            let mut reply = WindowReply {
+                view_action: session.take_view_action(id),
+                link,
+                dnd: session.take_dnd(id),
+                view: Reply::Unchanged,
+                clipboard: session.take_clipboard(id),
+                clipboard_read: session.offer_clipboard_read(id),
+                copied,
+                notice,
+                program_prompt: None,
+            };
+            match outcome {
+                Ok(PollOutcome::Snapshot {
+                    snapshot,
+                    sent_assets,
+                }) => {
+                    reply.view = Reply::Snapshot(snapshot);
+                    reply.program_prompt = session.take_program_prompt(id);
+                    return (reply, sent_assets);
+                }
+                Ok(PollOutcome::Ended) => {
+                    reply.view = Reply::Ended;
+                    return (reply, Vec::new());
+                }
+                Ok(PollOutcome::Unchanged { image_deadline }) => {
+                    reply.program_prompt = session.take_program_prompt(id);
+                    let now = Instant::now();
+                    if reply.has_updates()
+                        || now >= idle_deadline
+                        || wake.is_none_or(|w| w.is_closed())
+                    {
+                        return (reply, Vec::new());
+                    }
+                    let wait_until = image_deadline
+                        .map_or(idle_deadline, |deadline| deadline.min(idle_deadline));
+                    let timeout = wait_until.saturating_duration_since(now);
+                    if !timeout.is_zero()
+                        && let Some(wake) = wake
+                    {
+                        wake.wait_timeout(seq, timeout);
+                    }
+                }
+                Err(error) => {
+                    reply.view = error_reply(error);
+                    return (reply, Vec::new());
+                }
+            }
+        }
+    }
+
     fn capture_after(&self) -> Option<u64> {
         if self.resync { None } else { self.after }
     }
@@ -49,18 +183,63 @@ impl WindowReply {
     }
 }
 
-fn subscribe_webviews(
-    pipe: &Pipe,
-    writer: &Arc<Mutex<Pipe>>,
-    codec: WireCodec,
-    attachment: &Attachment,
-) -> Result<()> {
-    let sink = push_sink(pipe, writer, codec)?;
-    attachment.session.subscribe_webviews(attachment.id, sink)
+type Output = Arc<Mutex<Box<dyn std::io::Write + Send>>>;
+fn output(writer: impl std::io::Write + Send + 'static) -> Output {
+    Arc::new(Mutex::new(Box::new(writer)))
+}
+
+pub(super) struct Outputs {
+    view: Output,
+    control: Output,
+    asset: Output,
+    image: Option<crate::session_quic::Writer>,
+    cancel: super::Cancel,
+    connection: Option<quinn::Connection>,
+}
+
+impl Outputs {
+    pub(super) fn quic(
+        view: crate::session_quic::Writer,
+        conn: &quinn::Connection,
+    ) -> Result<Self> {
+        use crate::session_quic as net;
+        laztty_win_ipc::shared_runtime()?.block_on(async {
+            Ok(Self {
+                view: output(view),
+                control: output(net::lane(conn, wire::Lane::Control).await?),
+                asset: output(net::lane(conn, wire::Lane::Asset).await?),
+                image: Some(net::lane(conn, wire::Lane::Image).await?),
+                cancel: net::cancel(conn),
+                connection: Some(conn.clone()),
+            })
+        })
+    }
 }
 
 impl Server {
     pub(super) fn serve_window(&self, pipe: &mut Pipe, attachment: &Attachment) -> Result<()> {
+        let writer = output(pipe.clone());
+        let stop = pipe.clone();
+        self.run_window(
+            pipe,
+            attachment,
+            Outputs {
+                view: writer.clone(),
+                control: writer.clone(),
+                asset: writer,
+                image: None,
+                cancel: Arc::new(move || stop.cancel()),
+                connection: None,
+            },
+        )
+    }
+
+    pub(super) fn run_window(
+        &self,
+        pipe: &mut impl std::io::Read,
+        attachment: &Attachment,
+        outputs: Outputs,
+    ) -> Result<()> {
         let codec = WireCodec::Binary;
         let (polls, pending) = mpsc::sync_channel::<ViewPoll>(1);
         let feedback = Arc::new(Mutex::new(Feedback::default()));
@@ -69,87 +248,62 @@ impl Server {
         let id = attachment.id;
         let wake = session.view_wake(id);
         let output_wake = wake.clone();
-        let writer = Arc::new(Mutex::new(pipe.clone()));
-        let cancel = pipe.clone();
-        subscribe_webviews(pipe, &writer, codec, attachment)?;
+        let Outputs {
+            view: writer,
+            control,
+            asset,
+            image,
+            cancel,
+            connection,
+        } = outputs;
+        let sink = push_sink(&cancel, &control, &asset, codec)?;
+        attachment.session.subscribe_webviews(attachment.id, sink)?;
+        let mut images = match image {
+            Some(writer) => ImageDelivery::Separate {
+                sender: delivery::images(writer, cancel.clone())?,
+                previous: None,
+                store: Default::default(),
+            },
+            None => ImageDelivery::Inline {
+                confirmed: Default::default(),
+                sent: None,
+            },
+        };
+        let stop = cancel.clone();
         if self.scope == Scope::Logon {
             session.start_view_actions(id);
         }
         thread::Builder::new()
             .name("session window output".into())
             .spawn(move || {
-                let mut confirmed_images = WireImageMetaCache::default();
-                let mut in_flight_images: Option<(u64, Vec<WireImageSent>)> = None;
                 for poll in pending {
-                    if let Some((sent_rev, keys)) = in_flight_images.take()
-                        && poll.after == Some(sent_rev)
-                    {
-                        confirmed_images.touch_or_confirm(&keys);
-                    }
-                    let idle_deadline = Instant::now() + LONG_POLL_TIMEOUT;
-                    let (reply, next_in_flight) = loop {
-                        let seq = output_wake.as_ref().map_or(0, |w| w.seq());
-                        let outcome =
-                            session.poll_view(id, poll.capture_after(), Some(&confirmed_images));
-                        let Feedback {
-                            copied,
-                            notice,
-                            link,
-                        } = std::mem::take(&mut *lock_or_recover(&updates));
-                        let mut reply = WindowReply {
-                            view_action: session.take_view_action(id),
-                            link,
-                            dnd: session.take_dnd(id),
-                            view: Reply::Unchanged,
-                            clipboard: session.take_clipboard(id),
-                            clipboard_read: session.offer_clipboard_read(id),
-                            copied,
-                            notice,
-                            program_prompt: None,
-                        };
-                        match outcome {
-                            Ok(PollOutcome::Snapshot {
-                                snapshot,
-                                sent_assets,
-                            }) => {
-                                let next = (!sent_assets.is_empty())
-                                    .then_some((snapshot.revision, sent_assets));
-                                reply.view = Reply::Snapshot(snapshot);
-                                reply.program_prompt = session.take_program_prompt(id);
-                                break (reply, next);
-                            }
-                            Ok(PollOutcome::Ended) => {
-                                reply.view = Reply::Ended;
-                                break (reply, None);
-                            }
-                            Ok(PollOutcome::Unchanged { image_deadline }) => {
-                                reply.program_prompt = session.take_program_prompt(id);
-                                let now = Instant::now();
-                                if reply.has_updates()
-                                    || now >= idle_deadline
-                                    || output_wake.as_ref().is_none_or(|w| w.is_closed())
-                                {
-                                    break (reply, None);
-                                }
-                                let wait_until = image_deadline
-                                    .map_or(idle_deadline, |deadline| deadline.min(idle_deadline));
-                                let timeout = wait_until.saturating_duration_since(now);
-                                if !timeout.is_zero()
-                                    && let Some(wake) = &output_wake
-                                {
-                                    wake.wait_timeout(seq, timeout);
-                                }
-                            }
-                            Err(error) => {
-                                reply.view = error_reply(error);
-                                break (reply, None);
-                            }
-                        }
+                    let Ok(cache) = images.begin(&poll) else {
+                        stop();
+                        break;
                     };
-                    in_flight_images = next_in_flight;
+                    let (mut reply, sent) =
+                        poll.reply(&session, id, output_wake.as_deref(), &updates, cache);
+                    if let Reply::Snapshot(snapshot) = &mut reply.view {
+                        images.prepare(snapshot, sent);
+                    }
                     let result = wire::write_window(&writer, codec, wire::Lane::View, &reply);
+                    if matches!(reply.view, Reply::Ended)
+                        && let Some(conn) = &connection
+                    {
+                        // Let the client consume Ended before releasing the auxiliary lanes.
+                        drop(writer);
+                        if let Ok(rt) = laztty_win_ipc::shared_runtime() {
+                            rt.block_on(async {
+                                let _ =
+                                    tokio::time::timeout(crate::session_quic::GRACE, conn.closed())
+                                        .await;
+                            });
+                        }
+                        stop();
+                        break;
+                    }
                     if result.is_err() {
-                        cancel.cancel();
+                        stop();
                         break;
                     }
                 }
@@ -157,7 +311,7 @@ impl Server {
 
         let result =
             self.receive_window(pipe, attachment, codec, &polls, &feedback, wake.as_deref());
-        pipe.cancel();
+        cancel();
         if let Some(wake) = &wake {
             wake.close();
         }
@@ -166,7 +320,7 @@ impl Server {
 
     fn receive_window(
         &self,
-        pipe: &mut Pipe,
+        pipe: &mut impl std::io::Read,
         attachment: &Attachment,
         codec: WireCodec,
         polls: &mpsc::SyncSender<ViewPoll>,
@@ -203,9 +357,30 @@ impl Server {
                     }
                     continue;
                 }
+                Request::PollImages { after, keys } => {
+                    anyhow::ensure!(
+                        !keys.is_empty()
+                            && keys.len() <= wire::ASSET_REQUESTS
+                            && keys.iter().collect::<std::collections::HashSet<_>>().len()
+                                == keys.len(),
+                        "invalid image request"
+                    );
+                    polls
+                        .try_send(ViewPoll {
+                            after: Some(after),
+                            resync: false,
+                            images: keys,
+                        })
+                        .context("session window poll queue is full")?;
+                    continue;
+                }
                 Request::PollCells { after, resync } => {
                     polls
-                        .try_send(ViewPoll { after, resync })
+                        .try_send(ViewPoll {
+                            after,
+                            resync,
+                            images: Vec::new(),
+                        })
                         .context("session window poll queue is full")?;
                     continue;
                 }
@@ -240,19 +415,25 @@ impl Server {
                     command:
                         wire::Command::DecideProgram {
                             id,
-                            action: wire::ProgramAction::Resume,
+                            action:
+                                action @ (wire::ProgramAction::Resume | wire::ProgramAction::Automatic),
                         },
                 } => {
                     let feedback = Arc::clone(feedback);
                     let wake = attachment.session.view_wake(attachment.id);
-                    attachment
-                        .session
-                        .resume_from_window(attachment.id, layout, id, move |error| {
+                    let automatic = action == wire::ProgramAction::Automatic;
+                    attachment.session.resume_from_window(
+                        attachment.id,
+                        layout,
+                        id,
+                        automatic,
+                        move |error| {
                             lock_or_recover(&feedback).notice = Some(format!("{error:#}"));
                             if let Some(wake) = wake {
                                 wake.notify();
                             }
-                        })
+                        },
+                    )
                 }
                 Request::Command { layout, command } => {
                     self.command(attachment, layout, None, command)

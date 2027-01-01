@@ -31,16 +31,12 @@ fn ordinary_launch_preserves_the_callers_directory_command_and_window_args() {
     assert_eq!(options.window_args, ["--no-config"]);
     let mut options = options;
     options.program_resume = true;
-    options.resume_rules.push(crate::session_wire::ProgramRule {
-        image: "C:/app.exe".into(),
-        cwd_under: "C:/".into(),
-        args: vec![],
-    });
+    options.resume_auto = true;
     let Request::CreateAuto { launch: elevated } = ordinary_request(&options, false).unwrap()
     else {
         panic!("missing ordinary request")
     };
-    assert!(!elevated.program_resume && elevated.resume_rules.is_empty());
+    assert!(!elevated.program_resume && !elevated.resume_auto);
     assert_eq!(elevated.argv, request.argv);
     assert_eq!(elevated.cwd, request.cwd);
     assert_eq!(elevated.env, request.env);
@@ -130,15 +126,19 @@ fn interactive_window_detach_only_runs_for_outer_window_commands() {
 }
 
 #[test]
-fn only_explicit_ask_reaches_a_local_logon_launch() {
+fn only_explicit_ask_or_auto_reaches_a_local_logon_launch() {
     let file = tempfile::Builder::new().suffix(".ts").tempfile().unwrap();
     let path = file.path().to_str().unwrap();
-    for (setting, expected) in [
-        ("config({});", false),
-        (r#"config({ shell: { resume: "off" } });"#, false),
-        (r#"config({ shell: { resume: "ask" } });"#, true),
-        (r#"config({ shell: { resume: { mode: "off" } } });"#, false),
-        (r#"config({ shell: { resume: { mode: "ask" } } });"#, true),
+    for (setting, expected, auto) in [
+        ("config({});", false, false),
+        (r#"config({ shell: { resume: "off" } });"#, false, false),
+        (r#"config({ shell: { resume: "ask" } });"#, true, false),
+        (r#"config({ shell: { resume: "auto" } });"#, true, true),
+        (
+            r#"config({ shell: { resume: () => "auto" } });"#,
+            true,
+            false,
+        ),
     ] {
         std::fs::write(
             path,
@@ -158,7 +158,7 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
         else {
             panic!("expected new");
         };
-        let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+        let options = Options::from_window_and_child(window, *child, argv, window_args).unwrap();
         for (scope, can_persist, enabled) in [
             (Scope::Logon, true, expected),
             (Scope::Logon, false, false),
@@ -169,9 +169,10 @@ fn only_explicit_ask_reaches_a_local_logon_launch() {
                 request.program_resume, enabled,
                 "{setting} {scope:?} {can_persist}"
             );
-            assert!(
-                request.resume_rules.is_empty(),
-                "off/ask cannot authorize an automatic launch"
+            assert_eq!(
+                request.resume_auto,
+                auto && enabled,
+                "only \"auto\" on a persistent local Logon launch skips the review: {setting} {scope:?}"
             );
         }
     }
@@ -248,8 +249,8 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
     let ParsedSession::Command {
         command:
             SessionCommand::Split {
-                pane_id: 4,
-                right: true,
+                pane_id: Some(4),
+                direction,
                 launch,
                 ..
             },
@@ -258,8 +259,96 @@ fn split_requires_one_direction_and_preserves_child_arguments() {
     else {
         panic!("expected split");
     };
+    assert_eq!(direction.into_direction(), laztty_session::Direction::Right);
     assert_eq!(launch.argv, argv);
     assert!(window_args.is_empty());
+}
+
+#[test]
+fn control_commands_accept_current_target_and_reject_invalid_directions_or_resize() {
+    for args in [
+        &["panes"][..],
+        &["split", "--left"],
+        &["new-tab"],
+        &["control", "--stdio"],
+        &["focus", "--down"],
+        &["resize", "--up", "--cells", "1"],
+        &[
+            "resize",
+            "other",
+            "--pane-id",
+            "0",
+            "--session-id",
+            "id",
+            "--right",
+            "--cells",
+            "3",
+        ],
+    ] {
+        assert!(parse_args(args).is_ok(), "{args:?}");
+    }
+    for args in [
+        &["focus"][..],
+        &["focus", "--left", "--right"],
+        &["resize", "--left"],
+        &["resize", "--left", "--cells", "0"],
+        &["resize", "--left", "--cells=-1"],
+        &["resize", "--left", "--cells", "2147483648"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn shared_actions_require_explicit_destructive_confirmation_and_unambiguous_tab_target() {
+    for args in [
+        &["activate-tab", "--tab-id", "2"][..],
+        &["activate-tab", "--offset=-1"],
+        &["close-pane", "--yes"],
+        &["close-tab", "work", "--pane-id", "3", "--yes"],
+        &["get-text", "--lines", "120"],
+        &["clear-scrollback"],
+        &["send-text", "--text", "hello 日本語"],
+        &["new-tab", "--ssh-host", "lab", "--select"],
+        &["split", "--right", "--select"],
+    ] {
+        assert!(parse_args(args).is_ok(), "{args:?}");
+    }
+    for args in [
+        &["activate-tab"][..],
+        &["activate-tab", "--tab-id", "2", "--offset", "1"],
+        &["close-pane"],
+        &["close-tab"],
+        &["get-text", "--lines", "0"],
+        &["get-text", "--lines", "10001"],
+        &["new-tab", "--ssh-host", "lab", "--", "cmd.exe"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn transport_options_are_scoped_to_remote_attach_and_shared_creation() {
+    for mode in ["ssh", "auto", "quic"] {
+        assert!(parse_args(&["attach", "work", "--via-ssh", "host", "--transport", mode]).is_ok());
+    }
+    assert!(
+        parse_args(&[
+            "new",
+            "work",
+            "--ssh-share",
+            "--quic-listen",
+            "127.0.0.1:4433"
+        ])
+        .is_ok()
+    );
+    for args in [
+        &["new", "work", "--quic-listen", "127.0.0.1:4433"][..],
+        &["attach", "work", "--transport", "auto"],
+        &["attach", "work", "--via-ssh", "host", "--transport", "udp"],
+    ] {
+        assert!(parse_args(args).is_err(), "{args:?}");
+    }
 }
 
 #[test]
@@ -379,14 +468,16 @@ fn shared_control_commands_route_to_the_explicit_host_without_generation_forward
             };
             assert!(window_args.is_empty());
             let target = match command {
-                SessionCommand::Close { target, .. }
-                | SessionCommand::Panes { target, .. }
+                SessionCommand::Close { target, .. } => target.into_target(),
+                SessionCommand::Panes { target, .. }
                 | SessionCommand::Split { target, .. }
                 | SessionCommand::NewTab { target, .. }
-                | SessionCommand::Control { target, .. } => target,
+                | SessionCommand::Control { target, .. } => {
+                    target.resolve_with(|_| None).unwrap().target
+                }
                 _ => panic!("unexpected command for {args:?}"),
             };
-            assert_eq!(&target.into_target(), expected, "{args:?}");
+            assert_eq!(&target, expected, "{args:?}");
         }
         for bad in [
             &["--ssh-share", "--via-ssh", "host"][..],
@@ -426,6 +517,7 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
             SessionCommand::New {
                 name,
                 ssh_share,
+                quic_listen: None,
                 window,
                 child,
                 argv,
@@ -462,7 +554,7 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
             "--help"
         ]
     );
-    let options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+    let options = Options::from_window_and_child(window, *child, argv, window_args).unwrap();
     assert_eq!(options.font_size, 14.0);
     assert_eq!(options.cwd, cwd);
     assert_eq!(
@@ -489,7 +581,7 @@ fn new_preserves_child_argv_after_separator_and_attach_rejects_child_options() {
     else {
         panic!("expected new with ssh profile");
     };
-    let ssh_options = Options::from_window_and_child(window, child, argv, window_args).unwrap();
+    let ssh_options = Options::from_window_and_child(window, *child, argv, window_args).unwrap();
     assert_eq!(
         ssh_options.ssh_host.as_ref().map(SshHost::as_str),
         Some("lab-1.example")
@@ -572,6 +664,8 @@ fn help_succeeds_for_all_levels_and_invalid_input_fails_clap_parsing() {
         &["close", "--help"],
         &["panes", "--help"],
         &["split", "--help"],
+        &["focus", "--help"],
+        &["resize", "--help"],
         &["new-tab", "--help"],
         &["control", "--help"],
     ] {

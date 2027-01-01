@@ -3,7 +3,7 @@ use bytemuck::{Pod, Zeroable};
 
 mod geometry;
 
-use geometry::append_cards;
+use geometry::Scratch;
 
 #[cfg(all(test, feature = "gpu-audit"))]
 mod tests;
@@ -51,6 +51,7 @@ pub(crate) struct PaneCards {
     ink: Option<InkTarget>,
     buffer: crate::gpu_buffer::UploadBuffer,
     cards: Vec<Card>,
+    scratch: Scratch,
     prepared: Option<(BackgroundStyle, Option<PaneFocus>)>,
 }
 
@@ -127,6 +128,7 @@ impl PaneCards {
             ink: None,
             buffer: crate::gpu_buffer::UploadBuffer::default(),
             cards: Vec::new(),
+            scratch: Scratch::default(),
             prepared: None,
         }
     }
@@ -153,7 +155,8 @@ impl PaneCards {
             return;
         }
         self.cards.clear();
-        append_cards(&mut self.cards, style, card_style, focus, split);
+        self.scratch
+            .append_cards(&mut self.cards, style, card_style, focus, split);
         self.prepared = (!moving).then(|| (style, focus.cloned()));
 
         let bytes = bytemuck::cast_slice(&self.cards);

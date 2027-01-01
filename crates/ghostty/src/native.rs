@@ -37,6 +37,7 @@ struct Effects {
     render_held: bool,
     win32_input: bool,
     events: Vec<NativeEvent>,
+    last_notification: Option<std::time::Instant>,
     clipboard_write: Option<String>,
     clipboard_backend: Option<Arc<dyn crate::ClipboardBackend>>,
     clipboard_command: Option<crate::ClipboardCommand>,
@@ -130,6 +131,7 @@ impl NativeTerminal {
             .with_on_progress_report()?
             .with_on_semantic_prompt()?
             .with_on_reset()?
+            .with_on_desktop_notification()?
             .with_on_bell()?
             .with_on_size()?
             .with_on_color_scheme()?;

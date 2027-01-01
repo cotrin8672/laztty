@@ -216,8 +216,12 @@ impl AttachedWindow {
             return Ok(());
         }
         self.options.palette = self.options.theme.theme(appearance).palette();
-        self.apply_session_config(&self.options, true)?;
-        apply_render_options(&mut self.visual.renderer, &self.options);
+        if let Err(error) = self.apply_session_config(&self.options, true)
+            && !(self.link.is_some() && self.client.closed())
+        {
+            return Err(error);
+        }
+        crate::gui::apply_render_palette(&mut self.visual.renderer, &self.options);
         if let Some(scene) = &mut self.scene {
             scene.clear_waiting();
         }
@@ -232,7 +236,10 @@ impl AttachedWindow {
             default_command: new.default_command.clone(),
             style: new.launch_style(),
             palette_changed,
-            filter: new.shell_handlers.filter(),
+            filter: crate::session_wire::ShellEventFilter {
+                desktop_notifications: true,
+                ..new.shell_handlers.filter()
+            },
             color: new.color_output,
             kitty_graphics: new.kitty_graphics,
             terminal_settings: new.terminal_settings.clone(),

@@ -28,6 +28,9 @@ impl AttachedWindow {
     }
 
     pub(super) fn sync_script_state(&mut self) {
+        if self.remote_paused() {
+            return;
+        }
         let (cols, rows) = self.script_rows_cols();
         let next = self.scene.as_ref().map_or_else(
             || ScriptView {

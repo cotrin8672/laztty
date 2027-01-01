@@ -357,6 +357,19 @@ def fixture(label: str, folder: Path):
     print(f"WREADY {label} {pid} !", flush=True)
     for line in sys.stdin:
         parts = line.strip().split()
+        if parts == ["cli-context"]:
+            result = subprocess.run([os.environ["LAZTTY_EXE"], "session", "panes"],
+                                    capture_output=True, encoding="utf-8", timeout=TIMEOUT)
+            proof = folder / f"context-{label}.json"
+            temporary = proof.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"scope": os.environ["LAZTTY_SESSION_SCOPE"],
+                                             "pane": os.environ["LAZTTY_PANE_ID"],
+                                             "session": os.environ["LAZTTY_SESSION"],
+                                             "id": os.environ["LAZTTY_SESSION_ID"],
+                                             "exit": result.returncode, "stdout": result.stdout,
+                                             "stderr": result.stderr}), encoding="utf-8")
+            temporary.rename(proof)
+            continue
         if parts == ["text-sizing"]:
             text_sizing_probe()
             continue
@@ -570,12 +583,23 @@ def check_control_cli(binary, working, submit, admin, stack):
     require_error(first.exchange({"WatchShellEvents": {"user_vars": ["bad;name"]}}), "invalid user variable name")
     for attachment in (first, second):
         attachment.ok({"WatchShellEvents": {"user_vars": ["repeat"], "command_finished": True}})
-    a, _ = ready(first, "CLI")
+    a, cli_pid = ready(first, "CLI")
     assert name in cli_json("list")
     initial, = cli_json("panes", name)
     assert initial["pane_id"] == a and initial["rect"] == [0, 0, *START_GRID], initial
     assert Path(initial["cwd"]).samefile(working), initial
     assert Path(initial["program"]).samefile(sys._base_executable), initial
+
+    write_line(first, a, "cli-context")
+    proof_path = working / "context-CLI.json"
+    proof = wait_until(lambda _: json.loads(proof_path.read_text(encoding="utf-8")) if proof_path.exists() else None,
+                       lambda value: value is not None, "current-pane CLI")
+    assert proof["scope"] == "logon" and proof["pane"] == str(a) and proof["session"] == name, proof
+    assert proof["exit"] == 0 and json.loads(proof["stdout"]) == [initial], proof
+    assert cli_json("panes", name, "--session-id", proof["id"]) == [initial]
+    assert cli("panes", name, "--session-id", "stale").returncode == 1
+    # No view is focused yet; a non-action reports false, not a guessed target.
+    assert cli_json("focus", name, "--pane-id", str(a), "--right") == {"result": "focused", "moved": False}
 
     split_cwd = caller_cwd / "pane 日本語"
     split_cwd.mkdir()
@@ -588,6 +612,13 @@ def check_control_cli(binary, working, submit, admin, stack):
     for attached in (first, second):
         require_focus(attached, a)
         assert attached.last["tab"] == 0 and attached.last["tabs"] == 2, snapshot_summary(attached.last)
+
+    assert cli_json("resize", name, "--pane-id", str(a), "--right", "--cells", "1") == {
+        "result": "resized", "resized": True,
+    }
+    assert cli_json("resize", name, "--pane-id", str(a), "--left", "--cells", "1") == {
+        "result": "resized", "resized": True,
+    }
 
     missing = (1 << 64) - 1
     rejected = cli("split", name, "--pane-id", str(missing), "--left")
@@ -629,6 +660,27 @@ def check_control_cli(binary, working, submit, admin, stack):
     denied_source = {"PaneCommand": {"pane_id": a, "command": {"FocusDirection": "Right"}}}
     second.send(denied_source)
     require_focus(second, a)
+
+    # Control must target the intended pane even when another tab is selected.
+    assert cli_json("send-text", name, "--pane-id", str(a), "--text", "history\r") == {"result": "sent"}
+    snapshot_until(first, lambda snap: contains_line(snap, a, f"WVIEWPORT CLI {cli_pid} !"), "CLI input delivery")
+    content = cli_json("get-text", name, "--pane-id", str(a), "--lines", "128")
+    assert content["result"] == "text" and "WVIEWPORT CLI" in content["text"], content
+    assert "WLOG CLI 000" in content["text"], content
+    assert cli_json("get-text", name, "--pane-id", str(b))["result"] == "text"
+    assert cli_json("clear-scrollback", name, "--pane-id", str(a)) == {"result": "cleared"}
+    cleared = cli_json("get-text", name, "--pane-id", str(a), "--lines", "128")
+    # The old marker is outside the live screen after 96 lines.
+    assert "WLOG CLI 000" not in cleared["text"], cleared
+    assert cli_json("activate-tab", name, "--pane-id", str(a), "--tab-id", str(tab["tab_id"])) == {
+        "result": "activated", "moved": True,
+    }
+    require_focus(first, tab["pane_id"])
+    require_focus(second, a)
+    assert cli_json("activate-tab", name, "--pane-id", str(tab["pane_id"]), "--offset=-1") == {
+        "result": "activated", "moved": True,
+    }
+    require_focus(first, a)
 
     with ThreadPoolExecutor(max_workers=1) as reader, start_control(binary, working, name) as bridge:
         def exchange(operation):
@@ -684,6 +736,29 @@ def check_control_cli(binary, working, submit, admin, stack):
             after = next(pane["rect"][0] for pane in first.last["panes"] if pane["id"] == b)
             assert after == before + 3, (before, after)
 
+            # Exercise the added operations through the same live JSONL
+            # client too. The existing single-shot checks above remain.
+            assert exchange({"op": "activate-tab", "pane_id": b, "tab_id": initial["tab_id"]}) == {
+                "result": "activated", "moved": False,
+            }
+            require_focus(first, b)
+            require_focus(second, a)
+            assert exchange({"op": "activate-tab-relative", "pane_id": b, "offset": 1}) == {
+                "result": "activated", "moved": True,
+            }
+            require_focus(first, tab["pane_id"])
+            require_focus(second, a)
+            assert exchange({"op": "activate-tab-relative", "pane_id": tab["pane_id"], "offset": -1}) == {
+                "result": "activated", "moved": True,
+            }
+            require_focus(first, b)
+            assert exchange({"op": "send-text", "pane_id": a, "text": "history\r"}) == {"result": "sent"}
+            text = wait_until(lambda _: exchange({"op": "get-text", "pane_id": a, "lines": 128}),
+                              lambda reply: "WLOG CLI 000" in reply.get("text", ""), "JSONL terminal text")
+            assert text["result"] == "text", text
+            assert exchange({"op": "clear-scrollback", "pane_id": a}) == {"result": "cleared"}
+            assert "WLOG CLI 000" not in exchange({"op": "get-text", "pane_id": a, "lines": 128})["text"]
+
             first.close()
             second.close()
             detached = exchange({"op": "new-tab", "cwd": caller_cwd.name,
@@ -694,6 +769,13 @@ def check_control_cli(binary, working, submit, admin, stack):
             detached_panes = {pane["pane_id"]: pane for pane in exchange({"op": "panes"})["panes"]}
             assert detached_panes.keys() == {a, b, tab["pane_id"], detached["pane_id"]}, detached_panes
             assert Path(detached_panes[detached["pane_id"]]["cwd"]).samefile(caller_cwd)
+            assert exchange({"op": "close-pane", "pane_id": b}) == {
+                "result": "closed", "session_ended": False,
+            }
+            assert b not in {item["pane_id"] for item in exchange({"op": "panes"})["panes"]}
+            assert exchange({"op": "close-tab", "pane_id": tab["pane_id"]}) == {
+                "result": "closed", "session_ended": False,
+            }
             bridge.stdin.close()
             assert bridge.wait(TIMEOUT) == 0, bridge.stderr.read()
             assert not bridge.stdout.read(), "extra reply on EOF"
@@ -702,7 +784,14 @@ def check_control_cli(binary, working, submit, admin, stack):
                 bridge.kill()
             bridge.wait(TIMEOUT)
 
-    admin.ok({"Close": {"name": name}})
+    # Finish the detached layout through the single-shot commands, including the last pane.
+    assert cli_json("close-tab", name, "--pane-id", str(detached["pane_id"]), "--yes") == {
+        "result": "closed", "session_ended": False,
+    }
+    assert cli_json("close-pane", name, "--pane-id", str(a), "--yes") == {
+        "result": "closed", "session_ended": True,
+    }
+    assert name not in cli_json("list")
     return {"split": split, "new_tab": tab, "detached_tab": detached,
             "divider": [before, after], "stdio_pid": bridge.pid}
 

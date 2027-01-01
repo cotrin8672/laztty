@@ -56,6 +56,7 @@ struct CallBudget {
 }
 
 pub(super) struct State {
+    pub media: laztty_render::UiMedia,
     pub loading: bool,
     pub config: ConfigBuilder,
     pub actions: Vec<Action>,
@@ -147,6 +148,7 @@ impl State {
     pub(super) fn new() -> Self {
         Self {
             loading: true,
+            media: Default::default(),
             config: ConfigBuilder::default(),
             actions: Vec::new(),
             call_actions: Vec::new(),
@@ -720,7 +722,7 @@ fn set_cursor_color(ctx: &HostCtx<'_>, args: DirectArgs<'_>) -> Result<Action, S
 
 fn register_actions(ctx: &mut HostCtx<'_>, object: Val, state: &Rc<RefCell<State>>) {
     type SimpleAction = (&'static str, fn() -> Action);
-    let simple: [SimpleAction; 18] = [
+    let simple: [SimpleAction; 21] = [
         ("showLauncher", || Action::ShowLauncher),
         ("search", || Action::Search),
         ("clearScrollback", || Action::ClearScrollback),
@@ -735,6 +737,9 @@ fn register_actions(ctx: &mut HostCtx<'_>, object: Val, state: &Rc<RefCell<State
         ("minimizeWindow", || Action::MinimizeWindow),
         ("toggleMaximizeWindow", || Action::ToggleMaximizeWindow),
         ("toggleFullScreen", || Action::ToggleFullScreen),
+        ("openSidebar", || Action::SetSidebarOpen(Some(true))),
+        ("closeSidebar", || Action::SetSidebarOpen(Some(false))),
+        ("toggleSidebar", || Action::SetSidebarOpen(None)),
         ("toggleBackdrop", || Action::ToggleBackdrop),
         ("increaseFontSize", || Action::IncreaseFontSize),
         ("decreaseFontSize", || Action::DecreaseFontSize),

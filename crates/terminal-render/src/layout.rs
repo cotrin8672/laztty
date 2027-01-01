@@ -46,11 +46,26 @@ impl Renderer {
     /// Widest tab sidebar, in cells.
     pub fn set_sidebar_columns(&mut self, cols: u16) {
         self.sidebar_cols = cols;
+        self.sidebar_open = cols != 0;
+    }
+
+    /// Requested visibility, independent of automatic hiding in narrow windows.
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    /// Keep the resized width for the next time the sidebar opens.
+    pub fn set_sidebar_open(&mut self, open: bool) -> bool {
+        if self.sidebar_cols == 0 || self.sidebar_open == open {
+            return false;
+        }
+        self.sidebar_open = open;
+        true
     }
 
     /// Widen or narrow the displayed sidebar by `delta` columns.
     pub fn adjust_sidebar(&mut self, delta: i32, client_width: u32) -> bool {
-        if self.sidebar_cols == 0 {
+        if !self.sidebar_open {
             return false;
         }
         let shown = match self.sidebar_columns_for(client_width) {
@@ -63,7 +78,7 @@ impl Renderer {
     /// Resize the sidebar to `cols`, within what `client_width` allows, and
     /// report whether the displayed width changed.
     pub fn resize_sidebar(&mut self, cols: i32, client_width: u32) -> bool {
-        if self.sidebar_cols == 0 {
+        if !self.sidebar_open {
             return false;
         }
         let before = self.sidebar_columns_for(client_width);
@@ -76,7 +91,7 @@ impl Renderer {
     /// width until the window can no longer hold both it and the terminal.
     pub fn sidebar_columns_for(&self, client_width: u32) -> u16 {
         let configured = u32::from(self.sidebar_cols);
-        if configured == 0 {
+        if !self.sidebar_open {
             return 0;
         }
         let cw = self.cell_size().0.max(1);
@@ -168,9 +183,29 @@ mod sidebar_tests {
     }
 
     #[test]
+    fn sidebar_visibility_preserves_resized_width_in_narrow_windows() {
+        let mut renderer = Renderer::new_offscreen(800, 600, 96, 1.0, 11.0).unwrap();
+        renderer.set_sidebar_columns(18);
+        assert!(renderer.adjust_sidebar(2, 1600));
+        assert_eq!(renderer.sidebar_columns_for(100), 0);
+        assert!(renderer.sidebar_open());
+        assert!(renderer.set_sidebar_open(false));
+        assert!(!renderer.set_sidebar_open(false));
+        assert_eq!(renderer.sidebar_width_for(1600), 0);
+        assert!(!renderer.adjust_sidebar(4, 1600));
+        assert!(renderer.set_sidebar_open(true));
+        assert!(!renderer.set_sidebar_open(true));
+        assert_eq!(renderer.sidebar_columns_for(1600), 20);
+        assert!(renderer.set_sidebar_open(false));
+        renderer.set_sidebar_columns(18);
+        assert_eq!(renderer.sidebar_columns_for(1600), 18);
+    }
+
+    #[test]
     fn sidebar_disabled_reports_zero_and_ignores_resizing() {
         let mut renderer = Renderer::new_offscreen(800, 600, 96, 1.0, 11.0).unwrap();
         renderer.set_sidebar_columns(0);
+        assert!(!renderer.set_sidebar_open(true));
         assert_eq!(renderer.sidebar_columns_for(1600), 0);
         assert_eq!(renderer.sidebar_width_for(1600), 0);
         assert!(!renderer.adjust_sidebar(4, 1600));

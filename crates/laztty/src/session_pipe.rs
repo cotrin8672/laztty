@@ -71,6 +71,22 @@ pub(crate) enum Scope {
     SshShare,
 }
 
+impl Scope {
+    pub(crate) fn environment_name(self) -> &'static str {
+        match self {
+            Self::Logon => "logon",
+            Self::SshShare => "ssh-share",
+        }
+    }
+
+    #[cfg(feature = "client")]
+    pub(crate) fn from_environment_name(name: &str) -> Option<Self> {
+        [Self::Logon, Self::SshShare]
+            .into_iter()
+            .find(|scope| scope.environment_name() == name)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ServerNotRunning {
     #[error("the local session server is not running")]

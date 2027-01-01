@@ -91,6 +91,7 @@ struct Live {
 }
 
 pub(super) struct Services {
+    pub scope: crate::session_pipe::Scope,
     pub resume: super::resume::Policy,
     pub clipboard: Clipboard,
 }
@@ -127,6 +128,7 @@ impl Session {
             clipboard.clone(),
             dnd.clone(),
             resume.clone(),
+            services.scope,
         )?;
         let mux = if let Some(layout) = layout {
             // Construct the whole layout before starting any visible shell.
@@ -230,8 +232,19 @@ impl Session {
         let live = guard.as_mut().context("session has ended")?;
         let reply = live.control(operation)?;
         if matches!(
+            reply,
+            ControlReply::Closed {
+                session_ended: true
+            }
+        ) {
+            self.finish_close(guard)?;
+            return Ok(reply);
+        }
+        if matches!(
             &reply,
-            ControlReply::Created { .. }
+            ControlReply::Closed { .. }
+                | ControlReply::Activated { moved: true }
+                | ControlReply::Created { .. }
                 | ControlReply::Focused { moved: true }
                 | ControlReply::Resized { resized: true }
         ) {
@@ -242,25 +255,73 @@ impl Session {
             {
                 window.notify();
             }
-            self.save_layout(guard, matches!(reply, ControlReply::Created { .. }))?;
+            self.save_layout(
+                guard,
+                matches!(
+                    reply,
+                    ControlReply::Created { .. } | ControlReply::Closed { .. }
+                ),
+            )?;
         }
         Ok(reply)
     }
 
     pub fn attach(&self, id: u64, supports_recovery: bool, host_desktop: bool) -> Result<()> {
+        self.attach_view(id, supports_recovery, host_desktop, None, None)
+    }
+
+    pub(super) fn attach_view(
+        &self,
+        id: u64,
+        supports_recovery: bool,
+        host_desktop: bool,
+        remote: Option<super::RemoteView>,
+        preferred: Option<u64>,
+    ) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let mut view = View::new(live.last, live.geometry, host_desktop);
+        let old = remote.as_ref().and_then(|next| {
+            live.views.iter().find_map(|(&id, v)| {
+                let r = v.remote.as_ref()?;
+                (r.window == next.window).then_some((id, r.attempt, r.cancel.clone()))
+            })
+        });
+        if let Some((_, attempt, _)) = &old {
+            ensure!(
+                remote.as_ref().is_some_and(|r| r.attempt > *attempt),
+                "obsolete window attempt"
+            );
+        }
+        let location = preferred
+            .and_then(|pane| {
+                live.mux
+                    .tab_for_pane(pane)
+                    .map(|tab| Location { tab, pane })
+            })
+            .unwrap_or(live.last);
+        let mut view = View::new(location, live.geometry, host_desktop);
+        view.remote = remote;
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
+        if let Some((old_id, _, _)) = &old {
+            if live.size_owner == Some(*old_id) {
+                live.size_owner = Some(id);
+            }
+            Self::detach_view(live, *old_id);
+        }
         self.dnd.attach(id);
         live.launch.notify_ready();
         live.request_visible();
+        drop(guard);
+        if let Some((old_id, _, cancel)) = old {
+            self.dnd.detach(old_id);
+            cancel();
+        }
         Ok(())
     }
 
@@ -276,6 +337,13 @@ impl Session {
         self.dnd.detach(id);
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
+        Self::detach_view(live, id);
+    }
+
+    fn detach_view(live: &mut Live, id: u64) {
+        if !live.views.contains_key(&id) {
+            return;
+        }
         live.clipboard.detach(id);
         live.launch.surfaces.detach(id);
         live.launch.notify_ready();
@@ -305,7 +373,11 @@ impl Session {
 
     pub fn subscribe_webviews(&self, id: u64, push: super::window::PushSink) -> Result<()> {
         let mut guard = self.lock_live();
-        let live = guard.as_mut().context("session has ended")?;
+        // The session can finish between Attach and StartWindow. Keep the
+        // transport alive so the first poll can deliver the normal Ended reply.
+        let Some(live) = guard.as_mut() else {
+            return Ok(());
+        };
         let view = live.views.get_mut(&id).context("attachment has ended")?;
         live.launch.surfaces.subscribe(id, push);
         view.changed();
@@ -547,8 +619,19 @@ impl Live {
                 .user_vars
                 .extend(view.shell_event_filter.user_vars.iter().cloned());
             filter.command_finished |= view.shell_event_filter.command_finished;
+            filter.desktop_notifications |= view.shell_event_filter.desktop_notifications;
         }
         self.launch.watch_shell_events(filter);
+    }
+
+    fn shell_event_view(&self, event: &PaneEvent) -> Option<u64> {
+        if !matches!(
+            event.event,
+            laztty_terminal_api::ShellEvent::DesktopNotification { .. }
+        ) {
+            return self.focused_view(event.pane_id);
+        }
+        super::view::notification_recipient(&self.views, event.pane_id)
     }
 
     fn collect_shell_events(&mut self) -> Vec<u64> {
@@ -559,7 +642,7 @@ impl Live {
             .try_iter()
             .take(SHELL_EVENT_QUEUE_CAPACITY)
         {
-            if let Some(id) = self.focused_view(event.pane_id)
+            if let Some(id) = self.shell_event_view(&event)
                 && let Some(view) = self.views.get_mut(&id)
                 && view.shell_event_filter.accepts(&event.event)
                 && view.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY

@@ -338,6 +338,7 @@ fn splitting_uses_a_restored_directory_distinct_from_the_recovery_directory() {
     ] {
         let ControlReply::Created { pane_id, .. } = session
             .control(Control::Split {
+                select: false,
                 pane_id: 0,
                 direction: Direction::Below,
                 cwd,
@@ -448,6 +449,7 @@ fn missing_dormant_directory_only_falls_back_for_implicit_working_directories() 
     let session = h.server.get(NAME).unwrap();
     let split = |cwd| {
         session.control(Control::Split {
+            select: false,
             pane_id: 0,
             direction: Direction::Right,
             cwd,
@@ -484,6 +486,7 @@ fn running_panes_keep_the_original_error_when_their_start_directory_disappears()
     let session = h.server.get(NAME).unwrap();
     let ControlReply::Created { pane_id, .. } = session
         .control(Control::Split {
+            select: false,
             pane_id: 0,
             direction: Direction::Below,
             cwd: Some(start.path().to_string_lossy().into_owned()),
@@ -505,6 +508,7 @@ fn running_panes_keep_the_original_error_when_their_start_directory_disappears()
     });
     start.close().unwrap();
     let result = session.control(Control::Split {
+        select: false,
         pane_id,
         direction: Direction::Right,
         cwd: None,
@@ -534,6 +538,7 @@ fn restored_ssh_placeholder_resizes_and_splits_into_a_local_shell() {
     let ControlReply::Created { pane_id, .. } = owner
         .session
         .control(Control::Split {
+            select: false,
             pane_id: 2,
             direction: Direction::Right,
             cwd: None,

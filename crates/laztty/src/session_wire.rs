@@ -55,8 +55,9 @@ pub struct Launch {
     pub argv: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_resume: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub resume_rules: Vec<ProgramRule>,
+    /// Resume verified candidates after a clean shutdown without asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<SshHost>,
     pub default_command: Vec<String>,
@@ -73,20 +74,6 @@ pub struct Launch {
     pub shell_env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<LaunchStyle>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProgramRule {
-    pub image: String,
-    pub cwd_under: String,
-    pub args: Vec<ProgramArgument>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProgramArgument {
-    Literal(String),
-    Uuid,
 }
 
 pub(crate) fn validate_shell_env(env: &BTreeMap<String, String>) -> anyhow::Result<()> {
@@ -192,7 +179,34 @@ pub(crate) fn command_name(name: &str) -> &str {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct RemoteAttach {
+    pub name: String,
+    pub expected_id: Option<String>,
+    pub preferred_pane: Option<u64>,
+    pub window: [u8; 16],
+    pub attempt: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct QuicOffer {
+    pub addr: std::net::SocketAddr,
+    pub certificate: Vec<u8>,
+    pub session_id: String,
+    pub token: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum Request {
+    CreateShared {
+        name: String,
+        launch: Launch,
+        listen: std::net::SocketAddr,
+    },
+    PrepareQuic {
+        name: String,
+        expected_id: Option<String>,
+    },
+    AttachRemote(RemoteAttach),
     /// First message on a dedicated local hook connection, never a view request.
     ShellJob {
         id: String,
@@ -232,6 +246,10 @@ pub enum Request {
     },
     /// Window clients process each received view before acknowledging it here.
     /// Resync still acknowledges image-cache receipt, but requests full cells.
+    PollImages {
+        after: u64,
+        keys: Vec<crate::session_frame::ImageId>,
+    },
     PollCells {
         after: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -292,6 +310,8 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    QuicOffer(Option<QuicOffer>),
+    RetryQuic,
     Hello {
         version: u32,
         server_pid: u32,
@@ -324,11 +344,19 @@ pub enum Control {
     Split {
         pane_id: u64,
         direction: Direction,
+        #[serde(default)]
+        select: bool,
         cwd: Option<String>,
         #[serde(default)]
         argv: Vec<String>,
     },
     NewTab {
+        #[serde(default)]
+        source_pane: Option<u64>,
+        #[serde(default)]
+        select: bool,
+        #[serde(default)]
+        ssh_host: Option<SshHost>,
         cwd: Option<String>,
         #[serde(default)]
         argv: Vec<String>,
@@ -342,6 +370,31 @@ pub enum Control {
         direction: Direction,
         cells: i32,
     },
+    ActivateTab {
+        pane_id: u64,
+        tab_id: u64,
+    },
+    ActivateTabRelative {
+        pane_id: u64,
+        offset: i32,
+    },
+    ClosePane {
+        pane_id: u64,
+    },
+    CloseTab {
+        pane_id: u64,
+    },
+    ClearScrollback {
+        pane_id: u64,
+    },
+    SendText {
+        pane_id: u64,
+        text: String,
+    },
+    GetText {
+        pane_id: u64,
+        lines: Option<u32>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -351,6 +404,11 @@ pub enum ControlReply {
     Created { tab_id: u64, pane_id: u64 },
     Focused { moved: bool },
     Resized { resized: bool },
+    Activated { moved: bool },
+    Closed { session_ended: bool },
+    Cleared {},
+    Sent {},
+    Text { text: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -366,6 +424,9 @@ pub struct PaneInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProgramAction {
     Resume,
+    /// The configured resume function chose `"auto"`. The server runs the
+    /// candidate only when it passes the same gate as `resume: "auto"`.
+    Automatic,
     Shell,
     Cancel,
 }
@@ -447,6 +508,8 @@ pub struct PaneEvent {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct ShellEventFilter {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_notifications: bool,
     #[serde(default)]
     pub user_vars: BTreeSet<String>,
     #[serde(default)]
@@ -465,12 +528,13 @@ impl ShellEventFilter {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.user_vars.is_empty() && !self.command_finished
+        self.user_vars.is_empty() && !self.command_finished && !self.desktop_notifications
     }
 
     #[cfg(feature = "server")]
     pub fn accepts(&self, event: &ShellEvent) -> bool {
         match event {
+            ShellEvent::DesktopNotification { .. } => self.desktop_notifications,
             ShellEvent::UserVarSet { name, .. } => {
                 self.user_vars.contains(name) || self.user_vars.contains("*")
             }
@@ -487,9 +551,10 @@ pub struct WheelScroll {
     pub serial: Option<u64>,
 }
 
-pub(crate) const NAMED_PANE_ENV: [&str; 4] = [
+pub(crate) const NAMED_PANE_ENV: [&str; 5] = [
     "LAZTTY_EXE",
     "LAZTTY_SESSION",
     "LAZTTY_SESSION_ID",
     "LAZTTY_PANE_ID",
+    "LAZTTY_SESSION_SCOPE",
 ];

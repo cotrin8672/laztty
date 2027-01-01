@@ -1,98 +1,7 @@
 use super::*;
-use crate::PaneFrame;
-
-// No terminal process, tab implementation or WebView is needed to reconstruct cells.
-type Snapshot = crate::Snapshot<(), serde_json::Value, ()>;
+use crate::frame::test_support::delta::*;
 
 mod sequences;
-
-fn grid(cols: u16, rows: u16) -> Frame {
-    let mut f = frame();
-    f.cols = cols;
-    f.rows = rows;
-    f.cells = Arc::new(
-        (0..usize::from(cols) * usize::from(rows))
-            .map(|i| {
-                let mut cell = f.cells[2].clone();
-                // Numbered rows ensure movement changes the cell positions.
-                let row = i / usize::from(cols);
-                let col = i % usize::from(cols);
-                cell.text = format!("{row:03}")
-                    .chars()
-                    .nth(col % 3)
-                    .unwrap()
-                    .to_string()
-                    .into();
-                cell
-            })
-            .collect(),
-    );
-    f.selection.clear();
-    f.input_position = Some((0, 0));
-    f.cursor.as_mut().unwrap().col = 0;
-    f.cursor.as_mut().unwrap().row = 0;
-    f.preceding = None;
-    f.scroll_fraction = 0.;
-    f.images.clear();
-    f.webviews.clear();
-    f.next_image_frame = None;
-    f
-}
-
-fn wire_frame(f: &Frame, previous: Option<(&EncodedCells, u64)>) -> WireFrame {
-    let mut value = WireFrame::encode_for_view(
-        f,
-        &mut 0,
-        previous.map(|(cells, _)| cells),
-        None,
-        &mut Vec::new(),
-        previous.map(|(_, rev)| rev),
-    )
-    .unwrap();
-    value.cache_cells = true;
-    value
-}
-
-fn base(f: &Frame) -> EncodedCells {
-    let mut budget = CELL_CACHE_BYTES;
-    wire_frame(f, None)
-        .cache_encoded_cells(f.clone(), None, &mut budget)
-        .unwrap()
-}
-
-fn view(revision: u64, frames: Vec<WireFrame>) -> Snapshot {
-    let mut x = 0;
-    let height = frames[0].rows;
-    let panes = frames
-        .into_iter()
-        .enumerate()
-        .map(|(i, frame)| {
-            let rect = [x, 0, frame.cols, frame.rows];
-            x += frame.cols;
-            PaneFrame {
-                id: i as u64 + 1,
-                rect,
-                frame,
-                history_rows: 400,
-                screen_revision: Some(revision),
-            }
-        })
-        .collect();
-    Snapshot {
-        surfaces: vec![],
-        revision,
-        layout_revision: 31,
-        grid: (x, height),
-        active: 1,
-        tab: 0,
-        tabs: 1,
-        labels: vec![json!({"directory": "", "program": "", "program_status": null})],
-        panes,
-        dormant: vec![],
-        scroll_ack: None,
-        shell_events: vec![],
-    }
-}
 
 fn measure_wire(snapshot: &Snapshot) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -170,10 +79,10 @@ fn scroll_patches_each_direction_plus_overscan_and_metadata() {
         });
         content.scroll_fraction = 0.2;
         let mut rx = ReceivedCells::default();
-        receive(
+        let initial = frames(receive(
             &mut rx,
             &measure_wire(&view(5, vec![wire_frame(&content, None)])),
-        );
+        ));
         let prior = base(&content);
         if left {
             content.cells_mut().rotate_left(24);
@@ -188,6 +97,14 @@ fn scroll_patches_each_direction_plus_overscan_and_metadata() {
         assert_eq!(patch["cell_delta"]["shift"], if left { 1 } else { -1 });
         assert_eq!(patch["cell_delta"]["rows"].as_array().unwrap().len(), 2);
         let output = frames(receive(&mut rx, &measure_wire(&view(6, vec![delta]))));
+        let rows = output[0].row_delta.as_ref().unwrap();
+        assert!(rows.connects(
+            &Arc::downgrade(&initial[0].cells),
+            &Arc::downgrade(&output[0].cells),
+            (24, 36)
+        ));
+        assert_eq!(rows.source(15), Some(if left { 16 } else { 14 }));
+        assert_eq!(rows.source(if left { 35 } else { 0 }), None);
         assert_eq!(output[0].cells, content.cells);
         assert_eq!(output[0].selection, content.selection);
         assert_eq!(output[0].input_position, content.input_position);

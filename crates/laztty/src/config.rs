@@ -18,8 +18,8 @@ pub use self::keymap::{KeyMap, KeyTableActivation};
 pub(crate) use self::keymap::{PrintableShortcut, Shortcut};
 pub(crate) use self::keymap::{chord_pressed, direct_over_webview, page_prefix};
 pub(crate) use self::script::{
-    KeyResult, PollOutcome, ResumeReview, ScriptPane, ScriptProgress, ScriptTab, ScriptView,
-    ShellHandlers,
+    KeyResult, PollOutcome, ResumeChoice, ResumeReview, ScriptPane, ScriptProgress, ScriptTab,
+    ScriptView, ShellHandlers,
 };
 pub(crate) use crate::color::parse_rgb;
 
@@ -139,10 +139,12 @@ impl CursorStyle {
     }
 }
 
+/// `shell.resume`. `auto` implies `enabled`; a resume function keeps `auto`
+/// off and decides each candidate in the recovering window.
 #[derive(Default)]
 pub struct ProgramResume {
     pub enabled: bool,
-    pub rules: Vec<crate::session_wire::ProgramRule>,
+    pub auto: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -197,6 +199,8 @@ pub enum Action {
     AdjustPaneSize(Direction, u16),
     /// Widen (positive) or narrow (negative) this window's tab sidebar by columns.
     AdjustSidebarWidth(i16),
+    /// None toggles the requested state.
+    SetSidebarOpen(Option<bool>),
     ActivateTabRelative(i32),
     ActivateTab(isize),
     ActivateTabById(u64),
@@ -244,8 +248,10 @@ pub fn default_path() -> Option<PathBuf> {
 
 pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
+pub(crate) type ConfigFiles = Vec<(PathBuf, Vec<u8>)>;
+
 pub(crate) struct ConfigEvaluation {
-    pub(crate) result: Result<(Config, Vec<(PathBuf, String)>)>,
+    pub(crate) result: Result<(Config, ConfigFiles)>,
     pub(crate) watch_paths: Vec<PathBuf>,
 }
 
@@ -286,14 +292,17 @@ pub(crate) fn evaluate_with_files(path: &Path, source: &str) -> ConfigEvaluation
     if source.trim().is_empty() {
         let file = script::load::entry_watch_path(path);
         return ConfigEvaluation {
-            result: Ok((Config::default(), vec![(file.clone(), raw_source)])),
+            result: Ok((
+                Config::default(),
+                vec![(file.clone(), raw_source.into_bytes())],
+            )),
             watch_paths: vec![file],
         };
     }
     let (result, watch_paths) = script::evaluate(path, source);
     let result = result.map(|(cfg, mut files)| {
         if let Some(entry) = files.first_mut() {
-            entry.1 = raw_source;
+            entry.1 = raw_source.into_bytes();
         }
         (cfg, files)
     });

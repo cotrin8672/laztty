@@ -80,6 +80,7 @@ impl Drop for WindowDispatch {
     fn drop(&mut self) {
         drop(self.file_drop_target.get_mut().take());
         if let Ok(hwnd) = hwnd(&self.window) {
+            super::notification::remove(hwnd);
             // SAFETY: `hwnd` is live; removing our property and subclass before `self` drops prevents dangling `reference`.
             unsafe {
                 RemovePropW(hwnd, NON_RUDE_WINDOW);

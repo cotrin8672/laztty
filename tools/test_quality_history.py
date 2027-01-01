@@ -99,6 +99,7 @@ class QualityHistory(unittest.TestCase):
         self.assertEqual(details["loom-and-fuzz"]["steps"], {
             "Corpus": None, "Loom": "success", "fuzz · grid_placement": "failure",
             "fuzz · apc_stream": "skipped", "fuzz · orzma_wire / orzma_deflate": None, "fuzz · resume_stream": None, "fuzz · pane_navigation": None,
+            "fuzz · session_wire": None,
         })
 
     def test_pending_schedule_is_not_reported_as_never_run(self):
@@ -115,6 +116,7 @@ class QualityHistory(unittest.TestCase):
             ("Fuzz Orzma APC control headers and compressed documents", "success"),
             ("Vary OSC 7577 read boundaries alongside normal terminal output", "failure"),
             ("Compare pane navigation with a cell grid after layout and focus changes", "skipped"),
+            ("Exercise session deltas, recovery and image caches over both codecs", "skipped"),
         ]
         jobs = {"jobs": [
             {"name": "address-sanitizer", "id": 12, "conclusion": "success", "steps": [
@@ -131,6 +133,7 @@ class QualityHistory(unittest.TestCase):
             "fuzz · apc_stream": "success", "fuzz · orzma_wire / orzma_deflate": "success",
             "fuzz · resume_stream": "failure",
             "fuzz · pane_navigation": "skipped",
+            "fuzz · session_wire": "skipped",
         }})
 
     def test_previous_corpus_names_do_not_invent_resume_fuzz_results(self):
@@ -154,14 +157,14 @@ class QualityHistory(unittest.TestCase):
             for step in checks.values():
                 self.assertIn(f"- name: {step}\n", job)
 
-    def test_runtime_replay_and_failure_artifacts_cover_all_four_targets(self):
+    def test_runtime_replay_and_failure_artifacts_cover_all_replayed_targets(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/runtime-quality.yml"
         source = workflow.read_text(encoding="utf-8")
         job = source.split("\n  loom-and-fuzz:\n", 1)[1].split("\n\n  ", 1)[0]
         replay = job.split(f"- name: {history.RUNTIME_CORPUS_STEP}\n", 1)[1].split("\n      - ", 1)[0]
         upload = job.split("- uses: actions/upload-artifact@", 1)[1]
         targets = {"grid_placement": "grid_fuzz", "apc_stream": "apc_fuzz",
-                   "resume_stream": "resume_fuzz", "pane_navigation": "navigation_fuzz"}
+                   "resume_stream": "resume_fuzz", "pane_navigation": "navigation_fuzz", "session_wire": "wire_fuzz"}
         guard = next(line.strip() for line in replay.splitlines() if line.strip().startswith("for test in "))
         self.assertCountEqual(guard.removeprefix("for test in ").removesuffix("; do").split(),
                               [f"replays_{target}_corpus" for target in targets])

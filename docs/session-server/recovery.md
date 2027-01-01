@@ -2,7 +2,7 @@
 
 ## PR 8 の分割案
 
-通常起動でもサーバーがセッションに名前を付ける。稼働中は `laztty session attach NAME` で同じ子に接続し、サーバー停止後は `laztty session recover --list` で名前を調べて[保存した配置を復旧](workspace-store.md#復旧の入口)する。[アプリの再開](osc7577.md#再開の判断)は既定で `off`。復旧時の `ask` は個別に確認し、`allowlist` は正常停止などの条件を満たして規則に一致した場合だけ確認を省略する。
+通常起動でもサーバーがセッションに名前を付ける。稼働中は `laztty session attach NAME` で同じ子に接続し、サーバー停止後は `laztty session recover --list` で名前を調べて[保存した配置を復旧](workspace-store.md#復旧の入口)する。[アプリの再開](osc7577.md#再開の判断)は既定で `off`。復旧時の `ask` は個別に確認し、`auto`（または関数の `"auto"`）は正常停止などの条件を満たす候補だけ確認を省略する。
 
 **利用者の操作。** `laztty session new work` でタブを二つ作り、一方を分割して Neovim を使う。GUI だけ閉じたら、従来の `session attach work` で未保存の編集を含め同じ PID に戻る。PC 再起動後は `session recover work` で位置と作業場所を戻し、画面上で選んだペインだけアプリが保存したセッションを開く。プロセスのメモリ、未保存バッファ、履歴、フォームの復元は保証しない。
 

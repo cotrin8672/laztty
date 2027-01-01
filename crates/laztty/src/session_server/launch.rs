@@ -76,7 +76,8 @@ impl Geometry {
 
 pub(super) struct SpawnContext {
     launcher: Arc<Launcher>,
-    pub rules: Vec<crate::session_wire::ProgramRule>,
+    /// `resume: "auto"`: resume verified candidates without a review.
+    pub auto: bool,
     pub default_command: Vec<String>,
     pub directory: PathBuf,
     pub shell_events: mpsc::Receiver<PaneEvent>,
@@ -139,6 +140,7 @@ impl SpawnContext {
         clipboard: Clipboard,
         dnd: DndOutbox,
         resume: Arc<super::resume::Policy>,
+        scope: crate::session_pipe::Scope,
     ) -> Result<(Self, Vec<String>, Geometry)> {
         let geometry = Geometry::new(launch.grid, launch.cell_px)?;
         launch.terminal_settings.validate()?;
@@ -146,6 +148,10 @@ impl SpawnContext {
         let mut env = environment(launch.env)?;
         env.push(("LAZTTY_SESSION".into(), wake.key().name.to_string()));
         env.push(("LAZTTY_SESSION_ID".into(), id.into()));
+        env.push((
+            "LAZTTY_SESSION_SCOPE".into(),
+            scope.environment_name().into(),
+        ));
         if let Some(executable) =
             crate::session_pipe::role_path(crate::session_pipe::Role::Client)?.to_str()
         {
@@ -154,7 +160,7 @@ impl SpawnContext {
         let (shell_event_input, shell_events) = mpsc::sync_channel(SHELL_EVENT_QUEUE_CAPACITY);
         Ok((
             Self {
-                rules: launch.resume_rules,
+                auto: launch.program_resume && launch.resume_auto,
                 launcher: Arc::new(Launcher {
                     #[cfg(test)]
                     panic_next_shell: Default::default(),
@@ -589,6 +595,7 @@ mod tests {
             "laztty_session",
             "laztty_session_id",
             "laztty_pane_id",
+            "laztty_session_scope",
             "oSc7577_ToKeN",
         ]
         .into_iter()

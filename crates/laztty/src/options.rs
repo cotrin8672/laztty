@@ -30,7 +30,8 @@ pub struct Options {
     pub shell_env: std::collections::BTreeMap<String, String>,
     pub terminal_settings: laztty_terminal_api::TerminalSettings,
     pub program_resume: bool,
-    pub resume_rules: Vec<crate::session_wire::ProgramRule>,
+    /// `shell.resume: "auto"`.
+    pub resume_auto: bool,
     pub cwd: PathBuf,
     pub window_args: Vec<String>,
     pub launch_menu: Vec<config::LaunchCommand>,
@@ -53,7 +54,7 @@ pub struct Options {
     pub palette: Palette,
     pub config_path: Option<PathBuf>,
     pub config_text: Option<String>,
-    config_files: Vec<(PathBuf, String)>,
+    config_files: config::ConfigFiles,
     /// Watched paths that are symbolic links (or pass through one) to a file
     /// in `config_files`, with the file each led to when loaded.
     config_links: Vec<(PathBuf, PathBuf)>,
@@ -259,7 +260,7 @@ impl Options {
             shell_env: cfg.shell_env,
             terminal_settings: cfg.terminal_settings,
             program_resume: cfg.program_resume.enabled,
-            resume_rules: cfg.program_resume.rules,
+            resume_auto: cfg.program_resume.auto,
             cwd,
             window_args,
             launch_menu: cfg.launch_menu,
@@ -345,7 +346,7 @@ impl Options {
             });
             return links_unchanged
                 && self.config_files.iter().all(|(file, expected)| {
-                    std::fs::read_to_string(file).is_ok_and(|actual| &actual == expected)
+                    std::fs::read(file).is_ok_and(|actual| &actual == expected)
                 });
         }
         match std::fs::read_to_string(path) {
@@ -394,7 +395,7 @@ struct ConfigSelection {
     legacy_lua: bool,
 }
 
-fn linked_config_files(watch: &[PathBuf], files: &[(PathBuf, String)]) -> Vec<(PathBuf, PathBuf)> {
+fn linked_config_files(watch: &[PathBuf], files: &[(PathBuf, Vec<u8>)]) -> Vec<(PathBuf, PathBuf)> {
     use crate::watch::{normalize_path, paths_equal};
     watch
         .iter()
@@ -472,7 +473,7 @@ fn select_config(
 struct LoadedConfig {
     config: config::Config,
     text: Option<String>,
-    files: Vec<(PathBuf, String)>,
+    files: config::ConfigFiles,
 }
 
 fn load_config(

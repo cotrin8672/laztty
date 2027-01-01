@@ -14,6 +14,11 @@ on:
       - 'crates/laztty/src/session_pipe/build.rs'
       - 'tools/release_version.py'
       - 'tools/stage_split_release.py'
+      - 'tools/release_candidate.py'
+      - 'tools/release_tag.py'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/scoop-autoupdate.yml'
+      - 'packaging/scoop/laztty.json'
 
 permissions:
   contents: read

@@ -4,7 +4,7 @@ import io
 import json
 import struct
 
-VERSION = 3
+VERSION = 4
 HEADER = struct.Struct("<I")
 MAX_MESSAGE = 64 << 20
 MAX_VIEW = MAX_MESSAGE + (256 << 20)

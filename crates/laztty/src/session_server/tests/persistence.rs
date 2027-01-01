@@ -73,6 +73,7 @@ fn control_split_commits_immediately_and_adjust_persists_without_blocking() {
     let session = h.server.get(NAME).unwrap();
     let ControlReply::Created { pane_id, .. } = session
         .control(Control::Split {
+            select: false,
             pane_id: original,
             direction: Direction::Right,
             cwd: None,
@@ -325,6 +326,7 @@ fn close_after_an_interrupted_writer_commits_the_deletion() {
     session.panic_next_save(true);
     let error = session
         .control(Control::Split {
+            select: false,
             pane_id: h.snapshot(&mut view).active,
             direction: Direction::Right,
             cwd: None,
@@ -489,6 +491,7 @@ fn failed_structural_save_is_retried_even_without_another_edit() {
         .get(NAME)
         .unwrap()
         .control(Control::Split {
+            select: false,
             pane_id: pane,
             direction: Direction::Right,
             cwd: None,
@@ -604,6 +607,7 @@ fn control_resize_then_focus_and_partial_child_exit_each_reach_disk_without_foll
     let session = h.server.get(NAME).unwrap();
     let ControlReply::Created { pane_id, .. } = session
         .control(Control::Split {
+            select: false,
             pane_id: original,
             direction: Direction::Right,
             cwd: None,

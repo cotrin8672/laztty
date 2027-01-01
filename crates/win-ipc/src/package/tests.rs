@@ -1,10 +1,7 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 
-include!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/fixtures/split-runtime-v1.rs"
-));
+include!("../../../../tests/fixtures/split-runtime-v1.rs");
 
 fn signed(json: &str) -> Result<VerifiedManifest> {
     let key = SigningKey::from_bytes(&[77; 32]);

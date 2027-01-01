@@ -55,6 +55,8 @@ mod session_client;
 mod session_frame;
 #[cfg(windows)]
 mod session_pipe;
+#[cfg(windows)]
+mod session_quic;
 #[cfg(all(windows, feature = "server"))]
 mod session_server;
 #[cfg(all(windows, feature = "client"))]

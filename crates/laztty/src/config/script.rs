@@ -16,6 +16,7 @@ use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
 mod budget;
+mod elements;
 mod exec;
 mod keys;
 pub(super) mod load;
@@ -84,6 +85,18 @@ pub(crate) struct SidebarRenderOutcome {
     pub error: Option<String>,
     pub fatal: bool,
     pub scroll: Option<String>,
+}
+
+/// What a `shell.resume` function chose for one candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResumeChoice {
+    /// Show the review (also for errors, timeouts and any other value).
+    Ask,
+    /// Open the normal shell and discard the candidate.
+    Skip,
+    /// Resume without the review. The server runs it only after the same
+    /// checks as `resume: "auto"`; otherwise the window shows the review.
+    Auto,
 }
 
 /// Lives only in the window opened by `session recover`, not in a session or its wire format.
@@ -359,6 +372,8 @@ impl Runtime {
         })?;
         let pane = self.pane_data(event.pane_id, user_vars);
         let (registrations, data) = match &event.event {
+            // The window shows these itself; scripts do not subscribe to them.
+            ShellEvent::DesktopNotification { .. } => return Ok((Vec::new(), false)),
             ShellEvent::UserVarSet { name, value } => {
                 let state = self.loaded.state.borrow();
                 let registrations: Vec<(u64, JsFn)> = state
@@ -528,14 +543,18 @@ impl Runtime {
         }
     }
 
-    fn resume(&self, data: &Data) -> std::result::Result<bool, ScriptError> {
+    fn resume(&self, data: &Data) -> std::result::Result<ResumeChoice, ScriptError> {
         let Some(func) = self.loaded.resume_callback.clone() else {
-            return Ok(false);
+            return Ok(ResumeChoice::Ask);
         };
         let guard = CallGuard::new(&self.loaded.state);
         let (value, _) = call_js(&self.loaded.script, &func, data, false)?;
         drop(guard);
-        Ok(matches!(value, Data::String(text) if text == "skip"))
+        Ok(match value {
+            Data::String(text) if text == "skip" => ResumeChoice::Skip,
+            Data::String(text) if text == "auto" => ResumeChoice::Auto,
+            _ => ResumeChoice::Ask,
+        })
     }
 }
 
@@ -581,6 +600,7 @@ impl ShellHandlers {
         let runtime = runtime.borrow();
         let state = runtime.loaded.state.borrow();
         ShellEventFilter {
+            desktop_notifications: false,
             user_vars: if state.events.user_var_changed.is_empty() {
                 BTreeSet::new()
             } else {
@@ -657,7 +677,15 @@ impl ShellHandlers {
         fatal
     }
 
+    #[cfg(test)]
     pub(crate) fn render_sidebar(&self) -> SidebarRenderOutcome {
+        self.render_sidebar_with_media(&Default::default())
+    }
+
+    pub(crate) fn render_sidebar_with_media(
+        &self,
+        media: &laztty_render::UiMedia,
+    ) -> SidebarRenderOutcome {
         let Some(runtime) = &self.0 else {
             return SidebarRenderOutcome {
                 el: None,
@@ -684,6 +712,11 @@ impl ShellHandlers {
                     scroll: None,
                 };
             };
+            runtime_ref
+                .loaded
+                .script
+                .set_reduced_motion(media.reduced_motion());
+            runtime_ref.loaded.state.borrow_mut().media = media.clone();
             runtime_ref.loaded.state.borrow_mut().clear_pending_scroll();
             let _guard = CallGuard::new(&runtime_ref.loaded.state);
             runtime_ref
@@ -822,6 +855,7 @@ impl ShellHandlers {
             ShellEvent::CommandFinished { .. } => {
                 "TypeScript handler for command completion".to_owned()
             }
+            ShellEvent::DesktopNotification { .. } => "desktop notification".to_owned(),
         };
         self.dispatch_error_outcome(runtime, result, context)
     }
@@ -930,14 +964,16 @@ impl ResumeReview {
         }
     }
 
-    /// Never grants execution. Anything other than an explicit skip keeps the human review.
-    pub(crate) fn skips(&mut self, prompt: &ProgramPrompt) -> bool {
+    /// Calls the function once per pane, only for a candidate the server
+    /// marked eligible. Anything other than an explicit "skip" or "auto" keeps
+    /// the human review, and "auto" never grants execution by itself.
+    pub(crate) fn decide(&mut self, prompt: &ProgramPrompt) -> ResumeChoice {
         let already_reviewed = std::mem::replace(self.panes.entry(prompt.pane).or_default(), true);
         if already_reviewed || !prompt.policy_eligible || prompt.reason.is_some() {
-            return false;
+            return ResumeChoice::Ask;
         }
         let Some(image) = prompt.image.as_deref() else {
-            return false;
+            return ResumeChoice::Ask;
         };
         let mut candidate = BTreeMap::new();
         candidate.insert("executable".into(), Data::String(image.to_owned()));
@@ -960,19 +996,19 @@ impl ResumeReview {
         let runtime = &self.runtime;
         if let Err(error) = runtime.borrow_mut().rebuild() {
             tracing::warn!("rebuild configuration VM: {error:#}");
-            return false;
+            return ResumeChoice::Ask;
         }
         let result = {
             let runtime = runtime.borrow();
             runtime.resume(&data)
         };
         match result {
-            Ok(skip) => skip,
+            Ok(choice) => choice,
             Err(error) => {
                 if is_fatal(&error) {
                     runtime.borrow_mut().recover_after_failure();
                 }
-                false
+                ResumeChoice::Ask
             }
         }
     }
@@ -1195,7 +1231,8 @@ return (orig, runResult) => {
   const wrapProps = (obj) => {
     if (!obj || typeof obj !== "object") return obj;
     const hasPress = typeof obj.onPress === "function";
-    const hasHover = typeof obj.onHover === "function";
+    const hasMiddle = typeof obj.onMiddlePress === "function";
+    const callbacks = ["onHover", "onDrag", "onScroll", "onVisibleRows", "onLink"];
     const hasScroll = Object.prototype.hasOwnProperty.call(obj, "scrollIntoView");
     const align = obj.textAlign === "left" ? "start" : obj.textAlign === "right" ? "end" : obj.textAlign;
     if (hasScroll && obj.key !== undefined && obj.key !== null) {
@@ -1213,11 +1250,12 @@ return (orig, runResult) => {
         if (requested === keyText) requested = null;
       }
     }
-    if (!hasPress && !hasHover && !hasScroll && align === obj.textAlign) return obj;
+    if (!hasPress && !hasMiddle && !hasScroll && align === obj.textAlign && !callbacks.some(k => typeof obj[k] === "function")) return obj;
     const copy = {};
     for (const k in obj) copy[k] = obj[k];
     if (hasPress) copy.onPress = wrapPress(obj.onPress);
-    if (hasHover) copy.onHover = wrapHover(obj.onHover);
+    if (hasMiddle) copy.onMiddlePress = wrapPress(obj.onMiddlePress);
+    for (const k of callbacks) if (typeof obj[k] === "function") copy[k] = wrapHover(obj[k]);
     if (hasScroll) delete copy.scrollIntoView;
     if (align !== obj.textAlign) copy.textAlign = align;
     return copy;
@@ -1322,6 +1360,7 @@ fn evaluate_attempt(sources: Sources, slice: Duration) -> Attempt {
         .on_log(move |level, message| option_log.borrow_mut().emit(level, message))
         .setup(move |host| api::install_module(host, Rc::clone(&setup_state)))
         .start(|ctx, _, _| start_wrap_actions(ctx));
+    let options = elements::register(options, &state);
     let script = Script::with_options("laztty-config", sources, options);
     let error = script.error();
     let time_limit = state.borrow().config.time_limit();
@@ -1517,7 +1556,7 @@ fn build_loaded(
     }
 }
 
-type LoadedConfig = (Config, Vec<(PathBuf, String)>);
+type LoadedConfig = (Config, crate::config::ConfigFiles);
 
 pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<PathBuf>) {
     let (loaded_sources, watch) = load::load_sources_with_watch(path, source);

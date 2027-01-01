@@ -9,6 +9,7 @@ mod modal;
 mod palette;
 mod pointer;
 mod program;
+mod reconnect;
 mod scene;
 mod script;
 mod sidebar;
@@ -83,8 +84,10 @@ pub(crate) struct AttachedWindow {
     pub(crate) stacked_under_taskbar: Option<windows_sys::Win32::Foundation::HWND>,
     super_pressed: bool,
     client: WindowConnection,
+    link: Option<reconnect::Link>,
     options: Options,
     scene: Option<Scene>,
+    split_buffers: crate::host::compose::SplitBuffers,
     shortcut: std::rc::Rc<std::cell::RefCell<ShortcutState>>,
     keys: Keyboard,
     ime_gate: std::rc::Rc<LeaderImeGate>,
@@ -147,6 +150,25 @@ impl AttachedWindow {
         self.shortcut.borrow().leader_deadline
     }
 
+    fn start_connection(
+        client: SessionClient,
+        proxy: &EventLoopProxy<Wake>,
+        dnd: Option<Arc<DndHub>>,
+    ) -> Result<(WindowConnection, Arc<AtomicBool>)> {
+        let queued = Arc::new(AtomicBool::new(false));
+        let pending = queued.clone();
+        let proxy = proxy.clone();
+        let connection = client.start(
+            move || {
+                if !pending.swap(true, Ordering::AcqRel) {
+                    let _ = proxy.send_event(Wake::Output);
+                }
+            },
+            dnd,
+        )?;
+        Ok((connection, queued))
+    }
+
     pub(crate) fn create(
         window: Arc<Window>,
         renderer: Renderer,
@@ -155,26 +177,17 @@ impl AttachedWindow {
         proxy: &EventLoopProxy<Wake>,
         ime_gate: std::rc::Rc<LeaderImeGate>,
     ) -> Result<Self> {
+        let link = client.remote.clone().map(reconnect::Link::new);
         let watch_notice = client.watch_view(hwnd(&window)? as usize as u64)?;
-        let queued = Arc::new(AtomicBool::new(false));
-        let notify_pending = queued.clone();
-        let notify_proxy = proxy.clone();
         let dnd_proxy = proxy.clone();
         let dnd = DndHub::new(move || {
             let _ = dnd_proxy.send_event(Wake::KittyDnd);
         });
         let kitty_dnd_enabled = client.supports_kitty_dnd();
-        let client = client.start(
-            move || {
-                if !notify_pending.swap(true, Ordering::AcqRel) {
-                    let _ = notify_proxy.send_event(Wake::Output);
-                }
-            },
-            Some(dnd.clone()),
-        )?;
+        let (client, queued) = Self::start_connection(client, proxy, Some(dnd.clone()))?;
         let focused = window.has_focus();
         if focused {
-            client.focus(true)?;
+            client.focus(true);
         }
         let session_name = client.session_name().map(str::to_owned);
         let sidebar_shared = std::rc::Rc::new(std::cell::RefCell::new(sidebar::SidebarShared {
@@ -205,12 +218,14 @@ impl AttachedWindow {
             },
             window,
             client,
+            link,
             shortcut: std::rc::Rc::new(std::cell::RefCell::new(ShortcutState::new(
                 options.keys.clone(),
             ))),
             resume_review: options.resume_review.take(),
             options,
             scene: None,
+            split_buffers: Default::default(),
             keys: Keyboard::default(),
             ime_gate,
             pointer: pointer::Pointer::default(),
@@ -252,6 +267,13 @@ impl AttachedWindow {
     }
 
     pub(crate) fn dispatch(&mut self, event: GuiEvent) -> Result<(bool, Option<Instant>)> {
+        // Presentation also needs its timer while remote input is paused.
+        if crate::input_state::take_due(&mut self.software_retry, Instant::now()) {
+            self.window.request_redraw();
+        }
+        if let Some(result) = self.dispatch_connection(&event)? {
+            return Ok(result);
+        }
         let taskbar = events::update_taskbar(&event);
         let ended = match event {
             GuiEvent::MouseButtonAt(state, button, point) => {
@@ -295,10 +317,8 @@ impl AttachedWindow {
             }
             GuiEvent::Wake(Wake::WebView) => {
                 self.poll_surfaces()?;
-                if !self.focused
-                    && let Err(error) = self.client.focus(self.attachment_foreground())
-                {
-                    self.show_notice(error.to_string());
+                if !self.focused {
+                    self.client.focus(self.attachment_foreground());
                 }
                 false
             }
@@ -316,7 +336,13 @@ impl AttachedWindow {
             }
             GuiEvent::Wake(Wake::Output) => {
                 self.queued.store(false, Ordering::Release);
-                let ended = self.update_from_server()?;
+                let ended = match self.update_from_server() {
+                    Err(e) if self.client.closed() && self.link.is_some() => {
+                        self.lost(e)?;
+                        return Ok((false, Some(Instant::now())));
+                    }
+                    result => result?,
+                };
                 if !ended {
                     self.apply_view_action()?;
                     self.receive_surfaces();
@@ -397,6 +423,18 @@ impl AttachedWindow {
         Ok(())
     }
 
+    fn update_images(&mut self) {
+        if let Some(scene) = &mut self.scene
+            && self.client.update_images(scene.revision, |id, images| {
+                if let Some(pane) = scene.panes.iter_mut().find(|p| p.placement.id == id) {
+                    pane.frame.images = images;
+                }
+            })
+        {
+            self.window.request_redraw();
+        }
+    }
+
     fn update_from_server(&mut self) -> Result<bool> {
         self.receive_link();
         if let Some(text) = self
@@ -412,6 +450,7 @@ impl AttachedWindow {
             self.show_notice(message);
         }
         let Some(snapshot) = self.client.take_update() else {
+            self.update_images();
             return Ok(false);
         };
         let WindowUpdate::Snapshot(mut snapshot) =
@@ -420,6 +459,7 @@ impl AttachedWindow {
             tracing::debug!(target: "laztty::window_lifetime", reason = "session_ended");
             return Ok(true);
         };
+        self.begin_remote_snapshot();
         if self
             .scene
             .as_ref()
@@ -427,12 +467,7 @@ impl AttachedWindow {
         {
             return Ok(false);
         }
-        let remaining = SHELL_EVENT_QUEUE_CAPACITY - self.shell_events.len();
-        self.shell_events.extend(
-            std::mem::take(&mut snapshot.shell_events)
-                .into_iter()
-                .take(remaining),
-        );
+        self.receive_pane_events(std::mem::take(&mut snapshot.shell_events));
         let next = Scene::decode(snapshot, self.scene.as_mut())?;
         self.wheel_scene_changed(&next);
         self.update_split(&next);
@@ -448,6 +483,7 @@ impl AttachedWindow {
         }
         self.sync_surfaces(&next);
         self.scene = Some(next);
+        self.update_images();
         if former.is_none() {
             self.update_surface_shortcuts();
         }
@@ -479,6 +515,22 @@ impl AttachedWindow {
         self.sync_script_state();
         self.window.request_redraw();
         Ok(false)
+    }
+
+    fn receive_pane_events(&mut self, events: Vec<PaneEvent>) {
+        for event in events {
+            match &event.event {
+                laztty_terminal_api::ShellEvent::DesktopNotification { title, body } => {
+                    if let Ok(handle) = hwnd(&self.window) {
+                        crate::host::notification::show(handle, title, body);
+                    }
+                }
+                _ if self.shell_events.len() < SHELL_EVENT_QUEUE_CAPACITY => {
+                    self.shell_events.push_back(event)
+                }
+                _ => {}
+            }
+        }
     }
 
     fn poll_shell_events(&mut self) {
@@ -542,9 +594,7 @@ impl AttachedWindow {
                 };
                 // Moving focus to this window's WebView keeps the attachment active.
                 let handoff = !focused && self.attachment_foreground();
-                if let Err(error) = self.client.focus(focused || handoff) {
-                    self.show_notice(error.to_string());
-                }
+                self.client.focus(focused || handoff);
                 if !focused {
                     self.cancel_program_prompt();
                     self.cancel_wheel();
@@ -609,6 +659,10 @@ impl AttachedWindow {
             self.visual.renderer.resize(w, h, dpi)?;
             self.size = (w, h, dpi);
             self.displayed_layout = None;
+        }
+        if self.remote_paused() && self.client.closed() {
+            self.window.request_redraw();
+            return Ok(());
         }
         let cell_px = self.visual.renderer.cell_size();
         let grid = grid_for_client(&self.visual.renderer, w, h);
@@ -731,9 +785,6 @@ impl AttachedWindow {
         }
         let wheel_deadline = self.wheel_timer(now);
         let hwnd = self.hwnd_for_chrome();
-        if crate::input_state::take_due(&mut self.software_retry, now) {
-            self.window.request_redraw();
-        }
         if self.shortcut.borrow_mut().expire_leader(now) {
             self.window.request_redraw();
         }

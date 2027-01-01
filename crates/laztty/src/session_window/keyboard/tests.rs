@@ -1,4 +1,53 @@
 use super::*;
+
+#[test]
+fn sidebar_actions_resize_once_and_toggle_the_requested_state_when_narrow() {
+    let mut renderer = laztty_render::Renderer::new_offscreen(800, 600, 96, 1., 11.).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laztty.tsx");
+    std::fs::write(
+        &path,
+        r#"import {config} from "laztty"; config({sidebar:{width:18,render:()=> <col/>}});"#,
+    )
+    .unwrap();
+    let options = crate::options::Options::parse(
+        ["--config-file".into(), path.display().to_string()].into_iter(),
+    )
+    .unwrap()
+    .unwrap();
+    crate::gui::apply_render_options(&mut renderer, &options);
+    assert!(update_sidebar(
+        &mut renderer,
+        Action::AdjustSidebarWidth(3),
+        1600
+    ));
+    assert!(update_sidebar(
+        &mut renderer,
+        Action::SetSidebarOpen(None),
+        100
+    ));
+    crate::gui::apply_render_palette(&mut renderer, &options);
+    assert_eq!(renderer.sidebar_width_for(1600), 0);
+    assert!(!update_sidebar(
+        &mut renderer,
+        Action::SetSidebarOpen(Some(false)),
+        1600
+    ));
+    assert!(!update_sidebar(
+        &mut renderer,
+        Action::AdjustSidebarWidth(2),
+        1600
+    ));
+    assert!(update_sidebar(
+        &mut renderer,
+        Action::SetSidebarOpen(Some(true)),
+        1600
+    ));
+    assert_eq!(renderer.sidebar_columns_for(1600), 21);
+    crate::gui::apply_render_options(&mut renderer, &options);
+    assert_eq!(renderer.sidebar_columns_for(1600), 18);
+}
+
 use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 
 #[test]

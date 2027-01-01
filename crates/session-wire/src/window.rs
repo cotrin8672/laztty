@@ -18,17 +18,18 @@ const SEQ_MASK: u32 = 0x1fff;
 const MAX_PUSH: usize = 90 << 20;
 
 #[repr(u32)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
     View = 0,
     Control = 1,
     Asset = 2,
+    Image = 3,
 }
 
 impl Lane {
     fn limit(self) -> usize {
         match self {
-            Self::View => super::LIMIT + laztty_display::MAX_FRAME_IMAGE_BYTES,
+            Self::View | Self::Image => super::LIMIT + laztty_display::MAX_FRAME_IMAGE_BYTES,
             Self::Control | Self::Asset => MAX_PUSH,
         }
     }
@@ -110,7 +111,7 @@ struct Assembly {
 /// completed view messages can release a poll or confirm image cache entries.
 #[derive(Default)]
 pub struct WindowReader {
-    lanes: [Assembly; 3],
+    lanes: [Assembly; Lane::Image as usize + 1],
 }
 impl WindowReader {
     pub fn read<R: DeserializeOwned, P: DeserializeOwned>(
@@ -121,13 +122,42 @@ impl WindowReader {
         mut push: impl FnMut(P) -> Result<()>,
     ) -> Result<R> {
         loop {
+            let (stream, data) = self.message(reader, None)?;
+            if matches!(stream, Lane::View) {
+                return codec.decode_slice(&data);
+            }
+            let event: P = codec.decode_slice(&data)?;
+            ensure!(
+                is_asset(&event) == matches!(stream, Lane::Asset),
+                "unexpected window push stream"
+            );
+            push(event)?;
+        }
+    }
+    pub fn read_lane<T: DeserializeOwned>(
+        &mut self,
+        reader: &mut impl Read,
+        codec: WireCodec,
+        lane: Lane,
+    ) -> Result<T> {
+        let (_, data) = self.message(reader, Some(lane))?;
+        codec.decode_slice(&data)
+    }
+    fn message(
+        &mut self,
+        reader: &mut impl Read,
+        expected: Option<Lane>,
+    ) -> Result<(Lane, Vec<u8>)> {
+        loop {
             let header = read_length(reader)? as u32;
             let stream = match header >> 30 {
                 0 => Lane::View,
                 1 => Lane::Control,
                 2 => Lane::Asset,
+                3 if expected == Some(Lane::Image) => Lane::Image,
                 _ => anyhow::bail!("unknown window stream"),
             };
+            ensure!(expected.is_none_or(|lane| lane == stream), "wrong stream");
             let seq = (header >> 16) & SEQ_MASK;
             let more = header & MORE != 0;
             let size = (header & 0xffff) as usize;
@@ -146,15 +176,7 @@ impl WindowReader {
             }
             let data = std::mem::take(&mut lane.data);
             lane.next = 0;
-            if matches!(stream, Lane::View) {
-                return codec.decode_slice(&data);
-            }
-            let event: P = codec.decode_slice(&data)?;
-            ensure!(
-                is_asset(&event) == matches!(stream, Lane::Asset),
-                "unexpected window push stream"
-            );
-            push(event)?;
+            return Ok((stream, data));
         }
     }
 }

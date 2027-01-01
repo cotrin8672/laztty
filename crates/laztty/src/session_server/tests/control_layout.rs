@@ -46,6 +46,7 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     let ControlReply::Created { pane_id: split, .. } = control(
         &b,
         Control::Split {
+            select: false,
             pane_id: start,
             direction: Right,
             cwd: None,
@@ -57,6 +58,73 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     let split_layout = layout(&a);
     assert_ne!(start, split);
     assert_eq!(split_layout, layout(&b));
+
+    let rejected = b.server.request(
+        &mut None,
+        Request::Control {
+            name: NAME.into(),
+            session_id: None,
+            operation: Control::NewTab {
+                source_pane: Some(start),
+                select: true,
+                ssh_host: None,
+                cwd: None,
+                argv: vec![],
+            },
+        },
+        std::process::id(),
+    );
+    assert!(rejected.is_err());
+    assert_eq!(layout(&b), split_layout);
+
+    // Check the real Control handler's decoded byte bound without feeding
+    // a large payload into the child. A nonexistent pane proves whether
+    // validation reached target lookup, and avoids a timing-based PTY test.
+    let missing = u64::MAX;
+    let exact = "界".repeat((256 * 1024) / 3) + "x";
+    assert_eq!(exact.len(), 256 * 1024);
+    for (operation, expected) in [
+        (
+            Control::SendText {
+                pane_id: missing,
+                text: exact.clone(),
+            },
+            format!("pane {missing} is unavailable"),
+        ),
+        (
+            Control::SendText {
+                pane_id: missing,
+                text: exact + "x",
+            },
+            "text exceeds 256 KiB".into(),
+        ),
+        (
+            Control::NewTab {
+                source_pane: Some(missing),
+                select: true,
+                ssh_host: None,
+                cwd: None,
+                argv: vec![],
+            },
+            format!("pane {missing} is unavailable"),
+        ),
+    ] {
+        let error = b
+            .server
+            .request(
+                &mut None,
+                Request::Control {
+                    name: NAME.into(),
+                    session_id: None,
+                    operation,
+                },
+                std::process::id(),
+            )
+            .err()
+            .expect("request should be rejected");
+        assert_eq!(error.to_string(), expected);
+    }
+    assert_eq!(layout(&b), split_layout);
 
     // CLI split doesn't navigate an attached GUI. Give both paths the same focused source.
     for (h, view) in [(&a, &mut gui_view), (&b, &mut control_view)] {
@@ -109,16 +177,23 @@ fn gui_and_detached_control_apply_the_same_pane_operations() {
     assert_eq!(resized, layout(&b));
 
     gui(&a, &mut gui_view, Command::NewTab);
-    assert!(matches!(
-        control(
-            &b,
-            Control::NewTab {
-                cwd: None,
-                argv: vec![]
-            }
-        ),
-        ControlReply::Created { .. }
-    ));
+    let ControlReply::Created {
+        pane_id: new_tab, ..
+    } = control(
+        &b,
+        Control::NewTab {
+            source_pane: Some(split),
+            select: true,
+            ssh_host: None,
+            cwd: None,
+            argv: vec![],
+        },
+    )
+    else {
+        panic!("new tab not created")
+    };
+    assert_eq!(b.snapshot(&mut control_view).active, new_tab);
+    assert_eq!(a.snapshot(&mut gui_view).active, new_tab);
     assert_eq!(layout(&a), layout(&b));
     assert_eq!(a.snapshot(&mut gui_view).tabs, 2);
     for (h, view) in [(&a, &mut gui_view), (&b, &mut control_view)] {

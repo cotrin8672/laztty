@@ -58,6 +58,7 @@ impl Renderer {
         if !self.surface.present(output, background, encoder)? {
             return Ok(false);
         }
+        self.body.grid_submitted();
         if default_bg.is_some() {
             self.background
                 .remember(style, self.pane_focus.as_ref(), splitting);
@@ -104,6 +105,7 @@ impl Renderer {
         let style = self.background_style(frame, focused);
         let encoder = self.render_with_style(frame, style, focused, view, default_bg, overlays)?;
         self.surface.queue.submit([encoder.finish()]);
+        self.body.grid_submitted();
         Ok(())
     }
 

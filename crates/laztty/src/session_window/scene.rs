@@ -38,8 +38,45 @@ pub(super) struct Pane {
     pub placement: PanePlacement,
     pub frame: Frame,
     decoded_cells: Option<DecodedCells>,
+    selected: OnceCell<SelectedCells>,
     pub history_rows: u32,
     pub screen_revision: Option<u64>,
+}
+
+struct SelectedCells {
+    colors: (Option<Rgb>, Option<Rgb>),
+    cells: std::sync::Arc<Vec<Cell>>,
+    preceding: Option<laztty_terminal_api::PrecedingRow>,
+}
+
+impl Pane {
+    // A pane belongs to one decoded snapshot. Never put selection colors
+    // in its original cells: they may be reused to decode the next snapshot.
+    fn paint_frame(&self, palette: &crate::config::Palette) -> Frame {
+        let mut frame = self.frame.clone();
+        if frame.selection.is_empty() || frame.cells.len() > CELL_CACHE_BYTES / size_of::<Cell>() {
+            color_frame_selection(&mut frame, palette);
+            return frame;
+        }
+        let colors = (palette.selection_fg, palette.selection_bg);
+        if let Some(selected) = self.selected.get() {
+            if selected.colors == colors {
+                frame.cells = selected.cells.clone();
+                frame.preceding = selected.preceding.clone();
+                return frame;
+            }
+            // A live palette reload can precede the next snapshot.
+            color_frame_selection(&mut frame, palette);
+            return frame;
+        }
+        color_frame_selection(&mut frame, palette);
+        let _ = self.selected.set(SelectedCells {
+            colors,
+            cells: frame.cells.clone(),
+            preceding: frame.preceding.clone(),
+        });
+        frame
+    }
 }
 
 impl Scene {
@@ -147,6 +184,7 @@ impl Scene {
                     placement,
                     frame,
                     decoded_cells,
+                    selected: OnceCell::new(),
                     history_rows: pane.history_rows,
                     screen_revision: pane.screen_revision,
                 })
@@ -414,11 +452,7 @@ impl AttachedWindow {
                 cell,
                 self.presented_split.as_ref(),
                 self.visual.renderer.card_inset() != 0,
-                |id| {
-                    let mut frame = previous.pane(id)?.frame.clone();
-                    color_frame_selection(&mut frame, &self.options.palette);
-                    Some(frame)
-                },
+                |id| Some(previous.pane(id)?.paint_frame(&self.options.palette)),
             );
             if let Some(transition) = &self.split_transition {
                 self.presented_split = transition.sample(std::time::Instant::now());
@@ -462,9 +496,7 @@ impl AttachedWindow {
                 {
                     saved.clone()
                 } else {
-                    let mut frame = pane.frame.clone();
-                    color_frame_selection(&mut frame, &self.options.palette);
-                    frame
+                    pane.paint_frame(&self.options.palette)
                 };
                 self.paint_link(pane, &mut frame);
                 (placement, frame)
@@ -487,10 +519,12 @@ impl AttachedWindow {
             std::time::Instant::now(),
         );
         let mut scroll_offsets = HashMap::new();
+        let body = self.body_grid();
         let mut composite = compose_viewport(
+            &mut self.split_buffers,
             Viewport {
                 cards: self.visual.renderer.card_inset() != 0,
-                body: self.body_grid(),
+                body,
                 cell_size: self.visual.renderer.cell_size(),
                 grid: scene.grid,
                 active: scene.active,
@@ -537,6 +571,7 @@ impl AttachedWindow {
                 compose_color: self.options.palette.compose_cursor,
                 cursor_color: self.cursor_color,
             },
+            &mut self.split_buffers,
         )?;
         super::SplitTransition::after_paint(
             &mut self.split_transition,
@@ -548,10 +583,18 @@ impl AttachedWindow {
         );
         self.software_retry = None;
         if presented {
+            self.retrying_present = false;
+            if self.remote_paused() {
+                // Only a fresh snapshot can release the input gate. Repainting
+                // the retained scene must not send link queries or run actions.
+                if !self.awaiting_snapshot() && !self.client.closed() {
+                    self.displayed_layout = Some(scene.layout_revision);
+                }
+                return Ok(());
+            }
             let scroll_ack = scene.scroll_ack;
             self.displayed_layout = Some(scene.layout_revision);
             self.pointer.present_history(&scene.panes, &scroll_offsets);
-            self.retrying_present = false;
             self.present_surfaces(targets);
             // The cell under a stationary pointer can change when a new frame lands.
             self.update_link();
@@ -560,7 +603,9 @@ impl AttachedWindow {
         } else {
             self.schedule_present_retry();
         }
-        self.run_script_pending(None);
+        if !self.remote_paused() {
+            self.run_script_pending(None);
+        }
         Ok(())
     }
 
@@ -649,6 +694,7 @@ fn waiting_frame(rect: PaneRect, state: DormantState, fg: Rgb, bg: Rgb) -> Frame
         webviews: Vec::new(),
         images: Vec::new(),
         sized_text: Vec::new(),
+        row_delta: None,
         next_image_frame: None,
     }
 }

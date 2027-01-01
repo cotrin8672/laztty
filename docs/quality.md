@@ -27,6 +27,24 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 生成テストが失敗したら縮小後の入力と seed を記録し、重要な反例は小さい固定テストや corpus としてコミットする。VT の比較範囲は同じ端末サイズでの上書き・折り返し・スクロール領域の可視文字とカーソル。Orzma の配置や、エンジン固有の履歴長には laztty の仕様上の期待値を使う。
 
+## セッションの状態遷移
+
+[Blood 版 sTLA+ v1.38.0](https://github.com/vjeux/stlaplus/releases/tag/v1.38.0) の `stla` を PATH に置き、[tools/models](../tools/models) で次を実行する。
+
+```sh
+stla tlc -workers 1 RemoteAttach.tla
+stla tlc -workers 1 ProgramResume.tla
+stla tlc -workers 1 WorkspaceWriter.tla
+```
+
+| モデル | 探索する順序と守る条件 |
+| --- | --- |
+| RemoteAttach | 1 窓の 2 回の接続試行で SSH と QUIC がチケットを重複消費せず、古い接続の解放や描画が新しい接続を壊さない |
+| ProgramResume | 凍結中に新しい承認を受け付けず、2 窓で同じ候補を同時に予約しない。候補を消費し、凍結していないことを確認した時だけ、プログラムか代替シェルの起動を合計 1 回まで許可する。確認後からプロセス生成までの凍結は対象外 |
+| WorkspaceWriter | 初回保存成功後の 2 世代の保存と削除・終了保存の再試行で、古い再試行を残さず、削除と終了保存を途中で切り替えない。終了処理開始後に通常保存でディスクの状態を変えない |
+
+[Runtime quality](../.github/workflows/runtime-quality.yml) の Ubuntu ジョブが 3 件を実行する。失敗時は TLC が出力した操作列を確認する。モデルは有限範囲の安全性を検査する。Rust の処理を変えたら対応するモデルも見直し、実装上の反例は Rust の回帰テストに残す。実際のディスク障害や通信の復旧時間は対象外。
+
 ## テストが誤りを検出できるか
 
 コア側の Rust コード、依存関係、関連する検査設定の変更時は [追加の変異検査](../.github/workflows/extended-mutations.yml) が `activate`、`clear_immediately`、`reset`、`unhook`、`count` を検査する。固定範囲ではビルド可能な変異の生存を許さない。各対象は `python tools/check_quality_mutants.py session` の最後の引数を `cursors`、`control`、`search` に替えて再現できる。
@@ -50,6 +68,12 @@ Linux で `cargo install --locked --version 0.68.0 kani-verifier`、`cargo kani 
 `cargo kani -p laztty-geometry` の順に実行すると同じ証明を再生できる。整数座標のクリップ、
 ヒットテスト、飽和、固定個数のペインの余白を対象とし、浮動小数点の半径とスクロール曲線は
 `cargo test --locked -p laztty-geometry` のプロパティテストで検査する。
+
+### セッションの証明と操作列
+
+- Linux で同じ Kani をセットアップ後、`kani --output-format terse tools/kani_session.rs` を実行する。差分の参照行と破棄行、停止済み自動ワークスペースの保持順位・猶予・マーカー再照合、ドラッグの向きと速度上限、端数スクロール時の先頭行を検証する。順位付け、ロック、実ファイルの削除、OS の入力経路は証明に含まれない。時刻はミリ秒、順位は 0 始まり。ポインターは正のセル高、行選択は非負の符号付き 32 ビット範囲の Y と 1 セル未満のずれを前提とする。
+- `cargo test --locked --manifest-path fuzz/Cargo.toml --features session --test corpus replays_session_wire_corpus` で分割読み取り、途中切断、古い基準・壊れた差分の拒否、完全フレームによる復帰、画像の再利用を確認する。セルは JSON と CBOR、画像は CBOR で転送する。通常 PR は保存入力を再生し、定期・手動の Runtime quality では `cargo +nightly fuzz run --features fuzzing,session session_wire -- -max_len=32 -runs=5000` 相当の探索を追加する。
+- Windows で `cargo test --locked -p laztty --lib -- link_actions_follow async_action_batches` を実行する。リンクの応答・取消・期限と、複数のペインで待機した TypeScript ハンドラーが順に完了したときの送信先を照合する。
 
 ### Windows の実行環境を使う検査
 
@@ -78,7 +102,7 @@ gh workflow run windows.yml --ref dev -f suite=runtime
 - 編集中は `uv run tools/check_quality_mutants.py scroll --mode sample` で代表的な変異を試せる。描画領域をまとめて調べるには `geometry`、対象を選ぶには `webview` または `grid` を指定する。`cargo-mutants 27.1.0` が必要で、`--in-place` は CI の使い捨てチェックアウトで使う。ローカルでも全候補を実行するには `--mode full` を指定する。
 - Windows のワークスペース保存は同じビルド環境で `uv run tools/check_quality_mutants.py workspace --mode sample` を使う。世代間の整合性検証を省く変更、ペイン ID と再開候補 ID の比較をそれぞれ反転する変更の計 3 件をローカルで検査する。使い捨ての作業ツリーで `--in-place` を指定する場合、ビルド先も他の作業ツリーと分けて、変異を含んだバイナリを通常の検証で再利用しないようにする。
 - Windows の復旧処理は `uv run tools/check_quality_mutants.py recovery` で、可視タブの判定、起動の再試行、閉じたペインの除外を検査する。`--mode sample` で代表的な 3 件に絞れる。実ウィンドウの確認には `uv run --script tools/check_workspace_recovery_windows.py` を使う。
-- Windows の `debug` ジョブで `python tools/check_quality_mutants.py program-resume --mode sample --in-place` を実行する。候補が保存されない、破棄に応答しても処理しない、保存結果を別の状態に適用する、破棄済みの候補を復活させる、の 4 件を対象とする。2 ファイルの候補を照合し、正常版を 1 回検証してから 4 件すべての検出を要求する。手元で実行する場合は `--in-place` を外す。
+- Windows の `resume-mutations` ジョブは `debug` と同じ依存キャッシュを読み、独立したランナーで並列に動く。両方の成功を `check` で要求する。復旧失敗時の候補保持テストを nextest で優先してから他のテストを進める。`python tools/check_quality_mutants.py program-resume --mode sample --in-place` を実行する。候補が保存されない、破棄に応答しても処理しない、保存結果を別の状態に適用する、破棄済みの候補を復活させる、の 4 件を対象とする。2 ファイルの候補を照合し、正常版を 1 回検証してから 4 件すべての検出を要求する。手元で実行する場合は `--in-place` を外す。
 - 通常起動の検査は `uv run --script tools/check_ordinary_launch_windows.py`。作業ディレクトリと環境の異なる 2 つの自動命名セッションで、GUI の強制終了後に同じ子プロセスへ接続できることを確認する。
 - [Orzma v2 の Windows 検査](../tools/check_orzma_apc_windows.py)では、配布用 ConPTY を通した APC 応答・描画・ページ内クリック・削除を検査する。共有サーバーでも同じ登録・配置・仮想配置で同じ WebView を受信することを、ローカルと SSH ブリッジの接続で比較する。端末内での親子配置・スクロール・代替画面は端末コアでも検査する。
 - Desktop E2E の CI は GitHub ホストの Windows ランナー専用。標準ユーザーを一時的に作成するため、自己ホストのランナーではアカウント作成前に復旧試験が失敗し、必須の `check` も通らない。手元の通常権限での検証には以下のスクリプトを使う。
@@ -131,7 +155,7 @@ Windows の LCOV 出力と複雑度の計測を並行して実行し、`Check ch
 
 Cargo の互換性を保つ minor・patch 更新は1つの PR にまとめる。0.x の minor 更新や major 更新など、Cargo のバージョニング上で破壊的な更新は個別の PR で確認する。ただし `windows` と `windows-core` は WebView2 や Rune と共通の COM 型を使うため、破壊的な更新は Dependency Dashboard 上でまとめて承認待ちにする。
 
-Rune の更新では、Renovate が `rune` と `rune-gpu` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューでは両方が同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` はウィンドウ移行まで従来の Rune フォーク版（`0.30.13`）を `[patch.crates-io]` で固定し、独立した更新の対象にしない。
+Rune の更新では、Renovate が `rune`、`rune-gpu`、`rune-vector`、`rune-psychoscript` を同じ `rev` に揃えて1つの PR にまとめ、Dependency Dashboard の承認を必須にする。レビューでは両方が同じ `rev` を指し、`Cargo.lock` 上で Rune 由来の依存が解決されていることを確認し、`Desktop E2E` を含む既存の Windows `check` の通過を必須にする。`winit` はウィンドウ移行まで従来の Rune フォーク版（`0.30.13`）を `[patch.crates-io]` で固定し、独立した更新の対象にしない。
 
 Orzma（`orzma_webview_host`）は独立した更新 PR が作成される。レビューではローカルの `orzma_vt` アダプターとの互換性を確認する。
 
@@ -154,3 +178,18 @@ uv run tools/check_distribution_desktop.py path/to/laztty-windows-x64.zip --mani
 ```
 
 入手した ZIP とロードした実体を照合し、両方向のホイール操作の中間フレームとクリック先を確認する。配布物の差し替え、表示のずれ、イベント転送のずれは別々の故障として記録する。[実画面の検証条件](validation.md)
+
+## Rune グリッドの描画比較
+
+同じ Windows 端末、電源設定、フォント、アダプターで変更前後を交互に実行する。ログのアダプター名を照合し、次の例の出力ファイル名は実行ごとに変える。
+
+```powershell
+$env:LAZTTY_GRID_SAMPLES = '200'
+$env:LAZTTY_GRID_RGBA = Join-Path $env:TEMP 'grid-before.rgba'
+cargo test --locked --release -p laztty-render --features gpu-audit --lib grid_replay -- --test-threads=1 --nocapture
+Get-FileHash $env:LAZTTY_GRID_RGBA
+```
+
+`profile_grid` は 120×36 と 240×80 で各場面を6回慣らす。静止、点滅、1文字更新、原点移動、カーソル移動、行送り、色変更、全角、絵文字を測る。`BENCH` の列は列数、場面、試行番号、準備終了、送信終了、GPU 完了待ち終了。時間はすべて準備開始からの累積 ns で、実ウィンドウへの提示は含まない。プロセスを複数回起動して中央値と p95 を比較する。
+
+`profile_pixels` はカーソル形状やセル属性を変えた64フレームの RGBA を連結し、指定があれば保存する。同じアダプターの変更前後でハッシュの一致を確認する。`LAZTTY_GRID_WARP` を設定すると画像比較だけがソフトウェア描画になる。通常の GPU に戻すときは環境変数を削除する。

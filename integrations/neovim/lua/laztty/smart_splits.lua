@@ -34,7 +34,7 @@ local function get_target()
     return nil, 'LAZTTY_EXE must reference an executable'
   end
   return {
-    command = { exe, 'session', 'control', session, '--stdio', '--session-id', generation },
+    command = { exe, 'session', 'control', '--stdio' },
     pane_id = pane_id,
   }
 end

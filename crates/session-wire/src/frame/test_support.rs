@@ -1,3 +1,4 @@
+pub mod delta;
 use super::*;
 use laztty_display::{
     Cell, CursorShape, Image, ImageLayer, ImagePlacement, SmolStr, Underline, UnderlineStyle,
@@ -122,6 +123,7 @@ pub fn frame() -> Frame {
                 ..image
             },
         ],
+        row_delta: None,
         next_image_frame: Some(Instant::now()),
     }
 }

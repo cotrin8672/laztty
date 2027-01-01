@@ -24,7 +24,9 @@ import time
 
 
 PYTHON = Path(sys._base_executable).resolve()
-DEFAULT_CASES = ("ask", "off", "allowlist", "allowlist-mismatch", "allowlist-crash",
+# "auto" resumes after a clean shutdown, "callback-auto" does so through the
+# recovering window's function, and "auto-crash" still needs a person's Resume.
+DEFAULT_CASES = ("ask", "off", "auto", "callback-auto", "auto-crash",
                  "job-pwsh", "job-nu", "job-nu-path", "job-pwsh-repeat", "job-nu-repeat")
 ALL_CASES = (*DEFAULT_CASES, "storage-unavailable", "mixed", "job-cancel", "callback-skip")
 
@@ -325,14 +327,22 @@ def pending(check, client, server, directory, record, label, *, left_pane=None, 
 
 
 def verify_resumed(check, client, server, directory, item, image, *, preparing=None):
-    def receipts():
+    def receipt():
         check_decision(client)
         if preparing is not None and not preparing.is_running():
             raise RuntimeError(f"approved shell {preparing.pid} exited after resize before job launch")
-        return list(check.cwd.glob("resumed-*.json"))
+        paths = list(check.cwd.glob("resumed-*.json"))
+        if not paths:
+            return None
+        path, = paths
+        try:
+            data = path.read_bytes()
+        except (FileNotFoundError, PermissionError):
+            # A newly renamed receipt can still be locked on Windows.
+            return None
+        return (json.loads(data),)
 
-    path, = wait_until(receipts, 25, "resumed child receipt")
-    proof = json.loads(path.read_bytes())
+    proof, = wait_until(receipt, 25, "readable resumed child receipt")
     process, = shells(server, image, 1)
     assert proof["pid"] == process.pid and proof["pane"] == item["id"]
     record = item["data"]["resume"]
@@ -536,6 +546,16 @@ def ts_string(value):
 def policy_config(mode, cwd):
     if mode in ("ask", "off"):
         return ts_string(mode)
+    if mode in ("auto", "auto-crash"):
+        return ts_string("auto")
+    if mode == "callback-auto":
+        # The window answers "auto"; the server still checks the clean-shutdown
+        # record, owner and image before it runs anything.
+        return """(p) => {
+          if (p.owner !== "root" || typeof p.executable !== "string" || typeof p.cwd !== "string") throw new Error("candidate");
+          if (p.argv[4] !== "--resumed" || p.argv[5] !== "" || p.argv[6] !== "日本語") throw new Error("argv");
+          return "auto";
+        }"""
     if mode == "callback-skip":
         # Exercise the distribution's config, local recovery window and decision channel.
         # Nothing is clicked. Asking instead of skipping leaves the candidate pending.
@@ -544,14 +564,7 @@ def policy_config(mode, cwd):
           if (p.argv[4] !== "--resumed" || p.argv[5] !== "" || p.argv[6] !== "日本語") throw new Error("argv");
           return "skip";
         }"""
-    args = reported_argv()[1:-1]
-    if mode == "allowlist-mismatch":
-        args[5] = "different"
-    literals = ", ".join(map(ts_string, args))
-    return f"""{{ mode: "allowlist", rules: [{{
-    executable: {ts_string(PYTHON)}, cwdUnder: {ts_string(cwd)},
-    args: [{literals}, {{ type: "uuid" }}],
-  }}] }}"""
+    raise ValueError(f"no resume policy for {mode}")
 
 
 def elevated():
@@ -643,7 +656,7 @@ def initial_report(check, mode, desktop, name, initial):
     assert record["cwd_source"] == "Reported" and Path(record["cwd"]).samefile(check.cwd / "復旧 work")
     assert Path(record["verification_summary"]["image"]).samefile(child.exe())
     check.record("signed report, clear and detached replacement committed", mode=mode, pid=child.pid)
-    if mode in ("allowlist", "allowlist-mismatch", "callback-skip"):
+    if mode in ("auto", "callback-auto", "callback-skip"):
         clean_shutdown(check, server, directory)
     if server.is_running():
         stop_server(check, server)
@@ -686,7 +699,7 @@ def repeat_job(check, client, server, directory, child, item, shell, recover):
         wait_until(lambda: not child.is_running(), 10, "job to exit after shutdown")
         assert saved(directory, True, "Clean")["data"]["resume"] == record
         assert relationship == "DirectShellChild", relationship
-        client, server = recover("allowlist", f"automatic-{cycle}", shell)
+        client, server = recover("auto", f"automatic-{cycle}", shell)
         child = verify_resumed(check, client, server, directory, item, PYTHON)
         check.record("job resumed automatically", cycle=cycle, child=child.pid)
     job_parents(check, child, shell)
@@ -793,7 +806,7 @@ config({{
         check.record("request discarded and default shell opened without a click",
                      mode=mode, pid=previous.pid)
     else:
-        if mode != "allowlist":
+        if mode not in ("auto", "callback-auto"):
             pending(check, restored, server, directory, record, mode)
             decide(check, restored, "resume")
             check.record("explicit approval required", mode=mode)
@@ -849,7 +862,7 @@ config({{
     check.detach(restored)
     check.cli("close", name)
     wait_until(lambda: not process.is_running(), 10, "shell to exit")
-    assert len(list(check.cwd.glob("resumed-*.json"))) == int(job or mode.startswith("allowlist"))
+    assert len(list(check.cwd.glob("resumed-*.json"))) == int(job or mode in ("auto", "callback-auto", "auto-crash"))
 
 
 def main():
