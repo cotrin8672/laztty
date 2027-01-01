@@ -90,7 +90,7 @@ class ParserTest(Fixture):
 
 
 class MethodDisplayTest(unittest.TestCase):
-    def render(self, summary):
+    def render(self, summary, *ids):
         # Exercise the published script, including the KPI cards, without a browser dependency.
         script = quality_page.render(summary, "o/r", False).split("<script>", 1)[1].split("</script>", 1)[0]
         driver = """
@@ -98,11 +98,23 @@ const nodes = {};
 const document = { getElementById: id => nodes[id] ??= { querySelectorAll: () => [] } };
 require('node:vm').runInNewContext(require('node:fs').readFileSync(0, 'utf8'),
   { document, console: {error: (_, e) => {throw e;}} });
-process.stdout.write(JSON.stringify([nodes['method-table'].innerHTML, nodes.figs.innerHTML, nodes['fuzz-box']?.innerHTML || '']));
+process.stdout.write(JSON.stringify(process.argv.slice(1).map(id => nodes[id]?.innerHTML || '')));
 """
-        result = subprocess.run(["node", "-e", driver], input=script, capture_output=True, text=True,
+        result = subprocess.run(["node", "-e", driver, *(ids or ("method-table", "figs", "fuzz-box"))], input=script, capture_output=True, text=True,
                                 encoding="utf-8", check=True)
         return json.loads(result.stdout)
+
+    def test_cache_headline_counts_only_build_restores_including_partial_hits(self):
+        cache = {"runs": [123], "groups": {
+            "windows.sources": dict(exact=4, partial=0, miss=0, median_s=42),
+            "windows.debug": dict(exact=1, partial=1, miss=1, median_s=9.5),
+            "windows.coverage": dict(exact=0, partial=0, miss=1, median_s=None),
+        }}
+        table, links = self.render({"checks": {}, "metrics": {}, "history": {"cache": cache}},
+                                   "cache-results", "cache-runs")
+        self.assertIn("50.0%（2 / 4 件）", table)
+        self.assertIn("9.5 秒", table)
+        self.assertIn("https://github.com/o/r/actions/runs/123", links)
 
     def display(self, verdict, fuzz_steps, fuzz, newer=None):
         summary = {"checks": {"kani": verdict, "miri": verdict},
