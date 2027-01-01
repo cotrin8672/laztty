@@ -76,20 +76,13 @@ jobs:
           cache-bin: 'false'
           cache-targets: 'false'
           save-if: 'false'
-      - name: Install sTLA+
+      - name: Check session transitions with Tokimori
         shell: bash
         run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 https://github.com/vjeux/stlaplus/releases/download/v1.38.0/stla-linux-x86_64.tar.gz -o stla.tar.gz
-          echo 'bbcdcddf17e92b007eed23aaf60355e6e3cf855bf8df859ed8a297343c581c22  stla.tar.gz' | sha256sum -c -
-          tar -xzf stla.tar.gz stla/stla
-      - name: Check session models with sTLA+
-        shell: bash
-        working-directory: tools/models
-        run: |
-          for model in RemoteAttach ProgramResume WorkspaceWriter; do
-            echo "Checking $model"
-            time "$RUNNER_TEMP/stla/stla" tlc -workers 1 "$model.tla"
+          log="$RUNNER_TEMP/session-models.log"
+          cargo +stable test --locked -p laztty --no-default-features --test session_models -- --color never | tee "$log"
+          for model in remote_attach program_resume workspace_writer; do
+            grep -Eq "^test $model [.]{3} ok$" "$log" || { echo "::error::Missing successful model $model"; exit 1; }
           done
       - name: Replay geometry, APC, OSC 7577 and pane navigation corpora
         id: replay

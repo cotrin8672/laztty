@@ -76,7 +76,8 @@ impl Registry {
     }
 
     fn consume(&mut self, token: &[u8; 32]) -> Result<String> {
-        let (expiry, id) = self.tickets.remove(token).context("invalid QUIC ticket")?;
+        let (expiry, id) = crate::session_transitions::claim_ticket(&mut self.tickets, token)
+            .context("invalid QUIC ticket")?;
         ensure!(expiry > Instant::now(), "expired QUIC ticket");
         Ok(id)
     }
@@ -134,10 +135,11 @@ impl<'a> OfferGuard<'a> {
     pub fn revoke(&mut self) -> Result<()> {
         if let Some(key) = self.token.take() {
             ensure!(
-                lock_or_recover(&self.server.quic)
-                    .tickets
-                    .remove(&key)
-                    .is_some(),
+                crate::session_transitions::claim_ticket(
+                    &mut lock_or_recover(&self.server.quic).tickets,
+                    &key
+                )
+                .is_some(),
                 "QUIC offer no longer active"
             );
         }

@@ -5,6 +5,7 @@ use crate::session_server::{
     session::{DormantState, PaneKind, PaneProgram, lock_or_recover},
 };
 use crate::session_server::{launch::PreparedShell, shell_job};
+use crate::session_transitions as transitions;
 use anyhow::{Context, Result, ensure};
 
 impl Session {
@@ -67,7 +68,7 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
-            !self.frozen() && live.current(view, plan),
+            transitions::allowed(self.frozen(), || live.current(view, plan)),
             "program request expired"
         );
         let rect = live.mux.pane_rect(pane).context("pane has ended")?;
@@ -133,7 +134,7 @@ impl Session {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
-            !self.frozen() && live.current(view, &plan),
+            transitions::allowed(self.frozen(), || live.current(view, &plan)),
             "program request expired"
         );
         let writer = self.writer.as_ref().context("missing workspace writer")?;
@@ -141,20 +142,23 @@ impl Session {
             .mux
             .snapshot((live.last.tab, live.last.pane), |_, _| ());
         let pending = writer.claim(layout, live.candidates(), pane)?;
-        live.recovery
-            .as_mut()
-            .expect("current plan")
-            .decisions
-            .insert(pane, Decision::Reserved);
+        transitions::reserve(
+            &mut live.recovery.as_mut().expect("current plan").decisions,
+            pane,
+        );
         drop(guard);
         let result = pending.wait();
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         let recovery = live.recovery.as_mut().context("pane has ended")?;
-        recovery.decisions.remove(&pane).context("pane has ended")?;
+        transitions::finish_claim(
+            &mut recovery.decisions,
+            &mut recovery.candidates,
+            pane,
+            result.is_ok(),
+        )
+        .context("pane has ended")?;
         result?;
-        // From this point forward this exact record can never be retried.
-        recovery.candidates.remove(&pane);
         recovery
             .pending
             .insert(pane, (PaneKind::Local, DormantState::Starting));
@@ -164,7 +168,7 @@ impl Session {
         }
         live.changed();
         drop(guard);
-        if !self.frozen() && plan.resolved.unchanged(&plan.lookup) {
+        if transitions::allowed(self.frozen(), || plan.resolved.unchanged(&plan.lookup)) {
             let argv = plan.lookup.record.argv.clone();
             let result = Self::attempt_launch(|| match job {
                 Some(job) => job.start(argv, image),

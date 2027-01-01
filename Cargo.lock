@@ -1283,6 +1283,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.30",
+ "tokimori",
  "tokio",
  "tokio-util",
  "tracing",
@@ -3760,6 +3761,12 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tokimori"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1930b85fbb0ec1eeba6e945ba302c771252d28f7e7d2f09e6f1e43290d4787"
 
 [[package]]
 name = "tokio"

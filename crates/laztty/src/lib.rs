@@ -44,6 +44,8 @@ mod replay;
 #[cfg(all(windows, feature = "server"))]
 use std::sync as output_sync;
 #[cfg(all(windows, feature = "client"))]
+mod remote_display;
+#[cfg(all(windows, feature = "client"))]
 mod resume_job;
 #[cfg(all(windows, feature = "client"))]
 mod session_bridge;
@@ -59,6 +61,8 @@ mod session_pipe;
 mod session_quic;
 #[cfg(all(windows, feature = "server"))]
 mod session_server;
+#[cfg(all(windows, feature = "server"))]
+mod session_transitions;
 #[cfg(all(windows, feature = "client"))]
 mod session_window;
 #[cfg(windows)]

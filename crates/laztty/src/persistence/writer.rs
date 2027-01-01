@@ -6,6 +6,7 @@ use super::{
     model::{Claim, Outcome, ShutdownState},
 };
 use crate::output_wake::Wake;
+use crate::session_transitions::{Completion, Phase, Write};
 use anyhow::{Context, Result, ensure};
 use laztty_session::MuxSnapshot;
 use laztty_session::PaneId;
@@ -26,9 +27,6 @@ use status::Report;
 
 type Layout = MuxSnapshot<()>;
 const COALESCE: Duration = Duration::from_millis(250);
-// Keep a closed session reserved through short outages. Once these retries
-// are spent, retain the last confirmed generation and release the session.
-const DELETE_RETRIES: usize = 4;
 
 struct Save {
     layout: Option<Layout>,
@@ -37,6 +35,14 @@ struct Save {
 }
 
 impl Save {
+    fn kind(&self) -> Write {
+        match &self.ack {
+            Some(Ack::Clean(_, retry)) => Write::Seal(*retry),
+            _ if self.layout.is_none() => Write::Delete,
+            _ => Write::Layout,
+        }
+    }
+
     fn finish(self, result: Result<()>) {
         if let Some(ack) = self.ack {
             ack.finish(result);
@@ -356,7 +362,7 @@ fn next_save(rx: &Receiver<Save>, failed: Option<Save>, delay: Duration) -> Opti
     let mut remaining = delay;
     loop {
         match rx.recv_timeout(remaining) {
-            Ok(newer) if failed.layout.is_none() && newer.layout.is_some() => {
+            Ok(newer) if !newer.kind().supersedes(failed.kind()) => {
                 if let Some(ack) = newer.ack {
                     ack.finish(Err(anyhow::anyhow!("workspace deletion pending")));
                 }
@@ -368,47 +374,6 @@ fn next_save(rx: &Receiver<Save>, failed: Option<Save>, delay: Duration) -> Opti
             Ok(newer) => return Some((newer, false)),
             Err(mpsc::RecvTimeoutError::Timeout) => return Some((failed, true)),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-        }
-    }
-}
-
-enum Phase {
-    Unpublished,
-    Published,
-    Deleting(usize),
-    Shutdown(bool),
-}
-
-impl Phase {
-    fn rejects_after_failed_seal(&self, save: &Save) -> bool {
-        matches!(self, Self::Shutdown(true)) && !matches!(save.ack, Some(Ack::Clean(_, _)))
-    }
-
-    fn keeps_failed_seal(&self, result: &Result<()>) -> bool {
-        matches!(self, Self::Shutdown(true)) && result.is_err()
-    }
-
-    fn begin(&mut self, save: &Save) {
-        if let Some(Ack::Clean(_, may_retry)) = &save.ack {
-            *self = Self::Shutdown(*may_retry);
-        } else if save.layout.is_none() && !matches!(self, Self::Deleting(_)) {
-            // An unpublished writer can already own a saved workspace.
-            // A deletion must retire that binding even as its first request.
-            *self = Self::Deleting(DELETE_RETRIES);
-        }
-    }
-
-    fn retry(&mut self, lease: &Lease, save: &Save, error: &anyhow::Error, retrying: bool) -> bool {
-        match self {
-            // Never advance the generation after save_initial fails.
-            Self::Unpublished | Self::Shutdown(_) | Self::Deleting(0) => false,
-            Self::Published => {
-                (!retrying || super::disk::should_retry(error)) && lease.can_retry(save)
-            }
-            Self::Deleting(left) => {
-                *left -= 1;
-                true
-            }
         }
     }
 }
@@ -453,16 +418,15 @@ fn perform_write(
     status: &Status,
     phase: &mut Phase,
     save: Save,
-) -> Option<(Save, Result<()>)> {
+) -> Option<(Save, Result<()>, Completion)> {
     #[cfg(not(test))]
     let _ = status;
-    if phase.rejects_after_failed_seal(&save) {
+    if !phase.begin(save.kind()) {
         save.finish(Err(anyhow::anyhow!(
             "workspace is frozen pending another save"
         )));
         return None;
     }
-    phase.begin(&save);
     #[cfg(test)]
     assert!(
         !status.stop_worker.swap(false, Ordering::AcqRel),
@@ -474,11 +438,12 @@ fn perform_write(
         lease.save_layout(&save)
     }))
     .unwrap_or_else(|_| Err(anyhow::anyhow!("workspace save interrupted")));
-    if phase.keeps_failed_seal(&result) {
+    let completion = phase.complete(result.is_ok());
+    if completion == Completion::Park {
         save.finish(result);
         return None;
     }
-    Some((save, result))
+    Some((save, result, completion))
 }
 
 fn serve(
@@ -501,14 +466,13 @@ fn serve(
                 rx.recv_timeout(remaining).ok()
             });
         }
-        let Some((mut save, result)) = perform_write(lease, status, phase, save) else {
+        let Some((mut save, result, completion)) = perform_write(lease, status, phase, save) else {
             continue;
         };
-        if matches!(phase, Phase::Shutdown(_)) || (result.is_ok() && save.layout.is_none()) {
+        if completion == Completion::Stop {
             return Some((save.ack, result));
         }
         let Err(error) = result else {
-            *phase = Phase::Published;
             if let Some(ack) = save.ack {
                 ack.finish(Ok(()));
             }
@@ -516,7 +480,8 @@ fn serve(
         };
         #[cfg(test)]
         status.failed.fetch_add(1, Ordering::Release);
-        let reschedule = phase.retry(lease, &save, &error, retrying);
+        let reschedule = phase
+            .retry(|| (!retrying || super::disk::should_retry(&error)) && lease.can_retry(&save));
         if !reschedule && save.layout.is_none() {
             tracing::error!(workspace = %lease.state.name,
                 "workspace deletion failed; retaining the last confirmed save: {error:#}");

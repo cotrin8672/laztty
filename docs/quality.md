@@ -29,21 +29,19 @@ Windows では[既存のビルド環境](build.md)で同じ Cargo の出力先�
 
 ## セッションの状態遷移
 
-[Blood 版 sTLA+ v1.38.0](https://github.com/vjeux/stlaplus/releases/tag/v1.38.0) の `stla` を PATH に置き、[tools/models](../tools/models) で次を実行する。
+[Tokimori](https://docs.rs/tokimori/0.6.0/tokimori/) で [3 件のセッションテスト](../crates/laztty/tests/session_models.rs) を実行する。通常の Cargo テストと同じ開発依存を使う。
 
 ```sh
-stla tlc -workers 1 RemoteAttach.tla
-stla tlc -workers 1 ProgramResume.tla
-stla tlc -workers 1 WorkspaceWriter.tla
+cargo test --locked -p laztty --no-default-features --test session_models -- --nocapture
 ```
 
 | モデル | 探索する順序と守る条件 |
 | --- | --- |
-| RemoteAttach | 1 窓の 2 回の接続試行で SSH と QUIC がチケットを重複消費せず、古い接続の解放や描画が新しい接続を壊さない |
-| ProgramResume | 凍結中に新しい承認を受け付けず、2 窓で同じ候補を同時に予約しない。候補を消費し、凍結していないことを確認した時だけ、プログラムか代替シェルの起動を合計 1 回まで許可する。確認後からプロセス生成までの凍結は対象外 |
-| WorkspaceWriter | 初回保存成功後の 2 世代の保存と削除・終了保存の再試行で、古い再試行を残さず、削除と終了保存を途中で切り替えない。終了処理開始後に通常保存でディスクの状態を変えない |
+| remote_attach | 1 窓の 2 回の接続試行で SSH と QUIC がチケットを重複消費せず、古い接続の解放や描画が新しい接続を壊さない |
+| program_resume | 凍結中に新しい承認を受け付けず、2 窓で同じ候補を同時に予約しない。候補を消費し、凍結していないことを確認した時だけ、プログラムか代替シェルの起動を合計 1 回まで許可する。確認後からプロセス生成までの凍結は対象外 |
+| workspace_writer | 初回保存成功後の 2 世代の保存と削除・終了保存の再試行で、古い再試行を残さず、削除と終了保存を途中で切り替えない。終了処理開始後に通常保存でディスクの状態を変えない |
 
-[Runtime quality](../.github/workflows/runtime-quality.yml) の Ubuntu ジョブが 3 件を実行する。失敗時は TLC が出力した操作列を確認する。モデルは有限範囲の安全性を検査する。Rust の処理を変えたら対応するモデルも見直し、実装上の反例は Rust の回帰テストに残す。実際のディスク障害や通信の復旧時間は対象外。
+[Runtime quality](../.github/workflows/runtime-quality.yml) の Ubuntu ジョブが 3 件を実行する。[サーバーの遷移](../crates/laztty/src/session_transitions.rs) と [描画完了の判定](../crates/laztty/src/remote_display.rs) は本番と同じソースをコンパイルする。テストは通信・保存の成否や実行順を列挙し、到達状態と遷移前後の条件を独立に検査する。状態の違反では反例の操作列を確認する。探索範囲が意図せず縮むのを防ぐため、到達状態数の下限も検査する。実際の通信、ロック、ディスク、描画やプロセス生成は Windows のテストで別途確認する。
 
 ## テストが誤りを検出できるか
 

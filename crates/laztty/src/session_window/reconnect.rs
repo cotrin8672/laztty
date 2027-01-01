@@ -300,7 +300,7 @@ impl AttachedWindow {
                 }
                 let displayed = self.layout_displayed();
                 let link = self.link.as_mut().unwrap();
-                if matches!(link.state, State::Paint) && displayed {
+                if crate::remote_display::ready(matches!(link.state, State::Paint), displayed) {
                     link.state = State::Ready;
                     self.frame_interval = crate::gui::monitor_interval(&self.window);
                     link.failures = 0;

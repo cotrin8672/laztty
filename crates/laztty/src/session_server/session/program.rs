@@ -106,13 +106,13 @@ impl Live {
 
     fn lookup(&self, pane: PaneId) -> Option<Lookup> {
         let recovery = self.recovery.as_ref()?;
-        if recovery.decisions.contains_key(&pane)
-            || recovery.state(pane) != DormantState::ResumePending
-        {
+        let candidate =
+            crate::session_transitions::candidate(&recovery.decisions, &recovery.candidates, pane)?;
+        if recovery.state(pane) != DormantState::ResumePending {
             return None;
         }
         Some(Lookup {
-            record: recovery.candidates.get(&pane)?.clone(),
+            record: candidate.clone(),
             path: self
                 .programs
                 .paths

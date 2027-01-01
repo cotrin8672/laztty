@@ -10,11 +10,7 @@ use std::{sync::mpsc, thread};
 #[cfg(test)]
 pub(super) mod tests;
 
-pub(super) enum Decision {
-    // A claim, discard or cancelled preparation still owns this pane.
-    Reserved,
-    Preparing(Option<u64>),
-}
+pub(super) use crate::session_transitions::Decision;
 
 #[derive(Default)]
 pub(super) struct Recovery {
