@@ -7,11 +7,12 @@ from quality_coverage_runner import main, profile_for
 
 
 class CoverageRunnerTests(unittest.TestCase):
-    def test_only_core_unit_suite_uses_exit_counters(self):
+    def test_only_self_contained_unit_suites_use_exit_counters(self):
         raw = Path("a path") / "%claztty-%8m.profraw"
-        self.assertEqual(profile_for("laztty_core-b0b.exe", str(raw)),
-                         str(raw.with_name("laztty-core-exit-%8m.profraw")))
-        for name in ("laztty-dead.exe", "view_command-ab.exe", "conpty-f0.exe",
+        for suite in ("core", "display", "geometry", "render", "session", "wire"):
+            self.assertEqual(profile_for(f"laztty_{suite}-b0b.exe", str(raw)),
+                             str(raw.with_name(f"laztty-{suite}-exit-%8m.profraw")))
+        for name in ("laztty-dead.exe", "laztty_server-dead.exe", "laztty_wire_child-dead.exe", "view_command-ab.exe", "conpty-f0.exe",
                      "laztty.exe", "resume_launch-11.exe", "laztty_core-other.exe"):
             self.assertEqual(profile_for(name, str(raw)), str(raw))
 

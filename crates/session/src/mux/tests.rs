@@ -706,3 +706,19 @@ fn record_focus_on_background_split_breaks_neighbor_ties_without_clobbering_acti
     assert_eq!(mux.tab_active_pane(tab0), Some(top_left));
     assert_eq!(mux.neighbor_of(right, Direction::Left), Some(bottom_left));
 }
+
+#[test]
+fn only_the_originating_local_program_allows_local_document_links() {
+    let mut mux = mux();
+    let local = mux.active_id();
+    let remote = mux.add_tab(
+        (),
+        PathBuf::new(),
+        PaneProgram::Ssh("other-host".parse().unwrap()),
+    );
+    let placeholder = mux.add_tab((), PathBuf::new(), PaneProgram::SshPlaceholder);
+    assert!(mux.is_local_program(local));
+    assert!(!mux.is_local_program(remote));
+    assert!(!mux.is_local_program(placeholder));
+    assert!(!mux.is_local_program(u64::MAX));
+}

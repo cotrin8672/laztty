@@ -830,3 +830,9 @@ fn block_cursor_bounds_use_sized_text_union_and_fall_back_to_wide_cells() {
         "sized text bounds use the union of all clips while other cells fall back to wide cells"
     );
 }
+
+impl RuneGrid {
+    pub(crate) fn upload_sequence(&self) -> u64 {
+        self.pipeline.prepare_seq()
+    }
+}

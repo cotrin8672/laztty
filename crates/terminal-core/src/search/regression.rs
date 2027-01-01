@@ -372,3 +372,62 @@ fn sized_text_can_be_copied_from_a_lower_cell_and_is_found_once() {
     search.set_query("XABY".into(), MatchType::CaseSensitive);
     assert_matches(&terminal, &mut search, Some("XABY"), &[(0..=5, true)]);
 }
+
+#[test]
+fn session_recent_text_preserves_viewport_fractional_scroll_and_attachment_views() {
+    let session = terminal(12, 3);
+    for i in 0..10 {
+        write(&session, &format!("hist{i}\r\n"));
+    }
+    write(
+        &session,
+        "xxxxxxxxxxx界e\u{301}\r\n\x1b[8m界H\x1b[28mQ\x1b[41m  \x1b[0m",
+    );
+    let expected = "xxxxxxxxxxx\n界e\u{301}\n   Q\n";
+    assert_eq!(session.recent_text(None).unwrap(), expected);
+    assert_eq!(session.recent_text(Some(2)).unwrap(), "界e\u{301}\n   Q\n");
+    assert_eq!(
+        session.recent_text(Some(4)).unwrap(),
+        format!("hist9\n{expected}")
+    );
+    assert!(session.recent_text(Some(0)).is_err());
+    assert!(session.recent_text(Some(10_001)).is_err());
+
+    assert!(session.scroll_precise_for_frame(0.5));
+    let before = session.frame_with_overscan(true);
+    assert_eq!((before.scroll_offset, before.scroll_fraction), (0, 0.5));
+    assert!(before.preceding.is_some());
+    assert_eq!(session.recent_text(None).unwrap(), expected);
+    assert_eq!(session.recent_text(Some(1)).unwrap(), "   Q\n");
+    let after = session.frame_with_overscan(true);
+    assert_eq!((after.scroll_offset, after.scroll_fraction), (0, 0.5));
+    assert_eq!(after.cells, before.cells);
+    assert_eq!(
+        after.preceding.as_ref().map(|row| &row.cells),
+        before.preceding.as_ref().map(|row| &row.cells),
+    );
+
+    session.scroll(4);
+    let before = session.snapshot();
+    assert_eq!(before.scroll_offset, 4);
+    assert_eq!(session.recent_text(None).unwrap(), expected);
+    assert_eq!(session.recent_text(Some(2)).unwrap(), "界e\u{301}\n   Q\n");
+    let after = session.snapshot();
+    assert_eq!(after.scroll_offset, 4);
+    assert_eq!(after.cells, before.cells);
+
+    session.scroll_to_bottom();
+    assert!(session.scroll_attachment_by_lines(1, 4));
+    let before = session.frame_for_attachment(1, false).0;
+    assert_eq!(before.scroll_offset, 4);
+    assert_eq!(session.recent_text(None).unwrap(), expected);
+    let after = session.frame_for_attachment(1, false).0;
+    assert_eq!(after.scroll_offset, 4);
+    assert_eq!(after.cells, before.cells);
+
+    write(&session, "\x1b[?1049h\x1b[Halt0\r\nalt1\r\nalt2");
+    assert_eq!(session.recent_text(None).unwrap(), "alt0\nalt1\nalt2\n");
+    assert_eq!(session.recent_text(Some(1)).unwrap(), "alt2\n");
+    write(&session, "\x1b[?1049l");
+    assert_eq!(session.recent_text(None).unwrap(), expected);
+}

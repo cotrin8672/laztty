@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn dedicated_image_lane_reassembles_multiple_packets_and_rejects_cross_lane_input() -> Result<()> {
+    let data = "x".repeat(PACKET + 1);
+    let out = Mutex::new(Vec::new());
+    write_window(&out, WireCodec::Binary, Lane::Image, &data)?;
+    let bytes = out.into_inner().unwrap();
+    let mut reader = WindowReader::default();
+    assert!(
+        reader
+            .read_lane::<String>(&mut bytes.as_slice(), WireCodec::Binary, Lane::Asset)
+            .is_err()
+    );
+    let decoded: String =
+        reader.read_lane(&mut bytes.as_slice(), WireCodec::Binary, Lane::Image)?;
+    assert_eq!(decoded, data);
+    Ok(())
+}
+
+#[test]
 fn rejects_invalid_lane_size_sequence_and_push_kind() {
     for header in [
         0u32,

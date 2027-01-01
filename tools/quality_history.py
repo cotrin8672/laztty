@@ -1,6 +1,7 @@
 """Collect recent independent Actions results for the quality page."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import subprocess
 import zipfile
 
+from quality_cache import cache_history
 from quality_methods import runtime_methods_from_logs
 
 
@@ -34,13 +36,14 @@ RUNTIME_CHECKS = {
         "fuzz · orzma_wire / orzma_deflate": "Fuzz Orzma APC control headers and compressed documents",
         "fuzz · resume_stream": "Vary OSC 7577 read boundaries alongside normal terminal output",
         "fuzz · pane_navigation": "Compare pane navigation with a cell grid after layout and focus changes",
+        "fuzz · session_wire": "Exercise session deltas, recovery and image caches over both codecs",
     },
 }
 LOOKUP_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
 
-def api(endpoint, binary=False):
-    result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=True, timeout=60 if binary else 15)
+def api(endpoint, binary=False, *, timeout=None):
+    result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=True, timeout=timeout or (60 if binary else 15))
     return result.stdout if binary else json.loads(result.stdout)
 
 
@@ -140,13 +143,22 @@ def history(repo):
     return results
 
 
+def cache_api(endpoint, binary=False):
+    """Fail fast on JSON, but leave log archives (up to 64 MiB) the usual binary time."""
+    return api(endpoint, binary, timeout=None if binary else 10)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(history(args.repo), indent=2) + "\n", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cache = pool.submit(cache_history, f"repos/{args.repo}/actions", cache_api)
+        results = history(args.repo)
+        results["cache"] = cache.result()
+    args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

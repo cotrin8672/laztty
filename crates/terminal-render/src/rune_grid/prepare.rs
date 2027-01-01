@@ -37,6 +37,11 @@ impl RuneGrid {
         }
         let size = font.cell_size();
         font.begin_frame();
+        let anchor = super::blink::Anchor::new((cols, rows), size, p, row_stride, cursors);
+        self.blink.encoded = false;
+        if self.replay(anchor, cells, cursors.active) {
+            return Ok(());
+        }
         let mut scene = std::mem::take(&mut self.runtime.state);
         let row_change = rune::text::lend(&mut self.runtime.text, || {
             self.rows
@@ -111,37 +116,57 @@ impl RuneGrid {
                     &mut self.pane_tint,
                 );
             }
-            let (dx, dy) = (p.origin.0 as f32, p.origin.1 as f32);
-            for item in &mut self.frame_text {
-                item.rect[0] += dx;
-                item.rect[1] += dy;
-                item.clip[0] += dx;
-                item.clip[1] += dy;
-                item.clip[2] += dx;
-                item.clip[3] += dy;
+            if p.origin != (0, 0) {
+                let (dx, dy) = (p.origin.0 as f32, p.origin.1 as f32);
+                for item in &mut self.frame_text {
+                    item.rect[0] += dx;
+                    item.rect[1] += dy;
+                    item.clip[0] += dx;
+                    item.clip[1] += dy;
+                    item.clip[2] += dx;
+                    item.clip[3] += dy;
+                }
             }
             &self.frame_text
         } else {
             &rt.instances
         };
-        self.overlays
+        let decorations = self
+            .overlays
             .prepare(text, cells, (cols, rows), p, size, cursors);
         self.pipeline
             .upload_images(&self.device, &self.queue, &mut rt.images);
-        let ranges = self.pipeline.prepare_lists(
+        // The grid owns this renderer exclusively. prepare_lists would discard
+        // its run bounds and block flags after every upload, even on a cache hit.
+        let lists = [
+            self.overlays.backgrounds.as_slice(),
+            self.overlays.underlines.as_slice(),
+            text.as_slice(),
+            self.overlays.top.as_slice(),
+        ];
+        let count = lists
+            .iter()
+            .try_fold(0u32, |sum, list| {
+                sum.checked_add(u32::try_from(list.len()).ok()?)
+            })
+            .ok_or(E_INVALIDARG)?;
+        self.upload.clear();
+        self.upload.reserve(count as usize);
+        for list in lists {
+            self.upload.extend_from_slice(list);
+        }
+        self.pipeline.prepare(
             &self.device,
             &self.queue,
             &mut rt.text.atlas,
-            &[
-                &self.overlays.backgrounds,
-                &self.overlays.underlines,
-                text,
-                &self.overlays.top,
-            ],
+            &self.upload,
             p.viewport,
         );
-        self.background = ranges[0].clone();
-        self.foreground = ranges[1].start..ranges[3].end;
+        let background_end = self.overlays.backgrounds.len() as u32;
+        self.background = 0..background_end;
+        self.foreground = background_end..count;
+        let cursor_start = count - (self.overlays.top.len() - decorations) as u32;
+        self.remember_cursor(anchor, cells, cursors, cursor_start, row_change);
         Ok(())
     }
 }

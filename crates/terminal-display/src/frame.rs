@@ -36,6 +36,8 @@ pub struct Frame {
     pub cols: u16,
     pub rows: u16,
     pub cells: Arc<Vec<Cell>>,
+    /// Only valid while the receiver and renderer still share the indicated viewports.
+    pub row_delta: Option<Arc<crate::RowDelta>>,
     /// The row just above the visible cells, when requested for pixel scrolling.
     pub preceding: Option<PrecedingRow>,
     pub cursor: Option<Cursor>,

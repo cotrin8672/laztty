@@ -1,4 +1,4 @@
-"""Use exit-time counters for the Windows core unit suite only.
+"""Use exit-time counters for self-contained Windows unit suites.
 
 Other harnesses can kill instrumented helpers: preserve their continuous
 profile, and leave the separately staged E2E executable untouched.
@@ -11,13 +11,17 @@ import sys
 
 
 def profile_for(executable, profile):
-    if not re.fullmatch(r"laztty_core-[0-9a-f]+\.exe", Path(executable).name, re.ASCII):
+    suite = re.fullmatch(
+        r"laztty_(core|display|geometry|render|session|wire)-[0-9a-f]+\.exe",
+        Path(executable).name, re.ASCII,
+    )
+    if not suite:
         return profile
     path = Path(profile)
     # cargo-llvm-cov 0.9.4 prefixes %c when --continuous-mode is active.
     if path.name != "%claztty-%8m.profraw":
         raise ValueError(f"unexpected continuous profile name: {path.name}")
-    return str(path.with_name("laztty-core-exit-%8m.profraw"))
+    return str(path.with_name(f"laztty-{suite[1]}-exit-%8m.profraw"))
 
 
 def main(argv):

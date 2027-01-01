@@ -105,7 +105,7 @@ fn prompt_wakes_window_survives_repaint_and_expires_on_pending_layout_change() {
         Request::StartWindow
     ));
     let (window, ready) = start_window(client);
-    window.focus(true).unwrap();
+    window.focus(true);
     let mut reply = |view, program_prompt| {
         loop {
             match read_request(&mut server).unwrap() {
@@ -141,9 +141,9 @@ fn prompt_wakes_window_survives_repaint_and_expires_on_pending_layout_change() {
     assert!(window.program_prompt_current(&offered));
     assert!(window.take_update().unwrap().is_ok());
     assert!(window.program_prompt_current(&offered));
-    window.focus(false).unwrap();
+    window.focus(false);
     assert!(!window.program_prompt_current(&offered));
-    window.focus(true).unwrap();
+    window.focus(true);
     reply(snapshot(4), None);
     assert!(!window.program_prompt_current(&offered));
     assert!(window.take_update().unwrap().is_ok());

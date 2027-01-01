@@ -182,6 +182,25 @@ impl<'a> TextGlyph<'a> {
 }
 
 impl Terminal {
+    /// Recent physical lines are already on screen at the bottom. Use the
+    /// full capture for sized text, whose grid references are screen-relative.
+    pub(crate) fn recent_capture(&mut self, lines: Option<u32>) -> Option<super::SearchCapture> {
+        let (cols, rows) = self.native.grid_size();
+        if lines.is_none_or(|n| (1..=u32::from(rows)).contains(&n))
+            && !self.native.alternate()
+            && !self.used_text_sizing()
+            && self.scroll_offset() == 0
+        {
+            let padding = self.native.plain_padding_word();
+            if let Some(history) = self.native.with_render_snapshot(None, |snapshot| {
+                capture_text_history(self, snapshot, cols, rows, 0, padding)
+            }) {
+                return Some(super::SearchCapture::Rendered(history));
+            }
+        }
+        self.search_capture()
+    }
+
     pub(crate) fn text_history(&self) -> Option<TextHistory> {
         let scrollbar = self.native.scrollbar();
         let scrollback = scrollbar.total.checked_sub(scrollbar.len)?;

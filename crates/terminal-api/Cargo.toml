@@ -13,6 +13,7 @@ base64.workspace = true
 laztty-display.workspace = true
 serde.workspace = true
 url.workspace = true
+percent-encoding.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

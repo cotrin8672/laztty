@@ -38,17 +38,21 @@ impl Links {
     }
 
     fn ready(&mut self, current: Option<LinkPoint>) -> Option<&str> {
+        self.ready_at(current, Instant::now())
+    }
+
+    fn ready_at(&mut self, current: Option<LinkPoint>, now: Instant) -> Option<&str> {
         let (click, when) = self.clicked?;
         let result = self.shown.as_ref()?;
         self.clicked = None;
         if result.point != click
             || current != Some(click)
-            || when.elapsed() > Duration::from_secs(1)
+            || now.duration_since(when) > Duration::from_secs(1)
         {
             return None;
         }
         let (url, _) = result.link.as_ref()?;
-        laztty_terminal_api::web_address(url).then_some(url.as_str())
+        laztty_terminal_api::link_address(url).then_some(url.as_str())
     }
 }
 
@@ -142,22 +146,72 @@ impl AttachedWindow {
 
     pub(super) fn open_clicked_link(&mut self) {
         let point = self.link_point();
-        if self.window.has_focus()
-            && let Some(url) = self.pointer.links.ready(point)
-            && let Ok(handle) = hwnd(&self.window)
-        {
-            crate::host::win32::open_web_link(handle, url);
+        if !self.window.has_focus() {
+            self.pointer.links.cancel_click();
+            return;
+        }
+        let Some(pane) = point.map(|p| p.pane) else {
+            return;
+        };
+        let Some(url) = self.pointer.links.ready(point).map(str::to_owned) else {
+            return;
+        };
+        let path = laztty_terminal_api::file_link_path(&url);
+        if path.is_some() && !self.local_file_links() {
+            return;
+        }
+        // Never inspect a path just to hover. Keep checked components pinned
+        // during dispatch, so a local junction cannot redirect the path.
+        let _files = if let Some(path) = &path {
+            match crate::host::win32::pin_link_document(path) {
+                Ok(files) => files,
+                Err(error) => {
+                    self.show_notice(format!("Cannot open file link: {error:#}"));
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let decision = self
+            .options
+            .shell_handlers
+            .open_link(&url, path.as_deref(), pane);
+        self.run_script_pending(Some(pane));
+        match decision {
+            Ok(true) => {
+                if let Ok(handle) = hwnd(&self.window) {
+                    crate::host::win32::open_link(handle, path.as_deref().unwrap_or(&url));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => self.show_notice(format!("TypeScript openLink: {error:#}")),
         }
     }
 
+    fn local_file_links(&self) -> bool {
+        self.client.local_paste
+            && self
+                .client
+                .local
+                .as_ref()
+                .is_some_and(|local| local.is_logon())
+    }
+
     pub(in crate::session_window) fn receive_link(&mut self) {
-        let Some(result) = self.client.take_link() else {
+        let Some(mut result) = self.client.take_link() else {
             return;
         };
         if self.pointer.links.requested != Some(result.point) {
             return;
         }
         self.pointer.links.requested = None;
+        if result.link.as_ref().is_some_and(|(url, _)| {
+            !laztty_terminal_api::web_address(url)
+                && (!self.local_file_links() || laztty_terminal_api::file_link_path(url).is_none())
+        }) {
+            result.link = None;
+        }
         if Some(result.point) == self.link_point() {
             self.pointer.links.shown = Some(result);
             self.open_clicked_link();
@@ -205,9 +259,77 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn link_actions_follow_gesture_and_reply_order(ops in proptest::collection::vec(0u8..9,1..48)) {
+            let mut pointer = super::super::Pointer::default();
+            let url = "https://example.org/";
+            let mut current = point();
+            let mut pressed = None;
+            let mut waiting = None;
+            let mut shown = None;
+            for op in ops {
+                match op {
+                    0 => {
+                        pointer.links.cancel_click();
+                        pointer.links.pressed = Some(current);
+                        pressed = Some(current);
+                        waiting = None;
+                    }
+                    1 => {
+                        pointer.finish_link_selection(Some(current));
+                        waiting = pressed.take().filter(|start| *start == current);
+                    }
+                    2 | 3 => {
+                        let mut reply = response(url);
+                        reply.point = current;
+                        if op == 3 {reply.point.revision += 1;}
+                        shown = Some(reply.point);
+                        pointer.links.shown = Some(reply);
+                    }
+                    4 => {
+                        pointer.links.cancel_click();
+                        pressed = None;
+                        waiting = None;
+                    }
+                    5 => {
+                        pointer.links.clear();
+                        pressed = None;
+                        waiting = None;
+                        shown = None;
+                    }
+                    6 => current.pane ^= 1,
+                    7 => current.offset ^= 1,
+                    _ => {}
+                }
+                // No response leaves a click queued. A response consumes it even
+                // on mismatch. Probe again to catch duplicate launches.
+                let elapsed = if op == 8 {1001} else {1000};
+                let now = pointer.links.clicked.map_or_else(Instant::now, |(_, t)| t + Duration::from_millis(elapsed));
+                let open = shown.is_some() && waiting.take() == Some(current)
+                    && shown == Some(current) && elapsed <= 1000;
+                proptest::prop_assert_eq!(pointer.links.ready_at(Some(current),now),open.then_some(url));
+                proptest::prop_assert_eq!(pointer.links.ready_at(Some(current),now),None);
+            }
+        }
+    }
+
     #[test]
     fn hover_never_launches_and_the_click_is_consumed_once() {
         let url = "https://example.org/";
+        let mut state = Links {
+            shown: Some(response(url)),
+            ..Default::default()
+        };
+        assert_eq!(state.ready(Some(point())), None);
+        state.clicked = Some((point(), Instant::now()));
+        assert_eq!(state.ready(Some(point())), Some(url));
+        assert_eq!(state.ready(Some(point())), None);
+    }
+
+    #[test]
+    fn document_click_is_consumed_once_like_web_clicks() {
+        let url = "file:///C:/report.pdf";
         let mut state = Links {
             shown: Some(response(url)),
             ..Default::default()

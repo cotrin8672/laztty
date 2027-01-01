@@ -10,11 +10,18 @@
 Scoop でインストールできます。bucket の追加は初回だけです。
 
 ```powershell
-scoop bucket add laztty https://github.com/cotrin8672/laztty
+scoop bucket add laztty https://github.com/cotrin8672/laztty-packages
 scoop install laztty/laztty
 ```
 
 更新は `scoop update` のあとに `scoop update laztty` を実行します。
+
+0.7.0 以前に `https://github.com/cotrin8672/laztty` を bucket として追加した場合は、bucket を一度入れ直します。インストール済みの laztty と設定はそのまま残ります。
+
+```powershell
+scoop bucket rm laztty
+scoop bucket add laztty https://github.com/cotrin8672/laztty-packages
+```
 
 ## ZIP でインストールする
 

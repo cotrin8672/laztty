@@ -39,6 +39,7 @@ pub(super) struct EncodedViewCells {
 pub(super) type EncodedPaneCells = Arc<Mutex<EncodedViewCells>>;
 
 pub(super) struct View {
+    pub remote: Option<super::RemoteView>,
     pub host_desktop: bool,
     pub focus_epoch: Option<u64>,
     pub history: super::session::history::History,
@@ -61,6 +62,7 @@ pub(super) struct View {
 impl View {
     pub fn new(location: Location, preferred: Geometry, host_desktop: bool) -> Self {
         Self {
+            remote: None,
             host_desktop,
             focus_epoch: None,
             location,

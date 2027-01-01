@@ -234,14 +234,14 @@ fn uppercase_entry_and_import_extensions_are_recognized() {
 }
 
 #[test]
-fn non_relative_imports_report_the_supported_form() {
+fn node_builtin_imports_report_the_supported_form() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("laztty.ts");
     let source = "import fs from \"node:fs\";";
     let error = load_sources(&entry, source).err().unwrap();
     let message = format!("{error:#}");
     assert!(
-        message.contains("only relative imports inside the configuration folder are supported"),
+        message.contains("expected a relative import or an installed npm package"),
         "{message}"
     );
     assert!(
@@ -274,7 +274,7 @@ fn imports_strip_a_utf8_bom_but_keep_raw_content_for_change_detection() {
     let source = "import { size } from \"./colors\";";
     let (sources, files) = load_sources(&entry, source).unwrap();
     assert_eq!(sources.get("colors.ts").unwrap(), "export const size = 17;");
-    assert_eq!(files[1].1, "\u{feff}export const size = 17;");
+    assert_eq!(files[1].1, "\u{feff}export const size = 17;".as_bytes());
 }
 
 #[test]

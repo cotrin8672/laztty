@@ -608,6 +608,9 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "focusPane",
             "resizePane",
             "resizeSidebar",
+            "openSidebar",
+            "closeSidebar",
+            "toggleSidebar",
             "activateTabRelative",
             "activateTab",
             "closePane",
@@ -641,6 +644,7 @@ fn declarations_match_implemented_actions_and_config_fields() {
     assert_eq!(
         config,
         names(&[
+            "openLink",
             "shell",
             "program",
             "env",
@@ -692,6 +696,10 @@ fn declarations_match_implemented_actions_and_config_fields() {
             "script",
             "timeLimit",
         ])
+    );
+    assert_eq!(
+        interface_fields(interface_body(&declarations, "LinkClick")),
+        names(&["url", "paneId", "path"])
     );
     assert_eq!(
         interface_fields(interface_body(&declarations, "Theme")),

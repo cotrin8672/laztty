@@ -24,13 +24,21 @@ jobs:
           python -m unittest discover -s tools -p test_release_tag.py
           python -m unittest discover -s tools -p test_release_candidate.py
       # Live upstream availability is not a PR correctness gate.
-      - name: Check current published release without updating the bucket
+      - name: Check out the public bucket
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: cotrin8672/laztty-packages
+          ref: main
+          path: target/packages
+          persist-credentials: false
+      - name: Match the public bucket against the current published release
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         shell: pwsh
         run: |
-          Copy-Item bucket/laztty.json "$env:RUNNER_TEMP/laztty.json"
+          Copy-Item target/packages/bucket/laztty.json "$env:RUNNER_TEMP/laztty.json"
           python tools/check_scoop_release.py "$env:RUNNER_TEMP/laztty.json" "$env:GITHUB_REPOSITORY" "$env:RUNNER_TEMP/published"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash bucket/laztty.json).Hash -ne (Get-FileHash "$env:RUNNER_TEMP/laztty.json").Hash) {
-            throw 'Committed manifest does not describe the current archive'
+          if ((Get-FileHash target/packages/bucket/laztty.json).Hash -ne (Get-FileHash "$env:RUNNER_TEMP/laztty.json").Hash) {
+            throw 'The public bucket manifest does not describe the current archive'
           }

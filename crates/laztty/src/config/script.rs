@@ -16,6 +16,7 @@ use crate::session_wire::{PaneEvent, ProgramPrompt, ShellEventFilter};
 
 mod api;
 mod budget;
+mod elements;
 mod exec;
 mod keys;
 pub(super) mod load;
@@ -59,6 +60,7 @@ struct Loaded {
     time_limit: Duration,
     resume_callback: Option<JsFn>,
     sidebar_render: Option<JsFn>,
+    open_link: Option<JsFn>,
 }
 
 impl Drop for Loaded {
@@ -509,6 +511,38 @@ impl Runtime {
         Ok((actions, async_pending))
     }
 
+    fn open_link(
+        &self,
+        url: &str,
+        path: Option<&str>,
+        pane: u64,
+    ) -> std::result::Result<bool, ScriptError> {
+        let Some(func) = self.loaded.open_link.clone() else {
+            return Ok(true);
+        };
+        let pane = i64::try_from(pane).map_err(|_| {
+            ScriptError::new(ErrorKind::Runtime, "pane ID exceeds the integer range")
+        })?;
+        let mut event = BTreeMap::from([
+            ("url".into(), Data::String(url.into())),
+            ("paneId".into(), Data::Integer(pane)),
+        ]);
+        if let Some(path) = path {
+            event.insert("path".into(), Data::String(path.into()));
+        }
+        let _guard = CallGuard::new(&self.loaded.state);
+        let (value, _) = call_js(&self.loaded.script, &func, &Data::Map(event), false)?;
+        match value {
+            Data::String(value) if value == "default" => Ok(true),
+            Data::String(value) if value == "handled" => Ok(false),
+            Data::Nil => Ok(false),
+            _ => Err(ScriptError::new(
+                ErrorKind::Runtime,
+                "openLink must return 'default', 'handled', or undefined",
+            )),
+        }
+    }
+
     fn resume(&self, data: &Data) -> std::result::Result<ResumeChoice, ScriptError> {
         let Some(func) = self.loaded.resume_callback.clone() else {
             return Ok(ResumeChoice::Ask);
@@ -527,6 +561,20 @@ impl Runtime {
 impl ShellHandlers {
     fn new(runtime: Runtime) -> Self {
         Self(Some(Rc::new(RefCell::new(runtime))))
+    }
+
+    pub(crate) fn open_link(&self, url: &str, path: Option<&str>, pane: u64) -> Result<bool> {
+        let Some(runtime) = &self.0 else {
+            return Ok(true);
+        };
+        runtime.borrow_mut().rebuild()?;
+        let result = runtime.borrow().open_link(url, path, pane);
+        result.map_err(|error| {
+            if is_fatal(&error) {
+                runtime.borrow_mut().recover_after_failure();
+            }
+            script_error(error)
+        })
     }
 
     pub(crate) fn take_resume_review(&mut self) -> Option<ResumeReview> {
@@ -629,7 +677,15 @@ impl ShellHandlers {
         fatal
     }
 
+    #[cfg(test)]
     pub(crate) fn render_sidebar(&self) -> SidebarRenderOutcome {
+        self.render_sidebar_with_media(&Default::default())
+    }
+
+    pub(crate) fn render_sidebar_with_media(
+        &self,
+        media: &laztty_render::UiMedia,
+    ) -> SidebarRenderOutcome {
         let Some(runtime) = &self.0 else {
             return SidebarRenderOutcome {
                 el: None,
@@ -656,6 +712,11 @@ impl ShellHandlers {
                     scroll: None,
                 };
             };
+            runtime_ref
+                .loaded
+                .script
+                .set_reduced_motion(media.reduced_motion());
+            runtime_ref.loaded.state.borrow_mut().media = media.clone();
             runtime_ref.loaded.state.borrow_mut().clear_pending_scroll();
             let _guard = CallGuard::new(&runtime_ref.loaded.state);
             runtime_ref
@@ -1170,7 +1231,8 @@ return (orig, runResult) => {
   const wrapProps = (obj) => {
     if (!obj || typeof obj !== "object") return obj;
     const hasPress = typeof obj.onPress === "function";
-    const hasHover = typeof obj.onHover === "function";
+    const hasMiddle = typeof obj.onMiddlePress === "function";
+    const callbacks = ["onHover", "onDrag", "onScroll", "onVisibleRows", "onLink"];
     const hasScroll = Object.prototype.hasOwnProperty.call(obj, "scrollIntoView");
     const align = obj.textAlign === "left" ? "start" : obj.textAlign === "right" ? "end" : obj.textAlign;
     if (hasScroll && obj.key !== undefined && obj.key !== null) {
@@ -1188,11 +1250,12 @@ return (orig, runResult) => {
         if (requested === keyText) requested = null;
       }
     }
-    if (!hasPress && !hasHover && !hasScroll && align === obj.textAlign) return obj;
+    if (!hasPress && !hasMiddle && !hasScroll && align === obj.textAlign && !callbacks.some(k => typeof obj[k] === "function")) return obj;
     const copy = {};
     for (const k in obj) copy[k] = obj[k];
     if (hasPress) copy.onPress = wrapPress(obj.onPress);
-    if (hasHover) copy.onHover = wrapHover(obj.onHover);
+    if (hasMiddle) copy.onMiddlePress = wrapPress(obj.onMiddlePress);
+    for (const k of callbacks) if (typeof obj[k] === "function") copy[k] = wrapHover(obj[k]);
     if (hasScroll) delete copy.scrollIntoView;
     if (align !== obj.textAlign) copy.textAlign = align;
     return copy;
@@ -1297,6 +1360,7 @@ fn evaluate_attempt(sources: Sources, slice: Duration) -> Attempt {
         .on_log(move |level, message| option_log.borrow_mut().emit(level, message))
         .setup(move |host| api::install_module(host, Rc::clone(&setup_state)))
         .start(|ctx, _, _| start_wrap_actions(ctx));
+    let options = elements::register(options, &state);
     let script = Script::with_options("laztty-config", sources, options);
     let error = script.error();
     let time_limit = state.borrow().config.time_limit();
@@ -1357,6 +1421,7 @@ fn finish_loaded(
                 time_limit,
                 resume_callback: callbacks.resume,
                 sidebar_render: callbacks.sidebar_render,
+                open_link: callbacks.open_link,
             },
             config,
         ))
@@ -1491,7 +1556,7 @@ fn build_loaded(
     }
 }
 
-type LoadedConfig = (Config, Vec<(PathBuf, String)>);
+type LoadedConfig = (Config, crate::config::ConfigFiles);
 
 pub(super) fn evaluate(path: &Path, source: &str) -> (Result<LoadedConfig>, Vec<PathBuf>) {
     let (loaded_sources, watch) = load::load_sources_with_watch(path, source);

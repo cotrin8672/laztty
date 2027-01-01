@@ -78,3 +78,5 @@ Windows の初回は既存の Rust と Ghostty のキャッシュを使った再
 ローカル環境では `wsl.exe --list --verbose` がディストリビューションなしを返した。`podman machine list` と `podman system connection list` も空で、この環境での WSL とコンテナの時間は未計測。WSL の比較ではソースと出力先を Linux 側のファイルシステムに置き、Windows と同じコミット、`Cargo.lock`、Rust・Ghostty の版、テスト範囲、並列数を使う。 [WSL のファイルシステム](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
 
 Linux で対象にできるのは端末コアとセッションの移植可能なテスト。ConPTY、WebView2、Windows 配布物の実行は Windows 側で確認する。 [Windows の検証実績](validation.md)
+
+Windows のカバレッジで、子プロセスを強制終了しない core・display・geometry・render・session・wire の単体テストは、実行終了時にクレート別のプロファイルへ書き出す。ホスト、統合テスト、E2E は連続記録を維持する。検査対象を増やす場合は `tools/quality_coverage_runner.py` とそのテストを確認し、強制終了する子を追加した場合は連続記録に戻す。速度はキャッシュの一致とランナー負荷を揃えて各バイナリの `test result` とジョブ全体の時間を比較する。

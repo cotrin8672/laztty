@@ -1,0 +1,98 @@
+diff --git a/crates/carnage/src/check.rs b/crates/carnage/src/check.rs
+index 21715cc..b9ca3d8 100644
+--- a/crates/carnage/src/check.rs
++++ b/crates/carnage/src/check.rs
+@@ -65,6 +65,20 @@ pub fn maybe_run_rustc_wrapper() -> Option<ExitCode> {
+     let real_rustc = &args[1];
+     let rustc_args = &args[2..];
+
++    // Cargo on Windows puts long rustc invocations in a temporary response file.
++    // Keep forwarding the original arguments, but capture the contents before Cargo unlinks it.
++    let expanded;
++    let raw_args = rustc_args;
++    let rustc_args = if let [arg] = raw_args
++        && let Some(path) = arg.strip_prefix('@')
++        && let Ok(text) = fs::read_to_string(path)
++    {
++        expanded = text.lines().map(str::to_owned).collect::<Vec<_>>();
++        expanded.as_slice()
++    } else {
++        raw_args
++    };
++
+     // Record real crate builds (skip probe calls like -vV, --print, or build_script_build)
+     let is_probe = rustc_args
+         .iter()
+@@ -86,7 +100,15 @@ pub fn maybe_run_rustc_wrapper() -> Option<ExitCode> {
+                     env: captured_env,
+                     cwd: env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                 };
+-                let cap_path = PathBuf::from(&capture_dir).join(format!("{crate_name}.json"));
++                let own_lib = format!("{crate_name}=");
++                let key = if extract_flag_value(rustc_args, "--crate-type").as_deref() == Some("bin")
++                    && rustc_args.windows(2).any(|pair| pair[0] == "--extern" && pair[1].starts_with(&own_lib))
++                {
++                    format!("{crate_name}.bin")
++                } else {
++                    crate_name
++                };
++                let cap_path = PathBuf::from(&capture_dir).join(format!("{key}.json"));
+                 let _ = fs::create_dir_all(&capture_dir);
+                 if let Ok(bytes) = serde_json::to_vec(&cap) {
+                     let _ = fs::write(cap_path, bytes);
+@@ -95,7 +117,7 @@ pub fn maybe_run_rustc_wrapper() -> Option<ExitCode> {
+         }
+
+     let mut cmd = Command::new(real_rustc);
+-    cmd.args(rustc_args).env_remove("CARNAGE_CAPTURE_DIR");
++    cmd.args(raw_args).env_remove("CARNAGE_CAPTURE_DIR");
+     apply_cached_macos_sdkroot(&mut cmd);
+     let status = cmd.status();
+     match status {
+@@ -611,8 +633,28 @@ fn run_single_captured_rustc(
+         .arg("-C")
+         .arg(format!("incremental={}", incr_dir.display()))
+         .arg("-o")
+-        .arg(scratch_dir.join(format!("lib{lib_name}_{idx}.rmeta")))
+-        .current_dir(&cap.cwd)
++        .arg(scratch_dir.join(format!("lib{lib_name}_{idx}.rmeta")));
++    // Replay long captures with rustc's one-argument-per-line format too.
++    #[cfg(windows)]
++    let response = if cmd.get_args().map(|s| s.len() + 3).sum::<usize>() > 30_000 {
++        let path = scratch_dir.join(format!("{lib_name}_{idx}_{}.rsp", std::process::id()));
++        let mut text = String::new();
++        for arg in cmd.get_args() {
++            let arg = arg.to_str().ok_or("non-UTF8 rustc argument")?;
++            if arg.contains(['\r', '\n']) {
++                return Err("multiline rustc argument cannot be replayed".into());
++            }
++            text.push_str(arg);
++            text.push('\n');
++        }
++        fs::write(&path, text).map_err(|e| format!("write rustc response: {e}"))?;
++        cmd = Command::new(&cap.rustc);
++        cmd.arg(format!("@{}", path.display()));
++        Some(path)
++    } else {
++        None
++    };
++    cmd.current_dir(&cap.cwd)
+         .env_remove("CARNAGE_CAPTURE_DIR")
+         .env_remove("CARGO_MAKEFLAGS");
+     for (k, v) in &cap.env {
+@@ -621,9 +663,12 @@ fn run_single_captured_rustc(
+         }
+     }
+     apply_cached_macos_sdkroot(&mut cmd);
+-    let out = cmd
+-        .output()
+-        .map_err(|e| format!("spawn captured rustc: {e}"))?;
++    let out = cmd.output();
++    #[cfg(windows)]
++    if let Some(path) = response {
++        let _ = fs::remove_file(path);
++    }
++    let out = out.map_err(|e| format!("spawn captured rustc: {e}"))?;
+     Ok((
+         out.status.success(),
+         String::from_utf8_lossy(&out.stderr).into_owned(),

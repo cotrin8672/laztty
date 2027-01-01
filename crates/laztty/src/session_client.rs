@@ -24,6 +24,7 @@ use std::{
 };
 
 mod local;
+pub(crate) mod remote;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const INPUT_QUEUE_CAPACITY: usize = 256;
 
 pub struct SessionClient {
+    pub(crate) remote: Option<remote::Remote>,
+    quic: Option<quinn::Connection>,
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
     lifetime: ConnectionLifetime,
@@ -114,7 +117,27 @@ impl SessionClient {
         expected_build: &str,
         scope: Option<Scope>,
     ) -> Result<Self> {
-        let mut client = Self {
+        let mut client = Self::unverified(reader, writer, cancel, scope);
+        wire::write(
+            &mut client.writer,
+            &Request::Hello {
+                version: wire::VERSION,
+                build: expected_build.into(),
+            },
+        )?;
+        client.read_hello(expected_build)?;
+        Ok(client)
+    }
+
+    fn unverified(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        cancel: impl Fn() + Send + Sync + 'static,
+        scope: Option<Scope>,
+    ) -> Self {
+        Self {
+            remote: None,
+            quic: None,
             reader: Box::new(reader),
             writer: Box::new(writer),
             lifetime: ConnectionLifetime(Arc::new(Disconnect {
@@ -126,16 +149,12 @@ impl SessionClient {
             local_logon: scope == Some(Scope::Logon),
             host_desktop: false,
             session_name: None,
-        };
-        wire::write(
-            &mut client.writer,
-            &Request::Hello {
-                version: wire::VERSION,
-                build: expected_build.into(),
-            },
-        )?;
-        match wire::read(&mut client.reader)? {
-            Reply::Error(message) => bail!("{message}"),
+        }
+    }
+
+    fn read_hello(&mut self, expected_build: &str) -> Result<()> {
+        match wire::read(&mut self.reader)? {
+            Reply::Error(message) => Err(Rejected(message).into()),
             Reply::Hello {
                 version,
                 build,
@@ -149,8 +168,8 @@ impl SessionClient {
                     "incompatible session server"
                 );
                 // External transports (such as SSH) never grant local host desktop rights.
-                client.host_desktop = scope.is_some() && host_desktop;
-                Ok(client)
+                self.host_desktop = self.local_pipe && host_desktop;
+                Ok(())
             }
             _ => bail!("incompatible session server"),
         }
@@ -163,7 +182,8 @@ impl SessionClient {
 
     pub fn request(&mut self, request: Request) -> Result<Reply> {
         match self.exchange(request)? {
-            Reply::Error(message) => bail!("{message}"),
+            Reply::RetryQuic => Err(RetryQuic.into()),
+            Reply::Error(message) => Err(Rejected(message).into()),
             reply => Ok(reply),
         }
     }
@@ -180,7 +200,9 @@ impl SessionClient {
             "program decisions require a session window"
         );
         let requested_name = match &request {
-            Request::Attach { name } | Request::Create { name, .. } => Some(name.clone()),
+            Request::Attach { name }
+            | Request::CreateShared { name, .. }
+            | Request::Create { name, .. } => Some(name.clone()),
             _ => None,
         };
         wire::write_with(&mut self.writer, &request, WireCodec::Binary)?;
@@ -198,6 +220,23 @@ impl SessionClient {
             matches!(self.request(request)?, Reply::Ok),
             "unexpected session response"
         );
+        Ok(())
+    }
+
+    pub(crate) fn configure_window(
+        &mut self,
+        filter: wire::ShellEventFilter,
+        take_size: bool,
+    ) -> Result<()> {
+        if !filter.is_empty() {
+            self.execute(Request::WatchShellEvents(filter))?;
+        }
+        if take_size {
+            self.execute(Request::Command {
+                layout: None,
+                command: Command::TakeSize,
+            })?;
+        }
         Ok(())
     }
 
@@ -248,6 +287,7 @@ impl SessionClient {
             writer,
             lifetime,
             window_started,
+            quic,
             ..
         } = self;
         let (commands, pending) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
@@ -259,16 +299,33 @@ impl SessionClient {
             wake: Box::new(wake),
             dnd,
         });
+        if let Some(conn) = quic.clone() {
+            remote::start_lanes(conn, window.clone())?;
+        }
+        let remote = self.remote.is_some() || quic.is_some();
         let receiving = window.clone();
         let refresh = commands.clone();
         thread::Builder::new()
             .name("session window receive".into())
-            .spawn(move || receiving.finish(receiving.read(reader, window_started, refresh)))?;
+            .spawn(move || {
+                let result = receiving.read(reader, window_started, refresh, quic.is_some());
+                receiving.finish(result.map_err(
+                    |error| match quic.and_then(|c| c.close_reason()) {
+                        Some(reason) => error.context(reason),
+                        None => error,
+                    },
+                ))
+            })?;
         let sending = window.clone();
         thread::Builder::new()
             .name("session window send".into())
             .spawn(move || {
-                sending.finish(sending.write(writer, pending, pending_dnd, window_started))
+                let result = sending.write(writer, pending, pending_dnd, window_started);
+                if remote {
+                    sending.aux_finished(result)
+                } else {
+                    sending.finish(result)
+                }
             })?;
         Ok(WindowConnection {
             local,
@@ -291,6 +348,7 @@ pub(crate) enum WindowUpdate {
 
 #[derive(Default)]
 struct WindowState {
+    images: remote::Images,
     view_action: Option<wire::ViewInvocation>,
     pushes: std::collections::VecDeque<wire::WindowPush>,
     push_bytes: usize,
@@ -431,7 +489,7 @@ impl WindowReceiver {
                 update: Some(WindowUpdate::Ended),
                 resync: None,
             }),
-            Reply::Error(message) => bail!("{message}"),
+            Reply::Error(message) => Err(Rejected(message).into()),
             _ => bail!("unexpected session window view"),
         }
     }
@@ -485,6 +543,7 @@ impl WindowWorker {
         mut reader: impl Read,
         window_started: bool,
         commands: mpsc::SyncSender<Request>,
+        direct: bool,
     ) -> Result<()> {
         if !window_started {
             match wire::read_with(&mut reader, WireCodec::Binary)? {
@@ -506,9 +565,13 @@ impl WindowWorker {
                 program_prompt,
                 copied,
                 notice,
-            } = stream.read(&mut reader, WireCodec::Binary, |push| {
-                self.receive_webview(push)
-            })?;
+            } = if direct {
+                stream.read_view(&mut reader, WireCodec::Binary)?
+            } else {
+                stream.read(&mut reader, WireCodec::Binary, |push| {
+                    self.receive_webview(push)
+                })?
+            };
             ensure!(
                 program_prompt.is_none() || self.local_logon_owner,
                 "unexpected program prompt"
@@ -517,6 +580,11 @@ impl WindowWorker {
                 view_action.is_none() || self.local_logon_owner,
                 "unexpected remote window action"
             );
+            let mut view = view;
+            let panes = match &mut view {
+                Reply::Snapshot(snapshot) if direct => Some(remote::Images::separate(snapshot)?),
+                _ => None,
+            };
             let received = receiver.resolve(view)?;
             if let Some(hub) = &self.dnd {
                 // The hub wakes the window itself when it has UI work.
@@ -537,6 +605,11 @@ impl WindowWorker {
                 let mut state = lock_or_recover(&self.state);
                 ensure!(state.polling, "unexpected session window poll response");
                 state.polling = false;
+                if let Some(panes) = panes
+                    && received.resync.is_none()
+                {
+                    state.images.stage(panes);
+                }
                 state.record_view_reply(received);
                 if let Some(action) = view_action {
                     ensure!(
@@ -655,6 +728,12 @@ impl WindowWorker {
         }
         state.polling = true;
         state.polled_selections = written_selections;
+        if !state.resync_cells
+            && let Some(after) = state.after
+            && let Some(request) = state.images.poll(after)
+        {
+            return Some(request);
+        }
         Some(Request::PollCells {
             after: state.after,
             resync: std::mem::take(&mut state.resync_cells),
@@ -838,6 +917,13 @@ fn changes_selection(request: &Request) -> bool {
 }
 
 impl WindowConnection {
+    pub(crate) fn abort(&self) {
+        self.window.disconnect.close();
+    }
+    pub(crate) fn closed(&self) -> bool {
+        self.window.disconnect.closed()
+    }
+
     pub fn session_name(&self) -> Option<&str> {
         self.session_name.as_deref()
     }
@@ -939,6 +1025,7 @@ impl WindowConnection {
         let mut state = lock_or_recover(&self.window.state);
         let update = state.latest.take();
         if let Some(Ok(WindowUpdate::Snapshot(snapshot))) = &update {
+            state.images.present(snapshot.revision);
             self.displayed_layout.set(Some(snapshot.layout_revision));
             state.taken_selections = state.latest_selections;
         }
@@ -952,7 +1039,9 @@ impl WindowConnection {
         lock_or_recover(&self.window.state).taken_selections != self.selections.get()
     }
 
-    pub fn focus(&self, focused: bool) -> Result<()> {
+    // The view reader delivers the terminal result, including a final Ended.
+    // A concurrent focus change must never replace it with a generic disconnect.
+    pub fn focus(&self, focused: bool) {
         // The current focus guards received clipboard writes immediately. The
         // writer sends this same state when it reaches the next poll or input.
         let mut state = lock_or_recover(&self.window.state);
@@ -960,8 +1049,6 @@ impl WindowConnection {
         if was_focused != focused {
             state.focus = (focused, epoch.wrapping_add(1));
         }
-        ensure!(!self.window.disconnect.closed(), "session disconnected");
-        Ok(())
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
@@ -1010,3 +1097,11 @@ impl WindowConnection {
         }
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("retry QUIC preparation on a fresh SSH connection")]
+pub(crate) struct RetryQuic;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct Rejected(String);

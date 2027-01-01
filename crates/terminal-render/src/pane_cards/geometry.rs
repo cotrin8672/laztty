@@ -15,54 +15,75 @@ struct Pane {
     opacity: f32,
 }
 
-pub(super) fn append_cards(
-    cards: &mut Vec<Card>,
-    style: BackgroundStyle,
-    card_style: CardStyle,
-    focus: Option<&PaneFocus>,
-    split: SplitLayers<'_>,
-) {
-    let (width, height) = style.placement.viewport;
-    let limit = [width, height];
-    let content_limit = limit.map(|v| v.saturating_sub(card_style.inset));
-    let clipped_edges = |clip: ExtentRect| {
-        let mut edges = clip.to_edges();
-        edges.right = edges.right.min(content_limit[0]);
-        edges.bottom = edges.bottom.min(content_limit[1]);
-        edges
-    };
-    let pane = |clip, color, active, opacity| {
-        let bounds = clipped_edges(clip);
-        (bounds.left < bounds.right && bounds.top < bounds.bottom).then_some(Pane {
-            bounds,
-            color,
-            active,
-            opacity,
-        })
-    };
-    let mut steady = Vec::new();
-    if let Some(focus) = focus.filter(|focus| !focus.backgrounds.is_empty()) {
-        steady.extend(focus.backgrounds.iter().filter_map(|background| {
-            let [x, y, cols, rows] = background.rect;
-            let size = (
-                cols.min(style.grid_size.0.saturating_sub(x)),
-                rows.min(style.grid_size.1.saturating_sub(y)),
-            );
-            let placement = style.placement.at_cell((x, y), style.cell_size);
-            pane(
-                placement.clip_grid(size, style.cell_size)?,
-                background.color,
-                background.rect == focus.active,
-                1.,
-            )
-        }));
-    } else if let Some(clip) = style.placement.clip_grid(style.grid_size, style.cell_size) {
-        steady.extend(pane(clip, style.color, true, 1.));
-    }
-    let moving: Vec<_> = split
-        .backgrounds
-        .iter()
-        .filter_map(|background| {
+// Reuse the layout workspace across frames of a split animation.
+// No geometry survives as input to the next frame.
+#[derive(Default)]
+pub(super) struct Scratch {
+    steady: Vec<Pane>,
+    moving: Vec<Pane>,
+    pane_bounds: Vec<EdgeRect>,
+    steady_bounds: Vec<EdgeRect>,
+    padding: Vec<[u32; 4]>,
+}
+
+impl Scratch {
+    pub(super) fn append_cards(
+        &mut self,
+        cards: &mut Vec<Card>,
+        style: BackgroundStyle,
+        card_style: CardStyle,
+        focus: Option<&PaneFocus>,
+        split: SplitLayers<'_>,
+    ) {
+        let (width, height) = style.placement.viewport;
+        let limit = [width, height];
+        let content_limit = limit.map(|v| v.saturating_sub(card_style.inset));
+        let clipped_edges = |clip: ExtentRect| {
+            let mut edges = clip.to_edges();
+            edges.right = edges.right.min(content_limit[0]);
+            edges.bottom = edges.bottom.min(content_limit[1]);
+            edges
+        };
+        let pane = |clip, color, active, opacity| {
+            let bounds = clipped_edges(clip);
+            (bounds.left < bounds.right && bounds.top < bounds.bottom).then_some(Pane {
+                bounds,
+                color,
+                active,
+                opacity,
+            })
+        };
+        let Self {
+            steady,
+            moving,
+            pane_bounds,
+            steady_bounds,
+            padding,
+        } = self;
+        steady.clear();
+        moving.clear();
+        pane_bounds.clear();
+        steady_bounds.clear();
+        padding.clear();
+        if let Some(focus) = focus.filter(|focus| !focus.backgrounds.is_empty()) {
+            steady.extend(focus.backgrounds.iter().filter_map(|background| {
+                let [x, y, cols, rows] = background.rect;
+                let size = (
+                    cols.min(style.grid_size.0.saturating_sub(x)),
+                    rows.min(style.grid_size.1.saturating_sub(y)),
+                );
+                let placement = style.placement.at_cell((x, y), style.cell_size);
+                pane(
+                    placement.clip_grid(size, style.cell_size)?,
+                    background.color,
+                    background.rect == focus.active,
+                    1.,
+                )
+            }));
+        } else if let Some(clip) = style.placement.clip_grid(style.grid_size, style.cell_size) {
+            steady.extend(pane(clip, style.color, true, 1.));
+        }
+        moving.extend(split.backgrounds.iter().filter_map(|background| {
             let opacity = split
                 .fading
                 .filter(|fade| fade.clip == background.clip)
@@ -73,117 +94,114 @@ pub(super) fn append_cards(
                 background.active,
                 opacity,
             )
-        })
-        .collect();
-    let panes = if split.backgrounds.is_empty() {
-        &steady
-    } else {
-        &moving
-    };
+        }));
+        let panes = if split.backgrounds.is_empty() {
+            steady.as_slice()
+        } else {
+            moving.as_slice()
+        };
 
-    let margin = CardStyle::margin(card_style.dpi);
-    // Keep interior gaps tight (2 DIP) so split pane cards sit cohesively together
-    // while still revealing a thin Acrylic seam between them.
-    let gutter = CardStyle::pixels(2, card_style.dpi);
-    let separator = [style.cell_size.0, style.cell_size.1];
-    let pane_bounds: Vec<_> = panes.iter().map(|pane| pane.bounds).collect();
-    let steady_bounds: Vec<_> = steady.iter().map(|pane| pane.bounds).collect();
-    let padding: Vec<_> = pane_bounds
-        .iter()
-        .map(|&bounds| {
+        let margin = CardStyle::margin(card_style.dpi);
+        // Keep interior gaps tight (2 DIP) so split pane cards sit cohesively together
+        // while still revealing a thin Acrylic seam between them.
+        let gutter = CardStyle::pixels(2, card_style.dpi);
+        let separator = [style.cell_size.0, style.cell_size.1];
+        pane_bounds.extend(panes.iter().map(|pane| pane.bounds));
+        steady_bounds.extend(steady.iter().map(|pane| pane.bounds));
+        padding.extend(pane_bounds.iter().map(|&bounds| {
             // Unchanged panes retain the steady layout's padding while other cards move.
             let neighbors = if steady_bounds.contains(&bounds) {
-                &steady_bounds
+                steady_bounds.as_slice()
             } else {
-                &pane_bounds
+                pane_bounds.as_slice()
             };
             facing_padding(bounds, neighbors, margin, gutter, separator)
-        })
-        .collect();
-    // The grid holds whole cells, so up to a cell less one pixel remains past its
-    // last row and column. Cards on those edges absorb it, leaving the same
-    // backdrop gap at every outer edge.
-    let grid_end = style
-        .placement
-        .clip_grid(style.grid_size, style.cell_size)
-        .map(clipped_edges)
-        .map(|edges| [edges.right, edges.bottom]);
-    let outer_end = limit.map(|v| v.saturating_sub(card_style.top_gutter()));
-    let radius = CardStyle::pixels(10, card_style.dpi) as f32;
-    // Composite a balanced darker glass tint over each pane card so cards stand
-    // out cleanly from the outer Acrylic bezel while keeping Acrylic open and airy.
-    const TINT_OPACITY: f32 = 0.14;
-    const TINT_SHADE: f32 = 0.72;
-    const INACTIVE_OUTLINE: [f32; 3] = [0.84, 0.88, 0.96];
-    let alpha = TINT_OPACITY + (1. - TINT_OPACITY) * style.opacity;
-    let color_weight = TINT_OPACITY * TINT_SHADE + (1. - TINT_OPACITY) * style.opacity;
-    let base = style.clear_color();
-    let base = [base.r, base.g, base.b, base.a].map(|v| v as f32);
-    let dpi_scale = card_style.dpi as f32 / 96.;
-    for (index, pane) in panes.iter().enumerate() {
-        let pad = separated_padding(index, &pane_bounds, &padding);
-        let bounds = pane.bounds.as_array();
-        let [x, y, right, bottom] = bounds;
-        let mut outer = [
-            x.saturating_sub(pad[0]),
-            y.saturating_sub(pad[1]),
-            right.saturating_add(pad[2]).min(limit[0]),
-            bottom.saturating_add(pad[3]).min(limit[1]),
-        ];
-        if let Some(end) = grid_end {
-            for axis in 0..2 {
-                if bounds[axis + 2] >= end[axis] {
-                    outer[axis + 2] = outer[axis + 2].max(outer_end[axis]);
+        }));
+        // The grid holds whole cells, so up to a cell less one pixel remains past its
+        // last row and column. Cards on those edges absorb it, leaving the same
+        // backdrop gap at every outer edge.
+        let grid_end = style
+            .placement
+            .clip_grid(style.grid_size, style.cell_size)
+            .map(clipped_edges)
+            .map(|edges| [edges.right, edges.bottom]);
+        let outer_end = limit.map(|v| v.saturating_sub(card_style.top_gutter()));
+        let radius = CardStyle::pixels(10, card_style.dpi) as f32;
+        // Composite a balanced darker glass tint over each pane card so cards stand
+        // out cleanly from the outer Acrylic bezel while keeping Acrylic open and airy.
+        const TINT_OPACITY: f32 = 0.14;
+        const TINT_SHADE: f32 = 0.72;
+        const INACTIVE_OUTLINE: [f32; 3] = [0.84, 0.88, 0.96];
+        let alpha = TINT_OPACITY + (1. - TINT_OPACITY) * style.opacity;
+        let color_weight = TINT_OPACITY * TINT_SHADE + (1. - TINT_OPACITY) * style.opacity;
+        let base = style.clear_color();
+        let base = [base.r, base.g, base.b, base.a].map(|v| v as f32);
+        let dpi_scale = card_style.dpi as f32 / 96.;
+        for (index, pane) in panes.iter().enumerate() {
+            let pad = separated_padding(index, pane_bounds, padding);
+            let bounds = pane.bounds.as_array();
+            let [x, y, right, bottom] = bounds;
+            let mut outer = [
+                x.saturating_sub(pad[0]),
+                y.saturating_sub(pad[1]),
+                right.saturating_add(pad[2]).min(limit[0]),
+                bottom.saturating_add(pad[3]).min(limit[1]),
+            ];
+            if let Some(end) = grid_end {
+                for axis in 0..2 {
+                    if bounds[axis + 2] >= end[axis] {
+                        outer[axis + 2] = outer[axis + 2].max(outer_end[axis]);
+                    }
                 }
             }
-        }
-        let content = bounds.map(|v| v as f32);
-        let original_bounds = outer.map(|v| v as f32);
-        // Keep the logical pane's corners inside the rounded shape even as the gap opens.
-        // Derive corner_safe from the original outer bounds so advancing the top aperture
-        // past content[1] does not produce a negative y_pad or collapse the card radius.
-        let corner_safe = corner_safe_radius(original_bounds, content);
-        outer[1] = outer[1].max(card_style.chrome_overlay);
-        if outer[1] >= outer[3] {
-            continue;
-        }
-        let bounds = outer.map(|v| v as f32);
-        let half_side = 0.5 * (bounds[2] - bounds[0]).min(bounds[3] - bounds[1]);
-        let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| v * color_weight);
-        // Positive `w` selects the brighter active focus border; negative `w`
-        // renders a subtle neutral 1px glass outline on inactive/unfocused cards.
-        let neutral = [
-            INACTIVE_OUTLINE[0],
-            INACTIVE_OUTLINE[1],
-            INACTIVE_OUTLINE[2],
-            -dpi_scale,
-        ];
-        let glow = card_style
-            .glow
-            .filter(|_| pane.active)
-            .map_or(neutral, |c| {
-                [
-                    f32::from(c.r) / 255.,
-                    f32::from(c.g) / 255.,
-                    f32::from(c.b) / 255.,
-                    dpi_scale,
-                ]
+            let content = bounds.map(|v| v as f32);
+            let original_bounds = outer.map(|v| v as f32);
+            // Keep the logical pane's corners inside the rounded shape even as the gap opens.
+            // Derive corner_safe from the original outer bounds so advancing the top aperture
+            // past content[1] does not produce a negative y_pad or collapse the card radius.
+            let corner_safe = corner_safe_radius(original_bounds, content);
+            outer[1] = outer[1].max(card_style.chrome_overlay);
+            if outer[1] >= outer[3] {
+                continue;
+            }
+            let bounds = outer.map(|v| v as f32);
+            let half_side = 0.5 * (bounds[2] - bounds[0]).min(bounds[3] - bounds[1]);
+            let [r, g, b] = pane_rgb(pane.color, pane.active).map(|v| v * color_weight);
+            // Positive `w` selects the brighter active focus border; negative `w`
+            // renders a subtle neutral 1px glass outline on inactive/unfocused cards.
+            let neutral = [
+                INACTIVE_OUTLINE[0],
+                INACTIVE_OUTLINE[1],
+                INACTIVE_OUTLINE[2],
+                -dpi_scale,
+            ];
+            let glow = card_style
+                .glow
+                .filter(|_| pane.active)
+                .map_or(neutral, |c| {
+                    [
+                        f32::from(c.r) / 255.,
+                        f32::from(c.g) / 255.,
+                        f32::from(c.b) / 255.,
+                        dpi_scale,
+                    ]
+                });
+            cards.push(Card {
+                quad: [
+                    2. * bounds[0] / width as f32 - 1.,
+                    1. - 2. * bounds[1] / height as f32,
+                    2. * bounds[2] / width as f32 - 1.,
+                    1. - 2. * bounds[3] / height as f32,
+                ],
+                bounds,
+                content,
+                fill: [r, g, b, alpha],
+                base,
+                glow,
+                radius: radius.min(half_side).min(corner_safe),
+                opacity: pane.opacity,
             });
-        cards.push(Card {
-            quad: [
-                2. * bounds[0] / width as f32 - 1.,
-                1. - 2. * bounds[1] / height as f32,
-                2. * bounds[2] / width as f32 - 1.,
-                1. - 2. * bounds[3] / height as f32,
-            ],
-            bounds,
-            content,
-            fill: [r, g, b, alpha],
-            base,
-            glow,
-            radius: radius.min(half_side).min(corner_safe),
-            opacity: pane.opacity,
-        });
+        }
     }
 }
 
@@ -232,7 +250,20 @@ mod tests {
             chrome_overlay,
         };
         let mut cards = Vec::new();
-        append_cards(&mut cards, style, card_style, focus, SplitLayers::default());
+        let mut scratch = Scratch::default();
+        scratch.append_cards(&mut cards, style, card_style, focus, SplitLayers::default());
+        let mut repeated = Vec::new();
+        scratch.append_cards(
+            &mut repeated,
+            style,
+            card_style,
+            focus,
+            SplitLayers::default(),
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&cards),
+            bytemuck::cast_slice::<_, u8>(&repeated)
+        );
         cards
     }
 

@@ -26,6 +26,13 @@ fn replays_resume_stream_corpus(path: &Path, input: Vec<u8>) -> Result<()> {
 }
 
 #[cfg(feature = "session")]
+fn replays_session_wire_corpus(path: &Path, input: Vec<u8>) -> Result<()> {
+    assert!((1..=32).contains(&input.len()), "{}", path.display());
+    laztty_fuzz::check_session_wire(&input);
+    Ok(())
+}
+
+#[cfg(feature = "session")]
 fn replays_pane_navigation_corpus(path: &Path, input: Vec<u8>) -> Result<()> {
     assert!(
         (1..=32).contains(&input.len()),
@@ -44,6 +51,7 @@ datatest_stable::harness! {
 #[cfg(all(feature = "session", not(feature = "terminal-streams")))]
 datatest_stable::harness! {
     { test = replays_grid_placement_corpus, root = "corpus/grid_placement", pattern = r"^[^/]+$" },
+    { test = replays_session_wire_corpus, root = "corpus/session_wire", pattern = r"^[^/]+$" },
     { test = replays_pane_navigation_corpus, root = "corpus/pane_navigation", pattern = r"^[^/]+$" },
 }
 
@@ -59,5 +67,6 @@ datatest_stable::harness! {
     { test = replays_grid_placement_corpus, root = "corpus/grid_placement", pattern = r"^[^/]+$" },
     { test = replays_apc_stream_corpus, root = "corpus/apc_stream", pattern = r"^[^/]+$" },
     { test = replays_resume_stream_corpus, root = "corpus/resume_stream", pattern = r"^[^/]+$" },
+    { test = replays_session_wire_corpus, root = "corpus/session_wire", pattern = r"^[^/]+$" },
     { test = replays_pane_navigation_corpus, root = "corpus/pane_navigation", pattern = r"^[^/]+$" },
 }

@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 
 from distribution_desktop.bundle import SERVER_IMAGE, SIGNATURE, extract, sha256, verify_generation_manifest
 
@@ -107,6 +108,25 @@ def require_tampered_rejection(result):
         raise RuntimeError("Expected modified fixture signature to fail before any control exchange")
 
 
+@contextmanager
+def managed_directory():
+    directory = tempfile.TemporaryDirectory(prefix="laztty-managed-split-")
+    try:
+        yield directory.name
+    finally:
+        # OpenConsole can still have its image mapped just after server exit.
+        # Retry only teardown of this fixture, never the smoke test itself.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
 def verify_managed_pair(archive, expected_generation, *, stopping_archive=None,
                         stopping_generation=None):
     # Native modules are only loaded by the explicitly enabled Windows check.
@@ -119,7 +139,7 @@ def verify_managed_pair(archive, expected_generation, *, stopping_archive=None,
     from check_session_server_windows import DesktopProcess
     from win32_harness import wait_until
 
-    with tempfile.TemporaryDirectory(prefix="laztty-managed-split-") as tmp, private_desktop() as (desktop, _):
+    with managed_directory() as tmp, private_desktop() as (desktop, _):
         root = Path(tmp)
         package = root / "image"
         archive_hash = sha256(archive)

@@ -68,7 +68,23 @@ import { mine } from "./theme";
 config({ theme: mine });
 ```
 
-使えるのは静的な `import` だけです。`require()` や動的な `import()` は使えません。読み込めるのは設定ファイルと同じフォルダー以下のファイルだけで、npm パッケージは直接 import できません。見つからない import や設定フォルダーの外を指す import はエラーになります。
+使えるのは静的な `import` だけです。設定から直接 `require()` や動的な `import()` は使えません。相対パスは設定フォルダー以下に限定されます。
+
+### Bun で npm パッケージを使う
+
+設定フォルダーで `bun add @iconify-icons/lucide clsx` を実行すると、次のようにパッケージ名やサブパスを指定できます。Bun 1.4.2 で確認しています。
+
+```typescript
+import terminal from "@iconify-icons/lucide/terminal";
+import { clsx } from "clsx";
+
+const svg = `<svg viewBox="0 0 ${terminal.width} ${terminal.height}">${terminal.body}</svg>`;
+const label = clsx("Terminal", "1");
+```
+
+パッケージを使う場合だけ、設定の読み込み時に PATH 上の `bun.exe` を起動し、インストール済みの依存をまとめて変換します。自動インストールはしません。パッケージのコードは設定と同じ権限で PsychoScript が実行するため、信頼できるものを選んでください。Node.js・Bun 固有の実行時 API やブラウザーの DOM はありません。
+
+設定フォルダーの `node_modules` 内で解決できる JavaScript と JSON が対象です。依存ファイルやマニフェストも変更監視に含まれます。設定と依存を合わせて 256 ファイル、各ファイルと Bun の出力はそれぞれ 1 MiB まで、変換は 10 秒までです。アイコン集は必要なアイコンのサブパスを指定すると読み込む量を抑えられます。
 
 ## エディターで補完する
 
@@ -378,3 +394,30 @@ Neovim 連携が送る `nvim -S <保存ファイル>` のパスは起動ごと�
 ## 間違えたとき
 
 設定に誤りがあると、画面下端にエラーと行番号が表示されます。端末は直前の設定で動き続けます。項目名の誤り、型の違い、範囲外の値、`null`、`#RRGGBB` でない色、方向の大文字、`config()`・`keymap.set()`・`keymap.del()`・`on()` を設定の評価後に呼んだ場合もエラーになります。項目の省略と `undefined` だけが未指定です。
+
+
+## リンクを開く
+
+端末側でクリックした HTTP(S) リンクとローカル文書の `file:///C:/...` URI は、既定で Windows の関連付けに従って開きます。マウス入力を要求するアプリ内では Shift を押しながらクリックします。OSC 8 のリンクと画面に書かれた URL の両方に対応します。
+
+`openLink` を指定すると、確認済みのリンクをクリックした時だけ同期的に呼ばれます。例えばTXT ファイルだけを別のアプリで開きたい場合（任意の実行ファイル名に差し替え可能）:
+
+```ts
+import { config, exec } from "laztty";
+
+config({
+  openLink(link) {
+    if (link.path?.toLowerCase().endsWith(".txt")) {
+      void exec(["notepad.exe", link.path]);
+      return "handled";
+    }
+    return "default";
+  },
+});
+```
+
+`link.url` はリンクの URL、`link.paneId` はクリック元のペイン ID、`link.path` は file URI の場合だけデコード済みの絶対パスです。ハンドラのない場合と `"default"` の場合だけ laztty が既定のアプリを開きます。`"handled"` または戻り値なしは既定動作を取り消します。例外、非同期ハンドラ、不正な戻り値で既定動作を行うことはありません。
+
+- ファイルは固定ローカルドライブ上の実在する通常の文書/画像に限定します: PNG、JPEG、WebP、GIF、BMP、TIFF、PDF、TXT、MD、CSV、TEX、DOCX、XLSX、PPTX。実行ファイル、ショートカット、ネットワークパス、SUBST ドライブ、再解析点を経由するパスや代替データストリームは対象外です。`file://localhost/C:/...` も使えます。
+- SSH 共有接続や laztty が管理する SSH ペインの file URI は開きません。通常のシェルから手動で実行した入れ子の SSH 接続は laztty が識別できないため、ホスト名なしまたは localhost の URI が手元のファイルを指す場合があります。意味を確認してからクリックしてください。
+- 端末出力から直接実行されるコマンドではありません。ファイルシステムへの問い合わせもクリック後だけです。カスタムハンドラは設定を書いた利用者の権限で実行されます。信頼していないリンクをコマンド文字列に連結しないでください。

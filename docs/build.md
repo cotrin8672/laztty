@@ -47,23 +47,31 @@ ZIP は更新のたびに別のフォルダーに展開し、新しいフォル�
 
 Windows の Cargo 取得物は lockfile の外部依存（取得元・名前・版・チェックサム）単位で共有する。ビルド済み依存のキーは Cargo が解決した外部依存の機能、プロファイル、vendor の内容も含む。内部クレート名だけの変更はキーを変えない。ビルド済み依存はジョブの設定、Rust の版、固定したネイティブ依存ごとに分け、保存前にワークスペースの成果物を取り除く。PR とマージキューでは Cargo のキャッシュを復元し、対象のコミットで本体のビルドと検査を行う。Linux の Rust キャッシュも保存先を `dev` と `main` に絞り、PR ごとの重複を避ける。
 
+Windows は `registry/cache`、`registry/index`、`git/db`、`git/checkouts` を保存する。[比較 1](https://github.com/cotrin8672/laztty/actions/runs/52078236448) と [比較 2](https://github.com/cotrin8672/laztty/actions/runs/52078703438) では、`windows-latest` 6 台で各方式を 1 回ずつ順序を入れ替えて実行し、試行ごとに Cargo の取得物とビルド出力を分離した。debug のビルド済み依存は全 18 回で完全一致した。ソース復元の中央値は現行 45.7 秒、`git/checkouts` 除外 5.3 秒。依存解決を含むビルド準備とワークスペース全体の Clippy の合計中央値は現行 105 秒、除外 107.5 秒、ソースキャッシュなし 133 秒だった。現行が 6 台中 4 台で最速だったため維持する。
+
+Linux の変異検査は Scroll・APC が保存した依存を拡張検査と Orzma の各分割でも復元する。履歴検索の時間計測、保存済み入力の再生、Loom、Runtime quality のフル実行は cargo-deny・cargo-shear と取得物だけを共有する。再生専用のビルドキャッシュは保存しない。コアのカバレッジ用キャッシュは既定ブランチ `main` だけで保存する。古いキーは自然失効に任せる。
+
 `dev` への push と自動マージの後は [Windows ビルドキャッシュ](../.github/workflows/windows-build-cache.yml) が、`main` への push では Windows CI がビルド済み依存を保存する。別の作業ブランチに向けた子 PR も既定の `main` にあるキャッシュを参照できる。このため、週 2 回 `main` の取得物とビルド済み依存を確認し、不足分を補う。手動で補充するときは `Windows Cargo sources`、`Windows build cache` の順で対象ブランチを選んで実行する。PR の効果測定では、実行作成から必須の `check` が完了するまでを測り、再実行の有無と各ジョブのキャッシュ復元結果を併記する。
 
 ネイティブ依存の指紋は固定版のソース、パッチ、Zig のビルドオプションから作るため、アクション定義のコメントやピンの更新ではキャッシュが無効にならない。固定版の Zig ZIP と Ghostty パッケージのアーカイブは展開前に毎回 SHA-256 を照合する。[共有キャッシュの準備](../.github/workflows/windows-cargo-sources.yml) · [共通のビルド準備](../.github/actions/windows-build/action.yml)
 
 ### Scoop bucket の更新
 
-配布用 bucket はこのリポジトリの `main` に置き、`bucket/laztty.json` に Scoop 公式の `checkver`（`github`）と `autoupdate` を定義して正本とする。正式版の GitHub Release を公開すると、[Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) が固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir bucket -Update` を実行し、`main` 宛ての配布 PR を自動作成する。
+配布用 bucket は別リポジトリ [cotrin8672/laztty-packages](https://github.com/cotrin8672/laztty-packages) の `bucket/laztty.json` に置く。このリポジトリの [`packaging/scoop/laztty.json`](../packaging/scoop/laztty.json) はリリース用マニフェストの雛形で、Scoop 公式の `checkver`（`github`）と `autoupdate` を定義する。版・URL・ハッシュはリリースのたびに書き換えないので、古い版のままでよい。
 
-手動で更新する場合は、GitHub Actions の `Scoop autoupdate` を手動実行するか、リリースの `laztty.json` を `bucket/laztty.json` へ反映して `main` 宛ての PR を作る。
+正式版を公開すると、[リリースのワークフロー](../.github/workflows/release.yml)が [Scoop autoupdate ワークフロー](../.github/workflows/scoop-autoupdate.yml) を呼ぶ。固定版 Scoop の `bin/checkver.ps1 -App laztty -Dir target/packages/bucket -Update` で laztty-packages のマニフェストを更新し、公開物と照合してから laztty-packages の `main` に直接 push する。書き込みにはシークレット `PACKAGES_TOKEN`（laztty-packages だけに Contents の読み書きを許した fine-grained トークン）を使う。
+
+手動で更新する場合は、GitHub Actions の `Scoop autoupdate` を手動実行する。
 
 ```powershell
 gh workflow run scoop-autoupdate.yml --ref main
 ```
 
-公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty` と `scoop install laztty/laztty` で確認する。
+公開後に `scoop bucket add laztty https://github.com/cotrin8672/laztty-packages` と `scoop install laztty/laztty` で確認する。
 
 ## 開発時のコマンド
+
+関数本体の編集後に型検査を短縮する実験手順は [Windows で Carnage Driver を試す](carnage.md) を参照。
 
 型検査は `cargo check --locked -p laztty`、ウィンドウを起動して確認するときは `cargo run --locked -p laztty` を使う（分離版の 2 exe 構成を確認するときは上記の `--one-generation` で作った開発用 ZIP の展開先から起動する）。端末の挙動だけを変更した場合は `cargo test --locked -p laztty-core` で ConPTY と VT のテストを実行できる。Nushell、Neovim、bat をインストールした環境では `cargo test --locked -p laztty-core --test conpty -- --include-ignored` でシェルへの記号入力と貼り付け、エディターでの編集・終了、実際の CLI の色出力も確認できる。
 

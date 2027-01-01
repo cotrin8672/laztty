@@ -267,19 +267,61 @@ impl Session {
     }
 
     pub fn attach(&self, id: u64, supports_recovery: bool, host_desktop: bool) -> Result<()> {
+        self.attach_view(id, supports_recovery, host_desktop, None, None)
+    }
+
+    pub(super) fn attach_view(
+        &self,
+        id: u64,
+        supports_recovery: bool,
+        host_desktop: bool,
+        remote: Option<super::RemoteView>,
+        preferred: Option<u64>,
+    ) -> Result<()> {
         let mut guard = self.lock_live();
         let live = guard.as_mut().context("session has ended")?;
         ensure!(
             supports_recovery || live.recovery.is_none(),
             "update laztty to view a restored workspace"
         );
-        let mut view = View::new(live.last, live.geometry, host_desktop);
+        let old = remote.as_ref().and_then(|next| {
+            live.views.iter().find_map(|(&id, v)| {
+                let r = v.remote.as_ref()?;
+                (r.window == next.window).then_some((id, r.attempt, r.cancel.clone()))
+            })
+        });
+        if let Some((_, attempt, _)) = &old {
+            ensure!(
+                remote.as_ref().is_some_and(|r| r.attempt > *attempt),
+                "obsolete window attempt"
+            );
+        }
+        let location = preferred
+            .and_then(|pane| {
+                live.mux
+                    .tab_for_pane(pane)
+                    .map(|tab| Location { tab, pane })
+            })
+            .unwrap_or(live.last);
+        let mut view = View::new(location, live.geometry, host_desktop);
+        view.remote = remote;
         view.tab_summary_digest = tab_labels_digest(&live.mux, &view);
         live.views.insert(id, view);
         live.size_owner.get_or_insert(id);
+        if let Some((old_id, _, _)) = &old {
+            if live.size_owner == Some(*old_id) {
+                live.size_owner = Some(id);
+            }
+            Self::detach_view(live, *old_id);
+        }
         self.dnd.attach(id);
         live.launch.notify_ready();
         live.request_visible();
+        drop(guard);
+        if let Some((old_id, _, cancel)) = old {
+            self.dnd.detach(old_id);
+            cancel();
+        }
         Ok(())
     }
 
@@ -295,6 +337,13 @@ impl Session {
         self.dnd.detach(id);
         let mut guard = self.lock_live();
         let Some(live) = guard.as_mut() else { return };
+        Self::detach_view(live, id);
+    }
+
+    fn detach_view(live: &mut Live, id: u64) {
+        if !live.views.contains_key(&id) {
+            return;
+        }
         live.clipboard.detach(id);
         live.launch.surfaces.detach(id);
         live.launch.notify_ready();
@@ -324,7 +373,11 @@ impl Session {
 
     pub fn subscribe_webviews(&self, id: u64, push: super::window::PushSink) -> Result<()> {
         let mut guard = self.lock_live();
-        let live = guard.as_mut().context("session has ended")?;
+        // The session can finish between Attach and StartWindow. Keep the
+        // transport alive so the first poll can deliver the normal Ended reply.
+        let Some(live) = guard.as_mut() else {
+            return Ok(());
+        };
         let view = live.views.get_mut(&id).context("attachment has ended")?;
         live.launch.surfaces.subscribe(id, push);
         view.changed();
@@ -406,18 +459,22 @@ impl Session {
         &self,
         id: u64,
         point: crate::session_wire::LinkPoint,
+        local_scope: bool,
     ) -> Option<(String, std::ops::RangeInclusive<usize>)> {
         let guard = self.lock_live();
         let live = guard.as_ref()?;
-        let tab = live.views.get(&id)?.location.tab;
-        live.mux.visible_rect_in(tab, point.pane)?;
-        live.mux.terminal(point.pane)?.link_from_frame(
+        let view = live.views.get(&id)?;
+        live.mux.visible_rect_in(view.location.tab, point.pane)?;
+        let link = live.mux.terminal(point.pane)?.link_from_frame(
             point.col,
             point.row,
             point.offset,
             point.revision,
             point.preceding,
-        )
+        )?;
+        (laztty_core::web_address(&link.0)
+            || (local_scope && view.host_desktop && live.mux.is_local_program(point.pane)))
+        .then_some(link)
     }
 
     pub fn watch_shell_events(&self, id: u64, filter: ShellEventFilter) -> Result<()> {

@@ -179,7 +179,34 @@ pub(crate) fn command_name(name: &str) -> &str {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct RemoteAttach {
+    pub name: String,
+    pub expected_id: Option<String>,
+    pub preferred_pane: Option<u64>,
+    pub window: [u8; 16],
+    pub attempt: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct QuicOffer {
+    pub addr: std::net::SocketAddr,
+    pub certificate: Vec<u8>,
+    pub session_id: String,
+    pub token: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum Request {
+    CreateShared {
+        name: String,
+        launch: Launch,
+        listen: std::net::SocketAddr,
+    },
+    PrepareQuic {
+        name: String,
+        expected_id: Option<String>,
+    },
+    AttachRemote(RemoteAttach),
     /// First message on a dedicated local hook connection, never a view request.
     ShellJob {
         id: String,
@@ -219,6 +246,10 @@ pub enum Request {
     },
     /// Window clients process each received view before acknowledging it here.
     /// Resync still acknowledges image-cache receipt, but requests full cells.
+    PollImages {
+        after: u64,
+        keys: Vec<crate::session_frame::ImageId>,
+    },
     PollCells {
         after: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -279,6 +310,8 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    QuicOffer(Option<QuicOffer>),
+    RetryQuic,
     Hello {
         version: u32,
         server_pid: u32,
