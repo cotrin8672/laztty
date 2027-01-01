@@ -1,4 +1,4 @@
-"""Exercise the public 0.6.0 -> candidate update, rollback and clean install with a disposable Scoop bucket."""
+"""Exercise the public 0.7.0 -> candidate update, rollback and clean install with a disposable Scoop bucket."""
 
 import hashlib
 from contextlib import contextmanager
@@ -20,10 +20,10 @@ from package_windows import RUNTIME_MANIFEST, RUNTIME_SIGNATURE, SPLIT_SERVER, X
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOOP_ROOT = ROOT / "target/scoop"
-# The release users update from. Both digests are the published v0.6.0 assets.
-PRIOR_VERSION = "0.6.0"
-PRIOR_ARCHIVE_SHA256 = "8e49900d69c70aac61b8469a3f9e624f9fa67972e19b6439b98ac7478ce391a4"
-PRIOR_MANIFEST_SHA256 = "b26fc72d49015fa2da31549844df46430dca4fec566761c82c57051788424754"
+# The release users update from. Both digests are the published v0.7.0 assets.
+PRIOR_VERSION = "0.7.0"
+PRIOR_ARCHIVE_SHA256 = "82668b54960cdb32e431c7e1d8edcbfb338930bbeaa35243f572bf4d04b6bbbd"
+PRIOR_MANIFEST_SHA256 = "5963fcfc2ef12f68e3822f8a0f514cd55323c9f0fd00c9e98e07caa2abef4b69"
 ARCHIVE = "laztty-windows-x64.zip"
 SCOOP_REV = "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f"
 BASE = "https://github.com/cotrin8672/laztty/releases/download/v"

@@ -46,7 +46,7 @@ jobs. Any failure stops it before publication.
 5. **draft:** uploads both files to a draft GitHub Release and reads them back.
 6. **scoop:** on a hosted Windows runner, verifies those exact draft assets again, checks
    that Scoop's `checkver` would produce the same manifest, and with a disposable bucket
-   installs the public 0.6.0, updates to the candidate, resets to 0.6.0, uninstalls and
+   installs the public 0.7.0, updates to the candidate, resets to 0.7.0, uninstalls and
    installs the candidate fresh ([`release_candidate.py`](../../tools/release_candidate.py),
    [`check_public_scoop_rollout_windows.py`](../../tools/check_public_scoop_rollout_windows.py)).
    A prerelease is only verified, since it never reaches the bucket.
