@@ -18,6 +18,13 @@ def zipped(files):
 
 
 class QualityHistory(unittest.TestCase):
+    def test_cache_sample_keeps_the_binary_timeout_for_log_archives(self):
+        done = subprocess.CompletedProcess([], 0, stdout=b"{}")
+        with patch.object(history.subprocess, "run", return_value=done) as run:
+            history.cache_api("repos/o/r/actions/runs/1/logs", binary=True)
+            history.cache_api("repos/o/r/actions/cache/usage")
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [60, 10])
+
     def test_runtime_logs_are_read_from_every_log_artifact(self):
         artifacts = {"artifacts": [
             {"id": 1, "name": "runtime-quality-logs-loom-and-fuzz"},

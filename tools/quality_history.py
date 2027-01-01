@@ -142,6 +142,11 @@ def history(repo):
     return results
 
 
+def cache_api(endpoint, binary=False):
+    """Fail fast on JSON, but leave log archives (up to 64 MiB) the usual binary time."""
+    return api(endpoint, binary, timeout=None if binary else 10)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
@@ -149,8 +154,7 @@ def main():
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        cache = pool.submit(cache_history, f"repos/{args.repo}/actions",
-                            lambda url, binary=False: api(url, binary, timeout=10))
+        cache = pool.submit(cache_history, f"repos/{args.repo}/actions", cache_api)
         results = history(args.repo)
         results["cache"] = cache.result()
     args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
